@@ -1,4 +1,3 @@
-use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
@@ -14,7 +13,6 @@ use super::{
     in_band,
 };
 use crate::helpers::{
-    atomic_add_relaxed_i32,
     ffma,
     fmax,
     fmin,
@@ -50,21 +48,14 @@ const AUTOCOV_LEN: u32 = LAG_LANES + 1;
 /// One cell's autocovariance record followed by its strength group.
 const PARTIAL_LEN: u32 = AUTOCOV_LEN + 1;
 
-/// Shared lanes for sums of the grain, its square, the clean sample and the squared neighbour
-/// differences.
-const SUM_LANES: u32 = 4;
+/// Shared lanes for sums of the grain, its square and the clean sample.
+const SUM_LANES: u32 = 3;
 
 /// Shared lanes for the lowest and highest clean and source samples.
 const RANGE_LANES: u32 = 2;
 
-/// The std buckets of a histogram row, one more edge than buckets.
+/// The std buckets, one more edge than buckets.
 const STD_BUCKETS: u32 = 64;
-
-/// The brightness bins of a histogram.
-const LUMA_BINS: u32 = 16;
-
-/// Counts in one histogram, brightness bins by std buckets.
-const HIST_LEN: u32 = LUMA_BINS * STD_BUCKETS;
 
 /// Neighbouring std buckets that share one strength group.
 const BUCKETS_PER_GROUP: u32 = 4;
@@ -80,15 +71,6 @@ const CONF_MIN: f32 = 0.8;
 
 /// The lowest grain std a source cell needs.
 const STD_MIN: f32 = 0.05 / 255.0;
-
-/// The side of one colour block, in pixels.
-const COLOUR_BLOCK: u32 = 16;
-
-/// The means each colour block holds, luma then Cb then Cr.
-const COLOUR_MEAN_FIELDS: u32 = 3;
-
-/// The 8-bit luma span of one brightness bin.
-const COLOUR_BRIGHTNESS_STEP: f32 = 16.0;
 
 /// The shared words of the measure's sum lanes.
 const SUM_WORDS: usize = (SUM_LANES * CELL_THREADS) as usize;
@@ -278,45 +260,6 @@ fn bucket_for(grain_std: f32, edges: &[f32]) -> u32 {
     bucket
 }
 
-#[inline(always)]
-fn luma_bin(mean: f32) -> u32 {
-    let scaled_mean = mean * LUMA_BINS as f32;
-    let scaled = to_u32_fast(scaled_mean);
-
-    scaled.min(LUMA_BINS - 1)
-}
-
-/// Whether a one-frame cell has a brightness to bin by, always true without a colour grid.
-#[inline(always)]
-fn means_ready(has_luma_means: u32, means_blocks_x: u32) -> bool {
-    let mut ready = true;
-    if means_blocks_x > 0 {
-        ready = has_luma_means != 0;
-    }
-
-    ready
-}
-
-/// The brightness bin of a one-frame cell.
-///
-/// Without a colour grid it is the bin of the cell's denoised `mean`. Otherwise it is the bin of
-/// the mean luma of the colour block the cell origin falls in, on the 8-bit scale.
-#[inline(always)]
-fn frame_bin(luma_means: &[f32], mean: f32, cell_x: u32, cell_y: u32, means_blocks_x: u32) -> u32 {
-    let mut bin = luma_bin(mean);
-    if means_blocks_x > 0 {
-        let block_x = cell_x * CELL / COLOUR_BLOCK;
-        let block_y = cell_y * CELL / COLOUR_BLOCK;
-        let block = block_y * means_blocks_x + block_x;
-        let block_luma = read_unchecked(luma_means, block * COLOUR_MEAN_FIELDS);
-        let scaled_luma = block_luma / COLOUR_BRIGHTNESS_STEP;
-        let scaled = to_u32_fast(scaled_luma);
-        bin = scaled.min(LUMA_BINS - 1);
-    }
-
-    bin
-}
-
 /// The sample standard deviation of [CELL_THREADS] values from their sum and sum of squares.
 ///
 /// `std_divisor` is `CELL_THREADS - 1`.
@@ -331,32 +274,6 @@ fn std_of(sum: f32, sum_sq: f32, std_divisor: f32) -> f32 {
     fsqrt(positive)
 }
 
-/// The squared differences from one pixel of a row-major cell to its right and down neighbours.
-///
-/// A pixel on the cell's right column or bottom row skips the neighbour it lacks.
-#[inline(always)]
-fn neighbour_squares(
-    values: &[f32; CELL_THREADS as usize],
-    local_x: u32,
-    local_y: u32,
-    thread_id: u32,
-) -> f32 {
-    let here = read_unchecked(values, thread_id);
-    let mut total = 0.0;
-
-    if local_x + 1 < CELL {
-        let right = read_unchecked(values, thread_id + 1) - here;
-        total = ffma(right, right, total);
-    }
-
-    if local_y + 1 < CELL {
-        let down = read_unchecked(values, thread_id + CELL) - here;
-        total = ffma(down, down, total);
-    }
-
-    total
-}
-
 /// Push constants for [grain_measure].
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -369,30 +286,23 @@ pub struct GrainMeasureParams {
     pub source_entry: u32,
     /// Non-zero when the frame has a next frame and saved vectors to it.
     pub has_source: u32,
-    /// Non-zero when `luma_means` holds the frame's colour block means.
-    pub has_luma_means: u32,
-    /// The frame's first count in `hist`.
-    pub hist_offset: u32,
 }
 
-/// Measures one completed frame's source grain and one-frame grain over one 8x8 cell.
+/// Measures one completed frame's source grain autocovariance over one 8x8 cell.
 ///
 /// One `CELL x CELL` workgroup runs per cell. Every sample is read from channel `channel`. Source
 /// grain is the motion-compensated difference of ring slots `slot_t` and `slot_next`, divided by
-/// sqrt 2 so it carries one frame's grain std. One-frame grain is the high-pass std of slot
-/// `slot_t` over the cell. A zero `has_source` rejects every cell.
+/// sqrt 2 so it carries one frame's grain std. A zero `has_source` rejects every cell.
 ///
-/// Every cell needs a flat `out_t`, a mean inside the luma band when `luma_band` is set, and no
-/// source sample near clipping. A source cell must also sit off the left, right and bottom edges,
-/// and needs a confident vector and a grain std above the floor. A one-frame cell with a colour
-/// grid also needs a set `has_luma_means`.
+/// Every cell needs a flat `out_t`, a mean inside the luma band when `luma_band` is set, no
+/// source sample near clipping, a position off the left, right and bottom edges, a confident
+/// vector and a grain std above the floor.
 ///
-/// Each accepted cell adds one count to its brightness bin and std bucket of the frame's
-/// histograms at `hist_offset`, the source grain's first and the one-frame grain's next. Every cell
-/// writes its partial, the 46 lag sums, pixel count and strength group of its source grain, as
-/// zeros when rejected. The lag sums take the cell's mean source grain off every pixel first.
+/// Every cell writes its partial, the 46 lag sums, pixel count and strength group of its source
+/// grain, as zeros when rejected. The lag sums take the cell's mean source grain off every pixel
+/// first.
 ///
-/// `std_divisor_bits` holds the bits of 63 and `high_pass_divisor_bits` the bits of 224.
+/// `std_divisor_bits` holds the bits of 63.
 #[spirv(compute(threads(8, 8)))]
 #[expect(
     clippy::too_many_arguments,
@@ -410,24 +320,19 @@ pub fn grain_measure(
     #[spirv(spec_constant(id = 5))] step: u32,
     #[spirv(spec_constant(id = 6))] channel: u32,
     #[spirv(spec_constant(id = 7))] luma_band: u32,
-    #[spirv(spec_constant(id = 8))] means_blocks_x: u32,
-    #[spirv(spec_constant(id = 9))] std_divisor_bits: u32,
-    #[spirv(spec_constant(id = 10))] high_pass_divisor_bits: u32,
+    #[spirv(spec_constant(id = 8))] std_divisor_bits: u32,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] input: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] out_t: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] saved_mv: &[i32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] saved_conf: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] edges: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] luma_means: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] hist: &mut [i32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] partials: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] partials: &mut [f32],
     #[spirv(workgroup)] tile: &mut [f32; TILE_LEN as usize],
     #[spirv(workgroup)] sums: &mut [f32; SUM_WORDS],
     #[spirv(workgroup)] lows: &mut [f32; RANGE_WORDS],
     #[spirv(workgroup)] highs: &mut [f32; RANGE_WORDS],
     #[spirv(workgroup)] accepted: &mut [f32; 1],
     #[spirv(workgroup)] strength_group: &mut [f32; 1],
-    #[spirv(workgroup)] frame_values: &mut [f32; CELL_THREADS as usize],
 ) {
     let shape = MeasureShape {
         width,
@@ -439,7 +344,6 @@ pub fn grain_measure(
         step,
     };
     let std_divisor = f32::from_bits(std_divisor_bits);
-    let high_pass_divisor = f32::from_bits(high_pass_divisor_bits);
 
     let cells_x = width / CELL;
     let cells_y = height / CELL;
@@ -468,14 +372,6 @@ pub fn grain_measure(
     let own_index = local_y * TILE_W + local_x + HALO_X;
     write_unchecked(tile, own_index, own_grain);
 
-    // The one-frame values sit relative to the cell origin's sample, which keeps them small in f32.
-    let origin = shape.sample(input, origin_x, origin_y, params.slot_t);
-    let centred = current - origin;
-    write_unchecked(frame_values, thread_id, centred);
-
-    sync_cube();
-
-    let high_pass = neighbour_squares(frame_values, local_x, local_y, thread_id);
     let own_square = own_grain * own_grain;
     let source_low = fmin(current, next);
     let source_high = fmax(current, next);
@@ -483,7 +379,6 @@ pub fn grain_measure(
     write_unchecked(sums, thread_id, own_grain);
     write_unchecked(sums, CELL_THREADS + thread_id, own_square);
     write_unchecked(sums, 2 * CELL_THREADS + thread_id, clean);
-    write_unchecked(sums, 3 * CELL_THREADS + thread_id, high_pass);
     write_unchecked(lows, thread_id, clean);
     write_unchecked(lows, CELL_THREADS + thread_id, source_low);
     write_unchecked(highs, thread_id, clean);
@@ -495,7 +390,7 @@ pub fn grain_measure(
         const STRIDE: u32 = CELL_THREADS >> (ROUND + 1);
 
         if thread_id < STRIDE {
-            unroll!(LANE in 0..4 => {
+            unroll!(LANE in 0..3 => {
                 let here = LANE * CELL_THREADS + thread_id;
                 let there = here + STRIDE;
                 let own = read_unchecked(sums, here);
@@ -526,11 +421,8 @@ pub fn grain_measure(
         let grain_sum = read_unchecked(sums, 0);
         let grain_square_sum = read_unchecked(sums, CELL_THREADS);
         let clean_sum = read_unchecked(sums, 2 * CELL_THREADS);
-        let high_pass_sum = read_unchecked(sums, 3 * CELL_THREADS);
         let grain_std = std_of(grain_sum, grain_square_sum, std_divisor);
         let mean = clean_sum / count;
-        let frame_variance = high_pass_sum / high_pass_divisor;
-        let frame_std = fsqrt(frame_variance);
         let clean_high = read_unchecked(highs, 0);
         let clean_low = read_unchecked(lows, 0);
         let range = clean_high - clean_low;
@@ -558,25 +450,8 @@ pub fn grain_measure(
         if passes {
             write_unchecked(accepted, 0, 1.0);
             let bucket = bucket_for(grain_std, edges);
-            let bin = luma_bin(mean);
-            let slot = params.hist_offset + bin * STD_BUCKETS + bucket;
             let group = bucket / BUCKETS_PER_GROUP;
             write_unchecked(strength_group, 0, group as f32);
-            // SAFETY: the host binds both of the frame's histograms past `hist_offset`.
-            let target = unsafe { hist.index_unchecked_mut(slot as usize) };
-            atomic_add_relaxed_i32(target, 1);
-        }
-
-        let ready = means_ready(params.has_luma_means, means_blocks_x);
-        let frame_passes = usable & ready;
-        if frame_passes {
-            let bucket = bucket_for(frame_std, edges);
-            let bin = frame_bin(luma_means, mean, cell_x, cell_y, means_blocks_x);
-            let frame_offset = params.hist_offset + HIST_LEN;
-            let slot = frame_offset + bin * STD_BUCKETS + bucket;
-            // SAFETY: the host binds both of the frame's histograms past `hist_offset`.
-            let target = unsafe { hist.index_unchecked_mut(slot as usize) };
-            atomic_add_relaxed_i32(target, 1);
         }
     }
 
@@ -727,7 +602,7 @@ const _: () = assert!(CELL_ROUNDS == 6, "the cell reduce runs six halving rounds
 const _: () = assert!(CHUNK_ROUNDS == 7, "the chunk reduce runs seven halving rounds");
 const _: () = assert!(STRENGTH_GROUPS == 16, "the chunk reduce clears sixteen groups");
 const _: () = assert!(
-    SUM_LANES == 4 && RANGE_LANES == 2,
-    "the cell reduce adds four sums and two ranges"
+    SUM_LANES == 3 && RANGE_LANES == 2,
+    "the cell reduce adds three sums and two ranges"
 );
 const _: () = assert!(TILE_H == CELL + 3, "the tile holds the cell and three lag rows");

@@ -18,13 +18,6 @@ const CELL_SPAN: i32 = CELL as i32 - 1;
 /// Frequencies on each axis of the grid [floor_fraction] reads.
 const SPECTRUM_STEPS: usize = 64;
 
-/// One code of a `bit_depth`-bit video, in normalised units.
-pub(crate) fn code_step(bit_depth: u32) -> f64 {
-    let codes = 2f64.powi(bit_depth as i32) - 1.0;
-
-    1.0 / codes
-}
-
 /// The 65 std bucket edges, log-spaced between `STD_MIN` and `STD_MAX`.
 pub(crate) fn bucket_edges() -> [f32; STD_BUCKETS + 1] {
     let ratio = (STD_MAX as f64) / (STD_MIN as f64);
@@ -48,30 +41,6 @@ pub(crate) fn bucket_of(std: f32, edges: &[f32]) -> usize {
     }
 
     bucket
-}
-
-/// The median std of a 64-bucket histogram, interpolated geometrically inside its bucket.
-pub(crate) fn hist_median(counts: &[u32], edges: &[f32]) -> Option<f64> {
-    let total: u64 = counts.iter().map(|&count| count as u64).sum();
-    if total == 0 {
-        return None;
-    }
-
-    let target = 0.5 * total as f64;
-    let mut below = 0.0f64;
-    for (bucket, &count) in counts.iter().enumerate() {
-        let count = count as f64;
-        if count > 0.0 && below + count >= target {
-            let fraction = (target - below) / count;
-            let low = edges[bucket] as f64;
-            let high = edges[bucket + 1] as f64;
-            return Some(low * (high / low).powf(fraction));
-        }
-
-        below += count;
-    }
-
-    None
 }
 
 /// The record lane of a lag folded onto the measured half-plane, `None` past the measured lags.
@@ -355,23 +324,6 @@ pub(crate) fn scaling_points_at(points: &[(u8, f64)], sigma_template: f64, shift
             let value = raw_scaling(sigma, sigma_template);
             let scaled = (value * factor).round().min(255.0) as u8;
             (luma, scaled)
-        })
-        .collect()
-}
-
-/// At most `limit` of the values, evenly spaced and keeping the first and last.
-pub(crate) fn thinned<T: Copy>(values: &[T], limit: usize) -> Vec<T> {
-    if values.len() <= limit {
-        return values.to_vec();
-    }
-
-    let last = (values.len() - 1) as f64;
-    let steps = (limit - 1) as f64;
-
-    (0..limit)
-        .map(|point| {
-            let position = (point as f64 * last / steps).round() as usize;
-            values[position]
         })
         .collect()
 }

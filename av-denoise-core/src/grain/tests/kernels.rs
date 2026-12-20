@@ -1,5 +1,4 @@
 use super::cases::{
-    FRAME_HIST_LEN,
     MEASURED_SLOTS,
     MeasureOutput,
     ReduceCase,
@@ -7,32 +6,22 @@ use super::cases::{
     SavedVectors as HostSavedVectors,
     Scene,
     flat_scene,
-    with_luma_means,
 };
 use super::kernel_checks::{
     check_a_cell_without_grain_is_rejected,
     check_a_low_confidence_cell_is_rejected,
-    check_a_one_frame_cell_needs_no_motion_confidence,
     check_a_textured_cell_is_rejected,
-    check_chroma_frame_hist_bins_by_the_luma_means,
-    check_chroma_frame_hist_is_empty_without_luma_means,
-    check_chroma_frame_hist_matches_the_mirror_on_a_ragged_frame,
     check_chroma_measure_ignores_the_luma_band,
     check_chroma_measure_matches_the_mirror_on_flat_grain,
     check_clipped_blocks_are_rejected,
     check_flicker_leaves_the_record_unchanged,
     check_followed_motion_measures_the_same_grain_as_a_still_pair,
-    check_frame_hist_matches_the_mirror_on_flat_grain,
     check_luma_measure_reads_channel_zero_of_two,
     check_measure_matches_the_mirror_on_a_ragged_frame,
     check_measure_matches_the_mirror_on_flat_grain,
     check_missing_pairs_give_zero_counts,
-    check_one_frame_hist_bins_a_ramp_by_its_slope,
-    check_one_frame_hist_bins_the_high_pass_of_a_checkerboard,
-    check_one_frame_hist_counts_a_constant_cell_in_bucket_0,
     check_reduce_adds_every_cell_into_its_group,
     check_save_vectors_copies_one_neighbour_into_its_entry,
-    check_static_grain_fills_the_frame_hist_in_one_frame,
     check_ten_bit_and_eight_bit_give_the_same_record,
     summarise,
 };
@@ -102,7 +91,7 @@ fn save_on_rust_gpu(case: &SaveCase) -> HostSavedVectors {
 
 /// A measure and the chunk its partials add into.
 struct MeasurePlanOutput {
-    /// The histograms and every cell's partial.
+    /// Every cell's partial.
     measure: MeasureOutput,
     /// The chunk after the partials' add.
     #[expect(dead_code, reason = "kept for measure plan output")]
@@ -131,7 +120,6 @@ fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasurePlanOutpu
     saved_conf_values.resize(2 * saved_conf_values.len(), 0.0);
 
     let edges_values = bucket_edges();
-    let hist_zeros = vec![0i32; MEASURED_SLOTS * FRAME_HIST_LEN];
     let cells = shape.cells();
     let partials_fill = vec![f32::NAN; cells.max(1) * PARTIAL_LEN];
     let autocov_zeros = vec![0.0f32; MEASURED_SLOTS * GROUPED_AUTOCOV_LEN];
@@ -141,9 +129,6 @@ fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasurePlanOutpu
     let saved_mv = upload_read_only(&client, &saved_mv_values);
     let saved_conf = upload_read_only(&client, &saved_conf_values);
     let edges = upload_read_only(&client, &edges_values);
-    let held_means = scene.luma_means.as_ref();
-    let luma_means = held_means.map(|means| upload_read_only(&client, means));
-    let hist = upload(&client, &hist_zeros);
     let partials = upload(&client, &partials_fill);
     let autocov = upload(&client, &autocov_zeros);
 
@@ -153,12 +138,10 @@ fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasurePlanOutpu
         frame_slot: 0,
         next_or_own_slot: 1,
         has_source,
-        luma_means: luma_means.as_ref(),
     };
     let plan = TablePlan {
         channel: scene.channel,
         luma_band: scene.luma_band,
-        means_blocks_x: scene.means_blocks_x,
     };
     let buffers = TableBuffers {
         saved: SavedVectors {
@@ -167,7 +150,6 @@ fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasurePlanOutpu
         },
         edges: &edges,
         partials: &partials,
-        hist: &hist,
         autocov: &autocov,
     };
 
@@ -175,12 +157,11 @@ fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasurePlanOutpu
     let queued = run_grain_measure_plan(&client, &geometry, &frame, &plan, &buffers, frame_plane);
     queued.expect("the measure queues");
 
-    let hist = client.read(&hist).expect("read the histograms");
     let mut partials: Vec<f32> = client.read(&partials).expect("read the partials");
     partials.truncate(cells * PARTIAL_LEN);
     let chunk = client.read(&autocov).expect("read the chunk");
 
-    let measure = MeasureOutput { hist, partials };
+    let measure = MeasureOutput { partials };
     MeasurePlanOutput { measure, chunk }
 }
 
@@ -190,7 +171,7 @@ fn measure_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasureOutput {
     output.measure
 }
 
-fn run_measure_on_rust_gpu(scene: &Scene, has_source: bool) -> (Vec<u32>, Vec<f64>) {
+fn run_measure_on_rust_gpu(scene: &Scene, has_source: bool) -> Vec<f64> {
     let output = measure_on_rust_gpu(scene, has_source);
 
     summarise(output)
@@ -226,53 +207,8 @@ fn measure_matches_the_mirror_on_flat_grain_on_rust_gpu() {
 }
 
 #[test]
-fn frame_hist_matches_the_mirror_on_flat_grain_on_rust_gpu() {
-    check_frame_hist_matches_the_mirror_on_flat_grain(run_measure_on_rust_gpu);
-}
-
-#[test]
 fn measure_matches_the_mirror_on_a_ragged_frame_on_rust_gpu() {
     check_measure_matches_the_mirror_on_a_ragged_frame(run_measure_on_rust_gpu);
-}
-
-#[test]
-fn static_grain_fills_the_frame_hist_in_one_frame_on_rust_gpu() {
-    check_static_grain_fills_the_frame_hist_in_one_frame(run_measure_on_rust_gpu);
-}
-
-#[test]
-fn a_one_frame_cell_needs_no_motion_confidence_on_rust_gpu() {
-    check_a_one_frame_cell_needs_no_motion_confidence(run_measure_on_rust_gpu);
-}
-
-#[test]
-fn one_frame_hist_counts_a_constant_cell_in_bucket_0_on_rust_gpu() {
-    check_one_frame_hist_counts_a_constant_cell_in_bucket_0(run_measure_on_rust_gpu);
-}
-
-#[test]
-fn one_frame_hist_bins_the_high_pass_of_a_checkerboard_on_rust_gpu() {
-    check_one_frame_hist_bins_the_high_pass_of_a_checkerboard(run_measure_on_rust_gpu);
-}
-
-#[test]
-fn one_frame_hist_bins_a_ramp_by_its_slope_on_rust_gpu() {
-    check_one_frame_hist_bins_a_ramp_by_its_slope(run_measure_on_rust_gpu);
-}
-
-#[test]
-fn chroma_frame_hist_bins_by_the_luma_means_on_rust_gpu() {
-    check_chroma_frame_hist_bins_by_the_luma_means(run_measure_on_rust_gpu);
-}
-
-#[test]
-fn chroma_frame_hist_is_empty_without_luma_means_on_rust_gpu() {
-    check_chroma_frame_hist_is_empty_without_luma_means(run_measure_on_rust_gpu);
-}
-
-#[test]
-fn chroma_frame_hist_matches_the_mirror_on_a_ragged_frame_on_rust_gpu() {
-    check_chroma_frame_hist_matches_the_mirror_on_a_ragged_frame(run_measure_on_rust_gpu);
 }
 
 #[test]
@@ -393,8 +329,7 @@ fn save_vectors_refuses_a_short_confidence_stride() {
 /// Measures a plain flat scene after `adjust` changes its geometry or plan.
 fn measure_adjusted(adjust: impl Fn(&mut GrainGeometry, &mut TablePlan)) -> Result<(), GpuError> {
     let client = test_gpu_client();
-    let flat = flat_scene((0, 0), &[]);
-    let scene = with_luma_means(flat, true, |_, _| 128.0);
+    let scene = flat_scene((0, 0), &[]);
     let shape = scene.shape;
     let mut geometry = GrainGeometry {
         width: shape.width,
@@ -408,27 +343,22 @@ fn measure_adjusted(adjust: impl Fn(&mut GrainGeometry, &mut TablePlan)) -> Resu
     let mut plan = TablePlan {
         channel: scene.channel,
         luma_band: scene.luma_band,
-        means_blocks_x: scene.means_blocks_x,
     };
     adjust(&mut geometry, &mut plan);
 
     let blocks = shape.blocks();
     let ring_values = scene.ring();
-    let means_values = scene.luma_means.unwrap_or_default();
     let saved_mv_zeros = vec![0i32; 4 * blocks];
     let saved_conf_zeros = vec![0.0f32; 2 * blocks];
     let edges_values = bucket_edges();
-    let hist_zeros = vec![0i32; MEASURED_SLOTS * FRAME_HIST_LEN];
     let partials_zeros = vec![0.0f32; shape.cells() * PARTIAL_LEN];
     let autocov_zeros = vec![0.0f32; MEASURED_SLOTS * GROUPED_AUTOCOV_LEN];
 
     let ring = upload_read_only(&client, &ring_values);
     let output = upload_read_only(&client, &scene.out_t);
-    let luma_means = upload_read_only(&client, &means_values);
     let saved_mv = upload_read_only(&client, &saved_mv_zeros);
     let saved_conf = upload_read_only(&client, &saved_conf_zeros);
     let edges = upload_read_only(&client, &edges_values);
-    let hist = upload(&client, &hist_zeros);
     let partials = upload(&client, &partials_zeros);
     let autocov = upload(&client, &autocov_zeros);
 
@@ -438,7 +368,6 @@ fn measure_adjusted(adjust: impl Fn(&mut GrainGeometry, &mut TablePlan)) -> Resu
         frame_slot: 0,
         next_or_own_slot: 1,
         has_source: true,
-        luma_means: Some(&luma_means),
     };
     let buffers = TableBuffers {
         saved: SavedVectors {
@@ -447,7 +376,6 @@ fn measure_adjusted(adjust: impl Fn(&mut GrainGeometry, &mut TablePlan)) -> Resu
         },
         edges: &edges,
         partials: &partials,
-        hist: &hist,
         autocov: &autocov,
     };
 
@@ -473,18 +401,4 @@ fn measure_refuses_an_empty_motion_column() {
     let result = measure_adjusted(|geometry, _| geometry.blocks_y = 0);
 
     assert_mismatch(result, "motion blocks in a column");
-}
-
-#[test]
-fn measure_refuses_a_means_grid_narrower_than_the_frame() {
-    let result = measure_adjusted(|_, plan| plan.means_blocks_x -= 1);
-
-    assert_mismatch(result, "luma means blocks");
-}
-
-#[test]
-fn measure_refuses_means_too_short_for_their_grid() {
-    let result = measure_adjusted(|_, plan| plan.means_blocks_x += 1);
-
-    assert_mismatch(result, "luma means bytes");
 }

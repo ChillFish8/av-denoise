@@ -1,15 +1,21 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
 use crate::bench_api::HostIo;
-use crate::collab::geometry::cell_map_len;
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, PassGeometry, SampleFormat};
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::grain::GrainChunk;
-use crate::grain::consts::{CHROMA_PLANES, CHROMA_RECORD_LEN, FRAME_RECORD_LEN, FRAME_TABLE_LEN};
+use crate::grain::consts::{
+    CHROMA_PLANES,
+    CHROMA_RECORD_LEN,
+    CHROMA_SIGMA_LEN,
+    FRAME_RECORD_LEN,
+    FRAME_TABLE_LEN,
+    LUMA_SIGMA_LEN,
+};
 use crate::nl4d::{Nl4d, Nl4dDenoiser, Nl4dOptions, resolve_params};
 use crate::noise::colour::ColourGrid;
 use crate::noise::colour_blocks::ColourBlocks;
-use crate::noise::{READING_AVDS_WORDS, history_capacity};
+use crate::noise::history_capacity;
 use crate::options::ChannelMode;
 use crate::testing::signals::{centre, noisy_frames};
 use crate::testing::test_gpu_client;
@@ -190,13 +196,15 @@ fn frame_count(chunks: &[GrainChunk]) -> usize {
 
 #[test]
 fn the_documented_frame_lengths_hold() {
-    assert_eq!(READING_AVDS_WORDS, 11);
+    assert_eq!(FRAME_TABLE_LEN, 752);
     assert_eq!(FRAME_RECORD_LEN, 24);
     assert_eq!(CHROMA_RECORD_LEN, 6);
+    assert_eq!(LUMA_SIGMA_LEN, 6);
+    assert_eq!(CHROMA_SIGMA_LEN, 12);
 }
 
 #[test]
-fn a_grain_data_run_keeps_scene_sigma_and_noise_map_per_frame() {
+fn a_grain_data_run_keeps_scene_sigma_and_curves_per_frame() {
     assert!(FRAMES <= history_capacity(RADIUS) as usize);
 
     let client = test_gpu_client();
@@ -222,27 +230,26 @@ fn a_grain_data_run_keeps_scene_sigma_and_noise_map_per_frame() {
 
     let chunks = denoiser.drain_grain_chunks().expect("drain");
     let frame_sigma = joined(&chunks, |chunk| &chunk.frame_sigma);
-    let frame_noise_map = joined(&chunks, |chunk| &chunk.frame_noise_map);
-    let map_len = cell_map_len(WIDTH, HEIGHT);
+    let (per_frame, _) = frame_sigma.as_chunks::<LUMA_SIGMA_LEN>();
 
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert_eq!(frame_sigma, scene_sigmas);
-    assert_eq!(frame_noise_map.len(), FRAMES * map_len);
-    assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
-    for frame in 0..FRAMES {
-        let map = &frame_noise_map[frame * map_len..(frame + 1) * map_len];
+    assert_eq!(frame_sigma.len(), FRAMES * LUMA_SIGMA_LEN);
+    for (frame, values) in per_frame.iter().enumerate() {
+        assert_eq!(values[0], scene_sigmas[frame]);
         assert!(
-            map.iter().all(|value| value.is_finite() && *value > 0.0),
-            "frame {frame} noise map holds invalid values"
+            values[1..].iter().all(|value| value.is_finite() && *value > 0.0),
+            "frame {frame} curve holds invalid values: {:?}",
+            &values[1..]
         );
     }
 }
 
 #[test]
-fn a_pinned_sigma_keeps_no_noise_snapshot() {
+fn a_pinned_sigma_records_a_flat_curve() {
     let client = test_gpu_client();
+    let pinned_sigma = 4.0 / 255.0;
     let pinned = Nl4dOptions {
-        sigma: Some(4.0 / 255.0),
+        sigma: Some(pinned_sigma),
         ..options()
     };
     let params = resolve_params(&pinned, ChannelMode::Luma).expect("resolve");
@@ -256,11 +263,10 @@ fn a_pinned_sigma_keeps_no_noise_snapshot() {
     denoiser.flush(|_| {}).expect("flush");
 
     let chunks = denoiser.drain_grain_chunks().expect("drain");
+    let frame_sigma = joined(&chunks, |chunk| &chunk.frame_sigma);
 
     assert_eq!(frame_count(&chunks), 9);
-    assert!(chunks.iter().all(|chunk| chunk.frame_sigma.is_empty()));
-    assert!(chunks.iter().all(|chunk| chunk.frame_noise_map.is_empty()));
-    assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
+    assert_eq!(frame_sigma, vec![pinned_sigma; 9 * LUMA_SIGMA_LEN]);
     assert!(chunks.iter().all(|chunk| !chunk.frame_tables.is_empty()));
 }
 
@@ -268,27 +274,26 @@ fn a_pinned_sigma_keeps_no_noise_snapshot() {
 fn a_luma_grain_data_run_keeps_scene_snapshots() {
     let mut run = ColourRun::new(options(), ChannelMode::Luma);
     let chunks = run.drive();
-    let map_len = cell_map_len(WIDTH, HEIGHT);
 
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert!(chunks.iter().all(|chunk| chunk.frame_noise.is_empty()));
-    assert_eq!(joined(&chunks, |chunk| &chunk.frame_sigma).len(), FRAMES);
     assert_eq!(
-        joined(&chunks, |chunk| &chunk.frame_noise_map).len(),
-        FRAMES * map_len
+        joined(&chunks, |chunk| &chunk.frame_sigma).len(),
+        FRAMES * LUMA_SIGMA_LEN
     );
 }
 
 #[test]
-fn a_chroma_pass_keeps_grain_tables_and_skips_legacy_noise() {
+fn a_chroma_pass_keeps_grain_tables_and_chroma_sigma() {
     let mut run = ColourRun::new(options(), ChannelMode::Chroma);
     let chunks = run.drive();
-    let frame_noise = joined(&chunks, |chunk| &chunk.frame_noise);
+    let chroma_sigma = joined(&chunks, |chunk| &chunk.frame_sigma);
 
     assert_eq!(frame_count(&chunks), FRAMES);
-    assert!(frame_noise.is_empty());
-    assert!(chunks.iter().all(|chunk| chunk.frame_sigma.is_empty()));
-    assert!(chunks.iter().all(|chunk| chunk.frame_noise_map.is_empty()));
+    assert_eq!(chroma_sigma.len(), FRAMES * CHROMA_SIGMA_LEN);
+    assert!(
+        chroma_sigma.iter().all(|value| value.is_finite() && *value > 0.0),
+        "chroma sigma holds invalid values"
+    );
     for chunk in &chunks {
         let tables_len = chunk.frames as usize * CHROMA_PLANES * FRAME_TABLE_LEN;
         assert_eq!(chunk.frame_tables.len(), tables_len);

@@ -5,15 +5,12 @@ use super::synthetic::{
     chroma_chunk,
     chroma_options,
     chunk_at,
-    chunk_in_bucket,
     clear_pixels,
     fit_measured,
     fresh_runs,
     gaussian_field,
     grain_record,
-    keep_frame_bins,
-    set_frame_count,
-    set_source_count,
+    set_luma_sigma,
     table_chunk,
 };
 use crate::grain::chunk::GrainChunk;
@@ -22,24 +19,15 @@ use crate::grain::consts::{
     AR_OFFSETS,
     BUCKETS_PER_GROUP,
     CHUNK_FRAMES,
-    LUMA_BINS,
-    MAX_POINTS,
-    STD_BUCKETS,
+    CURVE_KNOTS,
+    CURVE_LUMA_KNOTS,
 };
-use crate::grain::fit::{
-    bucket_edges,
-    bucket_of,
-    code_step,
-    hist_median,
-    quantise_ar,
-    undo_mean_removal,
-    yule_walker,
-};
-use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes, pooled_record, segment_scene};
+use crate::grain::fit::{bucket_edges, bucket_of};
+use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes, segment_scene};
 use crate::grain::table::FitOptions;
-use crate::grain::template::{ChromaPlane, TemplatePlane, high_pass_curve, seed_sigma};
+use crate::grain::template::{ChromaPlane, TemplatePlane, seed_sigma};
 
-/// A source bucket whose median doubled lands in the first bucket of a strength group.
+/// A source bucket whose midpoint doubled lands in the first bucket of a strength group.
 const EDGE_BUCKET: usize = 37;
 
 /// Fits the scenes with chroma on and every measured part of the grain kept.
@@ -51,14 +39,10 @@ fn fit_with_chroma(scenes: &[SceneGrain]) -> Vec<FittedEntry> {
     fit_scenes(&scenes, &options, &runs)
 }
 
-/// Fits one chunk as its own scene, with its curves rounded at `bit_depth`, and gives its first
-/// frame's entry.
-fn fit_chunk(chunk: GrainChunk, bit_depth: Option<u32>) -> FittedEntry {
+/// Fits one chunk as its own scene and gives its first frame's entry.
+fn fit_chunk(chunk: GrainChunk) -> FittedEntry {
     let scene = scene_of(0, vec![chunk]);
-    let options = match bit_depth {
-        Some(depth) => FitOptions::default().with_bit_depth(depth),
-        None => FitOptions::default(),
-    };
+    let options = FitOptions::default();
 
     let runs = fresh_runs(std::slice::from_ref(&scene));
     let mut entries = fit_scenes(&[&scene], &options, &runs);
@@ -127,26 +111,6 @@ fn effective_points(entry: &FittedEntry) -> Vec<f64> {
         .collect()
 }
 
-/// The quantised weights of all the grain measured in `chunk`, before any fine noise comes off.
-fn measured_weights(chunk: &GrainChunk) -> ([i32; AR_COEFFS], u32) {
-    let stats = chunk.summed_table();
-    let edges = bucket_edges();
-    let record = pooled_record(&stats, &edges).expect("a pooled record");
-    let corrected = undo_mean_removal(&record);
-    let weights = yule_walker(&corrected).expect("solvable weights");
-
-    quantise_ar(&weights)
-}
-
-/// The median of a bucket's histogram, holding every block in `bucket`.
-fn bucket_median(bucket: usize) -> f64 {
-    let edges = bucket_edges();
-    let mut counts = vec![0u32; STD_BUCKETS];
-    counts[bucket] = 300;
-
-    hist_median(&counts, &edges).expect("a populated bucket")
-}
-
 /// The position of the left neighbour's weight.
 fn left_lane() -> usize {
     AR_OFFSETS
@@ -165,39 +129,14 @@ fn left_record(weight: f64) -> Vec<f64> {
     autocov_of(&field, 300, 300)
 }
 
-/// Sets the first frame's one-frame counts at `bucket` in luma bins 4 to 11.
-fn fill_frame_bucket(chunk: &mut GrainChunk, bucket: usize) {
-    for bin in 4..12 {
-        set_frame_count(chunk, bin * STD_BUCKETS + bucket, 300);
-    }
-}
-
-/// A chunk whose source and one-frame blocks sit at 2 codes in luma bins 4 to 11, with `record` as
-/// its texture.
+/// A chunk whose sigma sits at 2 codes with `record` as its texture.
 fn chunk_with_record(record: &[f64]) -> GrainChunk {
     let edges = bucket_edges();
-    let bucket = bucket_of(2.0 / 255.0, &edges);
-    let mut chunk = chunk_in_bucket(bucket, 300);
-    fill_frame_bucket(&mut chunk, bucket);
-    add_group_record(&mut chunk, bucket / BUCKETS_PER_GROUP, record);
-
-    chunk
-}
-
-/// A chunk with an AR record and 1500 blocks at `std_codes` in only two luma bins.
-///
-/// It holds enough blocks to start a segment, but too few populated bins for its own strength.
-fn narrow_chunk(std_codes: f32) -> GrainChunk {
-    let edges = bucket_edges();
-    let bucket = bucket_of(std_codes / 255.0, &edges);
+    let sigma = 2.0 / 255.0;
+    let bucket = bucket_of(sigma, &edges);
     let mut chunk = table_chunk();
-
-    for bin in 4..6 {
-        set_source_count(&mut chunk, bin * STD_BUCKETS + bucket, 1500);
-    }
-
-    let record = grain_record();
-    add_group_record(&mut chunk, bucket / BUCKETS_PER_GROUP, &record);
+    set_luma_sigma(&mut chunk, sigma, [sigma; CURVE_KNOTS]);
+    add_group_record(&mut chunk, bucket / BUCKETS_PER_GROUP, record);
 
     chunk
 }
@@ -234,25 +173,14 @@ fn coarse_record(gain: f64) -> Vec<f64> {
     autocov_of(&field, size, size)
 }
 
-/// The overall source median of a chunk built by [chunk_in_bucket].
-fn median_of_chunk(chunk: &GrainChunk) -> f64 {
-    let table = chunk.summed_table();
-    let mut merged = vec![0u32; STD_BUCKETS];
-    for (index, &count) in table.source_hist.iter().enumerate() {
-        merged[index % STD_BUCKETS] += count;
-    }
-
-    let edges = bucket_edges();
-    hist_median(&merged, &edges).expect("accepted blocks")
-}
-
-/// A chunk at [EDGE_BUCKET] and the strength group holding twice its median.
+/// A chunk at [EDGE_BUCKET] and the strength group holding twice its sigma.
 fn edge_chunk() -> (GrainChunk, usize) {
     let edges = bucket_edges();
-    let mut chunk = chunk_in_bucket(EDGE_BUCKET, 300);
-    fill_frame_bucket(&mut chunk, EDGE_BUCKET);
-    let band_high = 2.0 * median_of_chunk(&chunk);
-    let edge_bucket = bucket_of(band_high as f32, &edges);
+    let sigma = (edges[EDGE_BUCKET] * edges[EDGE_BUCKET + 1]).sqrt();
+    let mut chunk = table_chunk();
+    set_luma_sigma(&mut chunk, sigma, [sigma; CURVE_KNOTS]);
+    let band_high = 2.0 * sigma;
+    let edge_bucket = bucket_of(band_high, &edges);
 
     assert_eq!(edge_bucket % BUCKETS_PER_GROUP, 0);
 
@@ -291,7 +219,7 @@ fn drift_splits_on_a_chunk_boundary() {
 #[test]
 fn a_thin_chunk_joins_the_open_segment() {
     let full = chunk_at(2.0, 300, None);
-    let thin = chunk_at(4.0, 10, None);
+    let thin = table_chunk();
     let chunks = vec![full, thin];
     let scene = scene_of(0, chunks);
 
@@ -307,13 +235,14 @@ fn a_fitted_entry_has_points_and_weights() {
     let scenes = vec![scene];
 
     let entries = fit_measured(&scenes);
+    let lumas: Vec<u8> = entries[0].points.iter().map(|&(luma, _)| luma).collect();
 
     assert_eq!(entries.len(), CHUNK_FRAMES as usize);
-    assert_eq!(entries[0].points.len(), 8);
+    assert_eq!(lumas, CURVE_LUMA_KNOTS);
     assert!(entries[0].ar_coeffs.iter().any(|&coeff| coeff != 0));
 }
 
-/// The chunks around the thin one read different one-frame strengths, so one segment over all three
+/// The chunks around the thin one read different curve strengths, so one segment over all three
 /// gives frames 24 and 72 the same strength.
 #[test]
 fn a_thin_chunk_never_gets_its_own_entry() {
@@ -389,7 +318,6 @@ fn an_outlier_group_leaves_the_texture_unchanged() {
     let coarse = coarse_record(40.0);
 
     let mut with_outlier = grain_only.clone();
-    set_source_count(&mut with_outlier, 5 * STD_BUCKETS + outlier_bucket, 10);
     add_group_record(&mut with_outlier, outlier_bucket / BUCKETS_PER_GROUP, &coarse);
 
     let mut mixed = grain_only.clone();
@@ -435,54 +363,11 @@ fn a_group_past_the_band_gives_no_texture() {
 }
 
 #[test]
-fn a_sparse_segment_borrows_from_its_own_scene_first() {
-    let dense = chunk_at(2.0, 300, None);
-    let first_narrow = narrow_chunk(3.0);
-    let second_narrow = narrow_chunk(4.0);
-    let next_scene_chunk = chunk_at(1.0, 300, None);
-    let own_scene = vec![dense, first_narrow, second_narrow];
-    let first_scene = scene_of(0, own_scene);
-    let second_scene = scene_of(3 * CHUNK_FRAMES as u64, vec![next_scene_chunk]);
-    let scenes = vec![first_scene, second_scene];
-
-    let entries = fit_measured(&scenes);
-    let second_narrow = entry_at(&entries, 2 * CHUNK_FRAMES as u64);
-    let next_scene = entry_at(&entries, 3 * CHUNK_FRAMES as u64);
-
-    assert_eq!(entries.len(), 4 * CHUNK_FRAMES as usize);
-    assert!(same_strength(second_narrow, &entries[0], None));
-    assert!(!same_strength(second_narrow, next_scene, None));
-}
-
-#[test]
-fn a_chunk_in_every_luma_bin_thins_to_the_point_limit() {
-    let edges = bucket_edges();
-    let bucket = bucket_of(2.0 / 255.0, &edges);
-    let mut chunk = chunk_at(2.0, 300, None);
-    for bin in 0..LUMA_BINS {
-        set_source_count(&mut chunk, bin * STD_BUCKETS + bucket, 300);
-        set_frame_count(&mut chunk, bin * STD_BUCKETS + bucket, 300);
-    }
-
-    let scene = scene_of(0, vec![chunk]);
-    let entries = fit_measured(&[scene]);
-    let points = &entries[0].points;
-    let first_luma = points.first().expect("points").0;
-    let last_luma = points.last().expect("points").0;
-
-    assert_eq!(points.len(), MAX_POINTS);
-    assert!(points.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    assert_eq!(first_luma, 8);
-    assert_eq!(last_luma, 248);
-}
-
-#[test]
 fn a_segment_without_chroma_borrows_from_its_neighbour() {
     let steady = chunk_at(2.0, 300, None);
     let drifted = chunk_at(2.8, 300, None);
     let settled = chunk_at(2.0, 300, None);
-    let mut thin_chroma = drifted.clone();
-    keep_frame_bins(&mut thin_chroma, 4..6);
+    let thin_chroma = table_chunk();
     let steady_chroma = chroma_chunk(&steady, &steady);
     let drifted_chroma = chroma_chunk(&thin_chroma, &thin_chroma);
     let settled_chroma = chroma_chunk(&settled, &settled);
@@ -566,41 +451,34 @@ fn strong_chroma_lowers_the_scaling_shift() {
     }
 }
 
-/// The one-frame grain doubles, so each point grows by the ratio of the two bucket medians.
 #[test]
-fn strength_reads_the_one_frame_histogram() {
-    let edges = bucket_edges();
-    let weak_bucket = bucket_of(2.0 / 255.0, &edges);
-    let strong_bucket = bucket_of(4.0 / 255.0, &edges);
-    let weak_median = bucket_median(weak_bucket);
-    let strong_median = bucket_median(strong_bucket);
-    let growth = strong_median / weak_median;
+fn strength_reads_the_five_knot_curve() {
     let weak_chunk = chunk_at(1.0, 300, Some(2.0));
     let strong_chunk = chunk_at(1.0, 300, Some(4.0));
 
-    let weak = fit_chunk(weak_chunk, None);
-    let strong = fit_chunk(strong_chunk, None);
+    let weak = fit_chunk(weak_chunk);
+    let strong = fit_chunk(strong_chunk);
     let weak_points = effective_points(&weak);
     let strong_points = effective_points(&strong);
     let coarsest_shift = weak.scaling_shift.min(strong.scaling_shift);
     let step = 1.0 / (1u32 << coarsest_shift) as f64;
 
-    assert!((growth / 2.0 - 1.0).abs() < 0.11, "{growth}");
     assert_eq!(weak.ar_coeffs, strong.ar_coeffs);
+    assert_eq!(weak_points.len(), CURVE_KNOTS);
     assert_eq!(weak_points.len(), strong_points.len());
     for (&weak_point, &strong_point) in weak_points.iter().zip(&strong_points) {
-        let error = (strong_point - growth * weak_point).abs();
-        assert!(error <= step, "{weak_point} {strong_point} {growth}");
+        let error = (strong_point - 2.0 * weak_point).abs();
+        assert!(error <= step, "{weak_point} {strong_point}");
     }
 }
 
 #[test]
-fn the_source_histogram_does_not_set_strength() {
+fn frame_sigma_does_not_override_curve_strength() {
     let low_source = chunk_at(1.0, 300, Some(2.0));
     let high_source = chunk_at(1.5, 300, Some(2.0));
 
-    let low = fit_chunk(low_source, None);
-    let high = fit_chunk(high_source, None);
+    let low = fit_chunk(low_source);
+    let high = fit_chunk(high_source);
 
     assert_eq!(low.ar_coeffs, high.ar_coeffs);
     assert_eq!(low.scaling_shift, high.scaling_shift);
@@ -608,45 +486,13 @@ fn the_source_histogram_does_not_set_strength() {
 }
 
 #[test]
-fn rounding_comes_off_each_bin_at_eight_bits() {
-    let edges = bucket_edges();
-    let frame_bucket = bucket_of(0.6 / 255.0, &edges);
-    let median = bucket_median(frame_bucket);
-
-    let chunk = chunk_at(1.0, 300, Some(0.6));
-    let (coeffs, shift) = measured_weights(&chunk);
-    let float_entry = fit_chunk(chunk.clone(), None);
-    let eight_bit_entry = fit_chunk(chunk, Some(8));
-    let float_curve = high_pass_curve(&coeffs, shift, TemplatePlane::Luma, None);
-    let eight_bit = Some(code_step(8));
-    let eight_bit_curve = high_pass_curve(&coeffs, shift, TemplatePlane::Luma, eight_bit);
-    let float_std = float_curve.field_std(median);
-    let eight_bit_std = eight_bit_curve.field_std(median);
-    let expected = eight_bit_std / float_std;
-
-    let float_points = effective_points(&float_entry);
-    let eight_bit_points = effective_points(&eight_bit_entry);
-
-    assert!(expected < 0.95, "{expected}");
-    assert!(!float_points.is_empty());
-    assert_eq!(float_points.len(), eight_bit_points.len());
-    for (&before, &after) in float_points.iter().zip(&eight_bit_points) {
-        let ratio = after / before;
-        assert!((ratio / expected - 1.0).abs() < 0.02, "{ratio} vs {expected}");
-    }
-}
-
-#[test]
 fn faint_grain_gives_finite_small_points() {
     let chunk = chunk_at(1.0, 300, Some(0.2));
-    let float_entry = fit_chunk(chunk.clone(), None);
-    let eight_bit_entry = fit_chunk(chunk, Some(8));
-    let float_points = effective_points(&float_entry);
-    let eight_bit_points = effective_points(&eight_bit_entry);
+    let entry = fit_chunk(chunk);
+    let points = effective_points(&entry);
 
-    assert_eq!(float_points.len(), eight_bit_points.len());
-    for (&before, &after) in float_points.iter().zip(&eight_bit_points) {
-        assert!(after.is_finite() && after > 0.0, "{after}");
-        assert!(after < before, "{after} vs {before}");
+    assert_eq!(points.len(), CURVE_KNOTS);
+    for point in points {
+        assert!(point.is_finite() && point > 0.0, "{point}");
     }
 }

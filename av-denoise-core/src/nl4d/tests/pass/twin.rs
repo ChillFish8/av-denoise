@@ -375,7 +375,6 @@ impl CollabPass {
                 output,
                 saved_mv: Vec::new(),
                 saved_conf: Vec::new(),
-                grain_hist: None,
                 grain_autocov: None,
                 grain_persist: None,
                 noise_snapshot: None,

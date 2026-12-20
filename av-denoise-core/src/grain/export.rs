@@ -3,9 +3,7 @@ use super::consts::{
     CHROMA_LAGS,
     CHROMA_PLANES,
     CHUNK_FRAMES,
-    FRAME_TABLE_LEN,
     GROUPED_AUTOCOV_LEN,
-    HIST_LEN,
     HISTORY_ENTRY_LEN,
     HISTORY_FRAMES,
     LAG_RECORD_LEN,
@@ -34,23 +32,14 @@ use super::persistence::{
     persist_blocks,
     run_grain_persistence,
 };
-use super::snapshot::{GpuSnapshotChunk, GpuSnapshotMeasure, PassSources};
-use super::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
-use crate::collab::geometry::cell_map_len;
+use super::snapshot::CpuSigmaRing;
+use super::{GrainChunk, GrainGeometry, MeasuredPlanes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
-use crate::noise::TEMPORAL_NOISE_BLOCK;
-use crate::noise::colour_blocks::ColourSource;
-
-/// Counts in one plane's histograms of one frame, source grain and then one-frame grain.
-const FRAME_HIST_LEN: usize = 2 * HIST_LEN;
-
-/// Counts in one plane's histograms of one chunk, one slot per frame.
-const CHUNK_HIST_LEN: usize = CHUNK_FRAMES as usize * FRAME_HIST_LEN;
 
 /// Values in one plane's grouped records of one chunk, one slot per frame.
 const CHUNK_AUTOCOV_LEN: usize = CHUNK_FRAMES as usize * GROUPED_AUTOCOV_LEN;
 
-/// The device buffers one pass handed the collaborative kernel, kept for grain and snapshot reads.
+/// The device buffers one pass handed the collaborative kernel, kept for grain reads.
 pub(crate) struct LastFields {
     /// Ring slot of the pass's centre frame.
     #[cfg(test)]
@@ -70,33 +59,17 @@ struct GpuCompletedFrame<'a> {
     /// Ring slot of the next real frame, or `None` for a stream's last frame.
     next_slot: Option<u32>,
     output_slot: usize,
-    /// Frame index in its stream.
-    stream_frame: u32,
 }
 
-/// One chunk's table histograms and autocovariance, one slot per plane of each frame.
-#[derive(Clone)]
-struct GpuTableChunk {
-    hist: GpuBuffer,
+struct GpuChunkBuffers {
+    /// Each frame's grouped autocovariance records.
     autocov: GpuBuffer,
     planes: usize,
-}
-
-#[derive(Clone)]
-struct GpuChunkBuffers {
-    table: GpuTableChunk,
     /// Each frame's persistence sums.
     frame_record: GpuBuffer,
-    /// Each frame's noise reading and colour fit, each present when kept.
-    snapshots: GpuSnapshotChunk,
+    /// Each frame's CPU-captured sigma and 5-knot curves.
+    frame_sigma: Vec<f32>,
     frames: u32,
-}
-
-/// Values in one frame of each of a chunk's per-frame buffers.
-struct FrameLens {
-    record: usize,
-    noise: usize,
-    noise_map: usize,
 }
 
 /// Computes the geometric std bucket edges, one more than the bucket count.
@@ -132,26 +105,19 @@ fn geometry_cells(geometry: &GrainGeometry) -> u64 {
     u64::from(geometry.width / CELL) * u64::from(geometry.height / CELL)
 }
 
-fn geometry_means_blocks_x(geometry: &GrainGeometry) -> u32 {
-    geometry.width.div_ceil(TEMPORAL_NOISE_BLOCK)
-}
-
-fn table_plans_for(planes: MeasuredPlanes, geometry: &GrainGeometry) -> Vec<TablePlan> {
+fn table_plans_for(planes: MeasuredPlanes) -> Vec<TablePlan> {
     match planes {
         MeasuredPlanes::Luma => {
             let luma = TablePlan {
                 channel: 0,
                 luma_band: true,
-                means_blocks_x: 0,
             };
             vec![luma]
         },
         MeasuredPlanes::Chroma => {
-            let means_blocks_x = geometry_means_blocks_x(geometry);
             let plans = (0..CHROMA_PLANES).map(|plane| TablePlan {
                 channel: plane as u32,
                 luma_band: false,
-                means_blocks_x,
             });
             plans.collect()
         },
@@ -193,8 +159,6 @@ struct GpuTableMeasure {
     saved_valid: Vec<bool>,
     edges: GpuBuffer,
     partials: GpuBuffer,
-    /// Colour block means chroma cells bin by, present once the colour model measures them.
-    luma_means: Option<ColourSource>,
     /// How many measured frames had a saved entry to their next frame.
     #[cfg(test)]
     measured_with_entry: u32,
@@ -202,7 +166,7 @@ struct GpuTableMeasure {
 
 impl GpuTableMeasure {
     fn new(client: &GpuClient, geometry: &GrainGeometry, planes: MeasuredPlanes) -> Result<Self, GpuError> {
-        let plans = table_plans_for(planes, geometry);
+        let plans = table_plans_for(planes);
         let edges_host = bucket_edges();
         let blocks = geometry_blocks(geometry) as usize;
         let ring_frames = geometry.ring_frames as usize;
@@ -225,7 +189,6 @@ impl GpuTableMeasure {
             saved_valid: vec![false; ring_frames],
             edges,
             partials,
-            luma_means: None,
             #[cfg(test)]
             measured_with_entry: 0,
         })
@@ -267,7 +230,7 @@ impl GpuTableMeasure {
         client: &GpuClient,
         geometry: &GrainGeometry,
         frame: &GpuCompletedFrame<'_>,
-        chunk: &GpuTableChunk,
+        autocov: &GpuBuffer,
         chunk_frames: u32,
     ) -> Result<(), GpuError> {
         let frame_slot = frame.frame_slot;
@@ -279,8 +242,6 @@ impl GpuTableMeasure {
         }
 
         let next_or_own_slot = frame.next_slot.unwrap_or(frame_slot);
-        let source = self.luma_means.as_ref();
-        let luma_means = source.and_then(|source| source.held(frame.stream_frame));
         let output = &frame.outputs[frame.output_slot];
 
         let grain_frame = GrainFrame {
@@ -289,7 +250,6 @@ impl GpuTableMeasure {
             frame_slot,
             next_or_own_slot,
             has_source,
-            luma_means: luma_means.as_ref(),
         };
         let buffers = TableBuffers {
             saved: SavedVectors {
@@ -298,8 +258,7 @@ impl GpuTableMeasure {
             },
             edges: &self.edges,
             partials: &self.partials,
-            hist: &chunk.hist,
-            autocov: &chunk.autocov,
+            autocov,
         };
 
         let planes = self.plans.len() as u32;
@@ -315,21 +274,14 @@ impl GpuTableMeasure {
         self.saved_valid.fill(false);
     }
 
-    fn open_chunk(&self, client: &GpuClient) -> Result<GpuTableChunk, GpuError> {
+    fn open_chunk(&self, client: &GpuClient) -> Result<(GpuBuffer, usize), GpuError> {
         let planes = self.plans.len();
-        let hist_bytes = (planes * CHUNK_HIST_LEN) as u64 * WORD_BYTES;
         let autocov_bytes = (planes * CHUNK_AUTOCOV_LEN) as u64 * WORD_BYTES;
 
-        let hist = client.alloc(hist_bytes)?;
-        zero_words(client, hist.whole())?;
         let autocov = client.alloc(autocov_bytes)?;
         zero_words(client, autocov.whole())?;
 
-        Ok(GpuTableChunk {
-            hist,
-            autocov,
-            planes,
-        })
+        Ok((autocov, planes))
     }
 }
 
@@ -454,7 +406,7 @@ pub(crate) struct GrainExport {
     geometry: GrainGeometry,
     table: GpuTableMeasure,
     persistence: GpuPersistenceMeasure,
-    snapshots: GpuSnapshotMeasure,
+    sigma: CpuSigmaRing,
     chunks: Vec<GpuChunkBuffers>,
     chunk_open: bool,
 }
@@ -463,36 +415,25 @@ impl GrainExport {
     pub(crate) fn new(
         client: &GpuClient,
         geometry: GrainGeometry,
-        parts: GrainParts,
+        planes: MeasuredPlanes,
     ) -> Result<Self, GpuError> {
-        let table = GpuTableMeasure::new(client, &geometry, parts.planes)?;
-        let persistence = GpuPersistenceMeasure::new(client, &geometry, parts.planes)?;
-        let scene_map_len = parts.scene.then(|| cell_map_len(geometry.width, geometry.height));
-        let snapshots = GpuSnapshotMeasure::new(client, geometry.ring_frames, parts.noise, scene_map_len)?;
+        let table = GpuTableMeasure::new(client, &geometry, planes)?;
+        let persistence = GpuPersistenceMeasure::new(client, &geometry, planes)?;
+        let sigma = CpuSigmaRing::new(geometry.ring_frames, planes.frame_sigma_len());
 
         Ok(Self {
             geometry,
             table,
             persistence,
-            snapshots,
+            sigma,
             chunks: Vec::new(),
             chunk_open: false,
         })
     }
 
-    /// Bins each chroma frame's one-frame cells by the luma of its colour blocks in `source`.
-    pub(crate) fn keep_luma_means(&mut self, source: ColourSource) {
-        self.table.luma_means = Some(source);
-    }
-
-    /// Copies what a pass filtered its centre frame with into the frame's ring slot `centre_slot`.
-    pub(crate) fn keep_snapshots(
-        &self,
-        client: &GpuClient,
-        sources: &PassSources<'_>,
-        centre_slot: u32,
-    ) -> Result<(), GpuError> {
-        self.snapshots.keep(client, sources, centre_slot)
+    /// Stores the centre frame's sigma and 5-knot curves into ring slot `centre_slot`.
+    pub(crate) fn keep_sigma(&mut self, values: &[f32], centre_slot: u32) {
+        self.sigma.keep(values, centre_slot);
     }
 
     /// Saves the centre frame's vectors to the next frame, or marks the entry empty.
@@ -508,10 +449,6 @@ impl GrainExport {
     }
 
     /// Measures the frame that just completed into the newest chunk.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "every argument is a buffer or ring position of the completed frame"
-    )]
     pub(crate) fn measure(
         &mut self,
         client: &GpuClient,
@@ -520,7 +457,6 @@ impl GrainExport {
         frame_slot: u32,
         next_slot: Option<u32>,
         output_slot: usize,
-        stream_frame: u32,
     ) -> Result<(), GpuError> {
         let frame = GpuCompletedFrame {
             input,
@@ -528,20 +464,17 @@ impl GrainExport {
             frame_slot,
             next_slot,
             output_slot,
-            stream_frame,
         };
-        let chunk = self.open_chunk(client)?;
+        let (autocov, frame_record, chunk_frames) = self.ensure_open_chunk(client)?;
 
         self.table
-            .measure(client, &self.geometry, &frame, &chunk.table, chunk.frames)?;
+            .measure(client, &self.geometry, &frame, &autocov, chunk_frames)?;
 
         self.persistence
-            .measure(client, &self.geometry, &frame, &chunk.frame_record, chunk.frames)?;
+            .measure(client, &self.geometry, &frame, &frame_record, chunk_frames)?;
 
-        self.snapshots
-            .measure(client, frame_slot, &chunk.snapshots, chunk.frames)?;
-
-        let newest = self.chunks.last_mut().expect("open_chunk pushed a chunk");
+        let newest = self.chunks.last_mut().expect("ensure_open_chunk pushed a chunk");
+        self.sigma.measure(frame_slot, &mut newest.frame_sigma);
         newest.frames += 1;
         if newest.frames == CHUNK_FRAMES {
             self.chunk_open = false;
@@ -550,23 +483,24 @@ impl GrainExport {
         Ok(())
     }
 
-    /// Returns a clone of the newest chunk's buffers, opening a chunk when none is open.
-    fn open_chunk(&mut self, client: &GpuClient) -> Result<GpuChunkBuffers, GpuError> {
+    /// Ensures a chunk is open and returns handles to its GPU buffers and current frame count.
+    fn ensure_open_chunk(&mut self, client: &GpuClient) -> Result<(GpuBuffer, GpuBuffer, u32), GpuError> {
         if !self.chunk_open {
-            let table = self.table.open_chunk(client)?;
+            let (autocov, planes) = self.table.open_chunk(client)?;
             let frame_record = self.persistence.open_chunk(client)?;
-            let snapshots = self.snapshots.open_chunk(client)?;
+            let frame_sigma = self.sigma.open_chunk();
             self.chunks.push(GpuChunkBuffers {
-                table,
+                autocov,
+                planes,
                 frame_record,
-                snapshots,
+                frame_sigma,
                 frames: 0,
             });
             self.chunk_open = true;
         }
 
         let chunk = self.chunks.last().expect("a chunk is open");
-        Ok(chunk.clone())
+        Ok((chunk.autocov.clone(), chunk.frame_record.clone(), chunk.frames))
     }
 
     #[cfg(test)]
@@ -585,16 +519,11 @@ impl GrainExport {
     pub(crate) fn drain(&mut self, client: &GpuClient) -> Result<Vec<GrainChunk>, anyhow::Error> {
         let buffers = std::mem::take(&mut self.chunks);
         self.chunk_open = false;
-
-        let lens = FrameLens {
-            record: self.persistence.frame_record_len(),
-            noise: self.snapshots.noise_len(),
-            noise_map: self.snapshots.noise_map_len(),
-        };
+        let record_len = self.persistence.frame_record_len();
 
         let mut chunks = Vec::with_capacity(buffers.len());
         for buffer in buffers {
-            let chunk = read_chunk(client, buffer, &lens)?;
+            let chunk = read_chunk(client, buffer, record_len)?;
             chunks.push(chunk);
         }
 
@@ -602,72 +531,43 @@ impl GrainExport {
     }
 }
 
-/// Reads one chunk back, with `lens` values in each frame of each buffer.
+/// Reads one chunk's kept frames back in a single batched GPU transfer.
 fn read_chunk(
     client: &GpuClient,
     buffer: GpuChunkBuffers,
-    lens: &FrameLens,
+    record_len: usize,
 ) -> Result<GrainChunk, anyhow::Error> {
-    let mut chunk = GrainChunk::empty();
     let frames = buffer.frames;
-    chunk.frames = frames;
-
-    chunk.frame_tables = read_table(client, buffer.table, frames)?;
-
-    let records = read_frames(client, &buffer.frame_record, frames, lens.record, "frame record")?;
-    let recorded = records.iter().map(|&value| value as f64);
-    chunk.frame_records = recorded.collect();
-
-    if let Some(noise) = buffer.snapshots.noise.as_ref() {
-        chunk.frame_noise = read_frames(client, noise, frames, lens.noise, "noise snapshot")?;
+    if frames == 0 {
+        return Ok(GrainChunk::empty());
     }
 
-    if let Some(frame_sigma) = buffer.snapshots.frame_sigma.as_ref() {
-        chunk.frame_sigma = read_frames(client, frame_sigma, frames, 1, "frame sigma snapshot")?;
-    }
+    let autocov_words = frames as usize * buffer.planes * GROUPED_AUTOCOV_LEN;
+    let record_words = frames as usize * record_len;
+    let autocov_bytes = autocov_words as u64 * WORD_BYTES;
+    let record_bytes = record_words as u64 * WORD_BYTES;
 
-    if let Some(noise_map) = buffer.snapshots.noise_map.as_ref() {
-        chunk.frame_noise_map = read_frames(client, noise_map, frames, lens.noise_map, "noise map snapshot")?;
-    }
+    let ranges = [
+        buffer.autocov.range(0, autocov_bytes),
+        buffer.frame_record.range(0, record_bytes),
+    ];
+    let batch = client
+        .read_async_batch(&ranges)
+        .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?;
+    let (frame_tables, frame_records) = batch
+        .finish_with(|slices| {
+            let tables: &[f32] = bytemuck::cast_slice(slices[0]);
+            let records: &[f32] = bytemuck::cast_slice(slices[1]);
+            let frame_tables = tables.to_vec();
+            let frame_records: Vec<f64> = records.iter().map(|&value| value as f64).collect();
+            (frame_tables, frame_records)
+        })
+        .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?;
 
-    Ok(chunk)
-}
-
-/// Reads the first `frames` frames of `buffer`, `frame_len` values per frame.
-fn read_frames(
-    client: &GpuClient,
-    buffer: &GpuBuffer,
-    frames: u32,
-    frame_len: usize,
-    what: &str,
-) -> Result<Vec<f32>, anyhow::Error> {
-    let values: Vec<f32> = client
-        .read(buffer)
-        .map_err(|error| anyhow::anyhow!("grain {what} readback failed: {error}"))?;
-    let kept_len = frames as usize * frame_len;
-
-    Ok(values[..kept_len].to_vec())
-}
-
-/// Reads the table slots of a chunk's first `frames` frames.
-fn read_table(client: &GpuClient, table: GpuTableChunk, frames: u32) -> Result<Vec<f32>, anyhow::Error> {
-    let hist: Vec<i32> = client
-        .read(&table.hist)
-        .map_err(|error| anyhow::anyhow!("grain histogram readback failed: {error}"))?;
-    let autocov: Vec<f32> = client
-        .read(&table.autocov)
-        .map_err(|error| anyhow::anyhow!("grain autocovariance readback failed: {error}"))?;
-    let (frame_hists, _) = hist.as_chunks::<FRAME_HIST_LEN>();
-    let (frame_records, _) = autocov.as_chunks::<GROUPED_AUTOCOV_LEN>();
-    let slot_count = frames as usize * table.planes;
-
-    let mut frame_tables = Vec::with_capacity(slot_count * FRAME_TABLE_LEN);
-    let slots = frame_hists.iter().zip(frame_records).take(slot_count);
-    for (frame_hist, frame_record) in slots {
-        let counts = frame_hist.iter().map(|&count| count as f32);
-        frame_tables.extend(counts);
-        frame_tables.extend_from_slice(frame_record);
-    }
-
-    Ok(frame_tables)
+    Ok(GrainChunk {
+        frames,
+        frame_tables,
+        frame_records,
+        frame_sigma: buffer.frame_sigma,
+    })
 }

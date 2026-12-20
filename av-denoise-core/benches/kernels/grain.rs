@@ -22,7 +22,6 @@ const RING: u32 = 5;
 const SAVED_NEIGHBOUR: u32 = 2;
 const SAVED_ENTRY: u32 = 1;
 const CELL: u32 = 8;
-const HIST_TOTAL: usize = 2 * 16 * 64;
 const RECORD_LANES: usize = 47;
 const PARTIAL_LANES: usize = RECORD_LANES + 1;
 const STRENGTH_GROUPS: usize = 16;
@@ -36,9 +35,6 @@ const HISTORY_ENTRY_LEN: usize = PROJECTIONS + 1;
 const HISTORY_FRAMES: u32 = 9;
 const PERSISTENCE_LAGS: u32 = 8;
 const FRAME_RECORD_LEN: usize = 3 * PERSISTENCE_LAGS as usize;
-const COLOUR_BLOCK: u32 = 16;
-const COLOUR_MEAN_FIELDS: usize = 3;
-const MID_LUMA: f32 = 128.0;
 const MEASURE_RING: u32 = 2;
 
 #[derive(Clone, Copy)]
@@ -176,8 +172,6 @@ fn measure_launch(
     let size = full_size.plane(chroma);
     let channels = if chroma { 2 } else { 1 };
     let plane = bench_plane(size, channels, MEASURE_RING);
-    let means_blocks_x = size.width.div_ceil(COLOUR_BLOCK);
-    let means_blocks_y = size.height.div_ceil(COLOUR_BLOCK);
 
     let frame = make_synthetic_frame(size.width, size.height, channels);
     let mut ring_host = frame.clone();
@@ -186,24 +180,17 @@ fn measure_launch(
     let saved_mv_host = vec![0_i32; blocks * 2 * MEASURE_RING as usize];
     let saved_conf_host = vec![1.0_f32; blocks * MEASURE_RING as usize];
     let edges_host: Vec<f32> = (0..EDGE_COUNT).map(|index| index as f32 / 64.0).collect();
-    let means_len = (means_blocks_x * means_blocks_y) as usize * COLOUR_MEAN_FIELDS;
-    let means_host = vec![MID_LUMA; means_len.max(1)];
-    let hist_host = vec![0_u32; CHUNK_FRAMES * HIST_TOTAL];
 
     let input = gpu.upload_read_only(&ring_host)?;
     let output = gpu.upload_read_only(&frame)?;
     let saved_mv = gpu.upload_read_only(&saved_mv_host)?;
     let saved_conf = gpu.upload_read_only(&saved_conf_host)?;
     let edges = gpu.upload_read_only(&edges_host)?;
-    let luma_means = gpu.upload_read_only(&means_host)?;
-    let hist = gpu.upload(&hist_host)?;
     let partials_words = (size.cells() * PARTIAL_LANES) as u64;
     let partials = gpu.alloc(partials_words.max(1) * WORD_BYTES)?;
     let chunk = gpu.alloc(WORD_BYTES)?;
-    let hist_offset = (MEASURED_FRAME * HIST_TOTAL) as u32;
 
     let launch = move |gpu: &GpuClient| {
-        let held_means = chroma.then_some(&luma_means);
         let buffers = GrainMeasureBuffers {
             input: &input,
             output: &output,
@@ -212,13 +199,11 @@ fn measure_launch(
                 saved_conf: &saved_conf,
             },
             edges: &edges,
-            luma_means: held_means,
-            hist: &hist,
             partials: &partials,
             chunk: &chunk,
         };
 
-        measure(gpu, &plane, chroma, means_blocks_x, &buffers, hist_offset)
+        measure(gpu, &plane, chroma, &buffers)
     };
 
     Ok(launch)

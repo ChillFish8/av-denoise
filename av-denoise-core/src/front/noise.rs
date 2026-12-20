@@ -240,6 +240,11 @@ impl FrameFront {
         self.scene.as_ref()
     }
 
+    /// The pinned normalised sigma override, or `None` when noise is measured automatically.
+    pub(crate) fn pinned_sigma(&self) -> Option<f32> {
+        self.params.hq.and_then(|hq| hq.sigma_override)
+    }
+
     #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.scene.as_mut()

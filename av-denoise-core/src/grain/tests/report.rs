@@ -1,5 +1,12 @@
 use crate::grain::chunk::GrainChunk;
-use crate::grain::consts::{CHROMA_RECORD_LEN, FRAME_RECORD_LEN, LAG_RECORD_LEN, PERSISTENCE_LAGS};
+use crate::grain::consts::{
+    CHROMA_SIGMA_LEN,
+    CURVE_KNOTS,
+    FRAME_RECORD_LEN,
+    LAG_RECORD_LEN,
+    LUMA_SIGMA_LEN,
+    PERSISTENCE_LAGS,
+};
 use crate::grain::report::{FrameGrain, frame_rows};
 use crate::grain::segment::SceneGrain;
 
@@ -7,6 +14,32 @@ fn chunk_with<const LEN: usize>(records: &[[f64; LEN]]) -> GrainChunk {
     let mut chunk = GrainChunk::empty();
     chunk.frames = records.len() as u32;
     chunk.frame_records = records.iter().flatten().copied().collect();
+
+    chunk
+}
+
+fn luma_chunk_with_sigma(records: &[[f64; FRAME_RECORD_LEN]], sigma_codes: &[f32]) -> GrainChunk {
+    let mut chunk = chunk_with(records);
+    chunk.frame_sigma = sigma_codes
+        .iter()
+        .flat_map(|&codes| [codes / 255.0; LUMA_SIGMA_LEN])
+        .collect();
+
+    chunk
+}
+
+fn chroma_sigma_chunk(pairs: &[(f32, f32)]) -> GrainChunk {
+    let mut chunk = GrainChunk::empty();
+    chunk.frames = pairs.len() as u32;
+    chunk.frame_sigma.reserve(pairs.len() * CHROMA_SIGMA_LEN);
+    for &(cb_codes, cr_codes) in pairs {
+        let cb = cb_codes / 255.0;
+        let cr = cr_codes / 255.0;
+        chunk.frame_sigma.push(cb);
+        chunk.frame_sigma.push(cr);
+        chunk.frame_sigma.extend_from_slice(&[cb; CURVE_KNOTS]);
+        chunk.frame_sigma.extend_from_slice(&[cr; CURVE_KNOTS]);
+    }
 
     chunk
 }
@@ -25,14 +58,6 @@ fn chroma_scene(luma_chunks: Vec<GrainChunk>, chroma_chunks: Vec<GrainChunk>) ->
         chunks: luma_chunks,
         chroma_chunks,
     }
-}
-
-/// A chroma record with `cells` cells in each plane, Cb at `cb_codes` and Cr at `cr_codes` std.
-fn chroma_record(cells: f64, cb_codes: f64, cr_codes: f64) -> [f64; CHROMA_RECORD_LEN] {
-    let cb_variance = (cb_codes / 255.0) * (cb_codes / 255.0);
-    let cr_variance = (cr_codes / 255.0) * (cr_codes / 255.0);
-
-    [cells, cells * cb_variance, 0.0, cells, cells * cr_variance, 0.0]
 }
 
 fn scene_with(first_frame: u64, records: &[[f64; FRAME_RECORD_LEN]]) -> SceneGrain {
@@ -76,7 +101,7 @@ fn three_frame_records() -> [[f64; FRAME_RECORD_LEN]; 3] {
 
 fn assert_near(reading: Option<f64>, expected: f64) {
     let value = reading.expect("the reading should be present");
-    assert!((value - expected).abs() < 1e-9, "{value} is not near {expected}");
+    assert!((value - expected).abs() < 1e-5, "{value} is not near {expected}");
 }
 
 fn expected_null_row(frame: u64) -> FrameGrain {
@@ -94,7 +119,8 @@ fn expected_null_row(frame: u64) -> FrameGrain {
 #[test]
 fn a_row_pools_the_pair_behind_and_the_pair_ahead() {
     let records = three_frame_records();
-    let scene = scene_with(0, &records);
+    let chunk = luma_chunk_with_sigma(&records, &[2.0, 2.0, 2.0]);
+    let scene = scene_of(0, vec![chunk]);
 
     let rows = frame_rows(&[scene]);
 
@@ -177,7 +203,7 @@ fn a_single_frame_scene_gives_one_null_row() {
 }
 
 #[test]
-fn too_few_cells_over_both_sides_gives_a_null_reading_with_its_count() {
+fn too_few_cells_over_both_sides_gives_a_null_persistence_with_its_count() {
     let records = [
         empty_record(),
         lag_one_record(99.0, 0.5),
@@ -289,14 +315,9 @@ fn a_row_serialises_with_the_report_keys() {
 }
 
 #[test]
-fn chroma_strength_pools_the_pair_behind_and_ahead() {
+fn chroma_strength_reads_chroma_sigma_directly() {
     let luma_chunk = chunk_with(&[empty_record(); 3]);
-    let chroma_records = [
-        [0.0; CHROMA_RECORD_LEN],
-        chroma_record(150.0, 2.0, 4.0),
-        chroma_record(150.0, 2.0, 4.0),
-    ];
-    let chroma_chunk = chunk_with(&chroma_records);
+    let chroma_chunk = chroma_sigma_chunk(&[(0.0, 0.0), (2.0, 4.0), (0.0, 0.0)]);
     let scene = chroma_scene(vec![luma_chunk], vec![chroma_chunk]);
 
     let rows = frame_rows(&[scene]);
@@ -308,9 +329,10 @@ fn chroma_strength_pools_the_pair_behind_and_ahead() {
 }
 
 #[test]
-fn a_scene_without_chroma_records_has_no_chroma_strength() {
+fn a_scene_without_chroma_sigma_has_no_chroma_strength() {
     let records = [lag_one_record(1000.0, 0.5); 3];
-    let scene = scene_with(0, &records);
+    let chunk = luma_chunk_with_sigma(&records, &[2.0, 2.0, 2.0]);
+    let scene = scene_of(0, vec![chunk]);
 
     let rows = frame_rows(&[scene]);
 
@@ -323,14 +345,12 @@ fn a_scene_without_chroma_records_has_no_chroma_strength() {
 fn chroma_rows_ignore_luma_chunk_boundaries() {
     let first_luma = chunk_with(&[empty_record(); 24]);
     let second_luma = chunk_with(&[empty_record(); 3]);
-    let mut first_chroma_records = [[0.0; CHROMA_RECORD_LEN]; 10];
-    let mut second_chroma_records = [[0.0; CHROMA_RECORD_LEN]; 17];
-    first_chroma_records[9] = chroma_record(150.0, 2.0, 4.0);
-    second_chroma_records[0] = chroma_record(150.0, 2.0, 4.0);
-    second_chroma_records[14] = chroma_record(150.0, 3.0, 1.0);
-    second_chroma_records[15] = chroma_record(150.0, 3.0, 1.0);
-    let first_chroma = chunk_with(&first_chroma_records);
-    let second_chroma = chunk_with(&second_chroma_records);
+    let mut first_pairs = vec![(0.0, 0.0); 10];
+    let mut second_pairs = vec![(0.0, 0.0); 17];
+    first_pairs[9] = (2.0, 4.0);
+    second_pairs[14] = (3.0, 1.0);
+    let first_chroma = chroma_sigma_chunk(&first_pairs);
+    let second_chroma = chroma_sigma_chunk(&second_pairs);
     let scene = chroma_scene(vec![first_luma, second_luma], vec![first_chroma, second_chroma]);
 
     let rows = frame_rows(&[scene]);

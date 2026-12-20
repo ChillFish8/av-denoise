@@ -1,13 +1,12 @@
 use super::synthetic::{
+    add_group_record,
     ar_field,
     cell_mean_removed_record,
-    entries_starting_at,
     entry_count,
     fresh_runs,
     gaussian_field,
     sample_std,
-    set_frame_count,
-    set_source_count,
+    set_luma_sigma,
     table_chunk,
     table_text,
 };
@@ -15,12 +14,10 @@ use crate::grain::chunk::GrainChunk;
 use crate::grain::consts::{
     AR_COEFFS,
     AR_OFFSETS,
-    AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
-    CELL,
     CHUNK_FRAMES,
-    HIST_LEN,
-    STD_BUCKETS,
+    CURVE_KNOTS,
+    CURVE_LUMA_KNOTS,
 };
 use crate::grain::fit::{
     ar_spectrum,
@@ -32,7 +29,7 @@ use crate::grain::fit::{
 };
 use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes, take_out_fine_noise};
 use crate::grain::table::FitOptions;
-use crate::grain::template::{TemplatePlane, high_pass_std, seed_sigma};
+use crate::grain::template::{TemplatePlane, seed_sigma};
 
 const NTSC: (u64, u64) = (24_000, 1_001);
 const SIZE: usize = 512;
@@ -40,27 +37,6 @@ const SIZE: usize = 512;
 const PART_STD: f64 = 3.0 / 255.0;
 /// The largest peak over mean a white grain's reduced spectrum may reach. Flat is 1.
 const WHITE_PEAK_BOUND: f64 = 2.0;
-
-/// The entries at frames 0 and 12 of the table of [mixed_field] with the default options.
-const MIXED_TABLE: &str = concat!(
-    "filmgrn1\n",
-    "E 0 208541 1 4 1\n",
-    "\tp 3 9 0 11 0 1 128 192 256 128 192 256\n",
-    "\tsY 8  72 242 88 242 104 242 120 242 136 242 152 242 168 242 184 242\n",
-    "\tsCb 2 0 0 255 0\n",
-    "\tsCr 2 0 0 255 0\n",
-    "\tcY -5 -7 -7 21 1 -2 -3 -7 -7 -4 48 9 -2 -4 -5 -3 14 98 39 14 9 24 48 110\n",
-    "\tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n",
-    "\tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n",
-    "E 4796458 5213541 1 65466 1\n",
-    "\tp 3 9 0 11 0 1 128 192 256 128 192 256\n",
-    "\tsY 8  72 243 88 243 104 243 120 243 136 243 152 243 168 243 184 243\n",
-    "\tsCb 2 0 0 255 0\n",
-    "\tsCr 2 0 0 255 0\n",
-    "\tcY -5 -7 -7 21 1 -2 -3 -7 -7 -4 48 9 -2 -4 -5 -3 14 98 39 14 9 24 48 110\n",
-    "\tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n",
-    "\tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n",
-);
 
 /// Weights of a separable AR filter, `rho` both left and up.
 fn strong_weights(rho: f64) -> [f64; AR_COEFFS] {
@@ -122,66 +98,17 @@ fn mixed_field() -> (Vec<f64>, f64, f64) {
     (field, textured_variance, white_variance)
 }
 
-/// The reading `read` gives of every 8x8 block the measure kernel reads.
-fn block_readings(field: &[f64], read: fn(&[f64]) -> f64) -> Vec<f64> {
-    let cell = CELL as usize;
-    let mut readings = Vec::new();
-    for cell_top in (0..SIZE - 2 * cell).step_by(cell) {
-        for cell_left in (cell..SIZE - 2 * cell).step_by(cell) {
-            let mut block = Vec::with_capacity(cell * cell);
-            for y in cell_top..cell_top + cell {
-                let row = &field[y * SIZE + cell_left..y * SIZE + cell_left + cell];
-                block.extend_from_slice(row);
-            }
-
-            let reading = read(&block);
-            readings.push(reading);
-        }
-    }
-
-    readings
-}
-
-/// The bucket counts of `readings`.
-fn bucket_counts(readings: &[f64], edges: &[f32]) -> Vec<u32> {
-    let mut counts = vec![0u32; STD_BUCKETS];
-    for &reading in readings {
-        let bucket = bucket_of(reading as f32, edges);
-        counts[bucket] += 1;
-    }
-
-    counts
-}
-
-/// A chunk measured from `field` in luma bins 4 to 11, its record in the median block's group.
-///
-/// The field's block stds fill the source histogram and its high-pass stds the one-frame one.
+/// A chunk measured from `field`, its record in the field's strength group and its sigma in
+/// `frame_sigma`.
 fn chunk_of(field: &[f64]) -> GrainChunk {
     let edges = bucket_edges();
-    let mut stds = block_readings(field, sample_std);
-    let high_pass_stds = block_readings(field, high_pass_std);
-    let source_counts = bucket_counts(&stds, &edges);
-    let frame_counts = bucket_counts(&high_pass_stds, &edges);
+    let sigma = sample_std(field) as f32;
+    let group = bucket_of(sigma, &edges) / BUCKETS_PER_GROUP;
+    let record = cell_mean_removed_record(field, SIZE, SIZE);
 
     let mut chunk = table_chunk();
-    for bin in 4..12 {
-        let pairs = source_counts.iter().zip(&frame_counts);
-        for (bucket, (&source_count, &frame_count)) in pairs.enumerate() {
-            let index = bin * STD_BUCKETS + bucket;
-            set_source_count(&mut chunk, index, source_count);
-            set_frame_count(&mut chunk, index, frame_count);
-        }
-    }
-
-    stds.sort_by(f64::total_cmp);
-    let median = stds[stds.len() / 2];
-    let group = bucket_of(median as f32, &edges) / BUCKETS_PER_GROUP;
-    let record = cell_mean_removed_record(field, SIZE, SIZE);
-    let start = 2 * HIST_LEN + group * AUTOCOV_LEN;
-    let sums = &mut chunk.frame_tables[start..start + AUTOCOV_LEN];
-    for (sum, &extra) in sums.iter_mut().zip(&record) {
-        *sum += extra as f32;
-    }
+    set_luma_sigma(&mut chunk, sigma, [sigma; CURVE_KNOTS]);
+    add_group_record(&mut chunk, group, &record);
 
     chunk
 }
@@ -272,11 +199,12 @@ fn zero_fine_noise_leaves_the_table_unchanged() {
     let options = FitOptions::default();
 
     let text = table_text(&scenes, NTSC, &options);
-    let head = entries_starting_at(&text, &[0, 12], NTSC);
+    let entry = fit_with(&field, 0.0);
+    let lumas: Vec<u8> = entry.points.iter().map(|&(luma, _)| luma).collect();
 
     assert_eq!(options.fine_noise, 0.0);
     assert_eq!(entry_count(&text), CHUNK_FRAMES as usize);
-    assert_eq!(head, MIXED_TABLE);
+    assert_eq!(lumas, CURVE_LUMA_KNOTS);
 }
 
 #[test]

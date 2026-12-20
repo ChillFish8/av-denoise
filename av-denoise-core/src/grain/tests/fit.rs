@@ -1,18 +1,10 @@
-use super::synthetic::{
-    ar_field,
-    autocov_of,
-    cell_mean_removed_record,
-    field_high_pass_stds,
-    gaussian_field,
-    sample_std,
-};
+use super::synthetic::{ar_field, autocov_of, cell_mean_removed_record, gaussian_field};
 use crate::grain::chunk::GrainChunk;
 use crate::grain::consts::{
     AR_COEFFS,
     AR_OFFSETS,
     AUTOCOV_LEN,
     FRAME_TABLE_LEN,
-    HIST_LEN,
     LAG_COUNT,
     LAGS,
     STD_BUCKETS,
@@ -23,10 +15,8 @@ use crate::grain::consts::{
 use crate::grain::fit::{
     bucket_edges,
     bucket_of,
-    code_step,
     finest_ar_shift,
     finest_scaling_shift,
-    hist_median,
     measured_lane,
     quantise_ar,
     quantise_at,
@@ -36,7 +26,6 @@ use crate::grain::fit::{
     undo_mean_removal,
     yule_walker,
 };
-use crate::grain::template::{TemplatePlane, high_pass_curve, median_of};
 
 fn set_weight(weights: &mut [f64; AR_COEFFS], offset: (i32, i32), value: f64) {
     let index = AR_OFFSETS
@@ -80,36 +69,6 @@ fn bucket_of_clamps_to_the_last_bucket() {
     assert_eq!(lowest, 0);
     assert_eq!(far_above, STD_BUCKETS - 1);
     assert_eq!(just_past_edge, 10);
-}
-
-#[test]
-fn histogram_median_is_within_one_bucket_of_the_exact_median() {
-    let edges = bucket_edges();
-    let field = gaussian_field(4000, 1, 7);
-    let mut values: Vec<f64> = field.iter().map(|sample| (2.0 + sample.abs()) / 255.0).collect();
-    let mut counts = vec![0u32; STD_BUCKETS];
-    for &value in &values {
-        let bucket = bucket_of(value as f32, &edges);
-        counts[bucket] += 1;
-    }
-
-    let exact = median_of(&mut values);
-    let estimate = hist_median(&counts, &edges).expect("non-empty histogram");
-    let bucket_ratio = (edges[1] / edges[0]) as f64;
-
-    assert!(
-        estimate / exact < bucket_ratio && exact / estimate < bucket_ratio,
-        "{estimate} vs {exact}"
-    );
-}
-
-#[test]
-fn histogram_median_of_an_empty_histogram_is_none() {
-    let edges = bucket_edges();
-    let counts = vec![0u32; STD_BUCKETS];
-    let median = hist_median(&counts, &edges);
-
-    assert_eq!(median, None);
 }
 
 #[test]
@@ -204,25 +163,6 @@ fn the_finest_scaling_shift_fits_the_peak() {
 }
 
 #[test]
-fn calibration_recovers_a_known_sigma() {
-    let weights = scene_eight_weights();
-    let unit_field = ar_field(&weights, 512, 512, 23);
-    let field: Vec<f64> = unit_field.iter().map(|value| value * 2.0 / 255.0).collect();
-    let true_sigma = sample_std(&field);
-    let mut high_pass_stds = field_high_pass_stds(&field, 512, 512);
-
-    let measured = median_of(&mut high_pass_stds);
-    let (quantised, shift) = quantise_ar(&weights);
-    let curve = high_pass_curve(&quantised, shift, TemplatePlane::Luma, None);
-    let estimate = curve.field_std(measured);
-
-    assert!(
-        (estimate / true_sigma - 1.0).abs() < 0.03,
-        "{estimate} vs {true_sigma}"
-    );
-}
-
-#[test]
 fn scaling_points_use_the_finest_shift_under_255() {
     let points = [(24u8, 1.0f64 / 255.0), (120u8, 2.0f64 / 255.0)];
     let (scaled, shift) = scaling_points(&points, 40.0);
@@ -234,7 +174,7 @@ fn scaling_points_use_the_finest_shift_under_255() {
 
 #[test]
 fn a_chunk_sums_its_frames() {
-    let group_one_zero_lag = 2 * HIST_LEN + AUTOCOV_LEN;
+    let group_one_zero_lag = AUTOCOV_LEN;
     let group_one_pixels = group_one_zero_lag + LAG_COUNT;
     let second_frame = FRAME_TABLE_LEN;
     let third_frame = 2 * FRAME_TABLE_LEN;
@@ -242,23 +182,16 @@ fn a_chunk_sums_its_frames() {
     let mut chunk = GrainChunk::empty();
     chunk.frames = 3;
     chunk.frame_tables = vec![0.0; 3 * FRAME_TABLE_LEN];
-    chunk.frame_tables[5] = 2.0;
     chunk.frame_tables[group_one_zero_lag] = 1.5;
     chunk.frame_tables[group_one_pixels] = 10.0;
-    chunk.frame_tables[second_frame + 5] = 1.0;
     chunk.frame_tables[second_frame + group_one_pixels] = 6.0;
-    chunk.frame_tables[third_frame + HIST_LEN + 2] = 7.0;
     chunk.frame_tables[third_frame + group_one_zero_lag] = 0.5;
 
     let summed = chunk.summed_table();
 
-    assert_eq!(summed.source_hist[5], 3);
-    assert_eq!(summed.frame_hist[2], 7);
     assert_eq!(summed.group_autocov(1)[0], 2.0);
     assert_eq!(summed.pixels[1], 16.0);
     assert_eq!(summed.pixels.len(), STRENGTH_GROUPS);
-    assert_eq!(summed.source_hist.len(), HIST_LEN);
-    assert_eq!(summed.source_blocks(), 3);
 }
 
 #[test]
@@ -268,8 +201,6 @@ fn a_chunk_without_tables_sums_to_zero() {
 
     let summed = chunk.summed_table();
 
-    assert_eq!(summed.source_hist, vec![0; HIST_LEN]);
-    assert_eq!(summed.frame_hist, vec![0; HIST_LEN]);
     assert_eq!(summed.autocov, vec![0.0; STRENGTH_GROUPS * LAG_COUNT]);
     assert_eq!(summed.pixels, vec![0.0; STRENGTH_GROUPS]);
 }
@@ -342,11 +273,4 @@ fn mean_correction_recovers_an_ar_fields_correlation() {
     }
 
     assert!(truth[1] - measured[1] > 0.03, "{} vs {}", measured[1], truth[1]);
-}
-
-#[test]
-fn the_code_step_of_eight_bits_is_one_code() {
-    let step = code_step(8);
-
-    assert_eq!(step, 1.0 / 255.0);
 }

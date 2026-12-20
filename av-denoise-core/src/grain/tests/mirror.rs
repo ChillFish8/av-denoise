@@ -10,18 +10,13 @@ use crate::grain::consts::{
     CONF_MIN,
     FLAT_RANGE,
     GROUPED_AUTOCOV_LEN,
-    HIST_LEN,
     LAG_COUNT,
     LAGS,
-    LUMA_BINS,
     LUMA_HIGH,
     LUMA_LOW,
-    STD_BUCKETS,
     STD_MIN,
 };
 use crate::grain::fit::bucket_of;
-use crate::noise::TEMPORAL_NOISE_BLOCK;
-use crate::noise::colour::COLOUR_MEAN_FIELDS;
 
 /// One completed frame's inputs, each pixel holding `channels` interleaved samples.
 pub(super) struct MirrorFrame<'a> {
@@ -38,10 +33,6 @@ pub(super) struct MirrorFrame<'a> {
     /// `(dx, dy)` per motion block for `t` to `t + 1`.
     pub source_mv: &'a [(i32, i32)],
     pub source_conf: &'a [f32],
-    /// Each colour block's luma, Cb and Cr means on the 8-bit scale, `None` when not held.
-    pub luma_means: Option<&'a [f32]>,
-    /// The colour blocks in one row, 0 for a frame that bins one-frame cells by its own mean.
-    pub means_blocks_x: u32,
     pub blocks_x: u32,
     pub blocks_y: u32,
     pub step: u32,
@@ -49,7 +40,6 @@ pub(super) struct MirrorFrame<'a> {
 }
 
 pub(super) struct MirrorRecord {
-    pub hist: Vec<u32>,
     /// One autocovariance record per strength group.
     pub autocov: Vec<f64>,
 }
@@ -106,67 +96,10 @@ fn stats_of(values: &[f32]) -> BlockStats {
     }
 }
 
-/// The high-pass std of one row-major cell, from the squared differences of its neighbour pairs.
-///
-/// Each axis has 56 pairs, and half each pair's squared difference reads one sample's variance, so
-/// the variance is the summed squares over 224.
-fn high_pass_of(values: &[f32]) -> f32 {
-    let cell = CELL as usize;
-    let mut sum_sq = 0.0f32;
-
-    for y in 0..cell {
-        for x in 0..cell {
-            let here = values[y * cell + x];
-            if x + 1 < cell {
-                let right = values[y * cell + x + 1] - here;
-                sum_sq += right * right;
-            }
-
-            if y + 1 < cell {
-                let down = values[(y + 1) * cell + x] - here;
-                sum_sq += down * down;
-            }
-        }
-    }
-
-    let variance = sum_sq / 224.0;
-    variance.sqrt()
-}
-
 fn range_of(values: &[f32]) -> (f32, f32) {
     let low = values.iter().copied().fold(f32::INFINITY, f32::min);
     let high = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     (low, high)
-}
-
-fn luma_bin(mean: f32) -> usize {
-    let bin = (mean * LUMA_BINS as f32) as usize;
-    bin.min(LUMA_BINS - 1)
-}
-
-fn hist_slot(bin: usize, std: f32, edges: &[f32]) -> usize {
-    let bucket = bucket_of(std, edges);
-    bin * STD_BUCKETS + bucket
-}
-
-/// The brightness bin of a one-frame cell, `None` when its colour block's luma is not held.
-///
-/// A frame without a colour grid bins by the cell's denoised `mean`. Otherwise the cell reads the
-/// colour block its origin falls in.
-fn frame_bin(frame: &MirrorFrame, cell_x: u32, cell_y: u32, mean: f32) -> Option<usize> {
-    if frame.means_blocks_x == 0 {
-        let bin = luma_bin(mean);
-        return Some(bin);
-    }
-
-    let means = frame.luma_means?;
-    let block_x = cell_x * CELL / TEMPORAL_NOISE_BLOCK;
-    let block_y = cell_y * CELL / TEMPORAL_NOISE_BLOCK;
-    let block = block_y * frame.means_blocks_x + block_x;
-    let block_luma = means[(block * COLOUR_MEAN_FIELDS) as usize];
-    let bin = (block_luma / 16.0) as usize;
-
-    Some(bin.min(LUMA_BINS - 1))
 }
 
 /// Adds the cell's lag products to `record`, each pixel against its neighbour at every lag.
@@ -189,44 +122,17 @@ fn add_lag_sums(frame: &MirrorFrame, cell_left: u32, cell_top: u32, mean: f32, r
     record[LAG_COUNT] += (CELL * CELL) as f64;
 }
 
-/// A cell's source grain where the cell counts.
-struct CountedCell {
-    /// The cell's brightness bin.
-    bin: usize,
-    /// The source grain's std and mean.
-    stats: BlockStats,
-}
-
-/// A cell's one-frame grain where the cell counts.
-struct CountedFrame {
-    /// The cell's brightness bin.
-    bin: usize,
-    /// The one-frame grain's std.
-    std: f32,
-}
-
-/// What one cell adds to a frame's histograms.
-struct CellCounts {
-    /// The source grain, `None` for a rejected cell.
-    source: Option<CountedCell>,
-    /// The one-frame grain, `None` for a rejected cell.
-    frame: Option<CountedFrame>,
-}
-
-/// Runs the measure kernel's gates and stds on one cell.
-fn cell_counts(frame: &MirrorFrame, cell_x: u32, cell_y: u32) -> CellCounts {
+/// Runs the measure kernel's gates and stds on one cell, returning its source stats if accepted.
+fn accepted_cell(frame: &MirrorFrame, cell_x: u32, cell_y: u32) -> Option<BlockStats> {
     let cells_x = frame.width / CELL;
     let cells_y = frame.height / CELL;
     let cell_left = cell_x * CELL;
     let cell_top = cell_y * CELL;
     let block = block_of(frame, cell_x, cell_y);
     let pixels = (CELL * CELL) as usize;
-    let origin_index = sample_index(frame, cell_left, cell_top);
-    let origin = frame.source_t[origin_index];
     let mut grain = Vec::with_capacity(pixels);
     let mut clean = Vec::with_capacity(pixels);
     let mut noisy = Vec::with_capacity(2 * pixels);
-    let mut centred = Vec::with_capacity(pixels);
 
     for y in cell_top..cell_top + CELL {
         for x in cell_left..cell_left + CELL {
@@ -235,7 +141,6 @@ fn cell_counts(frame: &MirrorFrame, cell_x: u32, cell_y: u32) -> CellCounts {
             grain.push(pixel_grain);
             clean.push(frame.out_t[index]);
             noisy.push(frame.source_t[index]);
-            centred.push(frame.source_t[index] - origin);
 
             let next_index = warped_index(frame, x, y, frame.source_mv[block]);
             noisy.push(frame.source_next[next_index]);
@@ -254,54 +159,29 @@ fn cell_counts(frame: &MirrorFrame, cell_x: u32, cell_y: u32) -> CellCounts {
         && noisy_high <= CLIP_HIGH;
     let source_ok =
         shared_ok && interior && frame.source_conf[block] >= CONF_MIN && grain_stats.std > STD_MIN;
-    let source_bin = luma_bin(clean_stats.mean);
-    let source = source_ok.then_some(CountedCell {
-        bin: source_bin,
-        stats: grain_stats,
-    });
 
-    let frame_std = high_pass_of(&centred);
-    let bin = frame_bin(frame, cell_x, cell_y, clean_stats.mean);
-    let counted_bin = bin.filter(|_| shared_ok);
-    let frame_counts = counted_bin.map(|bin| CountedFrame { bin, std: frame_std });
-
-    CellCounts {
-        source,
-        frame: frame_counts,
-    }
+    source_ok.then_some(grain_stats)
 }
 
 /// Runs the measure kernel's maths on the host.
 pub(super) fn mirror_measure(frame: &MirrorFrame, edges: &[f32]) -> MirrorRecord {
     let cells_x = frame.width / CELL;
     let cells_y = frame.height / CELL;
-    let mut hist = vec![0u32; 2 * HIST_LEN];
     let mut autocov = vec![0.0f64; GROUPED_AUTOCOV_LEN];
 
     for cell_y in 0..cells_y {
         for cell_x in 0..cells_x {
-            let counts = cell_counts(frame, cell_x, cell_y);
-
-            if let Some(source) = counts.source {
-                let grain_stats = source.stats;
-                let slot = hist_slot(source.bin, grain_stats.std, edges);
-                hist[slot] += 1;
-
+            if let Some(grain_stats) = accepted_cell(frame, cell_x, cell_y) {
                 let group = bucket_of(grain_stats.std, edges) / BUCKETS_PER_GROUP;
                 let record = &mut autocov[group * AUTOCOV_LEN..(group + 1) * AUTOCOV_LEN];
                 let cell_left = cell_x * CELL;
                 let cell_top = cell_y * CELL;
                 add_lag_sums(frame, cell_left, cell_top, grain_stats.mean, record);
             }
-
-            if let Some(one_frame) = counts.frame {
-                let slot = hist_slot(one_frame.bin, one_frame.std, edges);
-                hist[HIST_LEN + slot] += 1;
-            }
         }
     }
 
-    MirrorRecord { hist, autocov }
+    MirrorRecord { autocov }
 }
 
 /// A luma stream with no motion, each frame with its denoised output.
@@ -350,8 +230,6 @@ pub(super) fn mirror_still_chunks(stream: &StillStream, edges: &[f32]) -> Vec<Mi
             out_t: &stream.outputs[index],
             source_mv: &still_mv,
             source_conf: &full_conf,
-            luma_means: None,
-            means_blocks_x: 0,
             blocks_x: stream.blocks_x(),
             blocks_y: stream.blocks_y(),
             step: stream.step,
@@ -361,17 +239,12 @@ pub(super) fn mirror_still_chunks(stream: &StillStream, edges: &[f32]) -> Vec<Mi
 
         if index % CHUNK_FRAMES as usize == 0 {
             let empty = MirrorRecord {
-                hist: vec![0; 2 * HIST_LEN],
                 autocov: vec![0.0; GROUPED_AUTOCOV_LEN],
             };
             chunks.push(empty);
         }
 
         let chunk = chunks.last_mut().expect("a chunk is open");
-        for (total, count) in chunk.hist.iter_mut().zip(record.hist) {
-            *total += count;
-        }
-
         for (total, sum) in chunk.autocov.iter_mut().zip(record.autocov) {
             *total += sum;
         }

@@ -236,9 +236,8 @@ impl Nl4d {
     pub(crate) fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
         let hq = hq_params(options);
         let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
-        let grain_chroma = options.grain_data && channels == ChannelMode::Chroma;
 
-        grain_chroma || reads_scene(&front_params)
+        reads_scene(&front_params)
     }
 
     /// The temporal radius when an engine built from `options` runs or reads the motion pass.
@@ -443,9 +442,7 @@ impl Nl4d {
     }
 
     pub(crate) fn measure_colour(&mut self, source: ColourSource) {
-        let scene_source = source.clone();
-        self.inner.front.read_scene_colour(scene_source);
-        self.inner.measure_colour(source);
+        self.inner.front.read_scene_colour(source);
     }
 
     #[cfg(test)]

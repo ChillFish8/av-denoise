@@ -23,7 +23,7 @@ mod template;
 mod tests;
 
 pub use self::chunk::{GrainChunk, GrainChunks};
-pub(crate) use self::consts::{GrainGeometry, GrainParts, MeasuredPlanes};
+pub(crate) use self::consts::{GrainGeometry, MeasuredPlanes};
 #[cfg(test)]
 pub(crate) use self::consts::{pattern_words, persistence_history_len, persistence_partials_len};
 #[cfg(test)]

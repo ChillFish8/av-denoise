@@ -2420,7 +2420,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x747357aaa09889f4,
+    source_hash: 0xaa476ec5a9321c24,
 };
 
 #[cfg(test)]
@@ -2564,15 +2564,15 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_measure.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
-    writable_bindings: 0x000000c0,
-    push_bytes: 24,
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
+    push_bytes: 16,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd7263c1e0f98a137,
+    source_hash: 0x897aef81f8b468f4,
 };
 
 pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {
@@ -2672,7 +2672,7 @@ pub(crate) const GRAIN_REDUCE_PARTIALS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x958d5e3669a118b3,
+    source_hash: 0x8a299a6e85731e18,
 };
 
 pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
@@ -2723,7 +2723,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x9e8f4adbab92e166,
+    source_hash: 0x87aa3bf446f8d212,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -2849,7 +2849,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xbabec40e22908662,
+    source_hash: 0xa550079b18a7e631,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
@@ -2950,7 +2950,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xdfd104647fcca144,
+    source_hash: 0x5c5a3123119909a8,
 };
 
 pub(crate) const MC_BLOCK_MEANS: KernelEntry = KernelEntry {

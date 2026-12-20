@@ -52,7 +52,7 @@ impl PrefetchWorker {
         let handle = std::thread::Builder::new()
             .name("scene-prefetch".to_string())
             .spawn(move || {
-                let mut scratch_samples: Vec<CellSample> = Vec::new();
+                let mut scratch_samples: [Vec<CellSample>; 2] = [Vec::new(), Vec::new()];
                 while let Ok(job) = job_rx.recv() {
                     let fitted = run_prefetch_job(&job, &mut scratch_samples);
                     if result_tx.send(fitted).is_err() {
@@ -96,21 +96,33 @@ impl Drop for PrefetchWorker {
     }
 }
 
-fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut Vec<CellSample>) -> WindowFit {
+fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut [Vec<CellSample>; 2]) -> WindowFit {
+    if job.channels.len() == 2 {
+        let [scratch_first, scratch_second] = scratch_samples;
+        let (first, second) = std::thread::scope(|scope| {
+            let second_job = &job.channels[1];
+            let limits = job.limits;
+            let second_handle = scope.spawn(move || fit_prefetch_channel(second_job, scratch_second, limits));
+            let first = fit_prefetch_channel(&job.channels[0], scratch_first, limits);
+            let second = second_handle.join().expect("chroma prefetch fit thread panicked");
+
+            (first, second)
+        });
+
+        return WindowFit {
+            fits: vec![first.0, second.0],
+            sigmas: [first.1, second.1],
+            readable: first.2 || second.2,
+        };
+    }
+
     let mut fits = Vec::with_capacity(job.channels.len());
     let mut sigmas = [0.0_f32; 2];
     let mut readable = false;
 
     for (channel, channel_job) in job.channels.iter().enumerate() {
-        scratch_samples.clear();
-        let total: usize = channel_job.sample_frames.iter().map(|slice| slice.len()).sum();
-        scratch_samples.reserve(total);
-        for frame_samples in &channel_job.sample_frames {
-            scratch_samples.extend_from_slice(frame_samples);
-        }
-
         let (fit, sigma, channel_readable) =
-            fit_channel_window(scratch_samples, &channel_job.readings, job.limits);
+            fit_prefetch_channel(channel_job, &mut scratch_samples[0], job.limits);
         fits.push(fit);
         sigmas[channel] = sigma;
         readable |= channel_readable;
@@ -121,6 +133,21 @@ fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut Vec<CellSample>) ->
         sigmas,
         readable,
     }
+}
+
+fn fit_prefetch_channel(
+    channel_job: &ChannelJob,
+    scratch_samples: &mut Vec<CellSample>,
+    limits: (f32, f32),
+) -> (SceneFit, f32, bool) {
+    scratch_samples.clear();
+    let total: usize = channel_job.sample_frames.iter().map(|slice| slice.len()).sum();
+    scratch_samples.reserve(total);
+    for frame_samples in &channel_job.sample_frames {
+        scratch_samples.extend_from_slice(frame_samples);
+    }
+
+    fit_channel_window(scratch_samples, &channel_job.readings, limits)
 }
 
 /// The scene fit of one channel's `samples` and the frame sigma of its centre's `readings`.

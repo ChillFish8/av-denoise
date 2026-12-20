@@ -30,8 +30,6 @@ pub(crate) const READING_BANDS: u32 = READING_ACCEPTED + 1;
 pub(crate) const READING_FLAT_CUT: u32 = READING_BANDS + SPECTRUM_BANDS;
 /// The `f32` words of one slot's reading.
 pub(crate) const READING_WORDS: u32 = READING_FLAT_CUT + 1;
-/// The words of a reading a `.avds` grain data file keeps, every word before the bands.
-pub(crate) const READING_AVDS_WORDS: u32 = READING_BANDS;
 
 /// One slot's reading as a readback sees it.
 ///

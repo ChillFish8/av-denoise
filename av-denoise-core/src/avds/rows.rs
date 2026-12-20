@@ -3,11 +3,12 @@ use super::schema::AvdsGroup;
 use crate::grain::consts::{
     CHROMA_PLANES,
     CHROMA_RECORD_LEN,
+    CHROMA_SIGMA_LEN,
     CHUNK_FRAMES,
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
+    LUMA_SIGMA_LEN,
 };
-use crate::noise::READING_AVDS_WORDS;
 use crate::{GrainChunk, SceneGrain};
 
 /// The rows of every scene, in frame order.
@@ -48,12 +49,10 @@ pub(super) fn scene_rows(scene: &SceneGrain, scene_index: u64) -> Vec<AvdsFrame>
             chunk.frames,
             FRAME_RECORD_LEN,
         );
-        check_field("frame_sigma", &chunk.frame_sigma, chunk.frames, 1);
-        check_variable_field("frame_noise_map", &chunk.frame_noise_map, chunk.frames);
+        check_field("frame_sigma", &chunk.frame_sigma, chunk.frames, LUMA_SIGMA_LEN);
     }
 
     let chroma_table_len = CHROMA_PLANES * FRAME_TABLE_LEN;
-    let chroma_noise_len = READING_AVDS_WORDS as usize;
     for chunk in &scene.chroma_chunks {
         check_field(
             "chroma frame_tables",
@@ -68,27 +67,21 @@ pub(super) fn scene_rows(scene: &SceneGrain, scene_index: u64) -> Vec<AvdsFrame>
             CHROMA_RECORD_LEN,
         );
         check_field(
-            "chroma frame_noise",
-            &chunk.frame_noise,
+            "chroma frame_sigma",
+            &chunk.frame_sigma,
             chunk.frames,
-            chroma_noise_len,
+            CHROMA_SIGMA_LEN,
         );
     }
 
     let mut rows = Vec::with_capacity(luma_frames as usize);
     for chunk in &scene.chunks {
-        let map_len = if chunk.frame_noise_map.is_empty() || chunk.frames == 0 {
-            0
-        } else {
-            chunk.frame_noise_map.len() / chunk.frames as usize
-        };
         for slot in 0..chunk.frames as usize {
             let frame = scene.first_frame + rows.len() as u64;
             let first_of_scene = rows.is_empty();
             let table = frame_values(&chunk.frame_tables, slot, FRAME_TABLE_LEN);
             let persistence = frame_values(&chunk.frame_records, slot, FRAME_RECORD_LEN);
-            let frame_sigma = (!chunk.frame_sigma.is_empty()).then(|| chunk.frame_sigma[slot]);
-            let noise_map = frame_values(&chunk.frame_noise_map, slot, map_len);
+            let frame_sigma = frame_values(&chunk.frame_sigma, slot, LUMA_SIGMA_LEN);
 
             let row = AvdsFrame {
                 frame,
@@ -99,9 +92,7 @@ pub(super) fn scene_rows(scene: &SceneGrain, scene_index: u64) -> Vec<AvdsFrame>
                 persistence,
                 chroma_persistence: None,
                 frame_sigma,
-                chroma_noise: None,
-                noise_map,
-                chroma_colour: None,
+                chroma_sigma: None,
             };
             rows.push(row);
         }
@@ -114,7 +105,7 @@ pub(super) fn scene_rows(scene: &SceneGrain, scene_index: u64) -> Vec<AvdsFrame>
     for (row, (chunk, slot)) in rows.iter_mut().zip(chroma_slots) {
         row.chroma_table = frame_values(&chunk.frame_tables, slot, chroma_table_len);
         row.chroma_persistence = frame_values(&chunk.frame_records, slot, CHROMA_RECORD_LEN);
-        row.chroma_noise = frame_values(&chunk.frame_noise, slot, chroma_noise_len);
+        row.chroma_sigma = frame_values(&chunk.frame_sigma, slot, CHROMA_SIGMA_LEN);
     }
 
     rows
@@ -130,18 +121,6 @@ fn check_field<T>(name: &str, values: &[T], frames: u32, frame_len: usize) {
     let len = values.len();
     if len != expected {
         panic!("chunk field {name} holds {len} values, {frames} frames need {expected}");
-    }
-}
-
-/// Panics unless the variable-length chunk field `name` is empty or divides evenly across `frames`.
-fn check_variable_field<T>(name: &str, values: &[T], frames: u32) {
-    if values.is_empty() {
-        return;
-    }
-
-    let len = values.len();
-    if frames == 0 || !len.is_multiple_of(frames as usize) {
-        panic!("chunk field {name} holds {len} values, which does not divide across {frames} frames");
     }
 }
 
@@ -187,10 +166,7 @@ pub fn scenes_from_rows(rows: Vec<AvdsFrame>) -> Vec<SceneGrain> {
 
 fn scene_of(rows: &[AvdsFrame]) -> SceneGrain {
     let has_chroma = rows.iter().any(|row| {
-        row.chroma_table.is_some()
-            || row.chroma_persistence.is_some()
-            || row.chroma_noise.is_some()
-            || row.chroma_colour.is_some()
+        row.chroma_table.is_some() || row.chroma_persistence.is_some() || row.chroma_sigma.is_some()
     });
 
     let mut chunks = Vec::new();
@@ -216,30 +192,25 @@ fn luma_chunk(rows: &[AvdsFrame]) -> GrainChunk {
     let frame_tables = joined(rows, AvdsGroup::Table, AvdsFrame::floats);
     let frame_records = joined(rows, AvdsGroup::Persistence, AvdsFrame::doubles);
     let frame_sigma = joined(rows, AvdsGroup::FrameSigma, AvdsFrame::floats);
-    let frame_noise_map = joined(rows, AvdsGroup::NoiseMap, AvdsFrame::floats);
 
     GrainChunk {
         frames: rows.len() as u32,
         frame_tables,
         frame_records,
         frame_sigma,
-        frame_noise_map,
-        frame_noise: Vec::new(),
     }
 }
 
 fn chroma_chunk(rows: &[AvdsFrame]) -> GrainChunk {
     let frame_tables = joined(rows, AvdsGroup::ChromaTable, AvdsFrame::floats);
     let frame_records = joined(rows, AvdsGroup::ChromaPersistence, AvdsFrame::doubles);
-    let frame_noise = joined(rows, AvdsGroup::ChromaNoise, AvdsFrame::floats);
+    let frame_sigma = joined(rows, AvdsGroup::ChromaSigma, AvdsFrame::floats);
 
     GrainChunk {
         frames: rows.len() as u32,
         frame_tables,
         frame_records,
-        frame_sigma: Vec::new(),
-        frame_noise_map: Vec::new(),
-        frame_noise,
+        frame_sigma,
     }
 }
 

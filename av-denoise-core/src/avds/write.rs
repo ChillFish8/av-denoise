@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use arrow_array::builder::{FixedSizeListBuilder, PrimitiveBuilder};
-use arrow_array::types::{ArrowPrimitiveType, Float32Type, Float64Type, UInt32Type};
+use arrow_array::types::{ArrowPrimitiveType, Float32Type, Float64Type};
 use arrow_array::{ArrayRef, BooleanArray, RecordBatch, UInt64Array};
 use arrow_schema::Schema;
 use parquet::arrow::ArrowWriter;
@@ -18,8 +18,6 @@ pub struct AvdsWriter<W: Write + Send> {
     writer: ArrowWriter<W>,
     schema: Arc<Schema>,
     columns: Vec<Column>,
-    width: u32,
-    height: u32,
     /// The frame the next row must hold, which is also the rows written so far.
     next_frame: u64,
 }
@@ -28,7 +26,7 @@ impl<W: Write + Send> AvdsWriter<W> {
     /// Starts a file in `writer` with the metadata of `meta`.
     pub fn new(writer: W, meta: &AvdsMeta) -> Result<Self, anyhow::Error> {
         let pairs = metadata_pairs(meta);
-        let columns = columns(meta.width, meta.height);
+        let columns = columns();
         let schema = arrow_schema(&columns);
         let schema = Arc::new(schema);
         let properties = writer_properties(&columns, pairs);
@@ -40,8 +38,6 @@ impl<W: Write + Send> AvdsWriter<W> {
             writer,
             schema,
             columns,
-            width: meta.width,
-            height: meta.height,
             next_frame: 0,
         })
     }
@@ -57,7 +53,7 @@ impl<W: Write + Send> AvdsWriter<W> {
                 anyhow::bail!("grain data rows must be in frame order, got frame {got} for frame {expected}");
             }
 
-            check_lengths(row, self.width, self.height)?;
+            check_lengths(row)?;
         }
 
         let batch = record_batch(&self.schema, &self.columns, rows)?;
@@ -103,7 +99,7 @@ pub fn write_avds<W: Write + Send>(
 }
 
 /// Refuses a row whose measured groups hold the wrong number of values.
-fn check_lengths(row: &AvdsFrame, width: u32, height: u32) -> Result<(), anyhow::Error> {
+fn check_lengths(row: &AvdsFrame) -> Result<(), anyhow::Error> {
     for group in AvdsGroup::ALL {
         let float_len = row.floats(group).map(<[f32]>::len);
         let double_len = row.doubles(group).map(<[f64]>::len);
@@ -111,7 +107,7 @@ fn check_lengths(row: &AvdsFrame, width: u32, height: u32) -> Result<(), anyhow:
             continue;
         };
 
-        let expected = group.len(width, height);
+        let expected = group.len();
         if len != expected {
             let name = group.name();
             let frame = row.frame;
@@ -153,9 +149,6 @@ pub(super) fn record_batch(
 fn column_array(column: &Column, rows: &[AvdsFrame]) -> ArrayRef {
     let group = column.group;
     match column.value {
-        Value::Count => {
-            primitive_array::<f32, UInt32Type>(column, rows, |row| row.floats(group), |count| count as u32)
-        },
         Value::Float => {
             primitive_array::<f32, Float32Type>(column, rows, |row| row.floats(group), |value| value)
         },

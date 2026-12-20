@@ -17,50 +17,40 @@ use crate::avds::{
     report_rows,
     rows_from_scenes,
 };
+use crate::grain::bucket_edges;
 use crate::grain::consts::{
     AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
+    CHROMA_SIGMA_LEN,
     CHUNK_FRAMES,
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
-    HIST_LEN,
     LAG_COUNT,
     LAG_RECORD_LEN,
+    LUMA_SIGMA_LEN,
     PERSISTENCE_LAGS,
-    STD_BUCKETS,
 };
 use crate::{ChromaLayout, GrainChunk, SceneGrain, build_table, frame_rows};
 
 const LUMA_ONLY: Measured = Measured {
     persistence: true,
     frame_sigma: true,
-    noise_map: true,
     chroma: false,
 };
 
 /// The std bucket of every block in [grain_scene], about 0.59 codes.
 const GRAIN_BUCKET: usize = 24;
-/// The luma bins of every block in [grain_scene].
-const GRAIN_BINS: std::ops::Range<usize> = 4..12;
-const GRAIN_BLOCKS_PER_BIN: f32 = 300.0;
-/// The scaling lines of every plane.
-const ALL_PLANES: [&str; 3] = ["sY", "sCb", "sCr"];
+const GRAIN_PIXELS_PER_FRAME: f32 = 300.0 * 8.0 * 64.0;
 
 /// One frame's tables of white grain for `planes` planes, every block at [GRAIN_BUCKET].
 fn grain_tables(planes: usize) -> Vec<f32> {
-    let pixels = GRAIN_BLOCKS_PER_BIN * GRAIN_BINS.len() as f32 * 64.0;
+    let pixels = GRAIN_PIXELS_PER_FRAME;
     let group = GRAIN_BUCKET / BUCKETS_PER_GROUP;
-    let record_start = 2 * HIST_LEN + group * AUTOCOV_LEN;
+    let record_start = group * AUTOCOV_LEN;
     let mut values = vec![0.0; planes * FRAME_TABLE_LEN];
 
     for plane in 0..planes {
         let start = plane * FRAME_TABLE_LEN;
-        for bin in GRAIN_BINS {
-            let slot = bin * STD_BUCKETS + GRAIN_BUCKET;
-            values[start + slot] = GRAIN_BLOCKS_PER_BIN;
-            values[start + HIST_LEN + slot] = GRAIN_BLOCKS_PER_BIN;
-        }
-
         values[start + record_start] = 1e-5 * pixels;
         values[start + record_start + LAG_COUNT] = pixels;
     }
@@ -68,18 +58,28 @@ fn grain_tables(planes: usize) -> Vec<f32> {
     values
 }
 
+/// Normalised grain sigma sitting inside [GRAIN_BUCKET].
+fn grain_sigma() -> f32 {
+    let edges = bucket_edges();
+    0.5 * (edges[GRAIN_BUCKET] + edges[GRAIN_BUCKET + 1])
+}
+
 /// A one-chunk scene of white grain on luma and both chroma planes.
 fn grain_scene() -> SceneGrain {
     let frames = CHUNK_FRAMES as usize;
+    let sigma = grain_sigma();
+
     let luma_tables = grain_tables(1);
     let mut luma = GrainChunk::empty();
     luma.frames = CHUNK_FRAMES;
     luma.frame_tables = luma_tables.repeat(frames);
+    luma.frame_sigma = vec![sigma; frames * LUMA_SIGMA_LEN];
 
     let chroma_tables = grain_tables(2);
     let mut chroma = GrainChunk::empty();
     chroma.frames = CHUNK_FRAMES;
     chroma.frame_tables = chroma_tables.repeat(frames);
+    chroma.frame_sigma = vec![sigma; frames * CHROMA_SIGMA_LEN];
 
     SceneGrain {
         first_frame: 0,
@@ -126,20 +126,6 @@ fn effective_points(table: &str, planes: &[&str]) -> Vec<f64> {
     }
 
     points
-}
-
-/// Zeroes the one-frame counts of both planes in every row's chroma table.
-fn clear_chroma_frame_counts(rows: &mut [AvdsFrame]) {
-    for row in rows {
-        let Some(table) = row.chroma_table.as_mut() else {
-            continue;
-        };
-
-        let (plane_tables, _) = table.as_chunks_mut::<FRAME_TABLE_LEN>();
-        for plane_table in plane_tables {
-            plane_table[HIST_LEN..2 * HIST_LEN].fill(0.0);
-        }
-    }
 }
 
 /// The scenes written to a file and read back.
@@ -271,7 +257,7 @@ fn a_bad_bit_depth_override_is_refused() {
 }
 
 #[test]
-fn a_file_without_a_bit_depth_rounds_nothing() {
+fn a_file_without_a_bit_depth_builds_the_same_as_direct() {
     let scenes = vec![grain_scene()];
     let rows = rows_from_scenes(&scenes);
     let mut meta = sample_meta(rows.len() as u64);
@@ -282,23 +268,6 @@ fn a_file_without_a_bit_depth_rounds_nothing() {
     let direct = build_table(&scenes, meta.frame_rate, &options).expect("the table builds");
 
     assert_eq!(table, direct);
-}
-
-#[test]
-fn a_bit_depth_override_wins_over_the_file() {
-    let scenes = vec![grain_scene()];
-    let rows = rows_from_scenes(&scenes);
-    let mut eight_bit = sample_meta(rows.len() as u64);
-    eight_bit.bit_depth = Some(8);
-    let mut float_source = sample_meta(rows.len() as u64);
-    float_source.bit_depth = None;
-    let options = FitOptions::default().with_chroma(true);
-    let override_options = options.clone().with_bit_depth(8);
-
-    let eight_bit_table = av1_table(&eight_bit, rows.clone(), &options).expect("the table builds");
-    let overridden = av1_table(&float_source, rows, &override_options).expect("the table builds");
-
-    assert_eq!(overridden, eight_bit_table);
 }
 
 #[test]
@@ -359,29 +328,6 @@ fn av1_fgs_with_chroma_from_the_file_matches_the_direct_table() {
 }
 
 #[test]
-fn av1_table_takes_rounding_from_the_bit_depth() {
-    let scenes = vec![grain_scene()];
-    let rows = rows_from_scenes(&scenes);
-    let mut eight_bit = sample_meta(rows.len() as u64);
-    eight_bit.bit_depth = Some(8);
-    let mut ten_bit = sample_meta(rows.len() as u64);
-    ten_bit.bit_depth = Some(10);
-    let options = FitOptions::default().with_chroma(true);
-
-    let eight_bit_table = av1_table(&eight_bit, rows.clone(), &options).expect("the table builds");
-    let ten_bit_table = av1_table(&ten_bit, rows, &options).expect("the table builds");
-    let eight_bit_points = effective_points(&eight_bit_table.text, &ALL_PLANES);
-    let ten_bit_points = effective_points(&ten_bit_table.text, &ALL_PLANES);
-
-    assert_ne!(eight_bit_table, ten_bit_table);
-    assert_eq!(eight_bit_points.len(), ten_bit_points.len());
-    assert!(eight_bit_points.iter().any(|&point| point > 0.0));
-    for (&eight, &ten) in eight_bit_points.iter().zip(&ten_bit_points) {
-        assert!(ten >= eight, "{ten} vs {eight}");
-    }
-}
-
-#[test]
 fn chroma_is_unavailable_for_a_luma_only_file() {
     let scenes = scenes_of(&[4], Measured::ALL);
     let rows = rows_from_scenes(&scenes);
@@ -417,33 +363,20 @@ fn chroma_is_unavailable_without_chroma_table_rows() {
 }
 
 #[test]
-fn chroma_is_unavailable_without_one_frame_counts() {
+fn chroma_is_unavailable_without_chroma_sigma_rows() {
     let scenes = scenes_of(&[4], Measured::ALL);
     let mut rows = rows_from_scenes(&scenes);
-    clear_chroma_frame_counts(&mut rows);
+    for row in &mut rows {
+        row.chroma_sigma = None;
+    }
     let meta = sample_meta(rows.len() as u64);
 
     let reason = chroma_unavailable(&meta, &rows);
 
     assert_eq!(
         reason.as_deref(),
-        Some("the file holds no one-frame chroma measurements")
+        Some("the file holds no chroma sigma measurements")
     );
-}
-
-#[test]
-fn chroma_is_available_without_chroma_colour_rows() {
-    let scenes = scenes_of(&[4], Measured::ALL);
-    let mut rows = rows_from_scenes(&scenes);
-    for row in &mut rows {
-        row.chroma_colour = None;
-    }
-
-    let meta = sample_meta(rows.len() as u64);
-
-    let reason = chroma_unavailable(&meta, &rows);
-
-    assert_eq!(reason, None);
 }
 
 #[test]
@@ -488,9 +421,12 @@ fn av1_table_refuses_a_strength_past_four() {
 }
 
 #[test]
-fn the_table_groups_read_persistence() {
+fn the_table_groups_read_persistence_and_sigma() {
     assert!(AV1_TABLE_GROUPS.contains(&AvdsGroup::Persistence));
+    assert!(AV1_TABLE_GROUPS.contains(&AvdsGroup::FrameSigma));
     assert!(AV1_CHROMA_TABLE_GROUPS.contains(&AvdsGroup::Persistence));
+    assert!(AV1_CHROMA_TABLE_GROUPS.contains(&AvdsGroup::FrameSigma));
+    assert!(AV1_CHROMA_TABLE_GROUPS.contains(&AvdsGroup::ChromaSigma));
 }
 
 /// One frame's persistence sums with 1000 cells, `lag_one` on lags 1 to 7 and `lag_eight` on lag 8.
