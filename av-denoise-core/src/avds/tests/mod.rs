@@ -6,9 +6,14 @@ use std::fs::File;
 use std::io::Write;
 
 use super::{AvdsFrame, AvdsMeta, PlanesMeasured, write_avds};
-use crate::collab::geometry::cell_map_len;
-use crate::grain::consts::{CHROMA_RECORD_LEN, CHUNK_FRAMES, FRAME_RECORD_LEN, FRAME_TABLE_LEN, HIST_LEN};
-use crate::noise::READING_AVDS_WORDS;
+use crate::grain::consts::{
+    CHROMA_RECORD_LEN,
+    CHROMA_SIGMA_LEN,
+    CHUNK_FRAMES,
+    FRAME_RECORD_LEN,
+    FRAME_TABLE_LEN,
+    LUMA_SIGMA_LEN,
+};
 use crate::{ChromaLayout, ChromaSiting, GrainChunk, SceneGrain};
 
 pub(super) const SAMPLE_WIDTH: u32 = 64;
@@ -19,7 +24,6 @@ pub(super) const SAMPLE_HEIGHT: u32 = 48;
 pub(super) struct Measured {
     pub persistence: bool,
     pub frame_sigma: bool,
-    pub noise_map: bool,
     pub chroma: bool,
 }
 
@@ -27,14 +31,12 @@ impl Measured {
     pub(super) const ALL: Measured = Measured {
         persistence: true,
         frame_sigma: true,
-        noise_map: true,
         chroma: true,
     };
 
     pub(super) const TABLE_ONLY: Measured = Measured {
         persistence: false,
         frame_sigma: false,
-        noise_map: false,
         chroma: false,
     };
 }
@@ -55,7 +57,7 @@ pub(super) fn sample_meta(frames: u64) -> AvdsMeta {
 
 /// A scene of `frames` frames from `first_frame`, chunked as the export chunks it.
 ///
-/// Every value differs from its neighbours, and histogram counts are whole numbers.
+/// Every value differs from its neighbours.
 pub(super) fn scene(first_frame: u64, frames: u32, measured: Measured) -> SceneGrain {
     let mut chunks = Vec::new();
     let mut chroma_chunks = Vec::new();
@@ -105,12 +107,7 @@ fn luma_chunk(first_frame: u64, frames: u32, measured: Measured) -> GrainChunk {
     }
 
     if measured.frame_sigma {
-        chunk.frame_sigma = float_values(first_frame, frames, 1, 2.0);
-    }
-
-    if measured.noise_map {
-        let map_len = cell_map_len(SAMPLE_WIDTH, SAMPLE_HEIGHT);
-        chunk.frame_noise_map = float_values(first_frame, frames, map_len, 3.0);
+        chunk.frame_sigma = float_values(first_frame, frames, LUMA_SIGMA_LEN, 0.02);
     }
 
     chunk
@@ -121,7 +118,7 @@ fn chroma_chunk(first_frame: u64, frames: u32) -> GrainChunk {
     chunk.frames = frames;
     chunk.frame_tables = table_values(first_frame, frames, 2);
     chunk.frame_records = double_values(first_frame, frames, CHROMA_RECORD_LEN, 4.0);
-    chunk.frame_noise = float_values(first_frame, frames, READING_AVDS_WORDS as usize, 5.0);
+    chunk.frame_sigma = float_values(first_frame, frames, CHROMA_SIGMA_LEN, 0.01);
 
     chunk
 }
@@ -131,12 +128,7 @@ fn table_values(first_frame: u64, frames: u32, planes: usize) -> Vec<f32> {
     let mut values = Vec::with_capacity(frames as usize * planes * FRAME_TABLE_LEN);
     for frame in first_frame..first_frame + frames as u64 {
         for index in 0..planes * FRAME_TABLE_LEN {
-            let within_table = index % FRAME_TABLE_LEN;
-            let value = if within_table < 2 * HIST_LEN {
-                ((frame as usize * 7 + index) % 23) as f32
-            } else {
-                frame as f32 * 0.375 + index as f32 * 0.001
-            };
+            let value = frame as f32 * 0.375 + index as f32 * 0.001;
             values.push(value);
         }
     }
@@ -148,7 +140,7 @@ fn float_values(first_frame: u64, frames: u32, frame_len: usize, offset: f32) ->
     let mut values = Vec::with_capacity(frames as usize * frame_len);
     for frame in first_frame..first_frame + frames as u64 {
         for index in 0..frame_len {
-            let value = offset + frame as f32 * 0.125 - index as f32 * 0.003;
+            let value = offset + frame as f32 * 0.001 + index as f32 * 0.0002;
             values.push(value);
         }
     }

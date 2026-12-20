@@ -1,17 +1,9 @@
 use super::chunk::{GrainChunk, TableSums};
-use super::consts::{AR_COEFFS, CHROMA_PLANES, MAX_CHROMA_POINTS};
-use super::fit::{
-    finest_ar_shift,
-    quantise_at,
-    scaling_peak,
-    scaling_points_at,
-    thinned,
-    undo_mean_removal,
-    yule_walker,
-};
+use super::consts::{AR_COEFFS, CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
+use super::fit::{quantise_at, scaling_peak, scaling_points_at, undo_mean_removal, yule_walker};
 use super::seeds::SeedSigmas;
-use super::segment::{BinStrength, PlaneEntry, bin_luma, pooled_record, strength_of};
-use super::template::{ChromaPlane, CurveCache, TemplatePlane};
+use super::segment::{PlaneEntry, curve_median, pooled_record, slice_median};
+use super::template::{ChromaPlane, TemplatePlane};
 
 /// A chroma plane's fitted texture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,18 +17,19 @@ pub(crate) struct ChromaTexture {
 pub(crate) struct ChromaParts {
     /// The plane's summed table statistics.
     pub table: TableSums,
+    /// Positive frame sigmas collected for this chroma plane.
+    pub sigmas: Vec<f64>,
     pub texture: Option<ChromaTexture>,
-    /// The grain's median one-frame high-pass std at up to [MAX_CHROMA_POINTS] lumas, in
-    /// normalised units.
-    pub target: Option<Vec<(u8, f64)>>,
+    /// The plane's per-knot median 5-knot curve, in normalised units.
+    pub target: Option<[f64; CURVE_KNOTS]>,
 }
 
 /// One chroma plane's texture and strength target for a table entry.
 #[derive(Debug, Clone)]
 pub(crate) struct ChromaFit {
     pub texture: ChromaTexture,
-    /// The grain's median one-frame high-pass std at each luma, in normalised units.
-    pub target: Vec<(u8, f64)>,
+    /// The plane's 5-knot sigma curve, in normalised units.
+    pub target: [f64; CURVE_KNOTS],
 }
 
 /// A chroma plane's weights and whole-field strength targets at an entry's AR shift.
@@ -44,7 +37,7 @@ pub(crate) struct ChromaScaling {
     plane: ChromaPlane,
     coeffs: [i32; AR_COEFFS],
     ar_shift: u32,
-    /// The whole-field grain std at each luma, in normalised units.
+    /// The whole-field grain std at each luma knot, in normalised units.
     targets: Vec<(u8, f64)>,
 }
 
@@ -56,66 +49,59 @@ pub(crate) fn chroma_parts(chunks: &[GrainChunk], edges: &[f32]) -> [ChromaParts
     [cb, cr]
 }
 
-/// One plane's texture and target, both from its summed table.
-///
-/// The target reads the one-frame histogram, binned by luma, and thins evenly to
-/// [MAX_CHROMA_POINTS] bins, keeping the first and last.
+/// One plane's texture and 5-knot target over `chunks`.
 fn plane_parts(chunks: &[GrainChunk], plane: ChromaPlane, edges: &[f32]) -> ChromaParts {
+    let plane_index = plane.index();
+    let curve_start = CHROMA_PLANES + plane_index * CURVE_KNOTS;
+
     let mut stats = TableSums::zeroed();
+    let mut sigmas = Vec::new();
+    let mut curves = Vec::new();
     for chunk in chunks {
-        let sums = chunk.summed_chroma_table(plane.index());
+        let sums = chunk.summed_chroma_table(plane_index);
         stats.add(&sums);
+
+        let (frames, _) = chunk.frame_sigma.as_chunks::<CHROMA_SIGMA_LEN>();
+        for frame in frames {
+            let sigma = f64::from(frame[plane_index]);
+            let mut curve = [0.0_f64; CURVE_KNOTS];
+            let knot_slice = &frame[curve_start..curve_start + CURVE_KNOTS];
+            for (slot, &value) in curve.iter_mut().zip(knot_slice) {
+                *slot = f64::from(value);
+            }
+
+            let sigma_positive = sigma.is_finite() && sigma > 0.0;
+            let curve_positive =
+                curve.iter().all(|value| value.is_finite()) && curve.iter().any(|&value| value > 0.0);
+            if sigma_positive {
+                sigmas.push(sigma);
+            }
+
+            if sigma_positive || curve_positive {
+                curves.push(curve);
+            }
+        }
     }
 
-    let texture = chroma_texture_of(&stats, edges);
-    let strength = strength_of(&stats, edges);
-    let target = strength.map(|bins| thinned_targets(&bins));
+    let median = slice_median(&sigmas);
+    let texture = median.and_then(|value| chroma_texture_of(&stats, value, edges));
+    let target = curve_median(&curves);
 
     ChromaParts {
         table: stats,
+        sigmas,
         texture,
         target,
     }
 }
 
-/// The `(luma, median)` targets of a plane's bins, thinned to [MAX_CHROMA_POINTS].
-fn thinned_targets(bins: &[BinStrength]) -> Vec<(u8, f64)> {
-    let chosen = thinned(bins, MAX_CHROMA_POINTS);
-
-    chosen
-        .iter()
-        .map(|entry| {
-            let luma = bin_luma(entry.bin);
-            (luma, entry.median)
-        })
-        .collect()
-}
-
-/// The plane's weights rounded at `ar_shift` and its whole-field targets, times `dial`.
-///
-/// Each target is the field std whose grain reads the target's high-pass median on the plane's
-/// template, with the weights rounded at their finest AR shift.
-pub(crate) fn chroma_scaling(
-    fit: &ChromaFit,
-    plane: ChromaPlane,
-    ar_shift: u32,
-    dial: f64,
-    curves: &mut CurveCache,
-) -> ChromaScaling {
-    let template_plane = TemplatePlane::Chroma(plane);
+/// The plane's weights rounded at `ar_shift` and its 5-knot targets, times `dial`.
+pub(crate) fn chroma_scaling(fit: &ChromaFit, plane: ChromaPlane, ar_shift: u32, dial: f64) -> ChromaScaling {
     let coeffs = quantise_at(&fit.texture.weights, ar_shift);
-
-    // The entry's texture, which may be borrowed, turns the medians into field stds.
-    let finest_shift = finest_ar_shift(&fit.texture.weights);
-    let finest_coeffs = quantise_at(&fit.texture.weights, finest_shift);
-    let curve = curves.curve(&finest_coeffs, finest_shift, template_plane);
-    let targets = fit
-        .target
+    let targets = CURVE_LUMA_KNOTS
         .iter()
-        .map(|&(luma, median)| {
-            let field_std = curve.field_std(median);
-            (luma, field_std * dial)
-        })
+        .zip(fit.target.iter())
+        .map(|(&luma, &sigma)| (luma, sigma * dial))
         .collect();
 
     ChromaScaling {
@@ -151,11 +137,11 @@ impl ChromaScaling {
     }
 }
 
-/// The texture solved from the strength groups near the median source std, as luma's is.
+/// The texture solved from the strength groups near `median`, as luma's is.
 ///
 /// The pooled record has its cell-mean bias undone before the solve.
-pub(crate) fn chroma_texture_of(stats: &TableSums, edges: &[f32]) -> Option<ChromaTexture> {
-    let record = pooled_record(stats, edges)?;
+pub(crate) fn chroma_texture_of(stats: &TableSums, median: f64, edges: &[f32]) -> Option<ChromaTexture> {
+    let record = pooled_record(stats, median, edges)?;
     let corrected = undo_mean_removal(&record);
     let weights = yule_walker(&corrected)?;
 

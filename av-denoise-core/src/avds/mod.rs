@@ -47,7 +47,7 @@ pub use crate::{
 };
 
 /// The file format version a writer stamps on every file.
-pub const AVDS_VERSION: &str = "1";
+pub const AVDS_VERSION: &str = "2";
 
 /// One frame of a grain data file.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,15 +70,11 @@ pub struct AvdsFrame {
     pub persistence: Option<Vec<f64>>,
     /// The chroma persistence sums, 6 values, Cb then Cr, `None` when not measured.
     pub chroma_persistence: Option<Vec<f64>>,
-    /// The luma scene frame sigma, `None` when not measured.
-    pub frame_sigma: Option<f32>,
-    /// The chroma pass's noise reading, 11 values, `None` when not measured.
-    pub chroma_noise: Option<Vec<f32>>,
-    /// The luma cell noise map, one value per 8x8 cell in row-major order, `None` when not
+    /// The luma frame sigma followed by its 5-knot luma curve, 6 values, `None` when not measured.
+    pub frame_sigma: Option<Vec<f32>>,
+    /// The Cb and Cr frame sigmas followed by their 5-knot curves, 12 values, `None` when not
     /// measured.
-    pub noise_map: Option<Vec<f32>>,
-    /// The chroma colour fit, 1974 values per plane, Cb then Cr, `None` when not measured.
-    pub chroma_colour: Option<Vec<f32>>,
+    pub chroma_sigma: Option<Vec<f32>>,
 }
 
 impl AvdsFrame {
@@ -93,9 +89,7 @@ impl AvdsFrame {
             persistence: None,
             chroma_persistence: None,
             frame_sigma: None,
-            chroma_noise: None,
-            noise_map: None,
-            chroma_colour: None,
+            chroma_sigma: None,
         }
     }
 
@@ -104,40 +98,30 @@ impl AvdsFrame {
         match group {
             AvdsGroup::Table => self.table.as_deref(),
             AvdsGroup::ChromaTable => self.chroma_table.as_deref(),
-            AvdsGroup::FrameSigma => self.frame_sigma.as_ref().map(std::slice::from_ref),
-            AvdsGroup::ChromaNoise => self.chroma_noise.as_deref(),
-            AvdsGroup::NoiseMap => self.noise_map.as_deref(),
-            AvdsGroup::ChromaColour => self.chroma_colour.as_deref(),
+            AvdsGroup::FrameSigma => self.frame_sigma.as_deref(),
+            AvdsGroup::ChromaSigma => self.chroma_sigma.as_deref(),
             AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => None,
         }
     }
 
     /// The values of a group stored as `f64`, `None` for a group stored as `f32`.
     fn doubles(&self, group: AvdsGroup) -> Option<&[f64]> {
-        let values = match group {
-            AvdsGroup::Persistence => &self.persistence,
-            AvdsGroup::ChromaPersistence => &self.chroma_persistence,
-            AvdsGroup::Table
-            | AvdsGroup::ChromaTable
-            | AvdsGroup::FrameSigma
-            | AvdsGroup::ChromaNoise
-            | AvdsGroup::NoiseMap
-            | AvdsGroup::ChromaColour => {
-                return None;
+        match group {
+            AvdsGroup::Persistence => self.persistence.as_deref(),
+            AvdsGroup::ChromaPersistence => self.chroma_persistence.as_deref(),
+            AvdsGroup::Table | AvdsGroup::ChromaTable | AvdsGroup::FrameSigma | AvdsGroup::ChromaSigma => {
+                None
             },
-        };
-
-        values.as_deref()
+        }
     }
 
     fn floats_mut(&mut self, group: AvdsGroup) -> Option<&mut Option<Vec<f32>>> {
         match group {
             AvdsGroup::Table => Some(&mut self.table),
             AvdsGroup::ChromaTable => Some(&mut self.chroma_table),
-            AvdsGroup::ChromaNoise => Some(&mut self.chroma_noise),
-            AvdsGroup::NoiseMap => Some(&mut self.noise_map),
-            AvdsGroup::ChromaColour => Some(&mut self.chroma_colour),
-            AvdsGroup::FrameSigma | AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => None,
+            AvdsGroup::FrameSigma => Some(&mut self.frame_sigma),
+            AvdsGroup::ChromaSigma => Some(&mut self.chroma_sigma),
+            AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => None,
         }
     }
 
@@ -145,12 +129,9 @@ impl AvdsFrame {
         match group {
             AvdsGroup::Persistence => Some(&mut self.persistence),
             AvdsGroup::ChromaPersistence => Some(&mut self.chroma_persistence),
-            AvdsGroup::Table
-            | AvdsGroup::ChromaTable
-            | AvdsGroup::FrameSigma
-            | AvdsGroup::ChromaNoise
-            | AvdsGroup::NoiseMap
-            | AvdsGroup::ChromaColour => None,
+            AvdsGroup::Table | AvdsGroup::ChromaTable | AvdsGroup::FrameSigma | AvdsGroup::ChromaSigma => {
+                None
+            },
         }
     }
 }

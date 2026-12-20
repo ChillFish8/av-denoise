@@ -96,10 +96,6 @@ pub struct GrainMeasureBuffers<'a> {
     pub saved: GrainBenchSaved<'a>,
     /// The std bucket edges.
     pub edges: &'a GpuBuffer,
-    /// The colour block means a chroma measure bins by.
-    pub luma_means: Option<&'a GpuBuffer>,
-    /// The chunk's histograms.
-    pub hist: &'a GpuBuffer,
     /// Each cell's partial.
     pub partials: &'a GpuBuffer,
     /// The chunk's grouped records.
@@ -112,9 +108,7 @@ pub fn measure(
     client: &GpuClient,
     plane: &GrainBenchPlane,
     chroma: bool,
-    means_blocks_x: u32,
     buffers: &GrainMeasureBuffers,
-    hist_offset: u32,
 ) -> Result<(), GpuError> {
     let geometry = plane.geometry();
     let frame = GrainFrame {
@@ -123,12 +117,10 @@ pub fn measure(
         frame_slot: 0,
         next_or_own_slot: 1,
         has_source: true,
-        luma_means: buffers.luma_means,
     };
     let table_plan = TablePlan {
         channel: u32::from(chroma),
         luma_band: !chroma,
-        means_blocks_x,
     };
     let table_buffers = TableBuffers {
         saved: SavedVectors {
@@ -137,18 +129,10 @@ pub fn measure(
         },
         edges: buffers.edges,
         partials: buffers.partials,
-        hist: buffers.hist,
         autocov: buffers.chunk,
     };
 
-    run_grain_measure(
-        client,
-        &geometry,
-        &frame,
-        &table_plan,
-        &table_buffers,
-        hist_offset,
-    )
+    run_grain_measure(client, &geometry, &frame, &table_plan, &table_buffers)
 }
 
 /// The frame a benched projection reads.

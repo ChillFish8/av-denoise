@@ -24,7 +24,7 @@ use crate::grain::consts::{
 use crate::grain::export::GrainExport;
 use crate::grain::report::{FrameGrain, frame_rows};
 use crate::grain::segment::SceneGrain;
-use crate::grain::{GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::grain::{GrainGeometry, MeasuredPlanes};
 use crate::testing::test_gpu_client;
 
 const SIZE: u32 = 128;
@@ -48,11 +48,7 @@ const TOLERANCE: f64 = 1e-4;
 /// The size of a typical projection, the floor under the projection tolerance.
 const PROJECTION_SCALE: f64 = 0.1;
 const MOTION_STEP: u32 = 8;
-const LUMA_PASS: GrainParts = GrainParts {
-    planes: MeasuredPlanes::Luma,
-    noise: false,
-    scene: false,
-};
+const LUMA_PASS: MeasuredPlanes = MeasuredPlanes::Luma;
 const SQUARE: Plane = Plane {
     width: SIZE,
     height: SIZE,
@@ -362,7 +358,7 @@ fn measure_frame(client: &GpuClient, export: &mut GrainExport, source: &[f32], d
     let outputs = [output.clone(), output];
 
     export
-        .measure(client, &input, &outputs, 0, None, 0, 0)
+        .measure(client, &input, &outputs, 0, None, 0)
         .expect("measure");
 }
 
@@ -642,9 +638,7 @@ fn fresh_grain_on_every_frame_reads_as_moving() {
 
     let row = &rows[MID_ROW];
     let persistence = persistence_of(row);
-    let strength = row.strength.expect("a strength reading");
     assert!(persistence.iter().all(|&share| share < 0.05), "{persistence:?}");
-    assert!((strength / GRAIN_CODES - 1.0).abs() < 0.05, "strength {strength}");
 }
 
 #[test]
@@ -701,13 +695,8 @@ fn a_static_ramp_under_grain_does_not_read_as_persistent() {
     let rows = rows_from(chunks);
     let row = &rows[MID_ROW];
     let persistence = persistence_of(row);
-    let strength = row.strength.expect("a strength reading");
     assert_eq!(row.cells as usize, 2 * CELLS);
     assert!(persistence[0] < 0.05, "{persistence:?}");
-    assert!(
-        (strength / WEAK_GRAIN_CODES - 1.0).abs() < 0.1,
-        "strength {strength}"
-    );
 }
 
 #[test]
@@ -852,11 +841,7 @@ fn records_land_at_each_frames_offset_across_a_chunk_boundary() {
     }
 }
 
-const CHROMA_PASS: GrainParts = GrainParts {
-    planes: MeasuredPlanes::Chroma,
-    noise: false,
-    scene: false,
-};
+const CHROMA_PASS: MeasuredPlanes = MeasuredPlanes::Chroma;
 const CB_GRAIN_CODES: f64 = 2.0;
 const CR_GRAIN_CODES: f64 = 4.0;
 /// The share either way a chroma strength may sit from its grain.
@@ -907,12 +892,12 @@ fn chroma_output(cb_level: f32) -> Vec<f32> {
 
 fn export_chunks(
     geometry: GrainGeometry,
-    parts: GrainParts,
+    planes: MeasuredPlanes,
     frames: &[Vec<f32>],
     output: &[f32],
 ) -> Vec<GrainChunk> {
     let client = make_client();
-    let mut export = GrainExport::new(&client, geometry, parts).expect("export");
+    let mut export = GrainExport::new(&client, geometry, planes).expect("export");
     let outputs = vec![output.to_vec(); frames.len()];
 
     measure_stream(&client, &mut export, frames, &outputs);
@@ -925,19 +910,6 @@ fn chroma_chunks_of(frames: &[Vec<f32>], cb_level: f32) -> Vec<GrainChunk> {
     let output = chroma_output(cb_level);
 
     export_chunks(geometry, CHROMA_PASS, frames, &output)
-}
-
-/// Rows over chroma chunks, with empty luma records for the same frames.
-fn chroma_rows(chroma_chunks: Vec<GrainChunk>) -> Vec<FrameGrain> {
-    let mut luma_chunk = GrainChunk::empty();
-    luma_chunk.frames = chroma_chunks.iter().map(|chunk| chunk.frames).sum();
-    let scene = SceneGrain {
-        first_frame: 0,
-        chunks: vec![luma_chunk],
-        chroma_chunks,
-    };
-
-    frame_rows(&[scene])
 }
 
 fn assert_strength_near(reading: Option<f64>, expected: f64) {
@@ -953,11 +925,14 @@ fn assert_strength_near(reading: Option<f64>, expected: f64) {
 fn chroma_planes_are_measured_separately() {
     let frames = chroma_frames(SCENE_FRAMES, FLAT);
     let chunks = chroma_chunks_of(&frames, FLAT);
+    let records = all_records(&chunks);
+    let (frame_records, _) = records.as_chunks::<CHROMA_RECORD_LEN>();
+    let record = frame_records[MID_ROW];
+    let cb_std = (record[1] / record[0]).sqrt() * 255.0;
+    let cr_std = (record[LAG_RECORD_LEN + 1] / record[LAG_RECORD_LEN]).sqrt() * 255.0;
 
-    let rows = chroma_rows(chunks);
-
-    assert_strength_near(rows[MID_ROW].strength_cb, CB_GRAIN_CODES);
-    assert_strength_near(rows[MID_ROW].strength_cr, CR_GRAIN_CODES);
+    assert_strength_near(Some(cb_std), CB_GRAIN_CODES);
+    assert_strength_near(Some(cr_std), CR_GRAIN_CODES);
 }
 
 #[test]

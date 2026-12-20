@@ -5,7 +5,6 @@ use crate::grain::consts::{
     CHROMA_LAGS,
     CHROMA_PLANES,
     GROUPED_AUTOCOV_LEN,
-    HIST_LEN,
     HISTORY_FRAMES,
     LAG_RECORD_LEN,
     PARTIAL_LEN,
@@ -34,11 +33,10 @@ use crate::grain::{
     persistence_history_len,
     persistence_partials_len,
 };
+use crate::noise::READING_WORDS;
 use crate::noise::history::ReadingHistory;
-use crate::noise::{READING_AVDS_WORDS, READING_WORDS};
 
-/// Counts in one plane's histograms of one frame, source grain and then one-frame grain.
-pub(super) const FRAME_HIST_LEN: usize = 2 * HIST_LEN;
+const SNAPSHOT_WORDS: u32 = 11;
 
 /// Typed readback from one push of either pass twin.
 pub(super) struct PassReadback {
@@ -48,8 +46,6 @@ pub(super) struct PassReadback {
     pub saved_mv: Vec<i32>,
     /// Saved motion confidences across the ring.
     pub saved_conf: Vec<f32>,
-    /// Grain histograms for the completed frame, across every measured plane.
-    pub grain_hist: Option<Vec<i32>>,
     /// Grain grouped autocovariance for the completed frame, across every measured plane.
     pub grain_autocov: Option<Vec<f32>>,
     /// Grain persistence record for the completed frame.
@@ -90,8 +86,6 @@ pub(super) struct GrainState {
     edges: GpuBuffer,
     /// Per-cell partials refilled by every `grain_measure`.
     partials: GpuBuffer,
-    /// Single-frame histogram readback buffer across all measured planes.
-    hist: GpuBuffer,
     /// Single-frame grouped autocovariance readback buffer across all measured planes.
     autocov: GpuBuffer,
     /// Projection pattern words for `grain_project`.
@@ -127,9 +121,7 @@ impl GrainState {
         let cells = ((config.width / CELL) * (config.height / CELL)) as usize;
         let partials_len = (cells * PARTIAL_LEN).max(1);
         let partials = client.alloc(partials_len as u64 * WORD_BYTES)?;
-        let hist_zeros = vec![0i32; planes * FRAME_HIST_LEN];
         let autocov_zeros = vec![0.0f32; planes * GROUPED_AUTOCOV_LEN];
-        let hist = client.upload(&hist_zeros)?;
         let autocov = client.upload(&autocov_zeros)?;
 
         let pattern_host = pattern_words();
@@ -152,8 +144,8 @@ impl GrainState {
         let record_zeros = vec![0.0f32; record_len];
         let frame_record = client.upload(&record_zeros)?;
 
-        let staging_zeros = vec![0.0f32; ring_frames * READING_AVDS_WORDS as usize];
-        let chunk_zeros = vec![0.0f32; READING_AVDS_WORDS as usize];
+        let staging_zeros = vec![0.0f32; ring_frames * SNAPSHOT_WORDS as usize];
+        let chunk_zeros = vec![0.0f32; SNAPSHOT_WORDS as usize];
         let snapshot_staging = client.upload(&staging_zeros)?;
         let snapshot_chunk = client.upload(&chunk_zeros)?;
 
@@ -163,7 +155,6 @@ impl GrainState {
             saved_valid: vec![false; ring_frames],
             edges,
             partials,
-            hist,
             autocov,
             patterns,
             persist_channels,
@@ -208,11 +199,11 @@ impl GrainState {
             self.saved_valid[centre_slot as usize] = false;
         }
 
-        let words = u64::from(READING_AVDS_WORDS);
+        let words = u64::from(SNAPSHOT_WORDS);
         let copy_bytes = words * WORD_BYTES;
         let history_slot = inputs.history.slot_of(inputs.centre_frame);
         let src_offset = u64::from(history_slot * READING_WORDS) * WORD_BYTES;
-        let dst_offset = u64::from(centre_slot * READING_AVDS_WORDS) * WORD_BYTES;
+        let dst_offset = u64::from(centre_slot * SNAPSHOT_WORDS) * WORD_BYTES;
         let source = inputs.history.records().range(src_offset, copy_bytes);
         let target = self.snapshot_staging.range(dst_offset, copy_bytes);
 
@@ -234,13 +225,10 @@ impl GrainState {
         let planes = config.measured_plane_count();
         let record_len = config.measured_planes().frame_record_len();
 
-        let hist_zeros = vec![0i32; planes * FRAME_HIST_LEN];
         let autocov_zeros = vec![0.0f32; planes * GROUPED_AUTOCOV_LEN];
         let record_zeros = vec![0.0f32; record_len];
-        let hist_src = client.upload(&hist_zeros)?;
         let autocov_src = client.upload(&autocov_zeros)?;
         let record_src = client.upload(&record_zeros)?;
-        client.copy_range(hist_src.whole(), self.hist.whole())?;
         client.copy_range(autocov_src.whole(), self.autocov.whole())?;
         client.copy_range(record_src.whole(), self.frame_record.whole())?;
 
@@ -253,7 +241,6 @@ impl GrainState {
             frame_slot: region_slot,
             next_or_own_slot,
             has_source,
-            luma_means: None,
         };
         let buffers = TableBuffers {
             saved: SavedVectors {
@@ -262,7 +249,6 @@ impl GrainState {
             },
             edges: &self.edges,
             partials: &self.partials,
-            hist: &self.hist,
             autocov: &self.autocov,
         };
 
@@ -304,8 +290,8 @@ impl GrainState {
             )?;
         }
 
-        let copy_bytes = u64::from(READING_AVDS_WORDS) * WORD_BYTES;
-        let src_offset = u64::from(region_slot * READING_AVDS_WORDS) * WORD_BYTES;
+        let copy_bytes = u64::from(SNAPSHOT_WORDS) * WORD_BYTES;
+        let src_offset = u64::from(region_slot * SNAPSHOT_WORDS) * WORD_BYTES;
         let source = self.snapshot_staging.range(src_offset, copy_bytes);
         client.copy_range(source, self.snapshot_chunk.whole())?;
 
@@ -329,14 +315,12 @@ impl GrainState {
                 output,
                 saved_mv,
                 saved_conf,
-                grain_hist: None,
                 grain_autocov: None,
                 grain_persist: None,
                 noise_snapshot: None,
             });
         }
 
-        let grain_hist = client.read(&self.hist)?;
         let grain_autocov = client.read(&self.autocov)?;
         let grain_persist = client.read(&self.frame_record)?;
         let noise_snapshot = client.read(&self.snapshot_chunk)?;
@@ -345,7 +329,6 @@ impl GrainState {
             output,
             saved_mv,
             saved_conf,
-            grain_hist: Some(grain_hist),
             grain_autocov: Some(grain_autocov),
             grain_persist: Some(grain_persist),
             noise_snapshot: Some(noise_snapshot),
@@ -360,7 +343,6 @@ fn table_plans(planes: MeasuredPlanes) -> Vec<TablePlan> {
             let luma = TablePlan {
                 channel: 0,
                 luma_band: true,
-                means_blocks_x: 0,
             };
             vec![luma]
         },
@@ -368,7 +350,6 @@ fn table_plans(planes: MeasuredPlanes) -> Vec<TablePlan> {
             let plans = (0..CHROMA_PLANES).map(|plane| TablePlan {
                 channel: plane as u32,
                 luma_band: false,
-                means_blocks_x: 0,
             });
             plans.collect()
         },
@@ -423,14 +404,6 @@ pub(super) fn pack_readback(config: &PassConfig, readback: &PassReadback) -> Vec
     let conf_bits = readback.saved_conf.iter().copied().map(f32::to_bits);
     words.extend(conf_bits);
 
-    match readback.grain_hist.as_ref() {
-        Some(hist) => {
-            let bits = hist.iter().map(|&value| value as u32);
-            words.extend(bits);
-        },
-        None => words.resize(words.len() + planes * FRAME_HIST_LEN, 0),
-    }
-
     match readback.grain_autocov.as_ref() {
         Some(autocov) => {
             let bits = autocov.iter().copied().map(f32::to_bits);
@@ -452,7 +425,7 @@ pub(super) fn pack_readback(config: &PassConfig, readback: &PassReadback) -> Vec
             let bits = snapshot.iter().copied().map(f32::to_bits);
             words.extend(bits);
         },
-        None => words.resize(words.len() + READING_AVDS_WORDS as usize, 0),
+        None => words.resize(words.len() + SNAPSHOT_WORDS as usize, 0),
     }
 
     words

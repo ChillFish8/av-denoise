@@ -5,14 +5,11 @@ use crate::grain::consts::{
     AUTOCOV_LEN,
     CELL,
     GROUPED_AUTOCOV_LEN,
-    HIST_LEN,
     HISTORY_ENTRY_LEN,
     HISTORY_FRAMES,
     PARTIAL_LEN,
     STRENGTH_GROUPS,
 };
-use crate::noise::TEMPORAL_NOISE_BLOCK;
-use crate::noise::colour::COLOUR_MEAN_FIELDS;
 
 pub(crate) const PLAIN: Shape = Shape {
     width: 96,
@@ -23,17 +20,11 @@ pub(crate) const PLAIN: Shape = Shape {
 const OTHER_LEVEL: f32 = 0.8;
 /// The std of a scene's fresh grain.
 pub(crate) const SIGMA: f32 = 2.0 / 255.0;
-/// The colour block luma of the left half of a two-level means grid, on the 8-bit scale.
-pub(crate) const LEFT_LUMA: f32 = 40.0;
-/// The colour block luma of the right half of a two-level means grid, on the 8-bit scale.
-const RIGHT_LUMA: f32 = 200.0;
-/// Counts in one frame's histograms.
-pub(crate) const FRAME_HIST_LEN: usize = 2 * HIST_LEN;
 /// Frame slots a measure or reduce writes into, the kernel's frame landing in the last one.
 pub(crate) const MEASURED_SLOTS: usize = 2;
 
-/// Measures a scene's frame, giving its histograms and every strength group's summed record.
-pub(crate) type MeasureRunner = fn(&Scene, bool) -> (Vec<u32>, Vec<f64>);
+/// Measures a scene's frame, giving every strength group's summed record.
+pub(crate) type MeasureRunner = fn(&Scene, bool) -> Vec<f64>;
 
 /// Copies one neighbour's vectors into a saved entry.
 pub(crate) type SaveRunner = fn(&SaveCase) -> SavedVectors;
@@ -162,10 +153,6 @@ pub(crate) struct Scene {
     pub(crate) source_mv: Vec<(i32, i32)>,
     /// The confidence of each motion block.
     pub(crate) source_conf: Vec<f32>,
-    /// Each colour block's luma, Cb and Cr means, `None` when not held.
-    pub(crate) luma_means: Option<Vec<f32>>,
-    /// The colour blocks in one row, 0 when one-frame cells bin by their own mean.
-    pub(crate) means_blocks_x: u32,
 }
 
 impl Scene {
@@ -255,8 +242,6 @@ pub(crate) fn scene_with(
         out_t: base,
         source_mv: vec![shift; blocks],
         source_conf: vec![1.0; blocks],
-        luma_means: None,
-        means_blocks_x: 0,
     }
 }
 
@@ -267,50 +252,6 @@ pub(crate) fn flat_scene(shift: (i32, i32), textured_cells: &[(u32, u32)]) -> Sc
 /// Fresh grain over a flat base whose next frame moves by `(1, -1)`.
 pub(crate) fn moving_scene(shape: Shape) -> Scene {
     scene_with(shape, (1, -1), false, &[])
-}
-
-/// The same grain at `t` and `t + 1` over a flat base, with still vectors.
-pub(crate) fn static_scene() -> Scene {
-    let mut scene = flat_scene((0, 0), &[]);
-    scene.source_next = scene.source_t.clone();
-
-    scene
-}
-
-/// Bins the scene's one-frame cells by a colour grid, each block's luma given by `luma_of`.
-///
-/// The grid covers the scene in 16x16 blocks by `div_ceil`. Without `held`, the scene has the
-/// grid's shape but no means.
-pub(crate) fn with_luma_means(mut scene: Scene, held: bool, luma_of: impl Fn(u32, u32) -> f32) -> Scene {
-    let blocks_x = scene.shape.width.div_ceil(TEMPORAL_NOISE_BLOCK);
-    let blocks_y = scene.shape.height.div_ceil(TEMPORAL_NOISE_BLOCK);
-    let mut means = Vec::with_capacity((blocks_x * blocks_y * COLOUR_MEAN_FIELDS) as usize);
-    for block_y in 0..blocks_y {
-        for block_x in 0..blocks_x {
-            let luma = luma_of(block_x, block_y);
-            means.extend_from_slice(&[luma, 128.0, 128.0]);
-        }
-    }
-
-    scene.means_blocks_x = blocks_x;
-    scene.luma_means = held.then_some(means);
-
-    scene
-}
-
-/// A flat two-channel scene measured on channel 1, binned by [LEFT_LUMA] and [RIGHT_LUMA] blocks.
-pub(crate) fn two_level_chroma_scene(held: bool) -> Scene {
-    let flat = flat_scene((0, 0), &[]);
-    let chroma = on_channel(flat, 1, false);
-    let half = chroma.shape.width.div_ceil(TEMPORAL_NOISE_BLOCK) / 2;
-
-    with_luma_means(
-        chroma,
-        held,
-        |block_x, _| {
-            if block_x < half { LEFT_LUMA } else { RIGHT_LUMA }
-        },
-    )
 }
 
 /// Places each of `samples` on `channel` of a two-channel pixel, the other channel at [OTHER_LEVEL].
@@ -359,10 +300,8 @@ pub(crate) fn lowered(mut scene: Scene, level: f32) -> Scene {
     scene
 }
 
-/// The histograms of both frame slots and every cell's partial after one measure.
+/// Every cell's partial after one measure.
 pub(crate) struct MeasureOutput {
-    /// The counts of [MEASURED_SLOTS] frame slots, the measured frame in the last.
-    pub(crate) hist: Vec<i32>,
     /// Every cell's partial.
     pub(crate) partials: Vec<f32>,
 }

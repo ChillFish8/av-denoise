@@ -1,283 +1,40 @@
 use super::consts::CHUNK_FRAMES;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
-use crate::noise::history::ReadingHistory;
-use crate::noise::{READING_AVDS_WORDS, READING_WORDS};
 
-/// What one pass filtered its centre frame with.
-pub(crate) struct PassSources<'a> {
-    /// Readings of the latest stream frames, or `None` when noise is not measured.
-    pub history: Option<&'a ReadingHistory>,
-    /// Stream frame the pass is centred on.
-    pub centre_frame: u32,
-    /// Scene reading's luma sigma for the centre frame in one word, or `None` without a scene
-    /// reading.
-    pub scene_sigma: Option<&'a GpuBuffer>,
-    /// Scene reading's luma cell noise map for the centre frame, or `None` without a scene
-    /// reading.
-    pub scene_map: Option<&'a GpuBuffer>,
+/// CPU-side ring buffer of each frame's sigma reading and 5-knot curves.
+pub(super) struct CpuSigmaRing {
+    frame_len: usize,
+    slots: Vec<f32>,
 }
 
-/// One chunk's snapshot buffers, one slot per frame.
-#[derive(Clone)]
-pub(super) struct GpuSnapshotChunk {
-    /// Each frame's legacy chroma noise reading, present when kept.
-    pub noise: Option<GpuBuffer>,
-    /// Each frame's luma scene sigma, present when kept.
-    pub frame_sigma: Option<GpuBuffer>,
-    /// Each frame's luma scene cell noise map, present when kept.
-    pub noise_map: Option<GpuBuffer>,
-}
+impl CpuSigmaRing {
+    pub(super) fn new(ring_frames: u32, frame_len: usize) -> Self {
+        let slots = vec![0.0_f32; ring_frames as usize * frame_len];
 
-/// The noise reading, or scene sigma and noise map each frame was filtered with.
-pub(super) struct GpuSnapshotMeasure {
-    /// [READING_AVDS_WORDS] values per ring slot, present when the legacy reading is kept.
-    noise: Option<GpuBuffer>,
-    /// One `f32` scene sigma per ring slot, present when scene snapshots are kept.
-    frame_sigma: Option<GpuBuffer>,
-    /// One cell noise map per ring slot, present when scene snapshots are kept.
-    noise_map: Option<GpuNoiseMapSlots>,
-}
-
-/// The staged luma cell noise map of each ring slot.
-struct GpuNoiseMapSlots {
-    map_len: usize,
-    /// `map_len` values per ring slot.
-    slots: GpuBuffer,
-}
-
-/// A buffer slice measured in 32-bit words from `offset`.
-struct GpuSpan<'a> {
-    buffer: &'a GpuBuffer,
-    offset: usize,
-}
-
-impl GpuSnapshotMeasure {
-    /// Allocates slots for a ring of `ring_frames` frames.
-    ///
-    /// Keeps legacy noise readings when `keeps_noise` is set, and scene sigma + cell noise map
-    /// when `scene_map_len` is `Some(map_len)`.
-    pub(super) fn new(
-        client: &GpuClient,
-        ring_frames: u32,
-        keeps_noise: bool,
-        scene_map_len: Option<usize>,
-    ) -> Result<Self, GpuError> {
-        let noise_len = ring_frames as usize * READING_AVDS_WORDS as usize;
-        let noise = if keeps_noise {
-            let buffer = zeroed_words(client, noise_len)?;
-            Some(buffer)
-        } else {
-            None
-        };
-
-        let (frame_sigma, noise_map) = if let Some(map_len) = scene_map_len {
-            let sigma_buf = zeroed_words(client, ring_frames as usize)?;
-            let map_buf = zeroed_words(client, ring_frames as usize * map_len)?;
-            (
-                Some(sigma_buf),
-                Some(GpuNoiseMapSlots {
-                    map_len,
-                    slots: map_buf,
-                }),
-            )
-        } else {
-            (None, None)
-        };
-
-        Ok(Self {
-            noise,
-            frame_sigma,
-            noise_map,
-        })
+        Self { frame_len, slots }
     }
 
-    /// Values in one frame's legacy noise reading, or 0 when not kept.
-    pub(super) fn noise_len(&self) -> usize {
-        if self.noise.is_some() {
-            READING_AVDS_WORDS as usize
-        } else {
-            0
-        }
+    /// Stores `values` into `ring_slot`.
+    pub(super) fn keep(&mut self, values: &[f32], ring_slot: u32) {
+        debug_assert_eq!(
+            values.len(),
+            self.frame_len,
+            "sigma snapshot length matches plane layout"
+        );
+
+        let start = ring_slot as usize * self.frame_len;
+        let target = &mut self.slots[start..start + self.frame_len];
+        target.copy_from_slice(values);
     }
 
-    /// Values in one frame's scene noise map, or 0 when not kept.
-    pub(super) fn noise_map_len(&self) -> usize {
-        self.noise_map.as_ref().map_or(0, |map| map.map_len)
+    /// Allocates an empty CPU chunk with capacity for [CHUNK_FRAMES] frames.
+    pub(super) fn open_chunk(&self) -> Vec<f32> {
+        Vec::with_capacity(CHUNK_FRAMES as usize * self.frame_len)
     }
 
-    /// Copies what the pass filtered with into the ring slot `ring_slot` of its centre frame.
-    pub(super) fn keep(
-        &self,
-        client: &GpuClient,
-        sources: &PassSources<'_>,
-        ring_slot: u32,
-    ) -> Result<(), GpuError> {
-        let ring_slot = ring_slot as usize;
-
-        if let (Some(noise), Some(history)) = (self.noise.as_ref(), sources.history) {
-            let reading_words = READING_WORDS as usize;
-            let words = READING_AVDS_WORDS as usize;
-            let capacity = history.capacity();
-            let history_slot = (sources.centre_frame % capacity) as usize;
-            let source = GpuSpan {
-                buffer: history.records(),
-                offset: history_slot * reading_words,
-            };
-            let target = GpuSpan {
-                buffer: noise,
-                offset: ring_slot * words,
-            };
-            copy_values(client, &source, &target, words)?;
-        }
-
-        if let (Some(frame_sigma), Some(sigma)) = (self.frame_sigma.as_ref(), sources.scene_sigma) {
-            let source = GpuSpan {
-                buffer: sigma,
-                offset: 0,
-            };
-            let target = GpuSpan {
-                buffer: frame_sigma,
-                offset: ring_slot,
-            };
-            copy_values(client, &source, &target, 1)?;
-        }
-
-        if let (Some(noise_map), Some(scene_map)) = (self.noise_map.as_ref(), sources.scene_map) {
-            let source = GpuSpan {
-                buffer: scene_map,
-                offset: 0,
-            };
-            let target = GpuSpan {
-                buffer: &noise_map.slots,
-                offset: ring_slot * noise_map.map_len,
-            };
-            copy_values(client, &source, &target, noise_map.map_len)?;
-        }
-
-        Ok(())
+    /// Appends `ring_slot`'s sigma values to `chunk`.
+    pub(super) fn measure(&self, ring_slot: u32, chunk: &mut Vec<f32>) {
+        let start = ring_slot as usize * self.frame_len;
+        let values = &self.slots[start..start + self.frame_len];
+        chunk.extend_from_slice(values);
     }
-
-    /// Allocates a chunk with every frame slot zeroed.
-    pub(super) fn open_chunk(&self, client: &GpuClient) -> Result<GpuSnapshotChunk, GpuError> {
-        let frames = CHUNK_FRAMES as usize;
-        let noise_len = frames * self.noise_len();
-        let noise_map_len = frames * self.noise_map_len();
-
-        let noise = if self.noise.is_some() {
-            let buffer = zeroed_words(client, noise_len)?;
-            Some(buffer)
-        } else {
-            None
-        };
-
-        let frame_sigma = if self.frame_sigma.is_some() {
-            let buffer = zeroed_words(client, frames)?;
-            Some(buffer)
-        } else {
-            None
-        };
-
-        let noise_map = if self.noise_map.is_some() {
-            let buffer = zeroed_words(client, noise_map_len)?;
-            Some(buffer)
-        } else {
-            None
-        };
-
-        Ok(GpuSnapshotChunk {
-            noise,
-            frame_sigma,
-            noise_map,
-        })
-    }
-
-    /// Copies ring slot `ring_slot` into frame slot `chunk_frames` of `chunk`.
-    pub(super) fn measure(
-        &self,
-        client: &GpuClient,
-        ring_slot: u32,
-        chunk: &GpuSnapshotChunk,
-        chunk_frames: u32,
-    ) -> Result<(), GpuError> {
-        debug_assert!(chunk_frames < CHUNK_FRAMES, "the chunk has a slot for the frame");
-
-        let ring_slot = ring_slot as usize;
-        let frame_slot = chunk_frames as usize;
-
-        if let (Some(noise), Some(chunk_noise)) = (self.noise.as_ref(), chunk.noise.as_ref()) {
-            let len = self.noise_len();
-            copy_slot(client, noise, chunk_noise, ring_slot, frame_slot, len)?;
-        }
-
-        if let (Some(frame_sigma), Some(chunk_sigma)) =
-            (self.frame_sigma.as_ref(), chunk.frame_sigma.as_ref())
-        {
-            copy_slot(client, frame_sigma, chunk_sigma, ring_slot, frame_slot, 1)?;
-        }
-
-        let noise_map = self.noise_map.as_ref();
-        if let (Some(noise_map), Some(chunk_map)) = (noise_map, chunk.noise_map.as_ref()) {
-            copy_slot(
-                client,
-                &noise_map.slots,
-                chunk_map,
-                ring_slot,
-                frame_slot,
-                noise_map.map_len,
-            )?;
-        }
-
-        Ok(())
-    }
-}
-
-/// Allocates a buffer of `len` zeroed 32-bit words on `client`.
-fn zeroed_words(client: &GpuClient, len: usize) -> Result<GpuBuffer, GpuError> {
-    let bytes = len.max(1) as u64 * WORD_BYTES;
-    let buffer = client.alloc(bytes)?;
-    let whole = buffer.whole();
-    zero_words(client, whole)?;
-
-    Ok(buffer)
-}
-
-/// Copies slot `ring_slot` of `ring`, `len` values per slot, into slot `frame_slot` of `chunk`.
-fn copy_slot(
-    client: &GpuClient,
-    ring: &GpuBuffer,
-    chunk: &GpuBuffer,
-    ring_slot: usize,
-    frame_slot: usize,
-    len: usize,
-) -> Result<(), GpuError> {
-    let source = GpuSpan {
-        buffer: ring,
-        offset: ring_slot * len,
-    };
-    let target = GpuSpan {
-        buffer: chunk,
-        offset: frame_slot * len,
-    };
-
-    copy_values(client, &source, &target, len)
-}
-
-/// Copies `len` 32-bit words from `source` into `target` on the device.
-fn copy_values(
-    client: &GpuClient,
-    source: &GpuSpan<'_>,
-    target: &GpuSpan<'_>,
-    len: usize,
-) -> Result<(), GpuError> {
-    if len == 0 {
-        return Ok(());
-    }
-
-    let bytes = len as u64 * WORD_BYTES;
-    let src_offset = source.offset as u64 * WORD_BYTES;
-    let dst_offset = target.offset as u64 * WORD_BYTES;
-    let src_range = source.buffer.range(src_offset, bytes);
-    let dst_range = target.buffer.range(dst_offset, bytes);
-
-    client.copy_range(src_range, dst_range)
 }

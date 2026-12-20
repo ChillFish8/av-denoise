@@ -5,25 +5,24 @@ use crate::grain::consts::{
     AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
     CELL,
+    CHROMA_SIGMA_LEN,
     CHUNK_FRAMES,
+    CURVE_KNOTS,
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
-    HIST_LEN,
     LAG_COUNT,
     LAG_RECORD_LEN,
     LAGS,
-    LUMA_BINS,
+    LUMA_SIGMA_LEN,
     MAX_LAG_X,
     MAX_LAG_Y,
     PERSISTENCE_LAGS,
-    STD_BUCKETS,
     STRENGTH_GROUPS,
 };
 use crate::grain::fit::{bucket_edges, bucket_of};
 use crate::grain::modes::{GrainRun, StaticGrain, grain_runs};
 use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes};
 use crate::grain::table::{FitOptions, boundary_ticks, build_table};
-use crate::grain::template::high_pass_std;
 
 /// One frame's persistence sums, laid out as in [GrainChunk::frame_records].
 pub(super) type Record = [f64; FRAME_RECORD_LEN];
@@ -72,26 +71,6 @@ pub(super) fn sample_std(values: &[f64]) -> f64 {
     let mean = values.iter().sum::<f64>() / count;
     let squares: f64 = values.iter().map(|value| (value - mean) * (value - mean)).sum();
     (squares / (count - 1.0)).sqrt()
-}
-
-/// The high-pass std of every 8x8 cell of a row-major field, in raster order.
-pub(super) fn field_high_pass_stds(field: &[f64], width: usize, height: usize) -> Vec<f64> {
-    let cell = CELL as usize;
-    let mut stds = Vec::new();
-    for cell_y in 0..height / cell {
-        for cell_x in 0..width / cell {
-            let mut values = Vec::with_capacity(cell * cell);
-            for y in 0..cell {
-                let start = (cell_y * cell + y) * width + cell_x * cell;
-                values.extend_from_slice(&field[start..start + cell]);
-            }
-
-            let std = high_pass_std(&values);
-            stds.push(std);
-        }
-    }
-
-    stds
 }
 
 /// Unit-variance Gaussian samples, Box-Muller over a fixed generator.
@@ -229,19 +208,19 @@ pub(super) fn table_chunk() -> GrainChunk {
     chunk
 }
 
-/// Sets the first frame's source count at `slot` of the histogram.
-pub(super) fn set_source_count(chunk: &mut GrainChunk, slot: usize, count: u32) {
-    chunk.frame_tables[slot] = count as f32;
-}
-
-/// Sets the first frame's one-frame count at `slot` of the histogram.
-pub(super) fn set_frame_count(chunk: &mut GrainChunk, slot: usize, count: u32) {
-    chunk.frame_tables[HIST_LEN + slot] = count as f32;
+/// Sets every frame of a luma chunk to `sigma` and `curve` (both in normalised units).
+pub(super) fn set_luma_sigma(chunk: &mut GrainChunk, sigma: f32, curve: [f32; CURVE_KNOTS]) {
+    chunk.frame_sigma.clear();
+    chunk.frame_sigma.reserve(chunk.frames as usize * LUMA_SIGMA_LEN);
+    for _ in 0..chunk.frames {
+        chunk.frame_sigma.push(sigma);
+        chunk.frame_sigma.extend_from_slice(&curve);
+    }
 }
 
 /// The first frame's 47-value record of one strength group.
 fn group_record_mut(chunk: &mut GrainChunk, group: usize) -> &mut [f32] {
-    let start = 2 * HIST_LEN + group * AUTOCOV_LEN;
+    let start = group * AUTOCOV_LEN;
 
     &mut chunk.frame_tables[start..start + AUTOCOV_LEN]
 }
@@ -262,62 +241,34 @@ pub(super) fn clear_pixels(chunk: &mut GrainChunk) {
     }
 }
 
-/// A chunk whose source blocks all sit in `bucket` in luma bins 4 to 11, with no AR record.
-pub(super) fn chunk_in_bucket(bucket: usize, blocks_per_bin: u32) -> GrainChunk {
-    let mut chunk = table_chunk();
-
-    for bin in 4..12 {
-        set_source_count(&mut chunk, bin * STD_BUCKETS + bucket, blocks_per_bin);
-    }
-
-    chunk
-}
-
-/// A chunk whose source blocks all sit at `std_codes` in luma bins 4 to 11, with an AR record.
+/// A chunk whose frame sigma sits at `std_codes`, with an AR record in its strength group.
 ///
-/// The one-frame blocks sit at `frame_codes` in the same bins, or with the source blocks when it is
-/// `None`. The record goes into the strength group of the source blocks' bucket.
-pub(super) fn chunk_at(std_codes: f32, blocks_per_bin: u32, frame_codes: Option<f32>) -> GrainChunk {
+/// The 5-knot curve sits at `frame_codes` (or `std_codes` when `None`).
+pub(super) fn chunk_at(std_codes: f32, _blocks_per_bin: u32, frame_codes: Option<f32>) -> GrainChunk {
     let record = grain_record();
 
-    chunk_with_record(std_codes, blocks_per_bin, frame_codes, &record)
+    chunk_with_record(std_codes, 0, frame_codes, &record)
 }
 
 /// A chunk as [chunk_at] builds it, with `record` as its AR record.
 pub(super) fn chunk_with_record(
     std_codes: f32,
-    blocks_per_bin: u32,
+    _blocks_per_bin: u32,
     frame_codes: Option<f32>,
     record: &[f64],
 ) -> GrainChunk {
     let edges = bucket_edges();
-    let bucket = bucket_of(std_codes / 255.0, &edges);
-    let mut chunk = chunk_in_bucket(bucket, blocks_per_bin);
-
-    let frame_std = frame_codes.unwrap_or(std_codes);
-    let frame_bucket = bucket_of(frame_std / 255.0, &edges);
-    for bin in 4..12 {
-        set_frame_count(&mut chunk, bin * STD_BUCKETS + frame_bucket, blocks_per_bin);
-    }
-
+    let sigma = std_codes / 255.0;
+    let bucket = bucket_of(sigma, &edges);
+    let mut chunk = table_chunk();
+    let curve_sigma = frame_codes.unwrap_or(std_codes) / 255.0;
+    set_luma_sigma(&mut chunk, sigma, [curve_sigma; CURVE_KNOTS]);
     add_group_record(&mut chunk, bucket / BUCKETS_PER_GROUP, record);
 
     chunk
 }
 
-/// Zeroes the first frame's one-frame counts in every luma bin outside `kept`.
-pub(super) fn keep_frame_bins(chunk: &mut GrainChunk, kept: std::ops::Range<usize>) {
-    for bin in 0..LUMA_BINS {
-        if kept.contains(&bin) {
-            continue;
-        }
-
-        let start = HIST_LEN + bin * STD_BUCKETS;
-        chunk.frame_tables[start..start + STD_BUCKETS].fill(0.0);
-    }
-}
-
-/// A chroma chunk with the frame tables of `cb` and `cr` in every frame.
+/// A chroma chunk with the frame tables and sigmas of `cb` and `cr` in every frame.
 pub(super) fn chroma_chunk(cb: &GrainChunk, cr: &GrainChunk) -> GrainChunk {
     let mut chunk = GrainChunk::empty();
     chunk.frames = cb.frames;
@@ -327,6 +278,31 @@ pub(super) fn chroma_chunk(cb: &GrainChunk, cr: &GrainChunk) -> GrainChunk {
     for (cb_table, cr_table) in cb_tables.iter().zip(cr_tables) {
         chunk.frame_tables.extend_from_slice(cb_table);
         chunk.frame_tables.extend_from_slice(cr_table);
+    }
+
+    if !cb.frame_sigma.is_empty() || !cr.frame_sigma.is_empty() {
+        let frames = cb.frames as usize;
+        chunk.frame_sigma.reserve(frames * CHROMA_SIGMA_LEN);
+        for frame in 0..frames {
+            let cb_start = frame * LUMA_SIGMA_LEN;
+            let cr_start = frame * LUMA_SIGMA_LEN;
+            let cb_slice = cb.frame_sigma.get(cb_start..cb_start + LUMA_SIGMA_LEN);
+            let cr_slice = cr.frame_sigma.get(cr_start..cr_start + LUMA_SIGMA_LEN);
+            let cb_sigma = cb_slice.map_or(0.0, |slice| slice[0]);
+            let cr_sigma = cr_slice.map_or(0.0, |slice| slice[0]);
+            chunk.frame_sigma.push(cb_sigma);
+            chunk.frame_sigma.push(cr_sigma);
+            if let Some(slice) = cb_slice {
+                chunk.frame_sigma.extend_from_slice(&slice[1..]);
+            } else {
+                chunk.frame_sigma.extend_from_slice(&[0.0; CURVE_KNOTS]);
+            }
+            if let Some(slice) = cr_slice {
+                chunk.frame_sigma.extend_from_slice(&slice[1..]);
+            } else {
+                chunk.frame_sigma.extend_from_slice(&[0.0; CURVE_KNOTS]);
+            }
+        }
     }
 
     chunk

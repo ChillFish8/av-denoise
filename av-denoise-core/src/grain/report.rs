@@ -1,17 +1,14 @@
 use super::chunk::GrainChunk;
 use super::consts::{
-    CHROMA_LAGS,
     CHROMA_PLANES,
-    CHROMA_RECORD_LEN,
+    CHROMA_SIGMA_LEN,
     FRAME_RECORD_LEN,
     LAG_RECORD_LEN,
+    LUMA_SIGMA_LEN,
     MIN_FRAME_CELLS,
     PERSISTENCE_LAGS,
 };
 use super::segment::SceneGrain;
-
-/// The lag a chroma strength reads, the first part of each plane's record.
-const STRENGTH_LAG: usize = 1;
 
 /// One frame's grain strength and persistence.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -22,11 +19,11 @@ pub struct FrameGrain {
     pub scene: u64,
     /// How many 8x8 cells the reading rests on, counting the pairs on both sides of the frame.
     pub cells: u32,
-    /// The grain std in 8-bit code values, `None` with too few cells or no grain.
+    /// The grain std in 8-bit code values, `None` when not measured or zero.
     pub strength: Option<f64>,
-    /// The Cb grain std in 8-bit code values, `None` with too few cells or no chroma reading.
+    /// The Cb grain std in 8-bit code values, `None` when not measured or zero.
     pub strength_cb: Option<f64>,
-    /// The Cr grain std in 8-bit code values, `None` with too few cells or no chroma reading.
+    /// The Cr grain std in 8-bit code values, `None` when not measured or zero.
     pub strength_cr: Option<f64>,
     /// The share of the grain unchanged from 1 to 8 frames away, each between 0 and 1.
     ///
@@ -44,13 +41,15 @@ pub fn frame_rows(scenes: &[SceneGrain]) -> Vec<FrameGrain> {
     let mut rows = Vec::new();
     for (scene_index, scene) in ordered.into_iter().enumerate() {
         let records = joined_records(&scene.chunks, FRAME_RECORD_LEN);
-        let chroma_records = joined_records(&scene.chroma_chunks, CHROMA_RECORD_LEN);
+        let luma_sigmas = joined_sigmas(&scene.chunks, LUMA_SIGMA_LEN);
+        let chroma_sigmas = joined_sigmas(&scene.chroma_chunks, CHROMA_SIGMA_LEN);
         let frame_count = records.len() / FRAME_RECORD_LEN;
         for index in 0..frame_count {
             let sums = window_sums(&records, index);
-            let chroma_strengths = chroma_strength(&chroma_records, index);
+            let strength = luma_strength(&luma_sigmas, index);
+            let chroma_strengths = chroma_strength(&chroma_sigmas, index);
             let frame = scene.first_frame + index as u64;
-            let row = row_of(frame, scene_index as u64, &sums, chroma_strengths);
+            let row = row_of(frame, scene_index as u64, &sums, strength, chroma_strengths);
             rows.push(row);
         }
     }
@@ -75,6 +74,49 @@ fn joined_records(chunks: &[GrainChunk], record_len: usize) -> Vec<f64> {
     records
 }
 
+/// The chunks' frame sigmas joined in frame order, with zeros for any that are missing.
+fn joined_sigmas(chunks: &[GrainChunk], sigma_len: usize) -> Vec<f32> {
+    let total_frames: usize = chunks.iter().map(|chunk| chunk.frames as usize).sum();
+    let mut sigmas = vec![0.0_f32; total_frames * sigma_len];
+
+    let mut offset = 0;
+    for chunk in chunks {
+        let chunk_len = chunk.frames as usize * sigma_len;
+        let available = chunk.frame_sigma.len().min(chunk_len);
+        let target = &mut sigmas[offset..offset + available];
+        target.copy_from_slice(&chunk.frame_sigma[..available]);
+        offset += chunk_len;
+    }
+
+    sigmas
+}
+
+fn sigma_to_strength(sigma: f32) -> Option<f64> {
+    let value = f64::from(sigma);
+    let positive = value.is_finite() && value > 0.0;
+
+    positive.then_some(value * 255.0)
+}
+
+fn luma_strength(luma_sigmas: &[f32], index: usize) -> Option<f64> {
+    let offset = index * LUMA_SIGMA_LEN;
+    let sigma = *luma_sigmas.get(offset)?;
+
+    sigma_to_strength(sigma)
+}
+
+fn chroma_strength(chroma_sigmas: &[f32], index: usize) -> [Option<f64>; CHROMA_PLANES] {
+    let offset = index * CHROMA_SIGMA_LEN;
+    if offset + CHROMA_PLANES > chroma_sigmas.len() {
+        return [None; CHROMA_PLANES];
+    }
+
+    let cb = sigma_to_strength(chroma_sigmas[offset]);
+    let cr = sigma_to_strength(chroma_sigmas[offset + 1]);
+
+    [cb, cr]
+}
+
 /// The cell count, auto sum and cross sum of each lag, pooled over the pairs behind and ahead.
 fn window_sums(records: &[f64], index: usize) -> [[f64; LAG_RECORD_LEN]; PERSISTENCE_LAGS] {
     let mut sums = [[0.0; LAG_RECORD_LEN]; PERSISTENCE_LAGS];
@@ -85,24 +127,6 @@ fn window_sums(records: &[f64], index: usize) -> [[f64; LAG_RECORD_LEN]; PERSIST
     }
 
     sums
-}
-
-/// The Cb and Cr strength of frame `index`, pooled over the pairs behind and ahead.
-fn chroma_strength(chroma_records: &[f64], index: usize) -> [Option<f64>; CHROMA_PLANES] {
-    let mut strengths = [None; CHROMA_PLANES];
-    for (plane, strength) in strengths.iter_mut().enumerate() {
-        let part_offset = plane * CHROMA_LAGS * LAG_RECORD_LEN;
-        let sums = pooled_sums(
-            chroma_records,
-            CHROMA_RECORD_LEN,
-            index,
-            part_offset,
-            STRENGTH_LAG,
-        );
-        *strength = strength_of(&sums);
-    }
-
-    strengths
 }
 
 /// The `[cells, auto, cross]` part at `part_offset` of frame `index`'s record, plus the same part
@@ -145,6 +169,7 @@ fn row_of(
     frame: u64,
     scene: u64,
     sums: &[[f64; LAG_RECORD_LEN]; PERSISTENCE_LAGS],
+    strength: Option<f64>,
     chroma_strengths: [Option<f64>; CHROMA_PLANES],
 ) -> FrameGrain {
     let mut persistence = [None; PERSISTENCE_LAGS];
@@ -157,7 +182,6 @@ fn row_of(
     }
 
     let [cells, _, _] = sums[0];
-    let strength = strength_of(&sums[0]);
     let [strength_cb, strength_cr] = chroma_strengths;
 
     FrameGrain {
@@ -169,14 +193,6 @@ fn row_of(
         strength_cr,
         persistence,
     }
-}
-
-/// The grain std in 8-bit code values of pooled lag-1 sums, `None` when they are not readable.
-fn strength_of(sums: &[f64; LAG_RECORD_LEN]) -> Option<f64> {
-    let [cells, auto_sum, _] = *sums;
-    let lag_one_readable = readable(cells, auto_sum);
-
-    lag_one_readable.then(|| (auto_sum / cells).sqrt() * 255.0)
 }
 
 fn readable(cells: f64, auto_sum: f64) -> bool {

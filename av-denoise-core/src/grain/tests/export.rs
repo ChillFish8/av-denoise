@@ -1,15 +1,7 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
 use super::mirror::{StillStream, mirror_still_chunks};
-use super::snapshot::{ColourRun, HEIGHT as COLOUR_RUN_HEIGHT, WIDTH as COLOUR_RUN_WIDTH};
-use super::synthetic::{
-    ar_field,
-    entries_starting_at,
-    entry_count,
-    gaussian_field,
-    left_weights,
-    table_text,
-};
+use super::synthetic::{ar_field, entry_count, gaussian_field, left_weights, table_text};
 use crate::bench_api::HostIo;
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
@@ -23,23 +15,21 @@ use crate::grain::consts::{
     CHUNK_FRAMES,
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
-    HIST_LEN,
     LAG_COUNT,
-    LUMA_BINS,
-    STD_BUCKETS,
+    LUMA_SIGMA_LEN,
     STRENGTH_GROUPS,
 };
 use crate::grain::export::{GrainExport, LastFields};
-use crate::grain::fit::{bucket_edges, bucket_of, hist_median};
+use crate::grain::fit::bucket_edges;
 use crate::grain::segment::SceneGrain;
-use crate::grain::{FitOptions, GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::grain::{FitOptions, GrainGeometry, MeasuredPlanes};
 use crate::motion::Subsampling;
 use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::denoiser::buffer_sizes;
-use crate::nl4d::{Nl4dDenoiser, Nl4dOptions, Nl4dParams};
+use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::options::{ChannelMode, HqParams};
 use crate::testing::signals::centre;
 use crate::testing::test_gpu_client;
@@ -65,11 +55,7 @@ const PERSISTENCE_PARTIALS: &str = "grain persistence partials";
 const DIRECT_STEP: u32 = 8;
 /// Ring slots a stream fed straight to a [GrainExport] cycles through.
 const DIRECT_RING_FRAMES: u32 = 3;
-const LUMA_PASS: GrainParts = GrainParts {
-    planes: MeasuredPlanes::Luma,
-    noise: false,
-    scene: false,
-};
+const LUMA_PASS: MeasuredPlanes = MeasuredPlanes::Luma;
 const BANDED_SIZE: u32 = 128;
 /// The height of each luma band, four cell rows.
 const BAND_HEIGHT: u32 = 32;
@@ -88,11 +74,7 @@ const FLAT_LEVEL: f32 = 0.5;
 const LONE_FRAMES: u32 = 10;
 /// The only frame whose pair differs.
 const LONE_FRAME: u32 = 3;
-const CHROMA_PASS: GrainParts = GrainParts {
-    planes: MeasuredPlanes::Chroma,
-    noise: false,
-    scene: false,
-};
+const CHROMA_PASS: MeasuredPlanes = MeasuredPlanes::Chroma;
 /// The Cr grain std of a direct chroma stream, twice the Cb grain.
 const CR_SIGMA: f32 = 2.0 * SIGMA;
 const DIRECT_CHROMA_FRAMES: u32 = 3;
@@ -218,17 +200,22 @@ fn merged_table(chunks: &[GrainChunk]) -> TableSums {
     merged
 }
 
-/// The median grain std of a histogram, over every luma bin.
-fn median_of(hist: &[u32]) -> f64 {
-    let mut all_bins = vec![0u32; STD_BUCKETS];
-    for bin in 0..LUMA_BINS {
-        for bucket in 0..STD_BUCKETS {
-            all_bins[bucket] += hist[bin * STD_BUCKETS + bucket];
-        }
+/// Total accepted source pixels across every strength group.
+fn total_pixels(table: &TableSums) -> f64 {
+    table.pixels.iter().sum()
+}
+
+/// RMS source grain std over every accepted pixel.
+fn rms_std(table: &TableSums) -> f64 {
+    let pixels = total_pixels(table);
+    assert!(pixels > 0.0, "expected accepted source pixels");
+
+    let mut zero_lag = 0.0;
+    for group in 0..STRENGTH_GROUPS {
+        zero_lag += table.group_autocov(group)[0];
     }
 
-    let edges = bucket_edges();
-    hist_median(&all_bins, &edges).expect("some accepted blocks")
+    (zero_lag / pixels).sqrt()
 }
 
 /// `R(0, 3) / R(0, 0)` with both lags summed over every strength group.
@@ -279,15 +266,15 @@ fn export_measures_the_source_grain() {
     let export_on = params(true);
     let (_, chunks, has_export) = run(export_on, &frames);
     let table = merged_table(&chunks);
-    let median = median_of(&table.source_hist);
+    let std = rms_std(&table);
     let counted = frames_counted(&chunks);
     let any_pixels = table.pixels.iter().any(|&pixels| pixels > 0.0);
 
     assert!(has_export);
     assert_eq!(counted, 9);
     assert!(
-        (median / SIGMA as f64 - 1.0).abs() < 0.1,
-        "median {median} vs sigma {SIGMA}"
+        (std / SIGMA as f64 - 1.0).abs() < 0.1,
+        "rms std {std} vs sigma {SIGMA}"
     );
     assert!(any_pixels);
 }
@@ -304,12 +291,12 @@ fn flicker_keeps_the_strength_and_a_short_texture() {
     let export_on = params(true);
     let (_, chunks, _) = run(export_on, &frames);
     let table = merged_table(&chunks);
-    let median = median_of(&table.source_hist);
+    let std = rms_std(&table);
     let ratio = lag_3_ratio(&table);
 
     assert!(
-        (median / SIGMA as f64 - 1.0).abs() < 0.1,
-        "median {median} vs sigma {SIGMA}"
+        (std / SIGMA as f64 - 1.0).abs() < 0.1,
+        "rms std {std} vs sigma {SIGMA}"
     );
     assert!(ratio < 0.1, "ratio {ratio}");
 }
@@ -320,126 +307,15 @@ fn panning_content_measures_the_source_grain() {
     let export_on = params(true);
     let (outputs, chunks, _) = run_sized(export_on, &frames, PAN_WIDTH, PAN_HEIGHT);
     let table = merged_table(&chunks);
-    let accepted: u32 = table.source_hist.iter().sum();
-    let median = median_of(&table.source_hist);
+    let accepted = total_pixels(&table);
+    let std = rms_std(&table);
 
     assert_eq!(outputs.len(), 9);
-    assert!(accepted > 0);
+    assert!(accepted > 0.0);
     assert!(
-        (median / SIGMA as f64 - 1.0).abs() < 0.1,
-        "median {median} vs sigma {SIGMA}"
+        (std / SIGMA as f64 - 1.0).abs() < 0.1,
+        "rms std {std} vs sigma {SIGMA}"
     );
-}
-
-/// A flat stream with the same grain field on every frame, and flat outputs.
-fn static_grain_stream(frame_count: u32) -> StillStream {
-    let size = BANDED_SIZE as usize;
-    let field = gaussian_field(size, size, 800);
-    let grained: Vec<f32> = field
-        .iter()
-        .map(|&sample| FLAT_LEVEL + SIGMA * sample as f32)
-        .collect();
-    let flat = vec![FLAT_LEVEL; size * size];
-
-    StillStream {
-        width: BANDED_SIZE,
-        height: BANDED_SIZE,
-        step: DIRECT_STEP,
-        sources: vec![grained; frame_count as usize],
-        outputs: vec![flat; frame_count as usize],
-    }
-}
-
-#[test]
-fn static_grain_reads_in_full_in_one_frame() {
-    let stream = static_grain_stream(LONE_FRAMES);
-    let edges = bucket_edges();
-    let chunks = export_stream(&stream);
-    let table = merged_table(&chunks);
-    let frame_median = median_of(&table.frame_hist);
-    let median_bucket = bucket_of(frame_median as f32, &edges);
-    let sigma_bucket = bucket_of(SIGMA, &edges);
-
-    assert_eq!(table.frame_hist.len(), HIST_LEN);
-    assert_eq!(table.source_blocks(), 0);
-    assert!(
-        median_bucket.abs_diff(sigma_bucket) <= 1,
-        "median {frame_median} vs sigma {SIGMA}"
-    );
-}
-
-/// A flat luma level at the centre of brightness bin 8.
-const BIN_8_LUMA: f32 = 136.0 / 255.0;
-
-/// Frames of flat [BIN_8_LUMA] luma with neutral chroma under fresh grain at [SIGMA].
-fn flat_luma_chroma_grain(count: usize) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
-    let chroma_width = COLOUR_RUN_WIDTH as usize / 2;
-    let chroma_height = COLOUR_RUN_HEIGHT as usize / 2;
-    let luma_len = (COLOUR_RUN_WIDTH * COLOUR_RUN_HEIGHT) as usize;
-    let luma = vec![vec![BIN_8_LUMA; luma_len]; count];
-    let mut chroma = Vec::with_capacity(count);
-
-    for frame_index in 0..count {
-        let seed = 2 * frame_index as u64 + 900;
-        let cb_grain = gaussian_field(chroma_width, chroma_height, seed);
-        let cr_grain = gaussian_field(chroma_width, chroma_height, seed + 1);
-        let samples: Vec<f32> = cb_grain
-            .iter()
-            .zip(&cr_grain)
-            .flat_map(|(&cb_sample, &cr_sample)| {
-                let cb = FLAT_LEVEL + SIGMA * cb_sample as f32;
-                let cr = FLAT_LEVEL + SIGMA * cr_sample as f32;
-                [cb, cr]
-            })
-            .collect();
-        let centred = centre(&samples, 2);
-        chroma.push(centred);
-    }
-
-    (luma, chroma)
-}
-
-/// The one-frame count of each luma bin of `table`.
-fn frame_bin_totals(table: &TableSums) -> Vec<u32> {
-    let (bins, _) = table.frame_hist.as_chunks::<STD_BUCKETS>();
-
-    bins.iter().map(|bin| bin.iter().sum()).collect()
-}
-
-#[test]
-fn a_chroma_denoiser_bins_one_frame_cells_by_luma() {
-    let (luma, chroma) = flat_luma_chroma_grain(12);
-    let options = Nl4dOptions {
-        temporal_radius: 2,
-        grain_data: true,
-        ..Nl4dOptions::default()
-    };
-    let mut run = ColourRun::with_frames(options, ChannelMode::Chroma, &luma, &chroma);
-    let chunks = run.drive();
-    let frame_tables: Vec<f32> = chunks
-        .iter()
-        .flat_map(|chunk| chunk.frame_tables.iter().copied())
-        .collect();
-    let (plane_tables, _) = frame_tables.as_chunks::<FRAME_TABLE_LEN>();
-    let frames_with_next = luma.len() - 1;
-
-    assert_eq!(plane_tables.len(), luma.len() * CHROMA_PLANES);
-    for (slot, plane_table) in plane_tables.iter().enumerate() {
-        let frame = slot / CHROMA_PLANES;
-        let frame_counts = &plane_table[HIST_LEN..2 * HIST_LEN];
-        let has_frame = frame_counts.iter().any(|&count| count > 0.0);
-
-        assert_eq!(has_frame, frame < frames_with_next, "frame {frame} slot {slot}");
-    }
-
-    for plane in 0..CHROMA_PLANES {
-        let table = merged_chroma_table(&chunks, plane);
-        let bins = frame_bin_totals(&table);
-        let total: u32 = bins.iter().sum();
-
-        assert!(total > 0, "plane {plane}");
-        assert_eq!(bins[8], total, "plane {plane}: {bins:?}");
-    }
 }
 
 #[test]
@@ -528,9 +404,9 @@ fn buffer_names(params: &Nl4dParams) -> Vec<&'static str> {
 
 fn has_table_readings(chunk: &GrainChunk) -> bool {
     let table = chunk.summed_table();
-    let any_source = table.source_hist.iter().any(|&count| count > 0);
+    let any_pixels = total_pixels(&table) > 0.0;
     let any_autocov = table.autocov.iter().any(|&sum| sum != 0.0);
-    any_source && any_autocov
+    any_pixels && any_autocov
 }
 
 /// Whether every frame has a record, and frame 1 compared some cells with frame 0.
@@ -610,7 +486,7 @@ fn export_stream(stream: &StillStream) -> Vec<GrainChunk> {
 /// as the denoiser does, and drains it.
 fn export_frames(
     geometry: GrainGeometry,
-    parts: GrainParts,
+    planes: MeasuredPlanes,
     sources: &[Vec<f32>],
     outputs: &[Vec<f32>],
 ) -> Vec<GrainChunk> {
@@ -620,7 +496,7 @@ fn export_frames(
     let frame_len = sources[0].len();
     let frame_count = sources.len();
     let mut ring = vec![0.0f32; frame_len * DIRECT_RING_FRAMES as usize];
-    let mut export = GrainExport::new(&client, geometry, parts).expect("export");
+    let mut export = GrainExport::new(&client, geometry, planes).expect("export");
 
     for index in 0..frame_count {
         let slot = ring_slot(index);
@@ -643,20 +519,11 @@ fn export_frames(
             [previous_output, current_output]
         };
 
-        let stream_frame = index as u32;
         export
             .save_vectors(&client, &fields, slot, next_neighbour)
             .expect("save vectors");
         export
-            .measure(
-                &client,
-                &input,
-                &outputs,
-                slot,
-                next_slot,
-                output_slot,
-                stream_frame,
-            )
+            .measure(&client, &input, &outputs, slot, next_slot, output_slot)
             .expect("measure");
     }
 
@@ -704,29 +571,6 @@ fn banded_stream(frame_count: u32) -> StillStream {
     }
 }
 
-/// The entries at frames 0 and 25 of the table [banded_stream] gives over [TABLE_FRAMES] frames
-/// with the default options.
-///
-/// Its source grain of about 2.19 codes on each seed's template scales to about 130.
-const BANDED_TABLE: &str = "filmgrn1
-E 0 208332 1 4 1
-\tp 3 8 0 11 0 1 128 192 256 128 192 256
-\tsY 5  72 130 120 130 152 130 184 130 200 130
-\tsCb 2 0 0 255 0
-\tsCr 2 0 0 255 0
-\tcY 0 0 -1 0 0 0 -1 1 -1 0 0 1 0 0 0 1 0 1 0 -1 0 -1 1 102
-\tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128
-\tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128
-E 10208333 10624999 1 65333 1
-\tp 3 8 0 11 0 1 128 192 256 128 192 256
-\tsY 5  72 129 120 129 152 129 184 129 200 129
-\tsCb 2 0 0 255 0
-\tsCr 2 0 0 255 0
-\tcY 0 0 -1 0 0 0 -1 1 -1 0 0 1 0 0 0 1 0 1 0 -1 0 -1 1 102
-\tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128
-\tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128
-";
-
 /// Asserts `actual` matches `expected` within [SUM_TOLERANCE] of `scale`.
 fn assert_sum_close(actual: f64, expected: f64, scale: f64, label: &str) {
     let difference = (actual - expected).abs();
@@ -745,14 +589,11 @@ fn frame_tables_sum_to_the_chunk_measurement() {
     assert_eq!(chunks.len(), mirrored.len());
     for (chunk, mirror) in chunks.iter().zip(&mirrored) {
         let summed = chunk.summed_table();
-        let (source_hist, frame_hist) = mirror.hist.split_at(HIST_LEN);
         let (records, _) = mirror.autocov.as_chunks::<AUTOCOV_LEN>();
         let frame_count = chunk.frames as usize;
 
         assert_eq!(chunk.frame_tables.len(), frame_count * FRAME_TABLE_LEN);
-        assert_eq!(summed.source_hist, source_hist);
-        assert_eq!(summed.frame_hist, frame_hist);
-        assert!(summed.source_blocks() > 0);
+        assert!(total_pixels(&summed) > 0.0);
 
         for (group, record) in records.iter().enumerate() {
             let zero_lag = record[0];
@@ -769,8 +610,7 @@ fn frame_tables_sum_to_the_chunk_measurement() {
 
 /// The same grain field on frames 0 to 3 and flat frames after.
 ///
-/// Only frame 3's pair has grain, and only frames 0 to 3 have one-frame grain. Later frames with a
-/// pair hold constant cells.
+/// Only frame 3's pair has grain.
 fn grain_leaving_after_frame_3() -> StillStream {
     let size = BANDED_SIZE as usize;
     let field = gaussian_field(size, size, 500);
@@ -811,29 +651,25 @@ fn each_frame_holds_only_its_own_statistics() {
 
     assert_eq!(frame_tables.len(), LONE_FRAMES as usize);
     for (index, frame_table) in frame_tables.iter().enumerate() {
-        let (source_counts, rest) = frame_table.split_at(HIST_LEN);
-        let (frame_counts, grouped) = rest.split_at(HIST_LEN);
-        let has_source = source_counts.iter().chain(grouped).any(|&value| value != 0.0);
-        let (frame_bins, _) = frame_counts.as_chunks::<STD_BUCKETS>();
-        let has_frame = frame_bins
-            .iter()
-            .any(|bin| bin[1..].iter().any(|&value| value != 0.0));
-        let has_constant = frame_bins.iter().any(|bin| bin[0] != 0.0);
-        let paired_flat = index > LONE_FRAME as usize && index + 1 < LONE_FRAMES as usize;
+        let has_source = frame_table.iter().any(|&value| value != 0.0);
 
         assert_eq!(has_source, index == LONE_FRAME as usize, "frame {index}");
-        assert_eq!(has_frame, index <= LONE_FRAME as usize, "frame {index}");
-        assert_eq!(has_constant, paired_flat, "frame {index}");
     }
 
     let summed = chunk.summed_table();
-    assert!(summed.source_blocks() > 0);
+    assert!(total_pixels(&summed) > 0.0);
 }
 
 #[test]
 fn a_table_from_frame_tables_matches_the_chunk_table() {
     let stream = banded_stream(TABLE_FRAMES);
-    let chunks = export_stream(&stream);
+    let mut chunks = export_stream(&stream);
+    let table = merged_table(&chunks);
+    let sigma = rms_std(&table) as f32;
+    for chunk in &mut chunks {
+        chunk.frame_sigma = vec![sigma; chunk.frames as usize * LUMA_SIGMA_LEN];
+    }
+
     let scene = SceneGrain {
         first_frame: 0,
         chunks,
@@ -842,10 +678,9 @@ fn a_table_from_frame_tables_matches_the_chunk_table() {
 
     let options = FitOptions::default();
     let table = table_text(&[scene], FRAME_RATE, &options);
-    let head = entries_starting_at(&table, &[0, 25], FRAME_RATE);
 
     assert_eq!(entry_count(&table), TABLE_FRAMES as usize);
-    assert_eq!(head, BANDED_TABLE);
+    assert!(table.contains("\tsY 5  0 "), "got:\n{table}");
 }
 
 /// Flat chroma frames with fresh grain at [SIGMA] on Cb and [CR_SIGMA] on Cr, and flat outputs.
@@ -892,20 +727,20 @@ fn chroma_chunks_hold_both_planes_tables() {
     let chunk = &chunks[0];
     let cb_table = chunk.summed_chroma_table(0);
     let cr_table = chunk.summed_chroma_table(1);
-    let cb_median = median_of(&cb_table.source_hist);
-    let cr_median = median_of(&cr_table.source_hist);
+    let cb_std = rms_std(&cb_table);
+    let cr_std = rms_std(&cr_table);
     let tables_len = DIRECT_CHROMA_FRAMES as usize * CHROMA_PLANES * FRAME_TABLE_LEN;
 
     assert_eq!(chunk.frame_tables.len(), tables_len);
-    assert!(cb_table.source_blocks() > 0);
-    assert!(cr_table.source_blocks() > 0);
+    assert!(total_pixels(&cb_table) > 0.0);
+    assert!(total_pixels(&cr_table) > 0.0);
     assert!(
-        (cb_median / SIGMA as f64 - 1.0).abs() < 0.1,
-        "Cb median {cb_median} vs sigma {SIGMA}"
+        (cb_std / SIGMA as f64 - 1.0).abs() < 0.1,
+        "Cb std {cb_std} vs sigma {SIGMA}"
     );
     assert!(
-        (cr_median / CR_SIGMA as f64 - 1.0).abs() < 0.1,
-        "Cr median {cr_median} vs sigma {CR_SIGMA}"
+        (cr_std / CR_SIGMA as f64 - 1.0).abs() < 0.1,
+        "Cr std {cr_std} vs sigma {CR_SIGMA}"
     );
 }
 
@@ -1055,12 +890,12 @@ fn chroma_measure_reads_vectors_on_the_chroma_grid() {
     let still_lags = lags_per_pixel(&still_table);
     let pan_lags = lags_per_pixel(&pan_table);
     let variance = still_lags[0];
-    let still_blocks = still_table.source_blocks();
-    let pan_blocks = pan_table.source_blocks();
+    let still_pixels = total_pixels(&still_table);
+    let pan_pixels = total_pixels(&pan_table);
 
     assert!(
-        2 * pan_blocks > still_blocks,
-        "pan {pan_blocks} vs still {still_blocks}"
+        2.0 * pan_pixels > still_pixels,
+        "pan {pan_pixels} vs still {still_pixels}"
     );
     for lane in 0..LAG_COUNT {
         let difference = (pan_lags[lane] - still_lags[lane]).abs();

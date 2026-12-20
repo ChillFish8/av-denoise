@@ -1,7 +1,9 @@
 use crate::gpu::parity::assert_same_bits;
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::grain::consts::CHUNK_FRAMES;
-use crate::noise::{READING_AVDS_WORDS, READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
+use crate::noise::{READING_SIGMA, READING_SIGMA_LOW, READING_WORDS};
+
+const SNAPSHOT_WORDS: usize = 11;
 use crate::testing::test_gpu_client;
 
 /// Width and height of each frame-sized copy case.
@@ -257,7 +259,7 @@ fn scene_store_plane_matches_host() {
 fn nl4d_snapshot_copy_matches_host() {
     let client = test_gpu_client();
     let chunk_frames = CHUNK_FRAMES as usize;
-    let slot_lengths = [("noise", READING_AVDS_WORDS as usize)];
+    let slot_lengths = [("noise", SNAPSHOT_WORDS)];
 
     for (label, slot_len) in slot_lengths {
         let copy = RingCopy {
@@ -276,7 +278,7 @@ fn nl4d_snapshot_copy_matches_host() {
 fn nl4d_snapshot_keep_matches_host() {
     let client = test_gpu_client();
     let reading_words = READING_WORDS as usize;
-    let avds_words = READING_AVDS_WORDS as usize;
+    let avds_words = SNAPSHOT_WORDS;
     let noise_ring_len = RING_FRAMES * avds_words;
     let noise_slot_start = KEEP_RING_SLOT * avds_words;
 

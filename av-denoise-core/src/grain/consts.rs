@@ -1,9 +1,6 @@
 /// Side length of a measured block in pixels.
 pub(crate) const CELL: u32 = 8;
-pub(crate) const LUMA_BINS: usize = 16;
 pub(crate) const STD_BUCKETS: usize = 64;
-/// Counts in one histogram, luma bins by std buckets.
-pub(crate) const HIST_LEN: usize = LUMA_BINS * STD_BUCKETS;
 /// The 46 half-plane autocovariance lags, with `dy` in `0..=3` and `dx` in `-6..=6`.
 pub(crate) const LAG_COUNT: usize = 46;
 /// The lag sums plus the accepted pixel count.
@@ -13,8 +10,16 @@ pub(crate) const STRENGTH_GROUPS: usize = 16;
 pub(crate) const BUCKETS_PER_GROUP: usize = STD_BUCKETS / STRENGTH_GROUPS;
 /// One autocovariance record per strength group.
 pub(crate) const GROUPED_AUTOCOV_LEN: usize = STRENGTH_GROUPS * AUTOCOV_LEN;
-/// Values in one frame's table statistics, the two histograms, the grouped lag sums and pixels.
-pub(crate) const FRAME_TABLE_LEN: usize = 2 * HIST_LEN + GROUPED_AUTOCOV_LEN;
+/// Values in one frame's table statistics, the grouped lag sums and pixel counts.
+pub(crate) const FRAME_TABLE_LEN: usize = GROUPED_AUTOCOV_LEN;
+/// Number of luma knots stored per plane sigma curve.
+pub(crate) const CURVE_KNOTS: usize = 5;
+/// The 8-bit luma values of the five curve knots.
+pub(crate) const CURVE_LUMA_KNOTS: [u8; CURVE_KNOTS] = [0, 64, 128, 192, 255];
+/// Values in one luma frame's sigma reading, the frame sigma followed by the 5-knot luma curve.
+pub(crate) const LUMA_SIGMA_LEN: usize = 1 + CURVE_KNOTS;
+/// Values in one chroma frame's sigma reading, Cb/Cr sigmas followed by Cb and Cr 5-knot curves.
+pub(crate) const CHROMA_SIGMA_LEN: usize = CHROMA_PLANES + CHROMA_PLANES * CURVE_KNOTS;
 /// One cell's autocovariance record followed by its strength group.
 pub(crate) const PARTIAL_LEN: usize = AUTOCOV_LEN + 1;
 /// Threads per cube that reduce one lane of every cell's partial.
@@ -90,26 +95,12 @@ pub(crate) const PATTERNS: [u64; PROJECTIONS] = [
     0x9669_9669_9669_9669,
 ];
 
-/// Fewest one-frame blocks for a luma bin to give a strength reading.
-///
-/// A bin with fewer one-frame blocks is left out of the segment's strength.
-pub(crate) const MIN_BLOCKS_PER_BIN: u64 = 200;
-/// Fewest readable luma bins for a segment to have its own strength.
-pub(crate) const MIN_POPULATED_BINS: usize = 3;
 /// Fewest source pixels for a segment to solve its own texture.
 pub(crate) const MIN_AR_PIXELS: f64 = 50_000.0;
 /// Most completed frames per [GrainChunk](crate::grain::GrainChunk).
 pub(crate) const CHUNK_FRAMES: u32 = 24;
-/// The median source std ratio, either way, past which a chunk starts a new segment.
+/// The median frame sigma ratio, either way, past which a chunk starts a new segment.
 pub(crate) const DRIFT: f64 = 1.15;
-/// Fewest source blocks for a chunk to start a new segment.
-pub(crate) const MIN_CHUNK_BLOCKS: u64 = 2_000;
-/// Templates measured when calibrating a texture's std.
-pub(crate) const TEMPLATE_SEEDS: u32 = 24;
-/// AV1 allows at most 14 luma scaling points.
-pub(crate) const MAX_POINTS: usize = 14;
-/// AV1 allows at most 10 scaling points per chroma plane.
-pub(crate) const MAX_CHROMA_POINTS: usize = 10;
 
 const fn lag_table() -> [(i32, i32); LAG_COUNT] {
     let mut table = [(0, 0); LAG_COUNT];
@@ -208,6 +199,14 @@ impl MeasuredPlanes {
         }
     }
 
+    /// Values in one frame's sigma reading.
+    pub(crate) fn frame_sigma_len(self) -> usize {
+        match self {
+            MeasuredPlanes::Luma => LUMA_SIGMA_LEN,
+            MeasuredPlanes::Chroma => CHROMA_SIGMA_LEN,
+        }
+    }
+
     /// The history and partials values the measurement holds over every channel it reads.
     pub(crate) fn buffer_lens(self, width: u32, height: u32) -> (u64, u64) {
         let history_len = persistence_history_len(width, height);
@@ -224,17 +223,6 @@ impl MeasuredPlanes {
             },
         }
     }
-}
-
-/// Which measurements a grain export runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GrainParts {
-    /// The planes the pass measures.
-    pub planes: MeasuredPlanes,
-    /// Whether each frame keeps the legacy noise reading it was filtered with.
-    pub noise: bool,
-    /// Whether each frame keeps the scene frame sigma and cell noise map.
-    pub scene: bool,
 }
 
 /// The geometry a grain export is built for.

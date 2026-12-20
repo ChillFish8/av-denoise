@@ -1,26 +1,23 @@
-use crate::grain::consts::{AR_COEFFS, AR_OFFSETS, CELL, LAGS, STD_MAX, TEMPLATE_SEEDS};
-use crate::grain::fit::code_step;
+use crate::grain::consts::{AR_COEFFS, AR_OFFSETS, LAGS};
 use crate::grain::gaussian::GAUSSIAN_SEQUENCE;
 use crate::grain::template::{
     Av1Random,
     ChromaPlane,
     TemplatePlane,
     chroma_template,
-    curve_cells,
-    even_offsets,
-    high_pass_curve,
-    high_pass_std,
     luma_template,
-    median_high_pass,
-    median_of,
     seed_sigma,
-    template_seed,
-    unit_cells,
 };
 
 const SCENE_EIGHT: [i32; AR_COEFFS] = [
     0, 0, -4, 6, 1, -1, 0, -1, -1, 4, -19, -7, 0, -2, -3, 3, -21, 61, 15, 1, -2, 5, -22, 71,
 ];
+
+const TEMPLATE_SEEDS: u32 = 24;
+
+fn template_seed(index: u32) -> u16 {
+    ((1000 + 7919 * index) & 0xFFFF) as u16
+}
 
 /// The sum and sum of squares of the samples.
 fn sums(samples: &[i32]) -> (i64, i64) {
@@ -146,15 +143,6 @@ fn seed_sigma_keeps_its_recorded_value() {
     assert!((flat_sigma - 31.928_815).abs() < 1e-4, "flat sigma {flat_sigma}");
 }
 
-#[test]
-fn template_seeds_stay_sixteen_bit() {
-    let first_seed = template_seed(0);
-    let later_seed = template_seed(23);
-
-    assert_eq!(first_seed, 1000);
-    assert_eq!(later_seed, ((1000u32 + 7919 * 23) & 0xFFFF) as u16);
-}
-
 fn raw_chroma_draws(seed: u16, count: usize) -> Vec<i32> {
     let mut random = Av1Random::new(seed);
     let mut draws = Vec::with_capacity(count);
@@ -242,176 +230,4 @@ fn chroma_seed_sigma_grows_with_correlation() {
         "flat sigma {flat_sigma}"
     );
     assert!(sigma > flat_sigma, "sigma {sigma} flat sigma {flat_sigma}");
-}
-
-/// The columns of a 4:2:0 chroma template.
-const CHROMA_COLS: usize = 44;
-/// The first row and column of a chroma template's interior.
-const CHROMA_INTERIOR_START: usize = 6;
-/// The side length of a chroma template's interior.
-const CHROMA_INTERIOR_SIZE: usize = 32;
-const BLOCK_SIZE: usize = CELL as usize;
-const BLOCKS_PER_SIDE: usize = CHROMA_INTERIOR_SIZE / BLOCK_SIZE;
-
-/// The high-pass std of every 8x8 block of a chroma template's 32x32 interior.
-fn interior_high_pass_stds(template: &[i32]) -> Vec<f64> {
-    let mut stds = Vec::new();
-    for block_y in 0..BLOCKS_PER_SIDE {
-        for block_x in 0..BLOCKS_PER_SIDE {
-            let mut block = Vec::with_capacity(BLOCK_SIZE * BLOCK_SIZE);
-            for y in 0..BLOCK_SIZE {
-                let row = CHROMA_INTERIOR_START + block_y * BLOCK_SIZE + y;
-                let col = CHROMA_INTERIOR_START + block_x * BLOCK_SIZE;
-                let row_start = row * CHROMA_COLS + col;
-                let values = template[row_start..row_start + BLOCK_SIZE].iter();
-                block.extend(values.map(|&value| value as f64));
-            }
-
-            let std = high_pass_std(&block);
-            stds.push(std);
-        }
-    }
-
-    stds
-}
-
-#[test]
-fn unit_cells_are_the_8x8_blocks_of_the_chroma_interior() {
-    let cr = TemplatePlane::Chroma(ChromaPlane::Cr);
-    let mut stds = Vec::new();
-    let mut templates = Vec::new();
-    for index in 0..TEMPLATE_SEEDS {
-        let seed = template_seed(index);
-        let template = chroma_template(&SCENE_EIGHT, 7, seed, ChromaPlane::Cr);
-        let interior_stds = interior_high_pass_stds(&template);
-        stds.extend(interior_stds);
-        templates.push(template);
-    }
-
-    let sigma = pooled_interior_std(
-        &templates,
-        CHROMA_COLS,
-        CHROMA_INTERIOR_START,
-        CHROMA_INTERIOR_SIZE,
-    );
-    let expected = median_of(&mut stds) / sigma;
-    let cells = unit_cells(&SCENE_EIGHT, 7, cr);
-    let offsets = even_offsets(cells.len());
-    let median = median_high_pass(&cells, 1.0, &offsets, None);
-
-    assert_eq!(
-        cells.len(),
-        TEMPLATE_SEEDS as usize * BLOCKS_PER_SIDE * BLOCKS_PER_SIDE
-    );
-    assert!((median / expected - 1.0).abs() < 1e-12, "{median} vs {expected}");
-}
-
-#[test]
-fn a_constant_cell_has_no_high_pass() {
-    let cell = [3.0f64; 64];
-
-    assert_eq!(high_pass_std(&cell), 0.0);
-}
-
-/// Offsets spread evenly over one code but in reverse cell order and a quarter step along.
-fn reversed_offsets(count: usize) -> Vec<f64> {
-    let spacing = 1.0 / count as f64;
-
-    (0..count)
-        .map(|index| ((count - 1 - index) as f64 + 0.25) * spacing)
-        .collect()
-}
-
-#[test]
-fn high_pass_curve_recovers_template_grain() {
-    let step = code_step(8);
-    let textures = [([0; AR_COEFFS], 6), (SCENE_EIGHT, 7)];
-    let planes = [TemplatePlane::Luma, TemplatePlane::Chroma(ChromaPlane::Cb)];
-    for (coeffs, shift) in textures {
-        for plane in planes {
-            let curve = high_pass_curve(&coeffs, shift, plane, Some(step));
-            let cells = curve_cells(&coeffs, shift, plane);
-            let offsets = reversed_offsets(cells.len());
-            for codes in [0.3, 0.6, 1.5] {
-                let std = codes * step;
-                let median = median_high_pass(&cells, std, &offsets, Some(step));
-                let recovered = curve.field_std(median);
-
-                let error = (recovered / std - 1.0).abs();
-                assert!(error < 0.03, "{plane:?} {shift} {codes}: {recovered} vs {std}");
-            }
-        }
-    }
-}
-
-#[test]
-fn high_pass_curve_maps_zero_to_zero_and_clamps_above() {
-    let step = code_step(8);
-    let curve = high_pass_curve(&SCENE_EIGHT, 7, TemplatePlane::Luma, Some(step));
-
-    let zero = curve.field_std(0.0);
-    let top = curve.field_std(1.0e3);
-    let higher = curve.field_std(1.0e6);
-    let strongest_reading = curve.field_std(STD_MAX as f64);
-
-    assert_eq!(zero, 0.0);
-    assert!(top.is_finite() && top > 0.0, "{top}");
-    assert_eq!(top, higher);
-    assert!(strongest_reading < top, "{strongest_reading} vs {top}");
-}
-
-#[test]
-fn high_pass_curve_never_falls() {
-    let step = code_step(8);
-    let curve = high_pass_curve(&SCENE_EIGHT, 7, TemplatePlane::Luma, Some(step));
-
-    let mut previous = 0.0;
-    for index in 1..400 {
-        let median = index as f64 * 0.01 * step;
-        let field_std = curve.field_std(median);
-
-        assert!(
-            field_std.is_finite() && field_std >= previous,
-            "{median}: {field_std}"
-        );
-        previous = field_std;
-    }
-}
-
-#[test]
-fn no_bit_depth_gives_a_straight_curve() {
-    let curve = high_pass_curve(&SCENE_EIGHT, 7, TemplatePlane::Luma, None);
-    let cells = unit_cells(&SCENE_EIGHT, 7, TemplatePlane::Luma);
-    let offsets = even_offsets(cells.len());
-    let unit_median = median_high_pass(&cells, 1.0, &offsets, None);
-
-    for median in [0.1 / 255.0, 0.5 / 255.0, 4.0 / 255.0] {
-        let field_std = curve.field_std(median);
-        let expected = median / unit_median;
-
-        assert!(
-            (field_std / expected - 1.0).abs() < 1e-9,
-            "{field_std} vs {expected}"
-        );
-    }
-}
-
-#[test]
-fn ten_bit_rounding_barely_moves_strong_grain() {
-    let ten_bit = code_step(10);
-    let white = [0; AR_COEFFS];
-    let rounded = high_pass_curve(&white, 6, TemplatePlane::Luma, Some(ten_bit));
-    let float = high_pass_curve(&white, 6, TemplatePlane::Luma, None);
-    let median = 0.8 / 255.0;
-    let unrounded_median = (median * median - ten_bit * ten_bit / 12.0).sqrt();
-
-    let rounded_std = rounded.field_std(median);
-    let expected = float.field_std(unrounded_median);
-    let float_std = float.field_std(median);
-
-    assert!(
-        (rounded_std / expected - 1.0).abs() < 0.01,
-        "{rounded_std} vs {expected}"
-    );
-    assert!(float_std / rounded_std < 1.03, "{float_std} vs {rounded_std}");
 }

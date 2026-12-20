@@ -14,30 +14,24 @@ use super::consts::{
     AR_COEFFS,
     BUCKETS_PER_GROUP,
     CHROMA_PLANES,
+    CURVE_KNOTS,
+    CURVE_LUMA_KNOTS,
     DRIFT,
     LAG_COUNT,
-    LUMA_BINS,
-    MAX_POINTS,
+    LUMA_SIGMA_LEN,
     MIN_AR_PIXELS,
-    MIN_BLOCKS_PER_BIN,
-    MIN_CHUNK_BLOCKS,
-    MIN_POPULATED_BINS,
-    STD_BUCKETS,
     STRENGTH_GROUPS,
 };
 use super::fit::{
     bucket_edges,
-    code_step,
     finest_ar_shift,
     finest_scaling_shift,
     floor_fraction,
-    hist_median,
     quantise_ar,
     quantise_at,
     scaling_peak,
     scaling_points,
     scaling_points_at,
-    thinned,
     undo_mean_removal,
     yule_walker,
 };
@@ -45,7 +39,7 @@ use super::modes::{GrainMode, GrainRun};
 use super::repeat::SeedScores;
 use super::seeds::{SeedSigmas, fresh_seed};
 use super::table::FitOptions;
-use super::template::{ChromaPlane, CurveCache, TemplatePlane};
+use super::template::{ChromaPlane, TemplatePlane, median_of};
 
 /// The grain chunks of one scene, in frame order.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +60,10 @@ pub(crate) struct Segment {
     pub chunks: Range<usize>,
     /// The table statistics of every chunk in the segment, summed.
     pub table: TableSums,
+    /// Positive luma frame sigmas collected from the segment's chunks.
+    pub sigmas: Vec<f64>,
+    /// Per-frame 5-knot luma curves collected from the segment's chunks.
+    pub curves: Vec<[f64; CURVE_KNOTS]>,
 }
 
 /// One table entry's parameters.
@@ -90,14 +88,6 @@ pub(crate) struct PlaneEntry {
     pub points: Vec<(u8, u8)>,
 }
 
-/// The one-frame high-pass std of one populated luma bin.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct BinStrength {
-    pub bin: usize,
-    /// The bin's median one-frame high-pass std, in normalised units.
-    pub median: f64,
-}
-
 /// Quantised AR weights and their shift.
 type Weights = ([i32; AR_COEFFS], u32);
 
@@ -108,13 +98,11 @@ struct Texture {
     table: Weights,
     /// The solved weights the table's weights are rounded from.
     table_weights: [f64; AR_COEFFS],
-    /// The weights of all the measured grain, whose high-pass curve reads its strength.
-    measured: Weights,
 }
 
-/// The texture band's lower edge, as a multiple of the median source std.
+/// The texture band's lower edge, as a multiple of the median frame sigma.
 const BAND_LOW: f64 = 0.5;
-/// The texture band's upper edge, as a multiple of the median source std.
+/// The texture band's upper edge, as a multiple of the median frame sigma.
 const BAND_HIGH: f64 = 2.0;
 /// The largest share of the floor taken out of a texture's zero lag.
 pub(crate) const MAX_FLOOR_TAKEN: f64 = 0.95;
@@ -126,7 +114,10 @@ struct Parts {
     scene: usize,
     /// The segment's summed luma table statistics.
     table: TableSums,
-    strength: Option<Vec<BinStrength>>,
+    /// Positive luma frame sigmas in this segment.
+    sigmas: Vec<f64>,
+    /// Per-knot median luma curve, `None` when the segment has no positive sigma readings.
+    strength: Option<[f64; CURVE_KNOTS]>,
     texture: Option<Texture>,
     /// The Cb and then the Cr plane's own measurements, all missing when chroma is off.
     chroma: [ChromaParts; CHROMA_PLANES],
@@ -166,22 +157,66 @@ pub(crate) struct EntryPlan {
     chroma: Option<[ChromaScaling; CHROMA_PLANES]>,
 }
 
-/// The std median over every bin of a histogram.
-pub(crate) fn overall_median(hist: &[u32], edges: &[f32]) -> Option<f64> {
-    let mut merged = vec![0u32; STD_BUCKETS];
-    for bin in 0..LUMA_BINS {
-        let row = &hist[bin * STD_BUCKETS..(bin + 1) * STD_BUCKETS];
-        for (total, &count) in merged.iter_mut().zip(row.iter()) {
-            *total += count;
+/// Extracts positive luma frame sigmas and 5-knot curves from one luma chunk.
+fn chunk_luma_sigmas(chunk: &GrainChunk) -> (Vec<f64>, Vec<[f64; CURVE_KNOTS]>) {
+    let mut sigmas = Vec::new();
+    let mut curves = Vec::new();
+    let (frames, _) = chunk.frame_sigma.as_chunks::<LUMA_SIGMA_LEN>();
+    for frame in frames {
+        let sigma = f64::from(frame[0]);
+        let mut curve = [0.0_f64; CURVE_KNOTS];
+        for (slot, &value) in curve.iter_mut().zip(&frame[1..]) {
+            *slot = f64::from(value);
+        }
+
+        let sigma_positive = sigma.is_finite() && sigma > 0.0;
+        let curve_positive =
+            curve.iter().all(|value| value.is_finite()) && curve.iter().any(|&value| value > 0.0);
+        if sigma_positive {
+            sigmas.push(sigma);
+        }
+
+        if sigma_positive || curve_positive {
+            curves.push(curve);
         }
     }
 
-    hist_median(&merged, edges)
+    (sigmas, curves)
+}
+
+/// Median of a slice of values, `None` when empty.
+pub(crate) fn slice_median(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+
+    let mut copy = values.to_vec();
+    let median = median_of(&mut copy);
+    Some(median)
+}
+
+/// Per-knot median of a list of 5-knot curves, `None` when empty.
+pub(crate) fn curve_median(curves: &[[f64; CURVE_KNOTS]]) -> Option<[f64; CURVE_KNOTS]> {
+    if curves.is_empty() {
+        return None;
+    }
+
+    let mut result = [0.0_f64; CURVE_KNOTS];
+    let mut scratch = Vec::with_capacity(curves.len());
+    for (knot, slot) in result.iter_mut().enumerate() {
+        scratch.clear();
+        for curve in curves {
+            scratch.push(curve[knot]);
+        }
+
+        *slot = median_of(&mut scratch);
+    }
+
+    Some(result)
 }
 
 /// Splits a scene into segments, closing one when a chunk's grain drifts past [DRIFT].
 pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
-    let edges = bucket_edges();
     let mut segments: Vec<Segment> = Vec::new();
     let mut next_frame = scene.first_frame;
 
@@ -191,9 +226,10 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
         next_frame = chunk_last + 1;
 
         let table = chunk.summed_table();
+        let (sigmas, curves) = chunk_luma_sigmas(chunk);
         let starts_new = match segments.last() {
             None => true,
-            Some(open) => drifted(&open.table, &table, &edges),
+            Some(open) => drifted(&open.sigmas, &sigmas),
         };
         if starts_new {
             segments.push(Segment {
@@ -201,6 +237,8 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
                 last_frame: chunk_last,
                 chunks: index..index + 1,
                 table,
+                sigmas,
+                curves,
             });
             continue;
         }
@@ -209,18 +247,16 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
         open.last_frame = chunk_last;
         open.chunks.end = index + 1;
         open.table.add(&table);
+        open.sigmas.extend(sigmas);
+        open.curves.extend(curves);
     }
 
     segments
 }
 
-fn drifted(open: &TableSums, chunk: &TableSums, edges: &[f32]) -> bool {
-    if chunk.source_blocks() < MIN_CHUNK_BLOCKS {
-        return false;
-    }
-
-    let open_median = overall_median(&open.source_hist, edges);
-    let chunk_median = overall_median(&chunk.source_hist, edges);
+fn drifted(open_sigmas: &[f64], chunk_sigmas: &[f64]) -> bool {
+    let open_median = slice_median(open_sigmas);
+    let chunk_median = slice_median(chunk_sigmas);
     let (Some(open_median), Some(chunk_median)) = (open_median, chunk_median) else {
         return false;
     };
@@ -229,36 +265,12 @@ fn drifted(open: &TableSums, chunk: &TableSums, edges: &[f32]) -> bool {
     !(1.0 / DRIFT..=DRIFT).contains(&ratio)
 }
 
-/// Per-bin one-frame high-pass medians, `None` when too few bins are populated.
-pub(crate) fn strength_of(stats: &TableSums, edges: &[f32]) -> Option<Vec<BinStrength>> {
-    let mut bins = Vec::new();
-    for bin in 0..LUMA_BINS {
-        let counts = &stats.frame_hist[bin * STD_BUCKETS..(bin + 1) * STD_BUCKETS];
-        let blocks: u64 = counts.iter().map(|&count| count as u64).sum();
-        if blocks < MIN_BLOCKS_PER_BIN {
-            continue;
-        }
-
-        let median = hist_median(counts, edges).expect("bin is populated");
-        bins.push(BinStrength { bin, median });
-    }
-
-    (bins.len() >= MIN_POPULATED_BINS).then_some(bins)
-}
-
-/// The 8-bit luma at the centre of luma bin `bin`.
-pub(crate) fn bin_luma(bin: usize) -> u8 {
-    let centre = (bin as f64 + 0.5) * 256.0 / LUMA_BINS as f64;
-
-    centre.round() as u8
-}
-
-/// The texture solved from the strength groups near the median source std.
+/// The texture solved from the strength groups near `median`.
 ///
 /// The pooled record has its cell-mean bias undone before the solve. The table's weights are solved
 /// again after `fine_noise` times the floor's variance comes off the zero lag.
-fn texture_of(stats: &TableSums, edges: &[f32], fine_noise: f64) -> Option<Texture> {
-    let record = pooled_record(stats, edges)?;
+fn texture_of(stats: &TableSums, median: f64, edges: &[f32], fine_noise: f64) -> Option<Texture> {
+    let record = pooled_record(stats, median, edges)?;
     let mut corrected = undo_mean_removal(&record);
     let measured_weights = yule_walker(&corrected)?;
     let floor = floor_fraction(&measured_weights);
@@ -274,17 +286,19 @@ fn texture_of(stats: &TableSums, edges: &[f32], fine_noise: f64) -> Option<Textu
     Some(Texture {
         table: reduced.quantised,
         table_weights: reduced.weights,
-        measured: measured_quantised,
     })
 }
 
-/// The summed lag record of the strength groups near the median source std.
+/// The summed lag record of the strength groups near `median`.
 ///
 /// A group joins when its std range overlaps the band between [BAND_LOW] and [BAND_HIGH] times the
-/// median, so blocks far from the typical grain strength never shape the texture. `None` when the
-/// pooled groups cover fewer than [MIN_AR_PIXELS] pixels.
-pub(crate) fn pooled_record(stats: &TableSums, edges: &[f32]) -> Option<Vec<f64>> {
-    let median = overall_median(&stats.source_hist, edges)?;
+/// median, so blocks far from the typical grain strength never shape the texture. `None` when
+/// `median` is not positive or the pooled groups cover fewer than [MIN_AR_PIXELS] pixels.
+pub(crate) fn pooled_record(stats: &TableSums, median: f64, edges: &[f32]) -> Option<Vec<f64>> {
+    if !median.is_finite() || median <= 0.0 {
+        return None;
+    }
+
     let band_low = BAND_LOW * median;
     let band_high = BAND_HIGH * median;
     let mut record = vec![0.0f64; LAG_COUNT + 1];
@@ -339,10 +353,6 @@ fn reduced_weights(corrected: &[f64], measured: TableWeights) -> TableWeights {
 
 /// Fits every scene's segments, borrowing missing strength or texture, and drops what has no donor.
 ///
-/// Every plane reads its strength from one frame's grain through a high-pass curve rounded at
-/// [FitOptions::bit_depth]. With chroma on, each chroma plane borrows its texture and target the
-/// same way. An entry gets chroma only when both planes have both.
-///
 /// Each segment is cut at the edges of `runs`, which cover every frame of every scene's chunks. A
 /// fresh frame gets its own entry and seed. A frozen run holds one seed and one texture per plane,
 /// with one entry per segment.
@@ -364,8 +374,6 @@ pub(crate) fn fit_scenes_with(
     sigmas: &mut SeedSigmas,
 ) -> Vec<FittedEntry> {
     let edges = bucket_edges();
-    let rounding = options.bit_depth.map(code_step);
-    let mut curves = CurveCache::new(rounding);
     let parts = parts_of(scenes, options, &edges);
     let run_textures = run_textures(&parts, runs, options, &edges);
 
@@ -374,7 +382,7 @@ pub(crate) fn fit_scenes_with(
     let mut taken = Vec::new();
     let mut entries = Vec::new();
     for index in 0..parts.len() {
-        let Some(strength) = borrow(&parts, index, |part| part.strength.clone()) else {
+        let Some(strength) = borrow(&parts, index, |part| part.strength) else {
             continue;
         };
 
@@ -382,7 +390,7 @@ pub(crate) fn fit_scenes_with(
         let pieces = pieces_of(part.first_frame, part.last_frame, runs);
         for piece in pieces {
             let run_texture = piece.frozen_run.and_then(|run| run_textures[run].as_ref());
-            let plan = piece_plan(&parts, index, &strength, run_texture, options, &mut curves);
+            let plan = piece_plan(&parts, index, &strength, run_texture, options);
             let Some(plan) = plan else {
                 continue;
             };
@@ -412,8 +420,10 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
     let mut parts = Vec::new();
     for (scene_index, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
-            let strength = strength_of(&segment.table, edges);
-            let texture = texture_of(&segment.table, edges, options.fine_noise);
+            let strength = curve_median(&segment.curves);
+            let median = slice_median(&segment.sigmas);
+            let texture =
+                median.and_then(|value| texture_of(&segment.table, value, edges, options.fine_noise));
             let chroma = if options.chroma {
                 segment_chroma(scene, &segment, edges)
             } else {
@@ -425,6 +435,7 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
                 last_frame: segment.last_frame,
                 scene: scene_index,
                 table: segment.table,
+                sigmas: segment.sigmas,
                 strength,
                 texture,
                 chroma,
@@ -458,17 +469,22 @@ fn run_textures(
 fn run_texture(parts: &[Parts], run: &GrainRun, options: &FitOptions, edges: &[f32]) -> RunTexture {
     let in_run = |part: &Parts| part.first_frame <= run.last_frame && part.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
+    let mut luma_sigmas = Vec::new();
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_sigmas: [Vec<f64>; CHROMA_PLANES] = [Vec::new(), Vec::new()];
     let covered = parts.iter().filter(|part| in_run(part));
     for part in covered {
         luma.add(&part.table);
-        for (sums, plane) in chroma.iter_mut().zip(&part.chroma) {
-            sums.add(&plane.table);
+        luma_sigmas.extend_from_slice(&part.sigmas);
+        for (slot, plane) in part.chroma.iter().enumerate() {
+            chroma[slot].add(&plane.table);
+            chroma_sigmas[slot].extend_from_slice(&plane.sigmas);
         }
     }
 
     let first_part = parts.iter().position(in_run);
-    let pooled_luma = texture_of(&luma, edges, options.fine_noise);
+    let luma_median = slice_median(&luma_sigmas);
+    let pooled_luma = luma_median.and_then(|median| texture_of(&luma, median, edges, options.fine_noise));
     let luma_texture = match (pooled_luma, first_part) {
         (Some(pooled), _) => Some(pooled),
         (None, Some(first)) => borrow(parts, first, |part| part.texture),
@@ -476,8 +492,9 @@ fn run_texture(parts: &[Parts], run: &GrainRun, options: &FitOptions, edges: &[f
     };
 
     let [cb_sums, cr_sums] = &chroma;
-    let cb = run_plane_texture(parts, first_part, ChromaPlane::Cb, cb_sums, edges);
-    let cr = run_plane_texture(parts, first_part, ChromaPlane::Cr, cr_sums, edges);
+    let [cb_sigmas, cr_sigmas] = &chroma_sigmas;
+    let cb = run_plane_texture(parts, first_part, ChromaPlane::Cb, cb_sums, cb_sigmas, edges);
+    let cr = run_plane_texture(parts, first_part, ChromaPlane::Cr, cr_sums, cr_sigmas, edges);
 
     RunTexture {
         luma: luma_texture,
@@ -492,10 +509,12 @@ fn run_plane_texture(
     first_part: Option<usize>,
     plane: ChromaPlane,
     sums: &TableSums,
+    sigmas: &[f64],
     edges: &[f32],
 ) -> Option<ChromaTexture> {
     let slot = plane.index();
-    let pooled = chroma_texture_of(sums, edges);
+    let median = slice_median(sigmas);
+    let pooled = median.and_then(|value| chroma_texture_of(sums, value, edges));
 
     match (pooled, first_part) {
         (Some(pooled), _) => Some(pooled),
@@ -540,10 +559,9 @@ fn pieces_of(first_frame: u64, last_frame: u64, runs: &[GrainRun]) -> Vec<Piece>
 fn piece_plan(
     parts: &[Parts],
     index: usize,
-    strength: &[BinStrength],
+    strength: &[f64; CURVE_KNOTS],
     run_texture: Option<&RunTexture>,
     options: &FitOptions,
-    curves: &mut CurveCache,
 ) -> Option<EntryPlan> {
     let pooled_luma = run_texture.and_then(|pooled| pooled.luma);
     let texture = match pooled_luma {
@@ -558,7 +576,7 @@ fn piece_plan(
         None
     };
 
-    let plan = entry_plan(strength, texture, chroma, options.strength, curves);
+    let plan = entry_plan(strength, texture, chroma, options.strength);
 
     Some(plan)
 }
@@ -622,7 +640,7 @@ fn borrowed_plane(
         Some(texture) => texture,
         None => borrow(parts, index, |part| part.chroma[slot].texture)?,
     };
-    let target = borrow(parts, index, |part| part.chroma[slot].target.clone())?;
+    let target = borrow(parts, index, |part| part.chroma[slot].target)?;
 
     Some(ChromaFit { texture, target })
 }
@@ -663,13 +681,12 @@ fn borrow<T>(parts: &[Parts], index: usize, value: impl Fn(&Parts) -> Option<T>)
 /// Without chroma, luma's weights are the table's own. With chroma, the AR shift is the finest that
 /// fits every plane's weights. Every plane's targets are `dial` times the measured ones.
 fn entry_plan(
-    strength: &[BinStrength],
+    strength: &[f64; CURVE_KNOTS],
     texture: Texture,
     chroma: Option<[ChromaFit; CHROMA_PLANES]>,
     dial: f64,
-    curves: &mut CurveCache,
 ) -> EntryPlan {
-    let targets = luma_targets(strength, texture, dial, curves);
+    let targets = luma_targets(strength, dial);
     let (luma_coeffs, luma_shift) = texture.table;
     let Some([cb_fit, cr_fit]) = chroma else {
         return EntryPlan {
@@ -689,8 +706,8 @@ fn entry_plan(
         quantise_at(&texture.table_weights, ar_shift)
     };
 
-    let cb = chroma_scaling(&cb_fit, ChromaPlane::Cb, ar_shift, dial, curves);
-    let cr = chroma_scaling(&cr_fit, ChromaPlane::Cr, ar_shift, dial, curves);
+    let cb = chroma_scaling(&cb_fit, ChromaPlane::Cb, ar_shift, dial);
+    let cr = chroma_scaling(&cr_fit, ChromaPlane::Cr, ar_shift, dial);
 
     EntryPlan {
         ar_coeffs,
@@ -751,27 +768,11 @@ fn seeded_entry(
     }
 }
 
-/// Luma's strength targets, as `(luma, sigma)` with sigma in normalised units.
-///
-/// Each bin's target is the whole-field std whose grain reads the bin's high-pass median, times
-/// `dial`. The curve is the measured grain's, before any fine noise comes out.
-fn luma_targets(
-    strength: &[BinStrength],
-    texture: Texture,
-    dial: f64,
-    curves: &mut CurveCache,
-) -> Vec<(u8, f64)> {
-    let (coeffs, ar_shift) = texture.measured;
-    let curve = curves.curve(&coeffs, ar_shift, TemplatePlane::Luma);
-
-    let chosen = thinned(strength, MAX_POINTS);
-
-    chosen
+/// Luma's strength targets at the five curve knots, as `(luma, sigma)` in normalised units.
+fn luma_targets(curve: &[f64; CURVE_KNOTS], dial: f64) -> Vec<(u8, f64)> {
+    CURVE_LUMA_KNOTS
         .iter()
-        .map(|entry| {
-            let luma = bin_luma(entry.bin);
-            let field_std = curve.field_std(entry.median);
-            (luma, field_std * dial)
-        })
+        .zip(curve.iter())
+        .map(|(&luma, &sigma)| (luma, sigma * dial))
         .collect()
 }

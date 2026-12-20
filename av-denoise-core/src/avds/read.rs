@@ -1,6 +1,6 @@
 use anyhow::Context;
 use arrow_array::cast::AsArray;
-use arrow_array::types::{ArrowPrimitiveType, Float32Type, Float64Type, UInt32Type, UInt64Type};
+use arrow_array::types::{ArrowPrimitiveType, Float32Type, Float64Type, UInt64Type};
 use arrow_array::{Array, ArrayRef, FixedSizeListArray, PrimitiveArray, RecordBatch};
 use arrow_schema::{DataType, Schema};
 use parquet::arrow::ProjectionMask;
@@ -43,7 +43,7 @@ pub fn read_avds_groups<R: ChunkReader + 'static>(
         anyhow::bail!("the grain data file holds {row_count} rows but its metadata says {frames} frames");
     }
 
-    let all_columns = columns(meta.width, meta.height);
+    let all_columns = columns();
     let schema = builder.schema();
     check_columns(schema, &all_columns)?;
 
@@ -63,7 +63,7 @@ pub fn read_avds_groups<R: ChunkReader + 'static>(
     let mut rows = Vec::new();
     for batch in batches {
         let batch = batch.context("unable to read rows of the grain data file")?;
-        let batch_rows = rows_of(&batch, &columns, meta.width, meta.height)?;
+        let batch_rows = rows_of(&batch, &columns)?;
         for row in batch_rows {
             let expected = rows.len() as u64;
             let frame = row.frame;
@@ -141,12 +141,7 @@ fn type_matches(actual: &DataType, column: &Column) -> bool {
     *size as usize == column.indices.len() && item.data_type() == &item_type
 }
 
-fn rows_of(
-    batch: &RecordBatch,
-    columns: &[Column],
-    width: u32,
-    height: u32,
-) -> Result<Vec<AvdsFrame>, anyhow::Error> {
+fn rows_of(batch: &RecordBatch, columns: &[Column]) -> Result<Vec<AvdsFrame>, anyhow::Error> {
     let frames = identity_column::<UInt64Type>(batch, FRAME_COLUMN)?;
     let scenes = identity_column::<UInt64Type>(batch, SCENE_COLUMN)?;
     let firsts = batch
@@ -175,26 +170,13 @@ fn rows_of(
         let first_of_group = !seen_groups.contains(&group);
         seen_groups.push(group);
 
-        if group == AvdsGroup::FrameSigma {
-            let values = array.as_primitive_opt::<Float32Type>().with_context(|| {
-                format!("the grain data file's {} column has the wrong type", column.name)
-            })?;
-            for (index, row) in rows.iter_mut().enumerate() {
-                row.frame_sigma = values.is_valid(index).then(|| values.value(index));
-            }
-            continue;
-        }
-
         let read = ColumnRead {
             array,
             column,
             first_of_group,
-            group_len: group.len(width, height),
+            group_len: group.len(),
         };
         match column.value {
-            Value::Count => {
-                read.scatter::<UInt32Type, f32>(&mut rows, |row| row.floats_mut(group), |count| count as f32)?
-            },
             Value::Float => {
                 read.scatter::<Float32Type, f32>(&mut rows, |row| row.floats_mut(group), |value| value)?
             },

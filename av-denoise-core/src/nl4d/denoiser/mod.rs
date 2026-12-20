@@ -22,14 +22,14 @@ use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
 use crate::front::{BufferSize, FrameFront, FrontParams, RingView, front_buffer_sizes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
+use crate::grain::consts::{CHROMA_SIGMA_LEN, LUMA_SIGMA_LEN};
 use crate::grain::export::{GrainExport, LastFields};
-use crate::grain::snapshot::PassSources;
-use crate::grain::{GrainChunk, GrainGeometry, GrainParts, MeasuredPlanes};
+use crate::grain::{GrainChunk, GrainGeometry, MeasuredPlanes};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
-use crate::noise::colour_blocks::ColourSource;
+#[cfg(any(test, feature = "bench-api"))]
 use crate::noise::scene::state::SceneReading;
 use crate::noise::{GRAIN_AUTOCOV_WORDS, NoiseConsumer, grain_lag_weights};
 use crate::options::ChannelMode;
@@ -327,13 +327,7 @@ impl Nl4dDenoiser {
         let output_1 = client.alloc(output_bytes)?;
         let outputs = [output_0, output_1];
 
-        let reads_noise = front.reading_history().is_some();
         let grain = if let Some(planes) = measured_planes {
-            let parts = GrainParts {
-                planes,
-                noise: reads_noise && !reads_scene,
-                scene: reads_scene && channels == ChannelMode::Luma,
-            };
             let motion_ctx = front.grouping_ctx();
             let geometry = GrainGeometry {
                 width,
@@ -344,7 +338,7 @@ impl Nl4dDenoiser {
                 step: motion_ctx.step,
                 ring_frames,
             };
-            let export = GrainExport::new(client, geometry, parts)?;
+            let export = GrainExport::new(client, geometry, planes)?;
             Some(export)
         } else {
             None
@@ -972,24 +966,46 @@ impl Nl4dDenoiser {
         let client = self.front.client();
         grain.save_vectors(client, fields, centre_slot, next_neighbour)?;
 
-        let scene = (self.channels == ChannelMode::Luma)
-            .then(|| self.front.scene())
-            .flatten();
-        let sources = PassSources {
-            history: self.front.reading_history(),
-            centre_frame: self.front.slot_frame(centre_slot),
-            scene_sigma: scene.map(SceneReading::sigma_buffer),
-            scene_map: scene.map(SceneReading::map),
-        };
-        grain.keep_snapshots(client, &sources, centre_slot)
-    }
-
-    /// Hands chroma grain export the block means `source` holds.
-    pub(crate) fn measure_colour(&mut self, source: ColourSource) {
-        let measures_chroma = self.channels == ChannelMode::Chroma;
-        if measures_chroma && let Some(grain) = self.grain.as_mut() {
-            grain.keep_luma_means(source);
+        let reading = self.front.scene().and_then(|scene| scene.last_reading());
+        let pinned = self.front.pinned_sigma().unwrap_or(0.0);
+        match self.channels {
+            ChannelMode::Luma => {
+                let values = match reading {
+                    Some((sigmas, curves)) => [
+                        sigmas[0],
+                        curves[0][0],
+                        curves[0][1],
+                        curves[0][2],
+                        curves[0][3],
+                        curves[0][4],
+                    ],
+                    None => [pinned; LUMA_SIGMA_LEN],
+                };
+                grain.keep_sigma(&values, centre_slot);
+            },
+            ChannelMode::Chroma => {
+                let values = match reading {
+                    Some((sigmas, curves)) => [
+                        sigmas[0],
+                        sigmas[1],
+                        curves[0][0],
+                        curves[0][1],
+                        curves[0][2],
+                        curves[0][3],
+                        curves[0][4],
+                        curves[1][0],
+                        curves[1][1],
+                        curves[1][2],
+                        curves[1][3],
+                        curves[1][4],
+                    ],
+                    None => [pinned; CHROMA_SIGMA_LEN],
+                };
+                grain.keep_sigma(&values, centre_slot);
+            },
         }
+
+        Ok(())
     }
 
     fn measure_grain(
@@ -1004,16 +1020,7 @@ impl Nl4dDenoiser {
 
         let client = self.front.client();
         let input = self.front.input_ring();
-        let stream_frame = self.front.slot_frame(slot_t);
-        grain.measure(
-            client,
-            input,
-            &self.outputs,
-            slot_t,
-            slot_next,
-            output_slot,
-            stream_frame,
-        )
+        grain.measure(client, input, &self.outputs, slot_t, slot_next, output_slot)
     }
 
     fn normalise_region(&mut self, region_slot: u32) -> Result<(GpuBuffer, usize), GpuError> {

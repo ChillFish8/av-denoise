@@ -45,22 +45,19 @@ fn write_foreign_parquet(path: &Path) {
     writer.close().expect("the file closes");
 }
 
-/// The luma bins and std buckets of a table's histograms.
-const LUMA_BINS: usize = 16;
+/// The std buckets and strength groups of a table, each a record of lag sums then a pixel count.
 const STD_BUCKETS: usize = 64;
-/// The strength groups of a table, each a record of lag sums then a pixel count.
 const STRENGTH_GROUPS: usize = 16;
 const BUCKETS_PER_GROUP: usize = STD_BUCKETS / STRENGTH_GROUPS;
 const LAG_SUMS: usize = 46;
 const RECORD_LEN: usize = LAG_SUMS + 1;
-/// Values in one plane's frame table, two histograms and the grouped records.
-const HISTOGRAM_LEN: usize = LUMA_BINS * STD_BUCKETS;
-const TABLE_LEN: usize = 2 * HISTOGRAM_LEN + STRENGTH_GROUPS * RECORD_LEN;
+/// Values in one plane's frame table, the grouped autocovariance records.
+const TABLE_LEN: usize = STRENGTH_GROUPS * RECORD_LEN;
 
-/// The luma bins the table's blocks sit in, and the std bucket they share.
-const BLOCK_BINS: std::ops::Range<usize> = 4..12;
+/// The std bucket and matching normalized sigma the test table's blocks sit in.
 const BLOCK_BUCKET: usize = 24;
-const BLOCKS_PER_BIN: f32 = 200.0;
+const BLOCK_SIGMA: f32 = 1.2 / 255.0;
+const BLOCKS_PER_FRAME: f32 = 1600.0;
 /// The pixels of one measured 8x8 block.
 const CELL_PIXELS: f32 = 64.0;
 
@@ -69,30 +66,19 @@ const CELL_PIXELS: f32 = 64.0;
 enum ChromaRows {
     Missing,
     Measured,
-    /// Chroma tables whose one-frame histograms are empty.
-    WithoutOneFrame,
+    /// Chroma tables without matching chroma sigma rows.
+    WithoutSigma,
 }
 
 /// `planes` tables of uncorrelated grain with the variance `variance`.
-///
-/// The source blocks always fill the source histogram, and the one-frame histogram too when
-/// `one_frame` is set.
-fn table_values(variance: f32, planes: usize, one_frame: bool) -> Vec<f32> {
-    let pixels = BLOCKS_PER_BIN * BLOCK_BINS.len() as f32 * CELL_PIXELS;
+fn table_values(variance: f32, planes: usize) -> Vec<f32> {
+    let pixels = BLOCKS_PER_FRAME * CELL_PIXELS;
     let group = BLOCK_BUCKET / BUCKETS_PER_GROUP;
-    let group_start = 2 * HISTOGRAM_LEN + group * RECORD_LEN;
+    let group_start = group * RECORD_LEN;
     let mut values = vec![0.0; planes * TABLE_LEN];
 
     for plane in 0..planes {
         let start = plane * TABLE_LEN;
-        for bin in BLOCK_BINS {
-            let slot = start + bin * STD_BUCKETS + BLOCK_BUCKET;
-            values[slot] = BLOCKS_PER_BIN;
-            if one_frame {
-                values[HISTOGRAM_LEN + slot] = BLOCKS_PER_BIN;
-            }
-        }
-
         values[start + group_start] = variance * pixels;
         values[start + group_start + LAG_SUMS] = pixels;
     }
@@ -101,12 +87,12 @@ fn table_values(variance: f32, planes: usize, one_frame: bool) -> Vec<f32> {
 }
 
 fn table_row(frame: u64, chroma: ChromaRows) -> AvdsFrame {
-    let chroma_table = match chroma {
-        ChromaRows::Missing => None,
-        ChromaRows::Measured => Some(table_values(0.0005, 2, true)),
-        ChromaRows::WithoutOneFrame => Some(table_values(0.0005, 2, false)),
+    let (chroma_table, chroma_sigma) = match chroma {
+        ChromaRows::Missing => (None, None),
+        ChromaRows::Measured => (Some(table_values(0.0005, 2)), Some(vec![BLOCK_SIGMA; 12])),
+        ChromaRows::WithoutSigma => (Some(table_values(0.0005, 2)), None),
     };
-    let table = table_values(0.001, 1, true);
+    let table = table_values(0.001, 1);
 
     AvdsFrame {
         frame,
@@ -116,10 +102,8 @@ fn table_row(frame: u64, chroma: ChromaRows) -> AvdsFrame {
         chroma_table,
         persistence: None,
         chroma_persistence: None,
-        frame_sigma: None,
-        chroma_noise: None,
-        noise_map: None,
-        chroma_colour: None,
+        frame_sigma: Some(vec![BLOCK_SIGMA; 6]),
+        chroma_sigma,
     }
 }
 
@@ -480,12 +464,12 @@ fn a_luma_only_file_writes_the_luma_table_and_warns() {
 }
 
 #[test]
-fn a_file_without_one_frame_chroma_writes_the_luma_table_and_warns() {
+fn a_file_without_chroma_sigma_writes_the_luma_table_and_warns() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let input = dir.path().join("run.avds");
     let both_output = dir.path().join("both.tbl");
     let luma_output = dir.path().join("luma.tbl");
-    write_avds_file(&input, 40, ChromaRows::WithoutOneFrame);
+    write_avds_file(&input, 40, ChromaRows::WithoutSigma);
     let both_planes = vec![GrainPlane::Luma, GrainPlane::Chroma];
     let both_args = av1_fgs(input.clone(), both_output.clone(), both_planes);
     let luma_args = av1_fgs(input, luma_output.clone(), vec![GrainPlane::Luma]);
@@ -499,7 +483,7 @@ fn a_file_without_one_frame_chroma_writes_the_luma_table_and_warns() {
     assert_ne!(luma, "filmgrn1\n");
     assert_eq!(both, luma);
     assert!(
-        warnings.contains("no one-frame chroma measurements"),
+        warnings.contains("no chroma sigma measurements"),
         "got {warnings}"
     );
 }

@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::cells::{cell_readings_len, chroma_clip_limits, clip_limits, stack_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::fit::SceneFit;
+use super::fit::{LUMA_KNOTS, SceneFit};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::kernels::{
     CellSampling,
@@ -97,7 +97,7 @@ struct PendingFrameRead {
     _pair_stats: GpuBuffer,
 }
 
-/// The window a fit read and the frame sigmas it gave.
+/// The window a fit read, the frame sigmas, and the 5-knot curves it gave.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 #[derive(Debug, Clone, Copy)]
 struct FittedCentre {
@@ -105,6 +105,21 @@ struct FittedCentre {
     /// The last frame of the window.
     last: u64,
     sigmas: [f32; 2],
+    curves: [[f32; 5]; 2],
+}
+
+/// Evaluates each channel fit at the five luma knots, normalised so 1 is 255 codes.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn fit_curves(fits: &[SceneFit]) -> [[f32; 5]; 2] {
+    let mut curves = [[0.0_f32; 5]; 2];
+    for (channel, fit) in fits.iter().enumerate().take(2) {
+        for (knot_index, &luma) in LUMA_KNOTS.iter().enumerate() {
+            let level = fit.predict(luma as f32, 0.0, 0.0, 0.0);
+            curves[channel][knot_index] = level.max(0.0).sqrt() / 255.0;
+        }
+    }
+
+    curves
 }
 
 /// Warns, once per process, that a window held no cell with a level to read.
@@ -350,8 +365,14 @@ impl SceneReading {
     }
 
     /// The last frame sigmas in two device words, normalised so 1 is 255 codes.
+    #[cfg(test)]
     pub(crate) fn sigma_buffer(&self) -> &GpuBuffer {
         self.sigma.buffer()
+    }
+
+    /// The last fitted centre's normalised frame sigmas and 5-knot luma curves.
+    pub(crate) fn last_reading(&self) -> Option<([f32; 2], [[f32; 5]; 2])> {
+        self.fitted.map(|fitted| (fitted.sigmas, fitted.curves))
     }
 
     /// Forgets every frame, so frame indices may name new pictures.
@@ -787,7 +808,13 @@ impl SceneReading {
             trace.fits.push(entry);
         }
 
-        self.fitted = Some(FittedCentre { centre, last, sigmas });
+        let curves = fit_curves(&fits);
+        self.fitted = Some(FittedCentre {
+            centre,
+            last,
+            sigmas,
+            curves,
+        });
         let prefetch_newest = self.highest_recorded.unwrap_or(0).min(newest);
         self.prefetch(centre + 1, prefetch_newest)?;
 
