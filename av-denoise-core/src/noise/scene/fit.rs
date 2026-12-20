@@ -1,8 +1,6 @@
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-
 #[cfg(target_arch = "x86_64")]
 use super::fit_accum::has_avx2_fma;
-use super::fit_accum::{PrepStats, finalize_prep, run_fit_groups};
+use super::fit_accum::run_fit_groups;
 use super::fit_math::{
     f32_total_key,
     luma_hat,
@@ -11,6 +9,7 @@ use super::fit_math::{
     sat_hat_pair,
     weighted_median_keys,
 };
+use super::fit_pool::fit_scene_pooled;
 use super::nnls::MAX_EQUATION_COLUMNS;
 
 /// The fewest usable cells a window needs for a colour fit, below which its level is flat.
@@ -20,7 +19,7 @@ pub(crate) const SCENE_MIN_CELLS: usize = 2048;
 const MAX_CURVE_SIGMA_RATIO: f64 = 3.0;
 
 /// Maximum level ratio a colour curve may predict above the scene's flat level.
-const MAX_CURVE_LEVEL_RATIO: f64 = MAX_CURVE_SIGMA_RATIO * MAX_CURVE_SIGMA_RATIO;
+pub(super) const MAX_CURVE_LEVEL_RATIO: f64 = MAX_CURVE_SIGMA_RATIO * MAX_CURVE_SIGMA_RATIO;
 
 /// Absolute ceiling on predicted grain standard deviation, in 8-bit codes.
 pub(crate) const MAX_SIGMA_CODES: f32 = 48.0;
@@ -38,7 +37,7 @@ const MAX_COLUMNS: usize = MAX_EQUATION_COLUMNS;
 pub(super) const STACK_FRAMES: f64 = 5.0;
 
 /// The quantile of feature per unit of grain that reads as grain alone, the calmest cells' ratio.
-const CALM_QUANTILE: f64 = 0.1;
+pub(super) const CALM_QUANTILE: f64 = 0.1;
 
 /// The speed, in pixels per frame, past which motion no longer scales the gradient leak.
 const MOTION_CAP: f64 = 4.0;
@@ -98,13 +97,13 @@ pub(super) const LEVEL_FLOOR: f64 = 1.0e-6;
 pub(super) const CALM_SCALE_FLOOR: f32 = 0.25;
 
 /// The flat-calm cell weight that counts as one independent reading for BIC model selection.
-const EFFECTIVE_CELL_GROUP: f64 = 64.0;
+pub(super) const EFFECTIVE_CELL_GROUP: f64 = 64.0;
 
 /// The smallest effective cell count the BIC uses.
-const MIN_COUNT: f64 = 10.0;
+pub(super) const MIN_COUNT: f64 = 10.0;
 
 /// Added to the residual score before its log in the BIC.
-const RSS_FLOOR: f64 = 1.0e-9;
+pub(super) const RSS_FLOOR: f64 = 1.0e-9;
 
 /// The Cb and Cr code of a neutral grey.
 const CHROMA_CENTRE: f32 = 128.0;
@@ -120,12 +119,6 @@ const CHROMA_SAT_THRESHOLD: f32 = 0.2;
 
 /// Minimum ratio of saturated to neutral mean solve weight required to allow chroma terms.
 const CHROMA_BALANCE_RATIO: f64 = 0.5;
-
-/// Background workers for the seven non-constant colour group subsets.
-const WORKER_COUNT: usize = ColourGroups::SUBSETS.len() - 1;
-
-/// Number of workers participating in parallel quantile preparation.
-const PREP_WORKERS: usize = 3;
 
 /// One cell's grain reading and colour, in 8-bit codes or codes squared.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -199,7 +192,7 @@ pub(crate) struct ColourGroups {
 
 impl ColourGroups {
     /// Every set of groups, smaller sets first.
-    const SUBSETS: [Self; 8] = [
+    pub(super) const SUBSETS: [Self; 8] = [
         Self::with(false, false, false),
         Self::with(true, false, false),
         Self::with(false, true, false),
@@ -218,7 +211,7 @@ impl ColourGroups {
         }
     }
 
-    fn columns(self) -> usize {
+    pub(super) fn columns(self) -> usize {
         let luma_columns = self.luma_columns();
         let saturation_columns = if self.saturation { 2 } else { 0 };
         let hue_columns = if self.hue { 2 } else { 0 };
@@ -423,8 +416,7 @@ impl SceneFit {
 /// with fewer than [SCENE_MIN_CELLS] usable cells is flat at its median level, and an empty one
 /// reads 0.
 pub fn fit_scene(samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
-    let pool = fit_pool();
-    pool.fit_scene(samples, limits)
+    fit_scene_pooled(samples, limits)
 }
 
 /// Reusable per-worker scratch buffers for fitting one colour group subset.
@@ -456,357 +448,16 @@ impl GroupScratch {
 
 /// Reusable scratch buffers for preparing [SceneCells] without per-frame allocations.
 #[derive(Default)]
-struct PrepScratch {
+pub(super) struct PrepScratch {
     seg_indices: [Vec<u32>; 4],
     untrusted_indices: Vec<u32>,
-    scores: Vec<f32>,
-    scratch_u32: Vec<u32>,
-    pairs: Vec<(u32, f32)>,
-}
-
-/// Coordinator-owned reusable buffers, serialized across concurrent callers.
-struct CoordinatorState {
-    prep: PrepScratch,
-    cells: Option<SceneCells>,
-    main_scratch: GroupScratch,
-}
-
-/// Phase executed by persistent worker threads on each generation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DispatchJob {
-    PrepQuantiles,
-    FitGroups,
-}
-
-/// Shared job state between the coordinator and the seven persistent worker threads.
-struct DispatchState {
-    generation: u64,
-    job: DispatchJob,
-    cells: Option<Arc<SceneCells>>,
-    remaining: usize,
-    prep_detail: f32,
-    prep_lag_ratio: f32,
-    prep_level: f32,
-    prep_start_median: f64,
-    results: [Option<GroupFit>; WORKER_COUNT],
-}
-
-/// Shared dispatch channel for [FitPool].
-struct SharedDispatch {
-    state: Mutex<DispatchState>,
-    work_ready: Condvar,
-    all_done: Condvar,
-}
-
-/// Persistent worker pool and scratch cache for [fit_scene].
-struct FitPool {
-    coordinator: Mutex<CoordinatorState>,
-    dispatch: Arc<SharedDispatch>,
-}
-
-impl FitPool {
-    fn new() -> Self {
-        let state = DispatchState {
-            generation: 0,
-            job: DispatchJob::FitGroups,
-            cells: None,
-            remaining: 0,
-            prep_detail: 0.0,
-            prep_lag_ratio: 1.0,
-            prep_level: 0.0,
-            prep_start_median: 0.0,
-            results: std::array::from_fn(|_| None),
-        };
-        let dispatch = Arc::new(SharedDispatch {
-            state: Mutex::new(state),
-            work_ready: Condvar::new(),
-            all_done: Condvar::new(),
-        });
-
-        for worker_index in 0..WORKER_COUNT {
-            let worker_dispatch = Arc::clone(&dispatch);
-            let groups = ColourGroups::SUBSETS[worker_index + 1];
-            let name = format!("scene-fit-{worker_index}");
-            let spawn = std::thread::Builder::new()
-                .name(name)
-                .spawn(move || fit_worker_loop(worker_dispatch, worker_index, groups));
-            spawn.expect("scene fit worker thread spawns");
-        }
-
-        let coordinator = CoordinatorState {
-            prep: PrepScratch::default(),
-            cells: Some(SceneCells::default()),
-            main_scratch: GroupScratch::default(),
-        };
-
-        Self {
-            coordinator: Mutex::new(coordinator),
-            dispatch,
-        }
-    }
-
-    fn fit_scene(&self, samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
-        let mut coordinator = self.coordinator.lock().expect("scene fit coordinator poisoned");
-        let mut cells = coordinator.cells.take().unwrap_or_default();
-        let ingested = cells.ingest_samples(samples, limits, &mut coordinator.prep);
-
-        let PreparedOutcome::Ready = ingested else {
-            coordinator.cells = Some(cells);
-            return match ingested {
-                PreparedOutcome::Empty => SceneFit::flat(0.0),
-                PreparedOutcome::Flat(level) => SceneFit::flat(level.min(MAX_LEVEL)),
-                PreparedOutcome::Ready => unreachable!(),
-            };
-        };
-
-        let prep_arc = Arc::new(cells);
-        {
-            let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
-            state.job = DispatchJob::PrepQuantiles;
-            state.cells = Some(Arc::clone(&prep_arc));
-            state.remaining = PREP_WORKERS;
-            state.generation += 1;
-            self.dispatch.work_ready.notify_all();
-        }
-
-        let grad_per_unit = ratio_quantile(
-            &prep_arc.gradients,
-            &prep_arc.grain_in_mean,
-            CALM_QUANTILE,
-            &mut coordinator.prep.scratch_u32,
-        );
-
-        let (detail_per_unit, lag_ratio, level, start_median) = {
-            let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
-            while state.remaining > 0 {
-                state = self
-                    .dispatch
-                    .all_done
-                    .wait(state)
-                    .expect("scene fit dispatch poisoned");
-            }
-            state.cells = None;
-            (
-                state.prep_detail,
-                state.prep_lag_ratio,
-                state.prep_level,
-                state.prep_start_median,
-            )
-        };
-
-        let mut cells = Arc::try_unwrap(prep_arc)
-            .ok()
-            .expect("all scene fit prep workers dropped their cells reference");
-        let stats = PrepStats {
-            grad_per_unit,
-            detail_per_unit,
-            lag_ratio,
-            level,
-            start_median,
-        };
-        let coordinator_ref = &mut *coordinator;
-        let prep = &mut coordinator_ref.prep;
-        finalize_prep(
-            &mut cells,
-            stats,
-            &mut prep.scores,
-            &mut prep.scratch_u32,
-            &mut prep.pairs,
-            &mut coordinator_ref.main_scratch,
-        );
-
-        let count = (cells.total_base_weight / EFFECTIVE_CELL_GROUP).max(MIN_COUNT);
-        let usable = cells.usable;
-        let corrected_flat_level = cells.corrected_flat_level;
-        let balance = chroma_balance(&cells);
-        let allow_chroma = balance.allow_chroma;
-        let cells_arc = Arc::new(cells);
-
-        {
-            let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
-            state.job = DispatchJob::FitGroups;
-            state.cells = Some(Arc::clone(&cells_arc));
-            state.remaining = WORKER_COUNT;
-            state.generation += 1;
-            self.dispatch.work_ready.notify_all();
-        }
-
-        let first_fit = fit_groups(
-            &cells_arc,
-            ColourGroups::SUBSETS[0],
-            &mut coordinator.main_scratch,
-        );
-
-        let worker_fits = {
-            let mut state = self.dispatch.state.lock().expect("scene fit dispatch poisoned");
-            while state.remaining > 0 {
-                state = self
-                    .dispatch
-                    .all_done
-                    .wait(state)
-                    .expect("scene fit dispatch poisoned");
-            }
-            state.cells = None;
-            std::array::from_fn::<Option<GroupFit>, WORKER_COUNT, _>(|index| state.results[index].take())
-        };
-
-        let recovered = Arc::try_unwrap(cells_arc)
-            .ok()
-            .expect("all scene fit workers dropped their cells reference");
-        coordinator.cells = Some(recovered);
-        drop(coordinator);
-
-        let mut best: Option<(f64, ColourGroups, GroupFit)> = None;
-        let all_fits = std::iter::once(first_fit).chain(
-            worker_fits
-                .into_iter()
-                .map(|result| result.expect("every scene fit worker produced a result")),
-        );
-
-        for (groups, fitted) in ColourGroups::SUBSETS.into_iter().zip(all_fits) {
-            if !allow_chroma && (groups.saturation || groups.hue) {
-                continue;
-            }
-
-            let parameters = groups.columns() as f64;
-            let score = fitted.rss + RSS_FLOOR;
-            let bic = count * score.ln() + parameters * count.ln();
-
-            let better = best.as_ref().is_none_or(|(best_bic, ..)| bic < *best_bic);
-            if better {
-                best = Some((bic, groups, fitted));
-            }
-        }
-
-        let (_, groups, fitted) = best.expect("at least one group set is fitted");
-        let beta = fitted.beta[..fitted.columns]
-            .iter()
-            .map(|weight| *weight as f32)
-            .collect();
-        let gamma = fitted.gamma.map(|weight| weight as f32);
-
-        let base_level = corrected_flat_level.max(0.01);
-        let capped_ratio = (base_level * MAX_CURVE_LEVEL_RATIO) as f32;
-        let max_level = capped_ratio.min(MAX_LEVEL);
-
-        tracing::debug!(
-            usable,
-            level,
-            corrected_flat_level,
-            sat_mean = balance.sat_mean,
-            neutral_mean = balance.neutral_mean,
-            allow_chroma,
-            ?groups,
-            ?beta,
-            ?gamma,
-            "scene fit complete"
-        );
-
-        SceneFit {
-            groups,
-            beta,
-            gamma,
-            flat_level: None,
-            max_level: Some(max_level),
-        }
-    }
-}
-
-fn fit_pool() -> &'static FitPool {
-    static POOL: OnceLock<FitPool> = OnceLock::new();
-    POOL.get_or_init(FitPool::new)
-}
-
-fn fit_worker_loop(dispatch: Arc<SharedDispatch>, worker_index: usize, groups: ColourGroups) {
-    let mut seen_generation = 0;
-    let mut scratch = GroupScratch::default();
-
-    loop {
-        let (job, cells) = {
-            let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
-            while state.generation == seen_generation {
-                state = dispatch
-                    .work_ready
-                    .wait(state)
-                    .expect("scene fit dispatch poisoned");
-            }
-
-            seen_generation = state.generation;
-            let job = state.job;
-            if job == DispatchJob::PrepQuantiles && worker_index >= PREP_WORKERS {
-                continue;
-            }
-
-            let cells_ref = state.cells.as_ref().expect("cells present for generation");
-            (job, Arc::clone(cells_ref))
-        };
-
-        match job {
-            DispatchJob::PrepQuantiles => match worker_index {
-                0 => {
-                    let detail = ratio_quantile(
-                        &cells.details,
-                        &cells.grain_in_mean,
-                        CALM_QUANTILE,
-                        &mut scratch.median_buf,
-                    );
-                    drop(cells);
-                    let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
-                    state.prep_detail = detail;
-                    state.remaining -= 1;
-                    if state.remaining == 0 {
-                        dispatch.all_done.notify_one();
-                    }
-                },
-                1 => {
-                    let lag_ratio = lag_ratio_median(
-                        &cells.lag1[..cells.usable],
-                        &cells.lag2[..cells.usable],
-                        &mut scratch.median_buf,
-                    );
-                    drop(cells);
-                    let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
-                    state.prep_lag_ratio = lag_ratio;
-                    state.remaining -= 1;
-                    if state.remaining == 0 {
-                        dispatch.all_done.notify_one();
-                    }
-                },
-                2 => {
-                    let (level, start_median) = compute_level_and_start_median(
-                        &cells.values,
-                        &cells.speeds,
-                        cells.usable,
-                        &mut scratch,
-                    );
-                    drop(cells);
-                    let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
-                    state.prep_level = level;
-                    state.prep_start_median = start_median;
-                    state.remaining -= 1;
-                    if state.remaining == 0 {
-                        dispatch.all_done.notify_one();
-                    }
-                },
-                _ => unreachable!(),
-            },
-            DispatchJob::FitGroups => {
-                let fitted = fit_groups(&cells, groups, &mut scratch);
-                drop(cells);
-
-                let mut state = dispatch.state.lock().expect("scene fit dispatch poisoned");
-                state.results[worker_index] = Some(fitted);
-                state.remaining -= 1;
-                if state.remaining == 0 {
-                    dispatch.all_done.notify_one();
-                }
-            },
-        }
-    }
+    pub(super) scores: Vec<f32>,
+    pub(super) scratch_u32: Vec<u32>,
+    pub(super) pairs: Vec<(u32, f32)>,
 }
 
 /// Outcome of preparing [SceneCells] from raw window samples.
-enum PreparedOutcome {
+pub(super) enum PreparedOutcome {
     Empty,
     Flat(f32),
     Ready,
@@ -900,7 +551,7 @@ impl SceneCells {
     }
 
     /// Ingests finite `samples` into compacted segment-bucketed SoA arrays.
-    fn ingest_samples(
+    pub(super) fn ingest_samples(
         &mut self,
         samples: &[CellSample],
         limits: (f32, f32),
@@ -985,13 +636,13 @@ pub(super) struct GroupFit {
     pub(super) rss: f64,
 }
 
-struct ChromaBalance {
-    allow_chroma: bool,
-    sat_mean: f64,
-    neutral_mean: f64,
+pub(super) struct ChromaBalance {
+    pub(super) allow_chroma: bool,
+    pub(super) sat_mean: f64,
+    pub(super) neutral_mean: f64,
 }
 
-fn chroma_balance(cells: &SceneCells) -> ChromaBalance {
+pub(super) fn chroma_balance(cells: &SceneCells) -> ChromaBalance {
     let mut neutral_weight_sum = 0.0f64;
     let mut neutral_count = 0usize;
     let mut sat_weight_sum = 0.0f64;
@@ -1037,7 +688,7 @@ fn chroma_balance(cells: &SceneCells) -> ChromaBalance {
 }
 
 /// Fits the Huber-weighted colour curve over frozen leak-corrected targets.
-fn fit_groups(cells: &SceneCells, groups: ColourGroups, scratch: &mut GroupScratch) -> GroupFit {
+pub(super) fn fit_groups(cells: &SceneCells, groups: ColourGroups, scratch: &mut GroupScratch) -> GroupFit {
     let columns = groups.columns();
     let prior = groups.prior_rows(cells.usable as f64);
 
@@ -1054,7 +705,7 @@ fn fit_groups(cells: &SceneCells, groups: ColourGroups, scratch: &mut GroupScrat
 }
 
 /// Computes the `quantile` of `feature[i] / grain[i]` using reusable `keys` scratch.
-fn ratio_quantile(feature: &[f32], grain: &[f32], quantile: f64, keys: &mut Vec<u32>) -> f32 {
+pub(super) fn ratio_quantile(feature: &[f32], grain: &[f32], quantile: f64, keys: &mut Vec<u32>) -> f32 {
     keys.resize(feature.len(), 0);
 
     #[cfg(target_arch = "x86_64")]
@@ -1084,7 +735,7 @@ fn fill_ratio_keys_avx2(feature: &[f32], grain: &[f32], out: &mut [u32]) {
 }
 
 /// Computes the median of `lag2[i] / lag1[i]` over finite usable cells with positive `lag1`, clamped to `1.0..=2.0`.
-fn lag_ratio_median(lag1: &[f32], lag2: &[f32], keys: &mut Vec<u32>) -> f32 {
+pub(super) fn lag_ratio_median(lag1: &[f32], lag2: &[f32], keys: &mut Vec<u32>) -> f32 {
     let min_lag1 = LEVEL_FLOOR as f32;
     keys.clear();
     keys.reserve(lag1.len().saturating_sub(keys.capacity()));
@@ -1106,7 +757,7 @@ fn lag_ratio_median(lag1: &[f32], lag2: &[f32], keys: &mut Vec<u32>) -> f32 {
 }
 
 /// Computes the still-weighted median level and overall starting median in one worker pass.
-fn compute_level_and_start_median(
+pub(super) fn compute_level_and_start_median(
     values: &[f32],
     speeds: &[f32],
     usable: usize,

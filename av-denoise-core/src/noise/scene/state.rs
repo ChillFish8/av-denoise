@@ -877,14 +877,33 @@ impl SceneReading {
 
     /// Fits the window of `centre` on this thread.
     fn fit_now(&self, centre: u64) -> WindowFit {
+        if self.cells.len() == 2 {
+            let cuts = &self.cuts;
+            let limits = self.limits;
+            let first_history = &self.cells[0];
+            let second_history = &self.cells[1];
+            let (first, second) = std::thread::scope(|scope| {
+                let second_handle =
+                    scope.spawn(move || fit_channel_now(centre, second_history, cuts, limits));
+                let first = fit_channel_now(centre, first_history, cuts, limits);
+                let second = second_handle.join().expect("chroma channel fit thread panicked");
+
+                (first, second)
+            });
+
+            return WindowFit {
+                fits: vec![first.0, second.0],
+                sigmas: [first.1, second.1],
+                readable: first.2 || second.2,
+            };
+        }
+
         let mut fits = Vec::with_capacity(self.cells.len());
         let mut sigmas = [0.0_f32; 2];
         let mut readable = false;
 
         for (channel, history) in self.cells.iter().enumerate() {
-            let samples = window_samples(centre, history, &self.cuts, NOISE_WINDOW_RADIUS);
-            let centre_readings = history.readings(centre).expect("the centre is recorded");
-            let (fit, sigma, channel_readable) = fit_channel_window(&samples, centre_readings, self.limits);
+            let (fit, sigma, channel_readable) = fit_channel_now(centre, history, &self.cuts, self.limits);
             fits.push(fit);
             sigmas[channel] = sigma;
             readable |= channel_readable;
@@ -1020,6 +1039,20 @@ impl SceneReading {
             let _ = worker.wait(prefetched.centre);
         }
     }
+}
+
+/// Fits one channel's window around `centre` on the calling thread.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn fit_channel_now(
+    centre: u64,
+    history: &CellHistory,
+    cuts: &CutHistory,
+    limits: (f32, f32),
+) -> (SceneFit, f32, bool) {
+    let samples = window_samples(centre, history, cuts, NOISE_WINDOW_RADIUS);
+    let centre_readings = history.readings(centre).expect("the centre is recorded");
+
+    fit_channel_window(&samples, centre_readings, limits)
 }
 
 /// The clip limits of `shape`, using chroma limits for 2-channel readings.
