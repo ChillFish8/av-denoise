@@ -2,6 +2,8 @@
 
 mod bitstream;
 mod error;
+mod frame_header;
+mod frame_refs;
 mod grain_params;
 mod ivf;
 mod obu;
