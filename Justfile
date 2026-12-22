@@ -152,7 +152,6 @@ test-rust backend="vulkan":
     fi
     cargo nextest run --release -p av1-fgs
     cargo nextest run --release -p av-denoise-core --features vulkan,avds
-    cargo nextest run --release -p av1-fgs
     cargo nextest run --release -p av-denoise-core --features vulkan,avds --profile tuning
     cargo nextest run --release -p av-denoise --features vulkan,binary
     cargo nextest run --release -p av-denoise --features vulkan,binary --profile tuning

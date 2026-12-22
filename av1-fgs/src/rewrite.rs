@@ -224,7 +224,11 @@ pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsErro
                         if parsed.frame_type == FrameType::Key {
                             refs.refresh_all_from(map_idx);
                         }
-                        record_display_frame_in_gop(&mut closed_gops, display_idx);
+                        record_display_frame_in_gop(
+                            &mut closed_gops,
+                            display_idx,
+                            active_patched_seq_obu.as_deref(),
+                        );
                         display_idx += 1;
                     } else {
                         frame_display_map.entry(loc).or_insert(None);
@@ -234,7 +238,11 @@ pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsErro
                                 display_height = parsed.frame_height;
                             }
                             frame_display_map.insert(loc, Some(display_idx));
-                            record_display_frame_in_gop(&mut closed_gops, display_idx);
+                            record_display_frame_in_gop(
+                                &mut closed_gops,
+                                display_idx,
+                                active_patched_seq_obu.as_deref(),
+                            );
                             display_idx += 1;
                         }
                         if let Some(slot_state) = &parsed.next_slot_state {
@@ -539,7 +547,22 @@ fn translate_frame(
     )))
 }
 
-fn record_display_frame_in_gop(gops: &mut [ClosedGop], display_idx: u64) {
+fn record_display_frame_in_gop(
+    gops: &mut Vec<ClosedGop>,
+    display_idx: u64,
+    active_patched_seq_obu: Option<&[u8]>,
+) {
+    if gops.is_empty() {
+        gops.push(ClosedGop {
+            start_tu: 0,
+            end_tu_exclusive: 0,
+            first_display_frame: display_idx,
+            last_display_frame: display_idx,
+            patched_seq_obu: active_patched_seq_obu.map(ToOwned::to_owned).unwrap_or_default(),
+            has_frames: true,
+        });
+        return;
+    }
     if let Some(gop) = gops.last_mut() {
         if !gop.has_frames {
             gop.first_display_frame = display_idx;

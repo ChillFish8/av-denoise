@@ -294,7 +294,7 @@ impl BitWriter {
         self.write_byte_alignment();
     }
 
-    /// Writes AV1 §5.3.5 `byte_alignment()`: `0` bits to the next byte boundary (`0` bits if already aligned).
+    /// Writes AV1 §5.3.5 `byte_alignment()`: `0` bits to the next byte boundary (none if aligned).
     pub(crate) fn write_byte_alignment(&mut self) {
         let rem = self.bit_len & 7;
         if rem != 0 {

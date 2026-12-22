@@ -552,3 +552,68 @@ fn slice_and_rewrite_without_intermediate_keyframes_falls_back_to_single_gop() {
     let rescan = scan_ivf_reader(Cursor::new(cursor.into_inner())).expect("rescan");
     assert_eq!(rescan.display_frame_count(), 3);
 }
+
+#[test]
+fn slice_and_rewrite_covers_leading_invisible_keyframe_before_later_shown_keyframe() {
+    let seq_obu = obu_bytes(ObuType::SequenceHeader, &make_seq_payload(false));
+    let td_obu = obu_bytes(ObuType::TemporalDelimiter, &[]);
+
+    // TU 0: invisible keyframe (show_frame = 0, showable_frame = 1, refreshes slot 0)
+    let mut kw = BitWriter::new();
+    kw.write_bool(false); // show_existing_frame
+    kw.write_bits(0, 2); // KEY_FRAME
+    kw.write_bool(false); // show_frame = 0
+    kw.write_bool(true); // showable_frame = 1
+    kw.write_bool(false); // error_resilient_mode
+    kw.write_bool(false); // disable_cdf_update
+    kw.write_bool(false); // allow_screen_content_tools
+    kw.write_bool(false); // frame_size_override_flag
+    kw.write_bits(0, 7); // order_hint
+    kw.write_bits(1, 8); // refresh slot 0
+    kw.write_bool(false); // render_and_frame_size_different
+    kw.write_bool(false); // disable_frame_end_update_cdf
+    write_minimal_body(&mut kw, true);
+    kw.write_byte_alignment();
+    let mut inv_key = kw.into_bytes();
+    inv_key.push(0xAA);
+
+    let mut tu0 = Vec::new();
+    tu0.extend_from_slice(&td_obu);
+    tu0.extend_from_slice(&seq_obu);
+    tu0.extend_from_slice(&obu_bytes(ObuType::Frame, &inv_key));
+
+    // TU 1: show_existing_frame pointing to slot 0 (display frame 0)
+    let mut tu1 = td_obu.clone();
+    tu1.extend_from_slice(&obu_bytes(ObuType::FrameHeader, &make_show_existing_payload(0)));
+
+    // TU 2: shown KEY_FRAME (display frame 1)
+    let mut tu2 = td_obu;
+    tu2.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_key_frame_payload(1, true, &[0xBB]),
+    ));
+
+    let raw_ivf = build_ivf(default_ivf_header(), &[tu0, tu1, tu2]);
+    let index = scan_ivf_reader(Cursor::new(&raw_ivf)).expect("scan");
+    assert_eq!(index.display_frame_count(), 2);
+    assert_eq!(
+        index.closed_gops().len(),
+        2,
+        "leading invisible-keyframe span and later shown keyframe must both be covered"
+    );
+
+    let grain = FrameGrainMap::from_vec(vec![Some(grain_with_seed(111)), Some(grain_with_seed(222))]);
+    let (cursor, sliced_map) = slice_and_rewrite_ivf_io(
+        Cursor::new(&raw_ivf),
+        Cursor::new(Vec::new()),
+        &index,
+        std::slice::from_ref(&(0..=0)),
+        &grain,
+    )
+    .expect("slicing frame 0 must succeed");
+    assert_eq!(sliced_map.total_frames, 1);
+    assert_eq!(sliced_map.window_ranges, vec![0..=0]);
+
+    let rescan = scan_ivf_reader(Cursor::new(cursor.into_inner())).expect("rescan sliced");
+    assert_eq!(rescan.display_frame_count(), 1);
+}

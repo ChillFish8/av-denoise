@@ -256,7 +256,8 @@ pub(crate) fn parse_uncompressed_header(
             if frame_refs_short_signaling {
                 let last_frame_idx = r.read_bits(3)? as usize;
                 let gold_frame_idx = r.read_bits(3)? as usize;
-                ref_frame_idx = set_frame_refs(seq, refs, order_hint, last_frame_idx, gold_frame_idx);
+                ref_frame_idx =
+                    set_frame_refs(seq, &ref_order_hint, order_hint, last_frame_idx, gold_frame_idx);
             }
             for slot in &mut ref_frame_idx {
                 if !frame_refs_short_signaling {
@@ -439,7 +440,7 @@ pub(crate) fn rewrite_frame_obu_payload(
 
     match obu_type {
         ObuType::Frame => {
-            // AV1 §5.3.5: OBU_FRAME separates header and tile_group with byte_alignment() (0 bits if aligned).
+            // AV1 §5.3.5: OBU_FRAME separates header and tile_group with byte_alignment().
             w.write_byte_alignment();
             let mut out = w.into_bytes();
             let orig_tile_start = parsed.fg_end_bit.div_ceil(8);
@@ -449,7 +450,7 @@ pub(crate) fn rewrite_frame_obu_payload(
             out
         },
         _ => {
-            // AV1 §5.3.4: standalone OBU_FRAME_HEADER / OBU_REDUNDANT_FRAME_HEADER ends with trailing_bits().
+            // AV1 §5.3.4: standalone frame headers end with trailing_bits().
             w.write_trailing_bits();
             w.into_bytes()
         },
@@ -586,11 +587,12 @@ fn parse_tile_info(
             tile_cols += 1;
         }
         let cols_log2 = tile_log2(1, tile_cols);
-        let max_tile_height_sb = if min_log2_tiles > 0 {
-            (max_tile_area_sb / widest_tile_sb.max(1)).max(1)
+        let max_tile_area_sb = if min_log2_tiles > 0 {
+            (sb_rows * sb_cols) >> (min_log2_tiles + 1)
         } else {
-            sb_rows
+            sb_rows * sb_cols
         };
+        let max_tile_height_sb = (max_tile_area_sb / widest_tile_sb.max(1)).max(1);
         let mut start_sb = 0u32;
         let mut tile_rows = 0u32;
         while start_sb < sb_rows {

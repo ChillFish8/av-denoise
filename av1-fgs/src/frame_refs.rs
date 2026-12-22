@@ -137,7 +137,7 @@ pub(crate) fn get_relative_dist(a: u32, b: u32, order_hint_bits: u8) -> i32 {
 /// AV1 §7.8 `set_frame_refs()` short-signaling reference frame assignment.
 pub(crate) fn set_frame_refs(
     seq: &SequenceHeader,
-    refs: &RefSlots,
+    ref_order_hint: &[u32; NUM_REF_FRAMES],
     order_hint: u32,
     last_frame_idx: usize,
     gold_frame_idx: usize,
@@ -158,7 +158,7 @@ pub(crate) fn set_frame_refs(
 
     let mut shifted = [0i32; NUM_REF_FRAMES];
     for (i, sh) in shifted.iter_mut().enumerate() {
-        *sh = cur_frame_hint + get_relative_dist(refs.slot(i).order_hint, order_hint, seq.order_hint_bits);
+        *sh = cur_frame_hint + get_relative_dist(ref_order_hint[i], order_hint, seq.order_hint_bits);
     }
 
     if let Some(slot) = find_latest_backward(&shifted, &used_frame, cur_frame_hint) {
@@ -214,7 +214,7 @@ fn find_latest_backward(
 ) -> Option<usize> {
     let mut best: Option<(usize, i32)> = None;
     for i in 0..NUM_REF_FRAMES {
-        if !used[i] && shifted[i] >= cur_frame_hint && best.is_none_or(|(_, h)| shifted[i] > h) {
+        if !used[i] && shifted[i] >= cur_frame_hint && best.is_none_or(|(_, h)| shifted[i] >= h) {
             best = Some((i, shifted[i]));
         }
     }
@@ -242,7 +242,7 @@ fn find_latest_forward(
 ) -> Option<usize> {
     let mut best: Option<(usize, i32)> = None;
     for i in 0..NUM_REF_FRAMES {
-        if !used[i] && shifted[i] < cur_frame_hint && best.is_none_or(|(_, h)| shifted[i] > h) {
+        if !used[i] && shifted[i] < cur_frame_hint && best.is_none_or(|(_, h)| shifted[i] >= h) {
             best = Some((i, shifted[i]));
         }
     }

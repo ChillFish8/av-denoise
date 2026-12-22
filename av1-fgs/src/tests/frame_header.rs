@@ -1,6 +1,6 @@
 use crate::bitstream::BitWriter;
 use crate::frame_header::{parse_uncompressed_header, rewrite_frame_obu_payload};
-use crate::frame_refs::{FrameLocation, FrameType, RefSlots};
+use crate::frame_refs::{FrameLocation, FrameType, RefSlot, RefSlots, set_frame_refs};
 use crate::grain_params::{FilmGrainParams, write_film_grain_params};
 use crate::obu::ObuType;
 use crate::seq_header::SequenceHeader;
@@ -729,5 +729,153 @@ fn obu_frame_header_rewrite_uses_trailing_bits_and_unshown_nonshowable_copies_ve
     assert_eq!(
         rewritten_unshown, orig_unshown,
         "show_frame=0 && showable_frame=0 must be copied verbatim"
+    );
+}
+
+#[test]
+fn non_uniform_tiles_with_min_log2_tiles_positive_uses_av1_max_tile_area_sb() {
+    // Build a 4096x2560 sequence header (64x64 SBs -> sb_cols = 64, sb_rows = 40,
+    // sb_rows * sb_cols = 2560 > max_tile_area_sb = 2304 -> min_log2_tiles = 1).
+    let mut sw = BitWriter::new();
+    sw.write_bits(0, 3); // profile 0
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bool(false); // timing_info_present_flag
+    sw.write_bool(false); // initial_display_delay_present_flag
+    sw.write_bits(0, 5);
+    sw.write_bits(0, 12);
+    sw.write_bits(8, 5);
+    sw.write_bool(false);
+    sw.write_bits(11, 4); // 12-bit width
+    sw.write_bits(11, 4); // 12-bit height
+    sw.write_bits(4095, 12); // 4096
+    sw.write_bits(2559, 12); // 2560
+    sw.write_bool(false); // frame_id_numbers_present_flag
+    sw.write_bool(false); // use_128x128_superblock = 0 (64x64)
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bool(false); // enable_order_hint
+    sw.write_bool(true);
+    sw.write_bool(true);
+    sw.write_bool(false); // enable_superres
+    sw.write_bool(false); // enable_cdef
+    sw.write_bool(false); // enable_restoration
+    // color_config: 8-bit 4:2:0 limited
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bool(false);
+    sw.write_bits(0, 2);
+    sw.write_bool(false);
+    sw.write_bool(false); // film_grain_params_present
+    sw.write_trailing_bits();
+    let seq = SequenceHeader::parse(&sw.into_bytes()).expect("4K+ seq header");
+
+    let mut w = BitWriter::new();
+    w.write_bool(false); // show_existing_frame
+    w.write_bits(0, 2); // KEY_FRAME
+    w.write_bool(true); // show_frame
+    w.write_bool(false); // disable_cdf_update
+    w.write_bool(false); // allow_screen_content_tools
+    w.write_bool(false); // frame_size_override_flag
+    w.write_bool(false); // render_and_frame_size_different
+    w.write_bool(false); // disable_frame_end_update_cdf
+
+    // Non-uniform tile_info:
+    // Col 0: max_width = min(64, 64) = 64, size_sb = 32 -> ns(64) value 31 (6 bits: 011111)
+    // Col 1: max_width = min(32, 64) = 32, size_sb = 32 -> ns(32) value 31 (5 bits: 11111)
+    // widest_tile_sb = 32, tile_cols = 2, tile_cols_log2 = 1.
+    // AV1 §5.9.15: maxTileAreaSb = (40 * 64) >> (1 + 1) = 640 -> maxTileHeightSb = 640 / 32 = 20.
+    // Row 0: max_height = min(40, 20) = 20 -> ns(20) for value 19 (size_sb = 20):
+    //   w = 5, m = 32 - 20 = 12; v = 19 >= 12 -> encode (19 + 12) = 31 in 5 bits (11111).
+    // Row 1: max_height = min(20, 20) = 20 -> ns(20) for value 19 (size_sb = 20): 5 bits (11111).
+    // tile_rows = 2, tile_rows_log2 = 1.
+    w.write_bool(false); // uniform_tile_spacing_flag = 0
+    w.write_bits(31, 6); // col 0: ns(64) = 31 -> 32 SBs
+    w.write_bits(31, 5); // col 1: ns(32) = 31 -> 32 SBs
+    w.write_bits(31, 5); // row 0: ns(20) = 19 -> 20 SBs
+    w.write_bits(31, 5); // row 1: ns(20) = 19 -> 20 SBs
+    w.write_bits(0, 2); // context_update_tile_id (tile_rows_log2 + tile_cols_log2 = 2 bits)
+    w.write_bits(0, 2); // tile_size_bytes_minus_1
+
+    // quantization + seg + delta_q + lf + tx_mode + reduced_tx_set
+    w.write_bits(100, 8);
+    w.write_bool(false);
+    w.write_bool(false);
+    w.write_bool(false);
+    w.write_bool(false);
+    w.write_bool(false); // seg
+    w.write_bool(false); // delta_q
+    w.write_bits(0, 6);
+    w.write_bits(0, 6);
+    w.write_bits(0, 3);
+    w.write_bool(false);
+    w.write_bool(false); // tx_mode
+    w.write_bool(false); // reduced_tx_set
+    let expected_fg_bit = w.bit_len();
+    w.write_trailing_bits();
+
+    let refs = RefSlots::new();
+    let parsed = parse_uncompressed_header(
+        &w.into_bytes(),
+        &seq,
+        &refs,
+        0,
+        0,
+        FrameLocation {
+            tu_idx: 0,
+            obu_idx: 0,
+        },
+    )
+    .expect("parse 4K+ non-uniform tile frame");
+    assert_eq!(
+        parsed.fg_start_bit, expected_fg_bit,
+        "non-uniform tile_info must use AV1 §5.9.15 maxTileAreaSb formula"
+    );
+}
+
+#[test]
+fn set_frame_refs_breaks_order_hint_ties_to_higher_slot_index() {
+    let seq = build_seq(SeqOpts::default());
+    let mut refs = RefSlots::new();
+
+    // Refresh all 8 slots with identical order_hint = 0 (exact state after a keyframe).
+    let slot = RefSlot {
+        valid: true,
+        order_hint: 0,
+        ..RefSlot::default()
+    };
+    refs.refresh(0xFF, &slot);
+
+    // Current frame has order_hint = 1 (all 8 slots are forward with equal shifted hint).
+    // AV1 §7.8 find_latest_forward uses `>=`, so ties break to the highest unused slot index.
+    let ref_order_hint = [0u32; 8];
+    let assigned = set_frame_refs(&seq, &ref_order_hint, 1, 0, 0);
+    assert_eq!(assigned[0], 0, "LAST_FRAME");
+    assert_eq!(assigned[3], 0, "GOLDEN_FRAME");
+    assert_eq!(assigned[1], 7, "LAST2_FRAME must break tie to slot 7");
+    assert_eq!(assigned[2], 6, "LAST3_FRAME must break tie to slot 6");
+    assert_eq!(assigned[4], 5, "BWDREF_FRAME must break tie to slot 5");
+    assert_eq!(assigned[5], 4, "ALTREF2_FRAME must break tie to slot 4");
+    assert_eq!(assigned[6], 3, "ALTREF_FRAME must break tie to slot 3");
+
+    // Current frame has order_hint = 0 (all 8 slots are backward with equal shifted hint == curFrameHint).
+    // find_latest_backward uses `>=` (picks slot 7), while find_earliest_backward uses `<` (picks slot 1, then 2).
+    let assigned_bwd = set_frame_refs(&seq, &ref_order_hint, 0, 0, 0);
+    assert_eq!(
+        assigned_bwd[6], 7,
+        "ALTREF_FRAME (latest_backward) must break tie to slot 7"
+    );
+    assert_eq!(
+        assigned_bwd[4], 1,
+        "BWDREF_FRAME (earliest_backward) must break tie to lowest slot 1"
+    );
+    assert_eq!(
+        assigned_bwd[5], 2,
+        "ALTREF2_FRAME (earliest_backward) must break tie to next lowest slot 2"
     );
 }

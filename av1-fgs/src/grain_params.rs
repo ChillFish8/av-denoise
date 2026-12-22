@@ -269,7 +269,12 @@ pub(crate) fn write_film_grain_params(
         }
     }
 
-    w.write_bits(u32::from(p.scaling_shift.saturating_sub(8) & 3), 2);
+    debug_assert!(
+        (8..=11).contains(&p.scaling_shift),
+        "scaling_shift {} out of range 8..=11",
+        p.scaling_shift
+    );
+    w.write_bits(u32::from(p.scaling_shift.clamp(8, 11) - 8), 2);
     w.write_bits(3, 2); // ar_coeff_lag = 3
 
     for &c in &p.luma_ar_coeffs {
@@ -287,8 +292,18 @@ pub(crate) fn write_film_grain_params(
         w.write_bits(128, 8); // Cr luma cross-coeff = 0
     }
 
-    w.write_bits(u32::from(p.ar_shift.saturating_sub(6) & 3), 2);
-    w.write_bits(u32::from(p.grain_scale_shift & 3), 2);
+    debug_assert!(
+        (6..=9).contains(&p.ar_shift),
+        "ar_shift {} out of range 6..=9",
+        p.ar_shift
+    );
+    debug_assert!(
+        p.grain_scale_shift <= 3,
+        "grain_scale_shift {} out of range 0..=3",
+        p.grain_scale_shift
+    );
+    w.write_bits(u32::from(p.ar_shift.clamp(6, 9) - 6), 2);
+    w.write_bits(u32::from(p.grain_scale_shift.min(3)), 2);
 
     if active_chroma.is_some() {
         w.write_bits(CHROMA_MULT, 8);
