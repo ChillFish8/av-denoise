@@ -30,6 +30,7 @@ clippy backend="vulkan" *ARGS:
     features=(--no-default-features --features "$backend")
     core_features=(--no-default-features --features "$backend,avds")
     host_features=(--no-default-features --features "$backend,binary")
+    cargo clippy -p av1-fgs --all-targets "${args[@]}"
     cargo clippy -p av-denoise-core "${core_features[@]}" --all-targets "${args[@]}"
     cargo clippy -p av-denoise "${host_features[@]}" --all-targets "${args[@]}"
     cargo clippy -p av-denoise-vs "${features[@]}" --all-targets "${args[@]}"
@@ -149,11 +150,14 @@ test-rust backend="vulkan":
         cargo nextest run --release -p av-denoise-core --no-default-features --features {{backend}} --profile tuning
         exit 0
     fi
+    cargo nextest run --release -p av1-fgs
     cargo nextest run --release -p av-denoise-core --features vulkan,avds
+    cargo nextest run --release -p av1-fgs
     cargo nextest run --release -p av-denoise-core --features vulkan,avds --profile tuning
     cargo nextest run --release -p av-denoise --features vulkan,binary
     cargo nextest run --release -p av-denoise --features vulkan,binary --profile tuning
     cargo nextest run --release -p av-denoise-vs --features vulkan
+    cargo test --doc -p av1-fgs
     cargo test --doc -p av-denoise-core --features vulkan
     cargo test --doc -p av-denoise --features vulkan
     cargo check --workspace

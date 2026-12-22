@@ -1,0 +1,13 @@
+[package]
+name = "av1-fgs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust AV1 IVF demuxer, OBU parser, film grain synthesis rewriter, and closed-GOP slicer"
+categories = ["multimedia::video"]
+keywords = ["av1", "film-grain", "ivf", "obu", "bitstream"]
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true

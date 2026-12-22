@@ -347,6 +347,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "av1-fgs"
+version = "0.7.0-alpha5"
+dependencies = [
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "avtbx-bestsource"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
