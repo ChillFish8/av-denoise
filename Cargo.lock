@@ -240,6 +240,7 @@ dependencies = [
  "av-decoders",
  "av-denoise-core",
  "av-scenechange",
+ "av1-fgs",
  "avtbx-bestsource",
  "bon",
  "bytesize",

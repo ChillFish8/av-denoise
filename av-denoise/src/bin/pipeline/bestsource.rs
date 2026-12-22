@@ -2,6 +2,7 @@ use std::num::{NonZeroU8, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use av_decoders::{Rational32, VideoDetails};
+use av_denoise::{Depth, FrameLayout, Planes};
 use avtbx_bestsource::{
     ColorFamily,
     IndexCache,
@@ -213,6 +214,29 @@ impl BestSourceReader {
         self.next_frame += 1;
 
         Some(self.decode_frame(number))
+    }
+
+    /// Decodes frame `number` by random access and returns its packed planar wire bytes.
+    pub fn read_planes_at(&mut self, number: i64, layout: FrameLayout) -> Result<Planes, anyhow::Error> {
+        if number < 0 || number >= self.num_frames {
+            anyhow::bail!(
+                "frame {number} is out of range for track with {} frames",
+                self.num_frames
+            );
+        }
+
+        match layout.depth {
+            Depth::Eight => {
+                let frame = self.decode_frame::<u8>(number)?;
+                u8::to_planes(&frame, layout)
+            },
+            Depth::Ten | Depth::Twelve => {
+                let frame = self.decode_frame::<u16>(number)?;
+                u16::to_planes(&frame, layout)
+            },
+            Depth::Sixteen => anyhow::bail!(crate::y4m_format::SIXTEEN_UNSUPPORTED),
+            Depth::Float => anyhow::bail!(crate::y4m_format::FLOAT_UNSUPPORTED),
+        }
     }
 
     fn decode_frame<T: SourcePixel>(&mut self, number: i64) -> Result<Frame<T>, anyhow::Error> {

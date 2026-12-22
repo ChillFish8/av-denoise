@@ -1,14 +1,23 @@
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use av_decoders::Rational32;
 use av_denoise::ChromaSiting;
+use av1_fgs::{
+    ChromaGrainParams,
+    FilmGrainParams,
+    FrameGrainMap,
+    rewrite_ivf,
+    scan_ivf,
+    slice_and_rewrite_ivf,
+};
 use avtbx_bestsource::IndexCache;
 
 use super::{ffmpeg_clip, silent_wav};
 use crate::pipeline::bestsource::{open_bestsource, pixel_aspect_from_sar};
-use crate::pipeline::convert::planes_from_v_frame_u16;
+use crate::pipeline::convert::{planes_from_v_frame_u8, planes_from_v_frame_u16};
 use crate::pipeline::scenes::SceneSplitter;
 
 fn open_error(path: &Path) -> String {
@@ -372,4 +381,231 @@ fn a_replaced_source_is_reindexed() {
     let (_, second_info) = open_bestsource(&path, IndexCache::BesideSource, false).expect("the clip reopens");
 
     assert_eq!(second_info.estimated_frames, Some(20));
+}
+
+#[test]
+fn read_planes_at_decodes_random_access_frames_for_8bit_and_10bit() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+
+    if let Some(path8) = ffmpeg_clip(directory.path(), "ra8.mkv", "64x48", "yuv420p", &[]) {
+        let (mut seq, info) = open_bestsource(&path8, IndexCache::Disabled, false).expect("8-bit opens");
+        let mut expected = Vec::new();
+        while let Some(frame) = seq.read_frame::<u8>() {
+            let frame = frame.expect("sequential 8-bit frame decodes");
+            expected.push(planes_from_v_frame_u8(&frame, info.layout).expect("8-bit planes convert"));
+        }
+
+        let (mut ra, _) = open_bestsource(&path8, IndexCache::Disabled, false).expect("8-bit reopens");
+        for idx in [5i64, 0, 9] {
+            let planes = ra
+                .read_planes_at(idx, info.layout)
+                .expect("random-access 8-bit frame decodes");
+            assert_eq!(planes.y, expected[idx as usize].y);
+            assert_eq!(planes.u, expected[idx as usize].u);
+            assert_eq!(planes.v, expected[idx as usize].v);
+        }
+
+        assert!(ra.read_planes_at(-1, info.layout).is_err());
+        assert!(ra.read_planes_at(10, info.layout).is_err());
+    }
+
+    if let Some(path10) = ffmpeg_clip(directory.path(), "ra10.mkv", "64x48", "yuv420p10le", &[]) {
+        let (mut seq, info) = open_bestsource(&path10, IndexCache::Disabled, false).expect("10-bit opens");
+        let mut expected = Vec::new();
+        while let Some(frame) = seq.read_frame::<u16>() {
+            let frame = frame.expect("sequential 10-bit frame decodes");
+            expected.push(planes_from_v_frame_u16(&frame, info.layout).expect("10-bit planes convert"));
+        }
+
+        let (mut ra, _) = open_bestsource(&path10, IndexCache::Disabled, false).expect("10-bit reopens");
+        for idx in [5i64, 0, 9] {
+            let planes = ra
+                .read_planes_at(idx, info.layout)
+                .expect("random-access 10-bit frame decodes");
+            assert_eq!(planes.y, expected[idx as usize].y);
+            assert_eq!(planes.u, expected[idx as usize].u);
+            assert_eq!(planes.v, expected[idx as usize].v);
+        }
+    }
+}
+
+/// Encodes a flat mid-grey 64x64 8-bit 4:2:0 16-frame 2-GOP AV1 IVF without film grain.
+fn ffmpeg_flat_av1_ivf(directory: &Path, name: &str) -> Option<PathBuf> {
+    let path = directory.join(name);
+    for (encoder, extra) in [
+        ("libsvtav1", &["-g", "8", "-svtav1-params", "film-grain=0"][..]),
+        ("libaom-av1", &["-g", "8", "-cpu-used", "8"][..]),
+    ] {
+        let status = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=#808080:size=64x64:rate=25",
+                "-frames:v",
+                "16",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                encoder,
+            ])
+            .args(extra)
+            .arg(&path)
+            .status();
+
+        if matches!(status, Ok(status) if status.success()) {
+            return Some(path);
+        }
+    }
+
+    eprintln!("skipping, ffmpeg has neither libsvtav1 nor libaom-av1");
+    None
+}
+
+fn plane_std_u8(samples: &[u8]) -> f64 {
+    let n = samples.len() as f64;
+    let mean = samples.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let var = samples
+        .iter()
+        .map(|&v| {
+            let d = f64::from(v) - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / n;
+    var.sqrt()
+}
+
+#[test]
+fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(directory.path(), "clean.ivf") else {
+        return;
+    };
+
+    let index = scan_ivf(&clean_ivf).expect("clean IVF scans");
+    assert_eq!(index.display_frame_count(), 16);
+    assert!(!index.sequence().film_grain_params_present);
+
+    let (mut clean_reader, clean_info) =
+        open_bestsource(&clean_ivf, IndexCache::Disabled, false).expect("clean IVF opens");
+    let clean_frames: Vec<_> = (0..16)
+        .map(|f| {
+            clean_reader
+                .read_planes_at(f, clean_info.layout)
+                .expect("clean frame decodes")
+        })
+        .collect();
+    assert!(plane_std_u8(&clean_frames[0].y) < 0.5, "source should be flat");
+
+    // 1. Inject non-zero luma + chroma FGS with grain_scale_shift = 1.
+    let active_params = FilmGrainParams {
+        seed: 7391,
+        ar_shift: 8,
+        scaling_shift: 8,
+        grain_scale_shift: 1,
+        luma_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+        luma_ar_coeffs: [0; 24],
+        chroma: Some(ChromaGrainParams {
+            cb_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+            cr_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+            cb_ar_coeffs: [0; 24],
+            cr_ar_coeffs: [0; 24],
+        }),
+    };
+    let active_map = FrameGrainMap::from_vec(vec![Some(active_params); 16]);
+    let grainy_ivf = directory.path().join("grainy.ivf");
+    let out = File::create(&grainy_ivf).expect("grainy IVF creates");
+    rewrite_ivf(&clean_ivf, out, &index, &active_map).expect("rewrite_ivf succeeds");
+
+    let (mut grainy_reader, grainy_info) =
+        open_bestsource(&grainy_ivf, IndexCache::Disabled, false).expect("grainy IVF opens");
+    let grainy_frames: Vec<_> = (0..16)
+        .map(|f| {
+            grainy_reader
+                .read_planes_at(f, grainy_info.layout)
+                .expect("grainy frame decodes")
+        })
+        .collect();
+    // At grain_scale_shift=1, template std ~16.0, scaling=128 at shift=8 -> target std ~8.0.
+    let expected_std = 8.0;
+    for (idx, frame) in grainy_frames.iter().enumerate() {
+        let std = plane_std_u8(&frame.y);
+        assert!(
+            (std - expected_std).abs() <= 0.35 * expected_std,
+            "frame {idx}: expected luma std near {expected_std}, got {std}"
+        );
+    }
+
+    // 2. 4:2:0 zero-luma + active-chroma must keep num_y_points = 5 and render chroma only.
+    let chroma_only_params = FilmGrainParams {
+        seed: 7391,
+        ar_shift: 8,
+        scaling_shift: 8,
+        grain_scale_shift: 1,
+        luma_points: [(0, 0), (64, 0), (128, 0), (192, 0), (255, 0)],
+        luma_ar_coeffs: [0; 24],
+        chroma: Some(ChromaGrainParams {
+            cb_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+            cr_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+            cb_ar_coeffs: [0; 24],
+            cr_ar_coeffs: [0; 24],
+        }),
+    };
+    let chroma_only_map = FrameGrainMap::from_vec(vec![Some(chroma_only_params); 16]);
+    let chroma_only_ivf = directory.path().join("chroma_only.ivf");
+    let out = File::create(&chroma_only_ivf).expect("chroma-only IVF creates");
+    rewrite_ivf(&clean_ivf, out, &index, &chroma_only_map).expect("chroma-only rewrite succeeds");
+
+    let (mut co_reader, co_info) =
+        open_bestsource(&chroma_only_ivf, IndexCache::Disabled, false).expect("chroma-only IVF opens");
+    let co_frame = co_reader
+        .read_planes_at(0, co_info.layout)
+        .expect("chroma-only frame decodes");
+    assert_eq!(
+        co_frame.y, clean_frames[0].y,
+        "zero-luma scaling must leave luma untouched"
+    );
+    assert!(plane_std_u8(&co_frame.u) > 1.0, "Cb grain must be rendered");
+    assert!(plane_std_u8(&co_frame.v) > 1.0, "Cr grain must be rendered");
+
+    // 3. Re-stripping with apply_grain = 0 restores bit-identical pixels to original clean IVF.
+    let grainy_index = scan_ivf(&grainy_ivf).expect("grainy IVF scans");
+    assert!(grainy_index.sequence().film_grain_params_present);
+    let stripped_ivf = directory.path().join("stripped.ivf");
+    let empty_map = FrameGrainMap::new(16);
+    let out = File::create(&stripped_ivf).expect("stripped IVF creates");
+    rewrite_ivf(&grainy_ivf, out, &grainy_index, &empty_map).expect("strip rewrite succeeds");
+
+    let (mut stripped_reader, stripped_info) =
+        open_bestsource(&stripped_ivf, IndexCache::Disabled, false).expect("stripped IVF opens");
+    for (idx, clean) in clean_frames.iter().enumerate() {
+        let stripped = stripped_reader
+            .read_planes_at(idx as i64, stripped_info.layout)
+            .expect("stripped frame decodes");
+        assert_eq!(stripped.y, clean.y, "frame {idx} Y mismatch after strip");
+        assert_eq!(stripped.u, clean.u, "frame {idx} U mismatch after strip");
+        assert_eq!(stripped.v, clean.v, "frame {idx} V mismatch after strip");
+    }
+
+    // 4. Closed-GOP slice_and_rewrite_ivf decodes bit-identically to the full rewritten IVF.
+    let sliced_ivf = directory.path().join("sliced.ivf");
+    let out = File::create(&sliced_ivf).expect("sliced IVF creates");
+    let (_, sliced_map) = slice_and_rewrite_ivf(&clean_ivf, out, &index, &[8..=15], &active_map)
+        .expect("slice_and_rewrite_ivf succeeds");
+    let range = &sliced_map.window_ranges[0];
+    let (mut sliced_reader, sliced_info) =
+        open_bestsource(&sliced_ivf, IndexCache::Disabled, false).expect("sliced IVF opens");
+    for (offset, sliced_idx) in (*range.start()..=*range.end()).enumerate() {
+        let sliced = sliced_reader
+            .read_planes_at(sliced_idx as i64, sliced_info.layout)
+            .expect("sliced frame decodes");
+        let full = &grainy_frames[8 + offset];
+        assert_eq!(sliced.y, full.y, "sliced frame {offset} Y mismatch");
+        assert_eq!(sliced.u, full.u, "sliced frame {offset} U mismatch");
+        assert_eq!(sliced.v, full.v, "sliced frame {offset} V mismatch");
+    }
 }
