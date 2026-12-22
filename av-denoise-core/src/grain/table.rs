@@ -218,7 +218,7 @@ impl FitOptions {
     /// clamped to 0..=[MAX_STRENGTH], NaN read as [DEFAULT_STRENGTH].
     ///
     /// A bit depth outside 1..=16 reads as no rounding.
-    fn clamped(&self) -> Self {
+    pub(crate) fn clamped(&self) -> Self {
         let share = self.fine_noise;
         let fine_noise = if share.is_nan() {
             0.0

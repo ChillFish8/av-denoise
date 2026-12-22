@@ -95,9 +95,9 @@ struct Texture {
 }
 
 /// The texture band's lower edge, as a multiple of the median frame sigma.
-const BAND_LOW: f64 = 0.5;
+pub(crate) const BAND_LOW: f64 = 0.5;
 /// The texture band's upper edge, as a multiple of the median frame sigma.
-const BAND_HIGH: f64 = 2.0;
+pub(crate) const BAND_HIGH: f64 = 2.0;
 /// The largest share of the floor taken out of a texture's zero lag.
 pub(crate) const MAX_FLOOR_TAKEN: f64 = 0.95;
 
@@ -150,7 +150,7 @@ pub(crate) struct EntryPlan {
 }
 
 /// Extracts positive luma frame sigmas and 5-knot curves from one luma chunk.
-fn chunk_luma_sigmas(chunk: &GrainChunk) -> (Vec<f64>, Vec<[f64; CURVE_KNOTS]>) {
+pub(crate) fn chunk_luma_sigmas(chunk: &GrainChunk) -> (Vec<f64>, Vec<[f64; CURVE_KNOTS]>) {
     let mut sigmas = Vec::new();
     let mut curves = Vec::new();
     let (frames, _) = chunk.frame_sigma.as_chunks::<LUMA_SIGMA_LEN>();

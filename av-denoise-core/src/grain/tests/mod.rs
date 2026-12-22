@@ -16,6 +16,7 @@ mod modes;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod persistence;
 mod persistence_checks;
+mod refine;
 mod repeat;
 mod report;
 mod runs;
