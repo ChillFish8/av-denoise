@@ -25,6 +25,8 @@ use super::{SharedBuffer, grainy_clip, multi_scene_clip, pattern, y4m_decoder, y
 use crate::cli::{
     Args,
     Av1FgsArgs,
+    ExplicitGlobalFlags,
+    GrainFitArgs,
     GrainPlane,
     ReportArgs,
     SynthesizeArgs,
@@ -195,7 +197,8 @@ fn synthesize_report(input: PathBuf, output: PathBuf) {
     let kind = SynthesizeKind::Report(report);
     let args = SynthesizeArgs { kind };
 
-    run_synthesize(&args, &test_globals()).expect("the report is synthesized");
+    run_synthesize(&args, &test_globals(), ExplicitGlobalFlags::default())
+        .expect("the report is synthesized");
 }
 
 #[test]
@@ -275,19 +278,21 @@ fn synthesize_av1_fgs_matches_the_measured_table() {
     let av1_fgs = Av1FgsArgs {
         input: path,
         output: synthesized_path.clone(),
-        planes: vec![GrainPlane::Luma],
-        fine_noise_floor: 0.0,
-        strength: 1.0,
-        bit_depth: None,
-        static_grain: false,
-        no_static: false,
-        static_scenes: Vec::new(),
-        static_frames: Vec::new(),
+        fit: GrainFitArgs {
+            planes: vec![GrainPlane::Luma],
+            fine_noise_floor: 0.0,
+            strength: 1.0,
+            bit_depth: None,
+            static_grain: false,
+            no_static: false,
+            static_scenes: Vec::new(),
+            static_frames: Vec::new(),
+        },
     };
     let kind = SynthesizeKind::Av1Fgs(av1_fgs);
     let args = SynthesizeArgs { kind };
     let globals = test_globals();
-    run_synthesize(&args, &globals).expect("the table is synthesized");
+    run_synthesize(&args, &globals, ExplicitGlobalFlags::default()).expect("the table is synthesized");
 
     // The clip is 8-bit, and the synthesized table takes that rounding off.
     let options = FitOptions::default().with_bit_depth(8);

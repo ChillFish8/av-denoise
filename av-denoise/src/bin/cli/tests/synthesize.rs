@@ -14,11 +14,14 @@ use av_denoise::avds::{
     write_avds,
 };
 use av_denoise::{ChromaLayout, ChromaSiting, FitOptions, FrameGrain, StaticGrain};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use parquet::arrow::ArrowWriter;
 
 use crate::cli::synthesize::{
+    Av1ApplyArgs,
     Av1FgsArgs,
+    ExplicitGlobalFlags,
+    GrainFitArgs,
     GrainPlane,
     ReportArgs,
     SynthesizeArgs,
@@ -27,6 +30,7 @@ use crate::cli::synthesize::{
     report_text,
     run_synthesize,
     seed_scorer,
+    warn_explicit_global_flags,
 };
 use crate::cli::{Args, Command};
 
@@ -169,14 +173,16 @@ fn av1_fgs(input: PathBuf, output: PathBuf, planes: Vec<GrainPlane>) -> Synthesi
     let av1_fgs = Av1FgsArgs {
         input,
         output,
-        planes,
-        fine_noise_floor: 0.0,
-        strength: 1.0,
-        bit_depth: None,
-        static_grain: false,
-        no_static: false,
-        static_scenes: Vec::new(),
-        static_frames: Vec::new(),
+        fit: GrainFitArgs {
+            planes,
+            fine_noise_floor: 0.0,
+            strength: 1.0,
+            bit_depth: None,
+            static_grain: false,
+            no_static: false,
+            static_scenes: Vec::new(),
+            static_frames: Vec::new(),
+        },
     };
     let kind = SynthesizeKind::Av1Fgs(av1_fgs);
 
@@ -208,8 +214,8 @@ fn planes_default_to_luma_and_chroma() {
 
     assert_eq!(av1_fgs.input, PathBuf::from("run.avds"));
     assert_eq!(av1_fgs.output, PathBuf::from("grain.tbl"));
-    assert_eq!(av1_fgs.planes, [GrainPlane::Luma, GrainPlane::Chroma]);
-    assert_eq!(av1_fgs.fine_noise_floor, 0.5);
+    assert_eq!(av1_fgs.fit.planes, [GrainPlane::Luma, GrainPlane::Chroma]);
+    assert_eq!(av1_fgs.fit.fine_noise_floor, 0.5);
 }
 
 #[test]
@@ -263,8 +269,8 @@ fn av1_fgs_parses_planes_and_fine_noise_floor() {
     ];
     let av1_fgs = parsed_av1_fgs(&extra);
 
-    assert_eq!(av1_fgs.planes, [GrainPlane::Luma, GrainPlane::Chroma]);
-    assert_eq!(av1_fgs.fine_noise_floor, 0.75);
+    assert_eq!(av1_fgs.fit.planes, [GrainPlane::Luma, GrainPlane::Chroma]);
+    assert_eq!(av1_fgs.fit.fine_noise_floor, 0.75);
 }
 
 #[test]
@@ -363,7 +369,7 @@ fn fine_noise_floor_outside_zero_to_one_is_refused() {
 fn strength_defaults_to_one() {
     let av1_fgs = parsed_av1_fgs(&["av1-fgs", "--input", "a", "--output", "b"]);
 
-    assert_eq!(av1_fgs.strength, 1.0);
+    assert_eq!(av1_fgs.fit.strength, 1.0);
 }
 
 #[test]
@@ -402,7 +408,7 @@ fn bit_depth_defaults_to_the_files() {
 
     let options = av1_fgs.fit_options().expect("luma is accepted");
 
-    assert_eq!(av1_fgs.bit_depth, None);
+    assert_eq!(av1_fgs.fit.bit_depth, None);
     assert_eq!(options.bit_depth, None);
 }
 
@@ -438,7 +444,8 @@ fn chroma_alone_is_refused() {
     let output = dir.path().join("grain.tbl");
 
     let args = av1_fgs(input, output.clone(), vec![GrainPlane::Chroma]);
-    let error = run_synthesize(&args, &test_globals()).expect_err("chroma alone is refused");
+    let error = run_synthesize(&args, &test_globals(), ExplicitGlobalFlags::default())
+        .expect_err("chroma alone is refused");
     let message = error.to_string();
 
     assert!(message.contains("--planes needs luma"), "got {message}");
@@ -458,8 +465,10 @@ fn a_luma_only_file_writes_the_luma_table_and_warns() {
     let luma_args = av1_fgs(input, luma_output.clone(), vec![GrainPlane::Luma]);
     let globals = test_globals();
 
-    let warnings = capture_log(|| run_synthesize(&both_args, &globals).expect("the table is written"));
-    run_synthesize(&luma_args, &globals).expect("the table is written");
+    let warnings = capture_log(|| {
+        run_synthesize(&both_args, &globals, ExplicitGlobalFlags::default()).expect("the table is written")
+    });
+    run_synthesize(&luma_args, &globals, ExplicitGlobalFlags::default()).expect("the table is written");
 
     let both = std::fs::read_to_string(both_output).expect("the table is written");
     let luma = std::fs::read_to_string(luma_output).expect("the table is written");
@@ -481,8 +490,10 @@ fn a_file_without_chroma_sigma_writes_the_luma_table_and_warns() {
     let luma_args = av1_fgs(input, luma_output.clone(), vec![GrainPlane::Luma]);
     let globals = test_globals();
 
-    let warnings = capture_log(|| run_synthesize(&both_args, &globals).expect("the table is written"));
-    run_synthesize(&luma_args, &globals).expect("the table is written");
+    let warnings = capture_log(|| {
+        run_synthesize(&both_args, &globals, ExplicitGlobalFlags::default()).expect("the table is written")
+    });
+    run_synthesize(&luma_args, &globals, ExplicitGlobalFlags::default()).expect("the table is written");
 
     let both = std::fs::read_to_string(both_output).expect("the table is written");
     let luma = std::fs::read_to_string(luma_output).expect("the table is written");
@@ -503,7 +514,7 @@ fn luma_planes_match_the_luma_only_table() {
     write_avds_file(&input, 40, ChromaRows::Measured);
     let args = av1_fgs(input.clone(), output.clone(), vec![GrainPlane::Luma]);
     let globals = test_globals();
-    run_synthesize(&args, &globals).expect("the table is written");
+    run_synthesize(&args, &globals, ExplicitGlobalFlags::default()).expect("the table is written");
 
     let (meta, rows) = read_file(&input, &AV1_TABLE_GROUPS).expect("the file reads");
     let options = FitOptions::with_fine_noise(0.0);
@@ -523,7 +534,7 @@ fn chroma_planes_match_the_chroma_table() {
     let both_planes = vec![GrainPlane::Luma, GrainPlane::Chroma];
     let args = av1_fgs(input.clone(), output.clone(), both_planes);
     let globals = test_globals();
-    run_synthesize(&args, &globals).expect("the table is written");
+    run_synthesize(&args, &globals, ExplicitGlobalFlags::default()).expect("the table is written");
 
     let (meta, rows) = read_file(&input, &AV1_CHROMA_TABLE_GROUPS).expect("the file reads");
     let options = FitOptions::with_fine_noise(0.0).with_chroma(true);
@@ -559,14 +570,16 @@ fn a_foreign_parquet_file_is_refused_and_writes_nothing() {
     write_foreign_parquet(&input);
 
     let table_args = av1_fgs(input.clone(), table.clone(), vec![GrainPlane::Luma]);
-    let table_error = run_synthesize(&table_args, &test_globals()).expect_err("the file is refused");
+    let table_error = run_synthesize(&table_args, &test_globals(), ExplicitGlobalFlags::default())
+        .expect_err("the file is refused");
     let report_args = ReportArgs {
         input,
         output: report.clone(),
     };
     let kind = SynthesizeKind::Report(report_args);
     let report_args = SynthesizeArgs { kind };
-    let report_error = run_synthesize(&report_args, &test_globals()).expect_err("the file is refused");
+    let report_error = run_synthesize(&report_args, &test_globals(), ExplicitGlobalFlags::default())
+        .expect_err("the file is refused");
 
     let table_message = format!("{table_error:#}");
     let report_message = format!("{report_error:#}");
@@ -592,14 +605,16 @@ fn an_unwritable_output_fails_before_reading() {
     let report = PathBuf::from("/nonexistent-directory/report.jsonl");
 
     let table_args = av1_fgs(input.clone(), table, vec![GrainPlane::Luma]);
-    let table_error = run_synthesize(&table_args, &test_globals()).expect_err("cannot write there");
+    let table_error = run_synthesize(&table_args, &test_globals(), ExplicitGlobalFlags::default())
+        .expect_err("cannot write there");
     let report_args = ReportArgs {
         input,
         output: report,
     };
     let kind = SynthesizeKind::Report(report_args);
     let report_args = SynthesizeArgs { kind };
-    let report_error = run_synthesize(&report_args, &test_globals()).expect_err("cannot write there");
+    let report_error = run_synthesize(&report_args, &test_globals(), ExplicitGlobalFlags::default())
+        .expect_err("cannot write there");
 
     let table_message = table_error.to_string();
     let report_message = report_error.to_string();
@@ -728,9 +743,10 @@ fn a_range_past_the_end_fails_and_writes_nothing() {
         panic!("expected av1-fgs");
     };
     let past_the_end = 30..=40;
-    av1_fgs.static_frames = vec![past_the_end];
+    av1_fgs.fit.static_frames = vec![past_the_end];
 
-    let error = run_synthesize(&args, &test_globals()).expect_err("the range is refused");
+    let error = run_synthesize(&args, &test_globals(), ExplicitGlobalFlags::default())
+        .expect_err("the range is refused");
     let message = format!("{error:#}");
 
     assert!(message.contains("past the last frame 39"), "got {message}");
@@ -748,13 +764,165 @@ fn the_runs_are_logged() {
     let SynthesizeKind::Av1Fgs(av1_fgs) = &mut args.kind else {
         panic!("expected av1-fgs");
     };
-    av1_fgs.no_static = true;
+    av1_fgs.fit.no_static = true;
     let frozen_frames = 10..=19;
-    av1_fgs.static_frames = vec![frozen_frames];
+    av1_fgs.fit.static_frames = vec![frozen_frames];
 
-    let log = capture_log(|| run_synthesize(&args, &test_globals()).expect("the table is written"));
+    let log = capture_log(|| {
+        run_synthesize(&args, &test_globals(), ExplicitGlobalFlags::default()).expect("the table is written")
+    });
 
     assert!(log.contains("frames 0 to 9 fresh"), "got {log}");
     assert!(log.contains("frames 10 to 19 frozen"), "got {log}");
     assert!(log.contains("frames 20 to 39 fresh"), "got {log}");
+}
+
+fn parsed_av1_apply(extra: &[&str]) -> Av1ApplyArgs {
+    let args = parse(extra).expect("the arguments parse");
+    let Command::Synthesize(synthesize) = args.command else {
+        panic!("expected synthesize");
+    };
+    let SynthesizeKind::Av1Apply(av1_apply) = synthesize.kind else {
+        panic!("expected av1-apply");
+    };
+
+    av1_apply
+}
+
+#[test]
+fn av1_apply_parses_defaults_and_required_paths() {
+    let apply = parsed_av1_apply(&[
+        "av1-apply",
+        "-i",
+        "enc.ivf",
+        "--avds",
+        "src.avds",
+        "-o",
+        "out.ivf",
+    ]);
+
+    assert_eq!(apply.input, PathBuf::from("enc.ivf"));
+    assert_eq!(apply.avds, PathBuf::from("src.avds"));
+    assert_eq!(apply.output, PathBuf::from("out.ivf"));
+    assert_eq!(apply.export_table, None);
+    assert_eq!(apply.passes, 3);
+    assert_eq!(apply.window_frames, 24);
+    assert_eq!(apply.tolerance, 0.05);
+    assert_eq!(apply.fit.planes, [GrainPlane::Luma, GrainPlane::Chroma]);
+    assert_eq!(apply.fit.fine_noise_floor, 0.5);
+    assert_eq!(apply.fit.strength, 1.0);
+}
+
+#[test]
+fn av1_apply_rejects_out_of_range_passes_window_frames_and_tolerance() {
+    let base = [
+        "av1-apply",
+        "-i",
+        "enc.ivf",
+        "--avds",
+        "src.avds",
+        "-o",
+        "out.ivf",
+    ];
+    for extra in [
+        ["--passes", "11"],
+        ["--window-frames", "7"],
+        ["--window-frames", "49"],
+        ["--tolerance", "0.005"],
+        ["--tolerance", "0.6"],
+        ["--workers", "0"],
+    ] {
+        let mut argv = base.to_vec();
+        argv.extend_from_slice(&extra);
+        assert!(parse(&argv).is_err(), "expected rejection for {extra:?}");
+    }
+}
+
+#[test]
+fn av1_apply_shares_grain_fit_args_and_static_conflicts_with_av1_fgs() {
+    let base = [
+        "av1-apply",
+        "-i",
+        "enc.ivf",
+        "--avds",
+        "src.avds",
+        "-o",
+        "out.ivf",
+        "--static",
+    ];
+    for conflict in [
+        &["--no-static"][..],
+        &["--static-scenes", "1"][..],
+        &["--static-frames", "1"][..],
+    ] {
+        let mut argv = base.to_vec();
+        argv.extend_from_slice(conflict);
+        let err = parse(&argv).expect_err("static conflicts must fail");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+}
+
+#[test]
+fn av1_apply_warns_only_on_explicit_cli_channel_mode_or_preset_not_env_vars() {
+    for argv in [
+        vec![
+            "av-denoise",
+            "--channel-mode",
+            "luma",
+            "--preset",
+            "fast",
+            "synthesize",
+            "av1-apply",
+            "-i",
+            "enc.ivf",
+            "--avds",
+            "src.avds",
+            "-o",
+            "out.ivf",
+        ],
+        vec![
+            "av-denoise",
+            "synthesize",
+            "av1-apply",
+            "-i",
+            "enc.ivf",
+            "--avds",
+            "src.avds",
+            "-o",
+            "out.ivf",
+            "--channel-mode",
+            "luma",
+            "--preset",
+            "fast",
+        ],
+    ] {
+        let matches = Args::command().try_get_matches_from(argv).expect("matches parse");
+        let explicit = ExplicitGlobalFlags::from_matches(&matches);
+        assert!(explicit.channel_mode);
+        assert!(explicit.preset);
+
+        let log = capture_log(|| warn_explicit_global_flags(explicit));
+        assert!(log.contains("--channel-mode"), "got {log}");
+        assert!(log.contains("--planes"), "got {log}");
+        assert!(log.contains("--preset"), "got {log}");
+    }
+
+    let default_matches = Args::command()
+        .try_get_matches_from([
+            "av-denoise",
+            "synthesize",
+            "av1-apply",
+            "-i",
+            "enc.ivf",
+            "--avds",
+            "src.avds",
+            "-o",
+            "out.ivf",
+        ])
+        .expect("default matches parse");
+    let explicit_default = ExplicitGlobalFlags::from_matches(&default_matches);
+    assert!(!explicit_default.channel_mode);
+    assert!(!explicit_default.preset);
+    let log = capture_log(|| warn_explicit_global_flags(explicit_default));
+    assert!(log.is_empty(), "expected no warnings for defaults, got {log}");
 }

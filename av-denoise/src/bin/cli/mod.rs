@@ -24,9 +24,17 @@ pub use self::list_devices::run_list_devices;
 pub use self::nl4d::Nl4dArgs;
 pub use self::nlmeans::NlmeansArgs;
 pub use self::nlmeans_hq::NlmeansHqArgs;
-#[cfg(all(test, feature = "vulkan"))]
-pub use self::synthesize::{Av1FgsArgs, GrainPlane, ReportArgs, SynthesizeKind, report_text, seed_scorer};
-pub use self::synthesize::{SynthesizeArgs, run_synthesize};
+pub use self::synthesize::{Av1ApplyArgs, ExplicitGlobalFlags, SynthesizeArgs, run_synthesize};
+#[cfg(test)]
+pub use self::synthesize::{
+    Av1FgsArgs,
+    GrainFitArgs,
+    GrainPlane,
+    ReportArgs,
+    SynthesizeKind,
+    report_text,
+    seed_scorer,
+};
 pub use self::tune::{TuneArgs, run_tune};
 
 /// Controls which progress indicators are drawn on a terminal.
@@ -242,9 +250,10 @@ pub enum Command {
 
     /// Build grain outputs from a grain data file written by `--export-avds`.
     ///
-    /// Each output is its own subcommand. `synthesize` reads only the file, so it runs without a
-    /// GPU and can be run again with other options without denoising again. The denoise options
-    /// have no effect here.
+    /// `report` runs strictly on CPU. `av1-fgs` uses a GPU for fast 512x512 FFT seed scoring when
+    /// available (honoring `--accelerators` and `--device`, with automatic CPU fallback).
+    /// `av1-apply` uses `--accelerators`, `--device`, and `--progress` for closed-loop GPU grain
+    /// measurement and seed scoring.
     Synthesize(SynthesizeArgs),
 
     /// List the devices each backend can see on this machine.

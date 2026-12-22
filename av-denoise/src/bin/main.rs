@@ -6,10 +6,19 @@ mod progress;
 mod y4m_format;
 
 use avtbx_bestsource::IndexCache;
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, FromArgMatches};
 use tracing_subscriber::EnvFilter;
 
-use self::cli::{Args, Command, InputSource, RunOptions, run_list_devices, run_synthesize, run_tune};
+use self::cli::{
+    Args,
+    Command,
+    ExplicitGlobalFlags,
+    InputSource,
+    RunOptions,
+    run_list_devices,
+    run_synthesize,
+    run_tune,
+};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -28,7 +37,9 @@ fn run_input(
 }
 
 fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+    let matches = Args::command().get_matches();
+    let explicit_globals = ExplicitGlobalFlags::from_matches(&matches);
+    let args = Args::from_arg_matches(&matches)?;
 
     if std::env::var("RUST_LOG").is_err() {
         let default_filter = match args.command {
@@ -60,7 +71,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     if let Command::Synthesize(synthesize) = &args.command {
-        return run_synthesize(synthesize, &args);
+        return run_synthesize(synthesize, &args, explicit_globals);
     }
 
     run_command(&args)
