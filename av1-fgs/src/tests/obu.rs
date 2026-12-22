@@ -3,16 +3,16 @@ use crate::obu::{ObuHeader, ObuType, parse_tu_obus, write_obu};
 
 #[test]
 fn parse_tu_obus_handles_sized_unsized_and_temporal_extension() {
-    let mut tu = Vec::new();
-    // 1. OBU_TEMPORAL_DELIMITER (type 2), has_size_field = 1, size = 0
-    tu.push((2u8 << 3) | 0x02);
-    tu.push(0x00);
-
-    // 2. OBU_SEQUENCE_HEADER (type 1), has_extension = 1, has_size_field = 1,
-    //    temporal_id = 2, spatial_id = 0, payload = [0xAA, 0xBB, 0xCC]
-    tu.push((1u8 << 3) | 0x04 | 0x02);
-    tu.push(2u8 << 5);
-    tu.push(3);
+    let mut tu = vec![
+        // 1. OBU_TEMPORAL_DELIMITER (type 2), has_size_field = 1, size = 0
+        (2u8 << 3) | 0x02,
+        0x00,
+        // 2. OBU_SEQUENCE_HEADER (type 1), has_extension = 1, has_size_field = 1,
+        //    temporal_id = 2, spatial_id = 0, payload = [0xAA, 0xBB, 0xCC]
+        (1u8 << 3) | 0x04 | 0x02,
+        2u8 << 5,
+        3,
+    ];
     tu.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
 
     // 3. Trailing OBU_FRAME (type 6), has_size_field = 0, payload = [0x11, 0x22]

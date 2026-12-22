@@ -120,9 +120,7 @@ impl RefSlots {
     /// Copies slot `idx` into all 8 slots (AV1 §5.9.2 / §7.20 `show_existing_frame` of a keyframe).
     pub(crate) fn refresh_all_from(&mut self, idx: usize) {
         let state = self.slots[idx & 7];
-        for slot in &mut self.slots {
-            *slot = state;
-        }
+        self.slots.fill(state);
     }
 }
 

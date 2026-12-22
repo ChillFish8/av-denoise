@@ -1,0 +1,644 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+use std::ops::RangeInclusive;
+use std::path::Path;
+
+use crate::error::Av1FgsError;
+use crate::frame_header::{parse_uncompressed_header, rewrite_frame_obu_payload};
+use crate::frame_refs::{FrameLocation, FrameType, RefSlots};
+use crate::grain_params::FilmGrainParams;
+use crate::ivf::{IvfHeader, IvfReader, IvfWriter};
+use crate::obu::{ObuSlice, ObuType, parse_tu_obus, write_obu};
+use crate::seq_header::{SequenceHeader, SequenceInfo};
+
+/// Per-display-frame film grain parameter table indexed by display order (`0..frame_count`).
+#[derive(Debug, Clone, Default)]
+pub struct FrameGrainMap {
+    entries: Vec<Option<FilmGrainParams>>,
+}
+
+impl FrameGrainMap {
+    /// Creates an all-`None` (grain-free) map of length `len`.
+    pub fn new(len: usize) -> Self {
+        Self {
+            entries: vec![None; len],
+        }
+    }
+
+    /// Creates a map from an explicit vector of per-display-frame parameters.
+    pub fn from_vec(entries: Vec<Option<FilmGrainParams>>) -> Self {
+        Self { entries }
+    }
+
+    /// Returns the film grain parameters assigned to `display_idx`, if any.
+    pub fn get(&self, display_idx: u64) -> Option<&FilmGrainParams> {
+        usize::try_from(display_idx)
+            .ok()
+            .and_then(|idx| self.entries.get(idx))
+            .and_then(Option::as_ref)
+    }
+
+    /// Returns the number of display frames covered by this map.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when the map has zero frames.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// A proven closed-GOP random-access segment within an AV1 IVF stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedGop {
+    /// First Temporal Unit index (inclusive) in the input IVF.
+    pub start_tu: usize,
+    /// Last Temporal Unit index (exclusive) in the input IVF.
+    pub end_tu_exclusive: usize,
+    /// First display-order frame produced by this GOP (inclusive).
+    pub first_display_frame: u64,
+    /// Last display-order frame produced by this GOP (inclusive).
+    pub last_display_frame: u64,
+    /// Patched `OBU_SEQUENCE_HEADER` bytes active at `start_tu` (for injection if omitted).
+    patched_seq_obu: Vec<u8>,
+    /// Whether at least one display frame was emitted inside this GOP.
+    has_frames: bool,
+}
+
+/// Header-only scan index of an AV1 IVF stream produced by [`scan_ivf`].
+#[derive(Debug, Clone)]
+pub struct IvfIndex {
+    ivf_header: IvfHeader,
+    sequence: SequenceInfo,
+    display_frame_count: u64,
+    display_width: u32,
+    display_height: u32,
+    reused_show_existing: u64,
+    closed_gops: Vec<ClosedGop>,
+    frame_display_map: HashMap<FrameLocation, Option<u64>>,
+}
+
+impl IvfIndex {
+    /// Returns the parsed 32-byte IVF container header.
+    pub fn ivf_header(&self) -> &IvfHeader {
+        &self.ivf_header
+    }
+
+    /// Returns the stream's active [`SequenceInfo`].
+    pub fn sequence(&self) -> &SequenceInfo {
+        &self.sequence
+    }
+
+    /// Returns the exact count of displayed frames (including `show_existing_frame`).
+    pub fn display_frame_count(&self) -> u64 {
+        self.display_frame_count
+    }
+
+    /// Returns the first displayed frame's upscaled width in pixels.
+    pub fn display_width(&self) -> u32 {
+        self.display_width
+    }
+
+    /// Returns the first displayed frame's height in pixels.
+    pub fn display_height(&self) -> u32 {
+        self.display_height
+    }
+
+    /// Returns how many `show_existing_frame` headers reused an already-displayed altref.
+    pub fn reused_show_existing(&self) -> u64 {
+        self.reused_show_existing
+    }
+
+    /// Returns the closed-GOP random-access table discovered during scanning.
+    pub fn closed_gops(&self) -> &[ClosedGop] {
+        &self.closed_gops
+    }
+}
+
+/// Translation table mapping original display frame windows to a sliced temporary IVF.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlicedFrameMap {
+    /// One inclusive display-frame range in the sliced IVF per requested input window.
+    pub window_ranges: Vec<RangeInclusive<u64>>,
+    /// Total display frames present in the sliced IVF.
+    pub total_frames: u64,
+}
+
+/// Performs a fast header-only scan of an AV1 `.ivf` file, building an [`IvfIndex`].
+pub fn scan_ivf(path: &Path) -> Result<IvfIndex, Av1FgsError> {
+    let file = File::open(path)?;
+    scan_ivf_reader(file)
+}
+
+/// Scans an AV1 IVF stream from any [`Read`] source.
+pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsError> {
+    let mut ivf = IvfReader::new(reader)?;
+    let ivf_header = *ivf.header();
+
+    let mut active_seq: Option<SequenceHeader> = None;
+    let mut active_patched_seq_obu: Option<Vec<u8>> = None;
+    let mut refs = RefSlots::new();
+    let mut display_idx = 0u64;
+    let mut display_width = 0u32;
+    let mut display_height = 0u32;
+    let mut reused_show_existing = 0u64;
+    let mut frame_display_map: HashMap<FrameLocation, Option<u64>> = HashMap::new();
+    let mut closed_gops: Vec<ClosedGop> = Vec::new();
+    let mut tu_idx = 0usize;
+
+    while let Some(pkt) = ivf.next_packet()? {
+        let obus = parse_tu_obus(&pkt.payload)?;
+        let mut first_coded_frame_in_tu = true;
+
+        for (obu_idx, obu) in obus.iter().enumerate() {
+            match obu.header.obu_type {
+                ObuType::SequenceHeader => {
+                    let seq = SequenceHeader::parse(obu.payload)?;
+                    if let Some(prev) = &active_seq {
+                        prev.check_compatible(&seq)?;
+                    }
+                    let patched_payload = seq.patch_film_grain_present(obu.payload);
+                    let mut patched_obu = Vec::with_capacity(obu.raw.len() + 4);
+                    write_obu(obu.header, &patched_payload, &mut patched_obu);
+                    active_patched_seq_obu = Some(patched_obu);
+                    active_seq = Some(seq);
+                },
+                ObuType::FrameHeader | ObuType::Frame => {
+                    let seq = active_seq.as_ref().ok_or_else(|| {
+                        Av1FgsError::InvalidBitstream(
+                            "frame header encountered before sequence header".into(),
+                        )
+                    })?;
+                    let loc = FrameLocation { tu_idx, obu_idx };
+                    let parsed = parse_uncompressed_header(
+                        obu.payload,
+                        seq,
+                        &refs,
+                        obu.header.temporal_id,
+                        obu.header.spatial_id,
+                        loc,
+                    )?;
+
+                    if first_coded_frame_in_tu {
+                        first_coded_frame_in_tu = false;
+                        if !parsed.show_existing_frame
+                            && parsed.frame_type == FrameType::Key
+                            && parsed.show_frame
+                            && let Some(patched_seq) = &active_patched_seq_obu
+                        {
+                            if let Some(prev_gop) = closed_gops.last_mut() {
+                                prev_gop.end_tu_exclusive = tu_idx;
+                            }
+                            closed_gops.push(ClosedGop {
+                                start_tu: tu_idx,
+                                end_tu_exclusive: tu_idx,
+                                first_display_frame: display_idx,
+                                last_display_frame: display_idx,
+                                patched_seq_obu: patched_seq.clone(),
+                                has_frames: false,
+                            });
+                        }
+                    }
+
+                    if parsed.show_existing_frame {
+                        let map_idx = parsed.frame_to_show_map_idx.ok_or_else(|| {
+                            Av1FgsError::InvalidBitstream("missing frame_to_show_map_idx".into())
+                        })?;
+                        let target_slot = *refs.slot(map_idx);
+                        if let Some(target_loc) = target_slot.owner {
+                            match frame_display_map.get(&target_loc).copied().flatten() {
+                                Some(_) => {
+                                    reused_show_existing += 1;
+                                },
+                                None => {
+                                    frame_display_map.insert(target_loc, Some(display_idx));
+                                },
+                            }
+                        }
+                        if display_width == 0 {
+                            display_width = parsed.upscaled_width;
+                            display_height = parsed.frame_height;
+                        }
+                        if parsed.frame_type == FrameType::Key {
+                            refs.refresh_all_from(map_idx);
+                        }
+                        record_display_frame_in_gop(&mut closed_gops, display_idx);
+                        display_idx += 1;
+                    } else {
+                        frame_display_map.entry(loc).or_insert(None);
+                        if parsed.show_frame {
+                            if display_width == 0 {
+                                display_width = parsed.upscaled_width;
+                                display_height = parsed.frame_height;
+                            }
+                            frame_display_map.insert(loc, Some(display_idx));
+                            record_display_frame_in_gop(&mut closed_gops, display_idx);
+                            display_idx += 1;
+                        }
+                        if let Some(slot_state) = &parsed.next_slot_state {
+                            refs.refresh(parsed.refresh_frame_flags, slot_state);
+                        }
+                    }
+                },
+                ObuType::RedundantFrameHeader => {
+                    // Per AV1 §5.3.1, redundant frame headers repeat the preceding frame header
+                    // and never advance display order or mutate RefSlots.
+                },
+                _ => {},
+            }
+        }
+        tu_idx += 1;
+    }
+
+    let seq = active_seq
+        .ok_or_else(|| Av1FgsError::InvalidBitstream("no sequence header found in ivf stream".into()))?;
+    let total_tus = tu_idx;
+
+    if let Some(last_gop) = closed_gops.last_mut() {
+        last_gop.end_tu_exclusive = total_tus;
+    } else if total_tus > 0 && display_idx > 0 {
+        closed_gops.push(ClosedGop {
+            start_tu: 0,
+            end_tu_exclusive: total_tus,
+            first_display_frame: 0,
+            last_display_frame: display_idx - 1,
+            patched_seq_obu: active_patched_seq_obu.unwrap_or_default(),
+            has_frames: true,
+        });
+    }
+
+    closed_gops.retain(|g| g.has_frames);
+
+    if display_width == 0 {
+        display_width = seq.max_frame_width_minus_1 + 1;
+        display_height = seq.max_frame_height_minus_1 + 1;
+    }
+
+    tracing::debug!(
+        display_frames = display_idx,
+        display_width,
+        display_height,
+        closed_gops = closed_gops.len(),
+        reused_show_existing,
+        "scanned av1 ivf stream"
+    );
+
+    Ok(IvfIndex {
+        ivf_header,
+        sequence: seq.info(),
+        display_frame_count: display_idx,
+        display_width,
+        display_height,
+        reused_show_existing,
+        closed_gops,
+        frame_display_map,
+    })
+}
+
+/// Streams `input`, strips any pre-existing FGS, and writes a new AV1 IVF with `grain` applied.
+///
+/// Returns `(output, written_packet_count)`.
+pub fn rewrite_ivf<W: Write + Seek>(
+    input: &Path,
+    output: W,
+    index: &IvfIndex,
+    grain: &FrameGrainMap,
+) -> Result<(W, u64), Av1FgsError> {
+    let reader = File::open(input)?;
+    rewrite_ivf_io(reader, output, index, grain)
+}
+
+/// Streaming implementation of [`rewrite_ivf`] over generic [`Read`] / [`Write`] + [`Seek`].
+pub(crate) fn rewrite_ivf_io<R: Read, W: Write + Seek>(
+    input: R,
+    output: W,
+    index: &IvfIndex,
+    grain: &FrameGrainMap,
+) -> Result<(W, u64), Av1FgsError> {
+    let mut reader = IvfReader::new(input)?;
+    let mut writer = IvfWriter::new(output, index.ivf_header)?;
+
+    let mut active_seq: Option<SequenceHeader> = None;
+    let mut refs = RefSlots::new();
+    let mut tu_idx = 0usize;
+    let mut out_tu = Vec::new();
+
+    while let Some(pkt) = reader.next_packet()? {
+        let obus = parse_tu_obus(&pkt.payload)?;
+        out_tu.clear();
+        rewrite_tu_obus(
+            &obus,
+            tu_idx,
+            None,
+            &mut active_seq,
+            &mut refs,
+            index,
+            grain,
+            &mut out_tu,
+        )?;
+        writer.write_packet(pkt.pts, &out_tu)?;
+        tu_idx += 1;
+    }
+
+    let (raw, written) = writer.finish()?;
+    Ok((raw, u64::from(written)))
+}
+
+/// Extracts the minimal closed-GOP spans covering `windows`, injects `grain`, and writes a
+/// standalone temporary AV1 IVF with monotonic packet PTS (`0, 1, 2, ...`).
+pub fn slice_and_rewrite_ivf<W: Write + Seek>(
+    input: &Path,
+    output: W,
+    index: &IvfIndex,
+    windows: &[RangeInclusive<u64>],
+    grain: &FrameGrainMap,
+) -> Result<(W, SlicedFrameMap), Av1FgsError> {
+    let reader = File::open(input)?;
+    slice_and_rewrite_ivf_io(reader, output, index, windows, grain)
+}
+
+/// Streaming implementation of [`slice_and_rewrite_ivf`] over generic [`Read`] / [`Write`] + [`Seek`].
+pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
+    input: R,
+    output: W,
+    index: &IvfIndex,
+    windows: &[RangeInclusive<u64>],
+    grain: &FrameGrainMap,
+) -> Result<(W, SlicedFrameMap), Av1FgsError> {
+    let mut out_header = index.ivf_header;
+    if out_header.timebase_den == 0 || out_header.timebase_num == 0 {
+        out_header.timebase_den = 24;
+        out_header.timebase_num = 1;
+    }
+    out_header.frame_count = 0;
+
+    if windows.is_empty() {
+        let writer = IvfWriter::new(output, out_header)?;
+        let (raw, _) = writer.finish()?;
+        return Ok((
+            raw,
+            SlicedFrameMap {
+                window_ranges: Vec::new(),
+                total_frames: 0,
+            },
+        ));
+    }
+
+    for w in windows {
+        if *w.start() > *w.end() || *w.end() >= index.display_frame_count {
+            return Err(Av1FgsError::InvalidBitstream(format!(
+                "requested window {}..={} is out of bounds for {} display frames",
+                w.start(),
+                w.end(),
+                index.display_frame_count
+            )));
+        }
+    }
+
+    // Mark every closed GOP overlapping at least one requested window.
+    let mut selected = vec![false; index.closed_gops.len()];
+    for (g_idx, gop) in index.closed_gops.iter().enumerate() {
+        for w in windows {
+            if *w.start() <= gop.last_display_frame && *w.end() >= gop.first_display_frame {
+                selected[g_idx] = true;
+                break;
+            }
+        }
+    }
+
+    // Build cumulative display-frame offsets for selected GOPs and merge contiguous GOPs into spans.
+    let mut gop_sliced_start: Vec<Option<u64>> = vec![None; index.closed_gops.len()];
+    let mut total_frames = 0u64;
+    let mut spans: Vec<GopSpan<'_>> = Vec::new();
+
+    for (g_idx, gop) in index.closed_gops.iter().enumerate() {
+        if !selected[g_idx] {
+            continue;
+        }
+        gop_sliced_start[g_idx] = Some(total_frames);
+        let gop_frames = gop.last_display_frame - gop.first_display_frame + 1;
+        total_frames += gop_frames;
+
+        if let Some(last_span) = spans.last_mut()
+            && last_span.end_tu_exclusive == gop.start_tu
+        {
+            last_span.end_tu_exclusive = gop.end_tu_exclusive;
+        } else {
+            spans.push(GopSpan {
+                start_tu: gop.start_tu,
+                end_tu_exclusive: gop.end_tu_exclusive,
+                patched_seq_obu: &gop.patched_seq_obu,
+            });
+        }
+    }
+
+    // Translate each original window into its exact inclusive range in the sliced IVF.
+    let mut window_ranges = Vec::with_capacity(windows.len());
+    for w in windows {
+        let sliced_start = translate_frame(*w.start(), &index.closed_gops, &gop_sliced_start)?;
+        let sliced_end = translate_frame(*w.end(), &index.closed_gops, &gop_sliced_start)?;
+        window_ranges.push(sliced_start..=sliced_end);
+    }
+
+    let mut reader = IvfReader::new(input)?;
+    let mut writer = IvfWriter::new(output, out_header)?;
+
+    let mut active_seq: Option<SequenceHeader> = None;
+    let mut refs = RefSlots::new();
+    let mut span_idx = 0usize;
+    let mut tu_idx = 0usize;
+    let mut sliced_pts = 0u64;
+    let mut out_tu = Vec::new();
+
+    while let Some(pkt) = reader.next_packet()? {
+        // Track sequence header even across skipped TUs so active_seq is always current.
+        while span_idx < spans.len() && tu_idx >= spans[span_idx].end_tu_exclusive {
+            span_idx += 1;
+        }
+        if span_idx >= spans.len() {
+            break;
+        }
+
+        let obus = parse_tu_obus(&pkt.payload)?;
+        let in_span = tu_idx >= spans[span_idx].start_tu;
+
+        if !in_span {
+            for obu in &obus {
+                if obu.header.obu_type == ObuType::SequenceHeader {
+                    active_seq = Some(SequenceHeader::parse(obu.payload)?);
+                }
+            }
+            tu_idx += 1;
+            continue;
+        }
+
+        let inject_seq = if tu_idx == spans[span_idx].start_tu {
+            // Reset reference slots at each closed-GOP span boundary.
+            refs = RefSlots::new();
+            let has_seq = obus.iter().any(|o| o.header.obu_type == ObuType::SequenceHeader);
+            if has_seq || spans[span_idx].patched_seq_obu.is_empty() {
+                None
+            } else {
+                Some(spans[span_idx].patched_seq_obu)
+            }
+        } else {
+            None
+        };
+
+        out_tu.clear();
+        rewrite_tu_obus(
+            &obus,
+            tu_idx,
+            inject_seq,
+            &mut active_seq,
+            &mut refs,
+            index,
+            grain,
+            &mut out_tu,
+        )?;
+        writer.write_packet(sliced_pts, &out_tu)?;
+        sliced_pts += 1;
+        tu_idx += 1;
+    }
+
+    let (raw, _) = writer.finish()?;
+    Ok((
+        raw,
+        SlicedFrameMap {
+            window_ranges,
+            total_frames,
+        },
+    ))
+}
+
+struct GopSpan<'a> {
+    start_tu: usize,
+    end_tu_exclusive: usize,
+    patched_seq_obu: &'a [u8],
+}
+
+fn translate_frame(
+    orig_frame: u64,
+    gops: &[ClosedGop],
+    gop_sliced_start: &[Option<u64>],
+) -> Result<u64, Av1FgsError> {
+    for (g_idx, gop) in gops.iter().enumerate() {
+        if orig_frame >= gop.first_display_frame && orig_frame <= gop.last_display_frame {
+            let base = gop_sliced_start[g_idx].ok_or_else(|| {
+                Av1FgsError::InvalidBitstream(format!(
+                    "gop {g_idx} covering frame {orig_frame} was not selected"
+                ))
+            })?;
+            return Ok(base + (orig_frame - gop.first_display_frame));
+        }
+    }
+    Err(Av1FgsError::InvalidBitstream(format!(
+        "frame {orig_frame} not covered by any closed gop"
+    )))
+}
+
+fn record_display_frame_in_gop(gops: &mut [ClosedGop], display_idx: u64) {
+    if let Some(gop) = gops.last_mut() {
+        if !gop.has_frames {
+            gop.first_display_frame = display_idx;
+            gop.has_frames = true;
+        }
+        gop.last_display_frame = display_idx;
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared TU rewriter avoids duplicating OBU state-machine logic between full and sliced rewrites"
+)]
+fn rewrite_tu_obus(
+    obus: &[ObuSlice<'_>],
+    tu_idx: usize,
+    inject_seq_obu: Option<&[u8]>,
+    active_seq: &mut Option<SequenceHeader>,
+    refs: &mut RefSlots,
+    index: &IvfIndex,
+    grain: &FrameGrainMap,
+    out_tu: &mut Vec<u8>,
+) -> Result<(), Av1FgsError> {
+    // Per AV1 §7.5, an injected Sequence Header must appear immediately after any leading
+    // OBU_TEMPORAL_DELIMITER (or at byte 0 if none is present).
+    let mut seq_pending = inject_seq_obu;
+    if let Some(seq_bytes) = seq_pending
+        && !obus
+            .first()
+            .is_some_and(|o| o.header.obu_type == ObuType::TemporalDelimiter)
+    {
+        out_tu.extend_from_slice(seq_bytes);
+        seq_pending = None;
+    }
+
+    let mut last_rewritten_frame_header: Option<Vec<u8>> = None;
+
+    for (obu_idx, obu) in obus.iter().enumerate() {
+        match obu.header.obu_type {
+            ObuType::TemporalDelimiter => {
+                out_tu.extend_from_slice(obu.raw);
+                if let Some(seq_bytes) = seq_pending.take() {
+                    out_tu.extend_from_slice(seq_bytes);
+                }
+            },
+            ObuType::SequenceHeader => {
+                let seq = SequenceHeader::parse(obu.payload)?;
+                let patched = seq.patch_film_grain_present(obu.payload);
+                write_obu(obu.header, &patched, out_tu);
+                *active_seq = Some(seq);
+                seq_pending = None;
+            },
+            ObuType::FrameHeader | ObuType::Frame => {
+                let seq = active_seq.as_ref().ok_or_else(|| {
+                    Av1FgsError::InvalidBitstream("frame header encountered before sequence header".into())
+                })?;
+                let loc = FrameLocation { tu_idx, obu_idx };
+                let parsed = parse_uncompressed_header(
+                    obu.payload,
+                    seq,
+                    refs,
+                    obu.header.temporal_id,
+                    obu.header.spatial_id,
+                    loc,
+                )?;
+                let display_idx = index.frame_display_map.get(&loc).copied().flatten();
+                let params = display_idx.and_then(|idx| grain.get(idx));
+                let rewritten_payload =
+                    rewrite_frame_obu_payload(obu.header.obu_type, obu.payload, &parsed, seq, params);
+                write_obu(obu.header, &rewritten_payload, out_tu);
+
+                if obu.header.obu_type == ObuType::FrameHeader {
+                    last_rewritten_frame_header = Some(rewritten_payload);
+                } else {
+                    last_rewritten_frame_header = None;
+                }
+
+                if parsed.show_existing_frame {
+                    if let Some(map_idx) = parsed.frame_to_show_map_idx
+                        && parsed.frame_type == FrameType::Key
+                    {
+                        refs.refresh_all_from(map_idx);
+                    }
+                } else if let Some(slot_state) = &parsed.next_slot_state {
+                    refs.refresh(parsed.refresh_frame_flags, slot_state);
+                }
+            },
+            ObuType::RedundantFrameHeader => {
+                if let Some(prev_payload) = &last_rewritten_frame_header {
+                    write_obu(obu.header, prev_payload, out_tu);
+                } else {
+                    out_tu.extend_from_slice(obu.raw);
+                }
+            },
+            _ => {
+                out_tu.extend_from_slice(obu.raw);
+            },
+        }
+    }
+
+    Ok(())
+}

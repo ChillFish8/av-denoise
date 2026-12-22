@@ -204,6 +204,7 @@ pub(crate) struct BitWriter {
 }
 
 impl BitWriter {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -215,6 +216,7 @@ impl BitWriter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn bit_len(&self) -> usize {
         self.bit_len
     }
