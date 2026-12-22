@@ -6,7 +6,7 @@ use super::chroma::{
     ChromaScaling,
     ChromaTexture,
     chroma_parts,
-    chroma_scaling,
+    chroma_scaling_with_coeffs,
     chroma_texture_of,
 };
 use super::chunk::{GrainChunk, TableSums};
@@ -24,17 +24,13 @@ use super::consts::{
 };
 use super::fit::{
     bucket_edges,
-    finest_ar_shift,
     finest_scaling_shift,
-    floor_fraction,
-    quantise_ar,
-    quantise_at,
     scaling_peak,
     scaling_points,
     scaling_points_at,
     undo_mean_removal,
-    yule_walker,
 };
+use super::guard::{ReconciledAr, reconcile_ar_and_shift, solve_safe_luma_ar};
 use super::modes::{GrainMode, GrainRun};
 use super::repeat::SeedScores;
 use super::seeds::{SeedSigmas, fresh_seed};
@@ -89,14 +85,9 @@ pub struct PlaneEntry {
     pub points: Vec<(u8, u8)>,
 }
 
-/// Quantised AR weights and their shift.
-type Weights = ([i32; AR_COEFFS], u32);
-
 /// A segment's fitted texture.
 #[derive(Debug, Clone, Copy)]
 struct Texture {
-    /// The weights the table carries, with the chosen share of the fine noise taken out.
-    table: Weights,
     /// The solved weights the table's weights are rounded from.
     table_weights: [f64; AR_COEFFS],
 }
@@ -126,11 +117,15 @@ struct Parts {
 
 /// A frozen run's textures, pooled over every segment with a frame in the run.
 ///
-/// A plane is `None` only when no segment has a texture for it.
+/// A plane is `None` only when no segment has a texture for it. `reconciled` holds the single
+/// shared `(ar_coeffs, ar_shift, grain_scale_shift)` reconciled against the elementwise max
+/// target curve across all segments in the run.
 struct RunTexture {
     luma: Option<Texture>,
     /// The Cb and then the Cr plane's pooled texture.
     chroma: [Option<ChromaTexture>; CHROMA_PLANES],
+    /// Reconciled AR weights and `grain_scale_shift` shared by every segment in this frozen run.
+    reconciled: Option<ReconciledAr>,
 }
 
 /// The frames of one part that lie in one run.
@@ -139,13 +134,6 @@ struct Piece {
     last_frame: u64,
     /// The position of the frozen run the piece lies in, `None` for fresh frames.
     frozen_run: Option<usize>,
-}
-
-/// The table's rounded weights and the solved weights behind them.
-#[derive(Debug, Clone, Copy)]
-struct TableWeights {
-    quantised: Weights,
-    weights: [f64; AR_COEFFS],
 }
 
 /// One part's table values that hold for every seed.
@@ -270,24 +258,14 @@ fn drifted(open_sigmas: &[f64], chunk_sigmas: &[f64]) -> bool {
 /// The texture solved from the strength groups near `median`.
 ///
 /// The pooled record has its cell-mean bias undone before the solve. The table's weights are solved
-/// again after `fine_noise` times the floor's variance comes off the zero lag.
+/// with spectral safeguards and fine-noise backoff when `fine_noise > 0`.
 fn texture_of(stats: &TableSums, median: f64, edges: &[f32], fine_noise: f64) -> Option<Texture> {
     let record = pooled_record(stats, median, edges)?;
-    let mut corrected = undo_mean_removal(&record);
-    let measured_weights = yule_walker(&corrected)?;
-    let floor = floor_fraction(&measured_weights);
-    let measured_quantised = quantise_ar(&measured_weights);
-
-    take_out_fine_noise(&mut corrected, floor, fine_noise);
-    let measured = TableWeights {
-        quantised: measured_quantised,
-        weights: measured_weights,
-    };
-    let reduced = reduced_weights(&corrected, measured);
+    let corrected = undo_mean_removal(&record);
+    let weights = solve_safe_luma_ar(&corrected, fine_noise)?;
 
     Some(Texture {
-        table: reduced.quantised,
-        table_weights: reduced.weights,
+        table_weights: weights,
     })
 }
 
@@ -331,26 +309,6 @@ pub(crate) fn take_out_fine_noise(corrected: &mut [f64], floor: f64, fine_noise:
     // At most [MAX_FLOOR_TAKEN] of the floor comes out, so the reduced system stays well conditioned.
     let share = fine_noise.min(MAX_FLOOR_TAKEN) * floor;
     corrected[0] -= share * corrected[0];
-}
-
-/// The weights solved from the reduced record.
-///
-/// When the reduced record has no system to solve, or rounds to the measured weights, the measured
-/// weights stay.
-fn reduced_weights(corrected: &[f64], measured: TableWeights) -> TableWeights {
-    let Some(solved) = yule_walker(corrected) else {
-        return measured;
-    };
-
-    let reduced = quantise_ar(&solved);
-    if reduced == measured.quantised {
-        return measured;
-    }
-
-    TableWeights {
-        quantised: reduced,
-        weights: solved,
-    }
 }
 
 /// Fits every scene's segments, borrowing missing strength or texture, and drops what has no donor.
@@ -498,9 +456,58 @@ fn run_texture(parts: &[Parts], run: &GrainRun, options: &FitOptions, edges: &[f
     let cb = run_plane_texture(parts, first_part, ChromaPlane::Cb, cb_sums, cb_sigmas, edges);
     let cr = run_plane_texture(parts, first_part, ChromaPlane::Cr, cr_sums, cr_sigmas, edges);
 
+    // Reconcile `(ar_coeffs, ar_shift, grain_scale_shift)` once for the entire frozen run using
+    // the elementwise maximum target curve across all segments overlapping this run.
+    let reconciled = luma_texture.map(|luma_tex| {
+        let mut max_luma = [0.0f64; CURVE_KNOTS];
+        let mut max_cb = [0.0f64; CURVE_KNOTS];
+        let mut max_cr = [0.0f64; CURVE_KNOTS];
+        let mut has_chroma_targets = false;
+
+        for (index, part) in parts.iter().enumerate() {
+            if !in_run(part) {
+                continue;
+            }
+            if let Some(curve) = borrow(parts, index, |p| p.strength) {
+                for (slot, &v) in max_luma.iter_mut().zip(&curve) {
+                    *slot = slot.max(v);
+                }
+            }
+            if options.chroma
+                && let Some(cb_curve) = borrow(parts, index, |p| p.chroma[0].target)
+                && let Some(cr_curve) = borrow(parts, index, |p| p.chroma[1].target)
+            {
+                has_chroma_targets = true;
+                for (slot, &v) in max_cb.iter_mut().zip(&cb_curve) {
+                    *slot = slot.max(v);
+                }
+                for (slot, &v) in max_cr.iter_mut().zip(&cr_curve) {
+                    *slot = slot.max(v);
+                }
+            }
+        }
+
+        let luma_t = luma_targets(&max_luma, options.strength);
+        if options.chroma
+            && has_chroma_targets
+            && let (Some(cb_tex), Some(cr_tex)) = (cb, cr)
+        {
+            let cb_t = luma_targets(&max_cb, options.strength);
+            let cr_t = luma_targets(&max_cr, options.strength);
+            reconcile_ar_and_shift(
+                &luma_tex.table_weights,
+                &luma_t,
+                Some([(&cb_tex.weights, &cb_t), (&cr_tex.weights, &cr_t)]),
+            )
+        } else {
+            reconcile_ar_and_shift(&luma_tex.table_weights, &luma_t, None)
+        }
+    });
+
     RunTexture {
         luma: luma_texture,
         chroma: [cb, cr],
+        reconciled,
     }
 }
 
@@ -565,6 +572,45 @@ fn piece_plan(
     run_texture: Option<&RunTexture>,
     options: &FitOptions,
 ) -> Option<EntryPlan> {
+    if let Some(run_tex) = run_texture
+        && let Some(reconciled) = run_tex.reconciled
+    {
+        let targets = luma_targets(strength, options.strength);
+        let chroma = if options.chroma
+            && let Some([(cb_c, _), (cr_c, _)]) = reconciled.chroma
+            && let Some(cb_target) = borrow(parts, index, |part| part.chroma[0].target)
+            && let Some(cr_target) = borrow(parts, index, |part| part.chroma[1].target)
+        {
+            let cb = chroma_scaling_with_coeffs(
+                cb_c,
+                ChromaPlane::Cb,
+                reconciled.ar_shift,
+                reconciled.grain_scale_shift,
+                &cb_target,
+                options.strength,
+            );
+            let cr = chroma_scaling_with_coeffs(
+                cr_c,
+                ChromaPlane::Cr,
+                reconciled.ar_shift,
+                reconciled.grain_scale_shift,
+                &cr_target,
+                options.strength,
+            );
+            Some([cb, cr])
+        } else {
+            None
+        };
+
+        return Some(EntryPlan {
+            ar_coeffs: reconciled.luma_coeffs,
+            ar_shift: reconciled.ar_shift,
+            grain_scale_shift: reconciled.grain_scale_shift,
+            targets,
+            chroma,
+        });
+    }
+
     let pooled_luma = run_texture.and_then(|pooled| pooled.luma);
     let texture = match pooled_luma {
         Some(pooled) => pooled,
@@ -689,34 +735,52 @@ fn entry_plan(
     dial: f64,
 ) -> EntryPlan {
     let targets = luma_targets(strength, dial);
-    let (luma_coeffs, luma_shift) = texture.table;
-    let grain_scale_shift = 0;
     let Some([cb_fit, cr_fit]) = chroma else {
+        let reconciled = reconcile_ar_and_shift(&texture.table_weights, &targets, None);
         return EntryPlan {
-            ar_coeffs: luma_coeffs,
-            ar_shift: luma_shift,
-            grain_scale_shift,
+            ar_coeffs: reconciled.luma_coeffs,
+            ar_shift: reconciled.ar_shift,
+            grain_scale_shift: reconciled.grain_scale_shift,
             targets,
             chroma: None,
         };
     };
 
-    let cb_shift = finest_ar_shift(&cb_fit.texture.weights);
-    let cr_shift = finest_ar_shift(&cr_fit.texture.weights);
-    let ar_shift = luma_shift.min(cb_shift).min(cr_shift);
-    let ar_coeffs = if ar_shift == luma_shift {
-        luma_coeffs
-    } else {
-        quantise_at(&texture.table_weights, ar_shift)
-    };
+    let cb_targets = luma_targets(&cb_fit.target, dial);
+    let cr_targets = luma_targets(&cr_fit.target, dial);
+    let reconciled = reconcile_ar_and_shift(
+        &texture.table_weights,
+        &targets,
+        Some([
+            (&cb_fit.texture.weights, &cb_targets),
+            (&cr_fit.texture.weights, &cr_targets),
+        ]),
+    );
+    let [(cb_coeffs, _), (cr_coeffs, _)] = reconciled
+        .chroma
+        .expect("reconcile_ar_and_shift preserves chroma");
 
-    let cb = chroma_scaling(&cb_fit, ChromaPlane::Cb, ar_shift, grain_scale_shift, dial);
-    let cr = chroma_scaling(&cr_fit, ChromaPlane::Cr, ar_shift, grain_scale_shift, dial);
+    let cb = chroma_scaling_with_coeffs(
+        cb_coeffs,
+        ChromaPlane::Cb,
+        reconciled.ar_shift,
+        reconciled.grain_scale_shift,
+        &cb_fit.target,
+        dial,
+    );
+    let cr = chroma_scaling_with_coeffs(
+        cr_coeffs,
+        ChromaPlane::Cr,
+        reconciled.ar_shift,
+        reconciled.grain_scale_shift,
+        &cr_fit.target,
+        dial,
+    );
 
     EntryPlan {
-        ar_coeffs,
-        ar_shift,
-        grain_scale_shift,
+        ar_coeffs: reconciled.luma_coeffs,
+        ar_shift: reconciled.ar_shift,
+        grain_scale_shift: reconciled.grain_scale_shift,
         targets,
         chroma: Some([cb, cr]),
     }

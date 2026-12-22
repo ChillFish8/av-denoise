@@ -5,6 +5,7 @@ pub(crate) mod consts;
 pub(crate) mod export;
 mod fit;
 mod gaussian;
+pub(crate) mod guard;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod kernels;
 mod modes;

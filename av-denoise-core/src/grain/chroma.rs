@@ -1,6 +1,7 @@
 use super::chunk::{GrainChunk, TableSums};
 use super::consts::{AR_COEFFS, CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
-use super::fit::{quantise_at, scaling_peak, scaling_points_at, undo_mean_removal, yule_walker};
+use super::fit::{quantise_at, scaling_peak, scaling_points_at, undo_mean_removal};
+use super::guard::solve_safe_chroma_ar;
 use super::seeds::SeedSigmas;
 use super::segment::{PlaneEntry, curve_median, pooled_record, slice_median};
 use super::template::{ChromaPlane, TemplatePlane};
@@ -97,6 +98,7 @@ fn plane_parts(chunks: &[GrainChunk], plane: ChromaPlane, edges: &[f32]) -> Chro
 }
 
 /// The plane's weights rounded at `ar_shift` and its 5-knot targets, times `dial`.
+#[cfg(test)]
 pub(crate) fn chroma_scaling(
     fit: &ChromaFit,
     plane: ChromaPlane,
@@ -105,9 +107,21 @@ pub(crate) fn chroma_scaling(
     dial: f64,
 ) -> ChromaScaling {
     let coeffs = quantise_at(&fit.texture.weights, ar_shift);
+    chroma_scaling_with_coeffs(coeffs, plane, ar_shift, grain_scale_shift, &fit.target, dial)
+}
+
+/// Builds a [ChromaScaling] from already-reconciled quantized AR weights and a 5-knot target curve.
+pub(crate) fn chroma_scaling_with_coeffs(
+    coeffs: [i32; AR_COEFFS],
+    plane: ChromaPlane,
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    target: &[f64; CURVE_KNOTS],
+    dial: f64,
+) -> ChromaScaling {
     let targets = CURVE_LUMA_KNOTS
         .iter()
-        .zip(fit.target.iter())
+        .zip(target.iter())
         .map(|(&luma, &sigma)| (luma, sigma * dial))
         .collect();
 
@@ -157,7 +171,7 @@ impl ChromaScaling {
 pub(crate) fn chroma_texture_of(stats: &TableSums, median: f64, edges: &[f32]) -> Option<ChromaTexture> {
     let record = pooled_record(stats, median, edges)?;
     let corrected = undo_mean_removal(&record);
-    let weights = yule_walker(&corrected)?;
+    let weights = solve_safe_chroma_ar(&corrected)?;
 
     Some(ChromaTexture { weights })
 }

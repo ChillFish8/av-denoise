@@ -15,8 +15,8 @@ use super::consts::{
 const MEAN_REMOVAL_ROUNDS: usize = 20;
 /// The largest offset between two pixels of one cell, on either axis.
 const CELL_SPAN: i32 = CELL as i32 - 1;
-/// Frequencies on each axis of the grid [floor_fraction] reads.
-const SPECTRUM_STEPS: usize = 64;
+/// Frequencies on each axis of the grid [ar_spectrum] and [ar_denominators] read.
+pub(crate) const SPECTRUM_STEPS: usize = 64;
 
 /// The 65 std bucket edges, log-spaced between `STD_MIN` and `STD_MAX`.
 pub(crate) fn bucket_edges() -> [f32; STD_BUCKETS + 1] {
@@ -126,7 +126,13 @@ pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
 ///
 /// `autocov` holds the 46 lag sums and then the pixel count. Returns `None` for an empty or
 /// singular system.
+#[cfg(test)]
 pub(crate) fn yule_walker(autocov: &[f64]) -> Option<[f64; AR_COEFFS]> {
+    yule_walker_ridge(autocov, 0.0)
+}
+
+/// Solves AV1's 24 lag-3 weights with diagonal ridge loading `R(0) * (1 + ridge)`.
+pub(crate) fn yule_walker_ridge(autocov: &[f64], ridge: f64) -> Option<[f64; AR_COEFFS]> {
     let pixels = autocov[LAG_COUNT];
     if pixels <= 0.0 {
         return None;
@@ -137,6 +143,10 @@ pub(crate) fn yule_walker(autocov: &[f64]) -> Option<[f64; AR_COEFFS]> {
         for (col, &(col_y, col_x)) in AR_OFFSETS.iter().enumerate() {
             let lag = lag_index(row_y - col_y, row_x - col_x);
             matrix[row][col] = autocov[lag] / pixels;
+        }
+
+        if ridge > 0.0 {
+            matrix[row][row] *= 1.0 + ridge;
         }
 
         let target = lag_index(row_y, row_x);
@@ -203,26 +213,34 @@ pub(crate) fn floor_fraction(coeffs: &[f64; AR_COEFFS]) -> f64 {
     fraction.clamp(0.0, 1.0)
 }
 
-/// The power of unit noise through the AR filter on a grid of [SPECTRUM_STEPS] by
+/// The denominator `|1 - H(omega)|^2` of the AR filter on a grid of [SPECTRUM_STEPS] by
 /// [SPECTRUM_STEPS] frequencies, row by row.
-pub(crate) fn ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> Vec<f64> {
+pub(crate) fn ar_denominators(coeffs: &[f64; AR_COEFFS]) -> Vec<f64> {
     let step = std::f64::consts::TAU / SPECTRUM_STEPS as f64;
-    let mut spectrum = Vec::with_capacity(SPECTRUM_STEPS * SPECTRUM_STEPS);
+    let mut denoms = Vec::with_capacity(SPECTRUM_STEPS * SPECTRUM_STEPS);
 
     for row in 0..SPECTRUM_STEPS {
         for col in 0..SPECTRUM_STEPS {
             let frequency_y = row as f64 * step;
             let frequency_x = col as f64 * step;
-            let power = ar_power(coeffs, frequency_y, frequency_x);
-            spectrum.push(power);
+            denoms.push(ar_denominator(coeffs, frequency_y, frequency_x));
         }
     }
 
-    spectrum
+    denoms
 }
 
-/// The power of unit noise through the AR filter at one spatial frequency.
-fn ar_power(coeffs: &[f64; AR_COEFFS], frequency_y: f64, frequency_x: f64) -> f64 {
+/// The power of unit noise through the AR filter on a grid of [SPECTRUM_STEPS] by
+/// [SPECTRUM_STEPS] frequencies, row by row.
+pub(crate) fn ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> Vec<f64> {
+    ar_denominators(coeffs)
+        .into_iter()
+        .map(|denom| 1.0 / denom)
+        .collect()
+}
+
+/// `|1 - H(omega)|^2` of the AR filter at one spatial frequency.
+fn ar_denominator(coeffs: &[f64; AR_COEFFS], frequency_y: f64, frequency_x: f64) -> f64 {
     let mut real = 1.0;
     let mut imaginary = 0.0;
     for (&(dy, dx), &coeff) in AR_OFFSETS.iter().zip(coeffs) {
@@ -231,9 +249,7 @@ fn ar_power(coeffs: &[f64; AR_COEFFS], frequency_y: f64, frequency_x: f64) -> f6
         imaginary -= coeff * phase.sin();
     }
 
-    let gain = real * real + imaginary * imaginary;
-
-    1.0 / gain
+    real * real + imaginary * imaginary
 }
 
 /// Rounds the weights to AV1 integers with the finest shift that keeps each in a signed byte.

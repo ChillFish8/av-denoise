@@ -5,6 +5,7 @@ mod divisors;
 mod export;
 mod fine_noise;
 mod fit;
+mod guard;
 mod kernel_checks;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod kernels;

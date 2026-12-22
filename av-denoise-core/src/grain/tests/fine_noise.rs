@@ -61,7 +61,7 @@ fn scaled_to(field: Vec<f64>, std: f64) -> Vec<f64> {
 }
 
 fn textured_field(seed: u64) -> Vec<f64> {
-    let weights = strong_weights(0.7);
+    let weights = strong_weights(0.53);
     let field = ar_field(&weights, SIZE, SIZE, seed);
 
     scaled_to(field, PART_STD)
