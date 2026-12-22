@@ -146,6 +146,7 @@ fn entry(first_frame: u64, last_frame: u64, seed: u16) -> FittedEntry {
         seed,
         ar_coeffs,
         ar_shift: 7,
+        grain_scale_shift: 0,
         scaling_shift: 11,
         points: vec![(24, 35), (120, 110)],
         chroma: None,
@@ -550,4 +551,18 @@ fn the_default_options_keep_full_strength() {
     assert_eq!(default_options.strength, 1.0);
     assert_eq!(default_options.bit_depth, None);
     assert_eq!(fine_noise_options.strength, 1.0);
+}
+
+#[test]
+fn format_table_emits_grain_scale_shift_in_p_line() {
+    let mut shifted = entry(0, 23, 7391);
+    shifted.grain_scale_shift = 2;
+
+    let text = format_table(&[shifted], NTSC);
+    let p_lines = lines_named(&text, "p ");
+    assert_eq!(
+        p_lines,
+        ["p 3 7 2 11 0 1 128 192 256 128 192 256"],
+        "p line must emit grain_scale_shift = 2"
+    );
 }

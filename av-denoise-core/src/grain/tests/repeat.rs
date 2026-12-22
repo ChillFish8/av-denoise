@@ -63,8 +63,8 @@ fn fft_then_inverse_returns_the_input() {
 #[test]
 fn a_repeating_seed_scores_above_a_calm_one() {
     let kept = kept_lags();
-    let calm = repeat_score(&NINETY_ONE_DAYS, 8, 24239, &kept);
-    let repeating = repeat_score(&NINETY_ONE_DAYS, 8, 14889, &kept);
+    let calm = repeat_score(&NINETY_ONE_DAYS, 8, 0, 24239, &kept);
+    let repeating = repeat_score(&NINETY_ONE_DAYS, 8, 0, 14889, &kept);
 
     assert!((calm - 0.0741).abs() < 0.005, "got {calm}");
     assert!((repeating - 0.229).abs() < 0.01, "got {repeating}");
@@ -75,7 +75,7 @@ fn the_calmest_seed_is_a_listed_seed_with_a_low_score() {
     let mut scores = SeedScores::new();
 
     let seed = scores
-        .calmest(&NINETY_ONE_DAYS, 8, &[])
+        .calmest(&NINETY_ONE_DAYS, 8, 0, &[])
         .expect("the list is not exhausted");
 
     assert!([64774, 60537].contains(&seed), "got {seed}");
@@ -85,9 +85,9 @@ fn the_calmest_seed_is_a_listed_seed_with_a_low_score() {
 fn taken_seeds_are_skipped() {
     let mut scores = SeedScores::new();
 
-    let first = scores.calmest(&NINETY_ONE_DAYS, 8, &[]).expect("a seed");
-    let second = scores.calmest(&NINETY_ONE_DAYS, 8, &[first]).expect("a seed");
-    let again = scores.calmest(&NINETY_ONE_DAYS, 8, &[]).expect("a seed");
+    let first = scores.calmest(&NINETY_ONE_DAYS, 8, 0, &[]).expect("a seed");
+    let second = scores.calmest(&NINETY_ONE_DAYS, 8, 0, &[first]).expect("a seed");
+    let again = scores.calmest(&NINETY_ONE_DAYS, 8, 0, &[]).expect("a seed");
 
     assert_ne!(first, second);
     assert_eq!(first, again);
@@ -98,5 +98,5 @@ fn taken_seeds_are_skipped() {
 fn an_exhausted_list_gives_no_seed() {
     let mut scores = SeedScores::new();
 
-    assert_eq!(scores.calmest(&NINETY_ONE_DAYS, 8, &FGSE_SEEDS), None);
+    assert_eq!(scores.calmest(&NINETY_ONE_DAYS, 8, 0, &FGSE_SEEDS), None);
 }

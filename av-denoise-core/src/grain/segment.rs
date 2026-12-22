@@ -68,13 +68,14 @@ pub(crate) struct Segment {
 
 /// One table entry's parameters.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FittedEntry {
+pub struct FittedEntry {
     pub first_frame: u64,
     pub last_frame: u64,
     /// The seed the decoder draws every plane's grain template from.
     pub seed: u16,
     pub ar_coeffs: [i32; AR_COEFFS],
     pub ar_shift: u32,
+    pub grain_scale_shift: u32,
     pub scaling_shift: u32,
     pub points: Vec<(u8, u8)>,
     /// The Cb and then the Cr plane, `None` when the entry has no chroma grain.
@@ -83,7 +84,7 @@ pub(crate) struct FittedEntry {
 
 /// One chroma plane's table values.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PlaneEntry {
+pub struct PlaneEntry {
     pub ar_coeffs: [i32; AR_COEFFS],
     pub points: Vec<(u8, u8)>,
 }
@@ -151,6 +152,7 @@ struct TableWeights {
 pub(crate) struct EntryPlan {
     ar_coeffs: [i32; AR_COEFFS],
     ar_shift: u32,
+    grain_scale_shift: u32,
     /// Luma's whole-field strength targets, as `(luma, sigma)` with sigma in normalised units.
     targets: Vec<(u8, f64)>,
     /// The Cb and then the Cr plane, `None` when the entry has no chroma grain.
@@ -590,11 +592,11 @@ fn run_seed(held: &mut Option<u16>, plan: &EntryPlan, taken: &mut Vec<u16>, scor
         return seed;
     }
 
-    let untaken = scores.calmest(&plan.ar_coeffs, plan.ar_shift, taken);
+    let untaken = scores.calmest(&plan.ar_coeffs, plan.ar_shift, plan.grain_scale_shift, taken);
     let seed = match untaken {
         Some(seed) => seed,
         None => scores
-            .calmest(&plan.ar_coeffs, plan.ar_shift, &[])
+            .calmest(&plan.ar_coeffs, plan.ar_shift, plan.grain_scale_shift, &[])
             .expect("the seed list has seeds"),
     };
 
@@ -688,10 +690,12 @@ fn entry_plan(
 ) -> EntryPlan {
     let targets = luma_targets(strength, dial);
     let (luma_coeffs, luma_shift) = texture.table;
+    let grain_scale_shift = 0;
     let Some([cb_fit, cr_fit]) = chroma else {
         return EntryPlan {
             ar_coeffs: luma_coeffs,
             ar_shift: luma_shift,
+            grain_scale_shift,
             targets,
             chroma: None,
         };
@@ -706,12 +710,13 @@ fn entry_plan(
         quantise_at(&texture.table_weights, ar_shift)
     };
 
-    let cb = chroma_scaling(&cb_fit, ChromaPlane::Cb, ar_shift, dial);
-    let cr = chroma_scaling(&cr_fit, ChromaPlane::Cr, ar_shift, dial);
+    let cb = chroma_scaling(&cb_fit, ChromaPlane::Cb, ar_shift, grain_scale_shift, dial);
+    let cr = chroma_scaling(&cr_fit, ChromaPlane::Cr, ar_shift, grain_scale_shift, dial);
 
     EntryPlan {
         ar_coeffs,
         ar_shift,
+        grain_scale_shift,
         targets,
         chroma: Some([cb, cr]),
     }
@@ -729,7 +734,13 @@ fn seeded_entry(
     seed: u16,
     sigmas: &mut SeedSigmas,
 ) -> FittedEntry {
-    let luma_sigma = sigmas.sigma(&plan.ar_coeffs, plan.ar_shift, TemplatePlane::Luma, seed);
+    let luma_sigma = sigmas.sigma(
+        &plan.ar_coeffs,
+        plan.ar_shift,
+        plan.grain_scale_shift,
+        TemplatePlane::Luma,
+        seed,
+    );
     let Some([cb, cr]) = &plan.chroma else {
         let (points, scaling_shift) = scaling_points(&plan.targets, luma_sigma);
 
@@ -739,6 +750,7 @@ fn seeded_entry(
             seed,
             ar_coeffs: plan.ar_coeffs,
             ar_shift: plan.ar_shift,
+            grain_scale_shift: plan.grain_scale_shift,
             scaling_shift,
             points,
             chroma: None,
@@ -762,6 +774,7 @@ fn seeded_entry(
         seed,
         ar_coeffs: plan.ar_coeffs,
         ar_shift: plan.ar_shift,
+        grain_scale_shift: plan.grain_scale_shift,
         scaling_shift,
         points,
         chroma: Some([cb_entry, cr_entry]),

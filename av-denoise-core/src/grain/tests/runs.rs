@@ -46,6 +46,7 @@ fn one_frame_entry(frame: u64, seed: u16) -> FittedEntry {
         seed,
         ar_coeffs,
         ar_shift: 7,
+        grain_scale_shift: 0,
         scaling_shift: 11,
         points: vec![(24, 35), (120, 110)],
         chroma: None,
@@ -248,8 +249,15 @@ fn scaling_follows_the_seeds_template_strength() {
     let scene = steady_scene(0, 2);
 
     let entries = fit_measured(&[scene]);
-    let strength =
-        |entry: &FittedEntry| seed_sigma(&entry.ar_coeffs, entry.ar_shift, TemplatePlane::Luma, entry.seed);
+    let strength = |entry: &FittedEntry| {
+        seed_sigma(
+            &entry.ar_coeffs,
+            entry.ar_shift,
+            entry.grain_scale_shift,
+            TemplatePlane::Luma,
+            entry.seed,
+        )
+    };
 
     // The weak seed's values scale down onto the strong seed's, so both roundings fit in one code.
     let first = &entries[0];
@@ -376,7 +384,7 @@ fn the_frozen_seed_is_the_calmest_for_the_runs_weights() {
     let entries = fit_detected(&scenes);
     let entry = &entries[0];
     let mut scores = SeedScores::new();
-    let calmest = scores.calmest(&entry.ar_coeffs, entry.ar_shift, &[]);
+    let calmest = scores.calmest(&entry.ar_coeffs, entry.ar_shift, entry.grain_scale_shift, &[]);
 
     assert_eq!(entries.len(), 1);
     assert_eq!(Some(entry.seed), calmest);

@@ -24,7 +24,7 @@ pub(crate) fn fresh_seed(frame: u64) -> u16 {
     FGSE_SEEDS[index as usize]
 }
 
-type SigmaKey = ([i32; AR_COEFFS], u32, TemplatePlane, u16);
+type SigmaKey = ([i32; AR_COEFFS], u32, u32, TemplatePlane, u16);
 
 /// A cache of the grain std each seed's template has.
 #[derive(Debug, Default)]
@@ -41,15 +41,16 @@ impl SeedSigmas {
         &mut self,
         coeffs: &[i32; AR_COEFFS],
         ar_shift: u32,
+        grain_scale_shift: u32,
         plane: TemplatePlane,
         seed: u16,
     ) -> f64 {
-        let key = (*coeffs, ar_shift, plane, seed);
+        let key = (*coeffs, ar_shift, grain_scale_shift, plane, seed);
 
         *self
             .sigmas
             .entry(key)
-            .or_insert_with(|| seed_sigma(coeffs, ar_shift, plane, seed))
+            .or_insert_with(|| seed_sigma(coeffs, ar_shift, grain_scale_shift, plane, seed))
     }
 
     #[cfg(test)]

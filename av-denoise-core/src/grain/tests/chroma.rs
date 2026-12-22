@@ -48,10 +48,10 @@ fn chroma_scaling_scales_its_five_knot_curve() {
 
     for plane in [ChromaPlane::Cb, ChromaPlane::Cr] {
         let template_plane = TemplatePlane::Chroma(plane);
-        let scaling = chroma_scaling(&fit, plane, ar_shift, 1.0);
+        let scaling = chroma_scaling(&fit, plane, ar_shift, 0, 1.0);
         let mut sigmas = SeedSigmas::new();
         let plane_sigma = scaling.seed_sigma(seed, &mut sigmas);
-        let sigma_template = seed_sigma(&coeffs, ar_shift, template_plane, seed);
+        let sigma_template = seed_sigma(&coeffs, ar_shift, 0, template_plane, seed);
         let expected = target_sigma * 255.0 / sigma_template;
         let peak = scaling.peak(plane_sigma);
 

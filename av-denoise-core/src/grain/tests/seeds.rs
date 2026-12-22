@@ -52,9 +52,9 @@ fn fresh_seeds_cycle_the_list_by_frame() {
 #[test]
 fn seed_sigma_is_the_std_of_that_seeds_luma_interior() {
     let coeffs = left_neighbour_coeffs();
-    let template = luma_template(&coeffs, 7, 4);
+    let template = luma_template(&coeffs, 7, 0, 4);
     let expected = interior_std(&template, 82);
-    let sigma = seed_sigma(&coeffs, 7, TemplatePlane::Luma, 4);
+    let sigma = seed_sigma(&coeffs, 7, 0, TemplatePlane::Luma, 4);
 
     assert!((sigma - expected).abs() < 1e-9);
 }
@@ -62,8 +62,8 @@ fn seed_sigma_is_the_std_of_that_seeds_luma_interior() {
 #[test]
 fn chroma_planes_read_different_templates_for_one_seed() {
     let coeffs = left_neighbour_coeffs();
-    let cb = seed_sigma(&coeffs, 7, TemplatePlane::Chroma(ChromaPlane::Cb), 4);
-    let cr = seed_sigma(&coeffs, 7, TemplatePlane::Chroma(ChromaPlane::Cr), 4);
+    let cb = seed_sigma(&coeffs, 7, 0, TemplatePlane::Chroma(ChromaPlane::Cb), 4);
+    let cr = seed_sigma(&coeffs, 7, 0, TemplatePlane::Chroma(ChromaPlane::Cr), 4);
 
     assert_ne!(cb, cr);
 }
@@ -72,9 +72,9 @@ fn chroma_planes_read_different_templates_for_one_seed() {
 fn the_cache_holds_one_value_per_weights_plane_and_seed() {
     let coeffs = left_neighbour_coeffs();
     let mut sigmas = SeedSigmas::new();
-    let first = sigmas.sigma(&coeffs, 7, TemplatePlane::Luma, 4);
-    let again = sigmas.sigma(&coeffs, 7, TemplatePlane::Luma, 4);
-    sigmas.sigma(&coeffs, 7, TemplatePlane::Luma, 48);
+    let first = sigmas.sigma(&coeffs, 7, 0, TemplatePlane::Luma, 4);
+    let again = sigmas.sigma(&coeffs, 7, 0, TemplatePlane::Luma, 4);
+    sigmas.sigma(&coeffs, 7, 0, TemplatePlane::Luma, 48);
 
     assert_eq!(first, again);
     assert_eq!(sigmas.len(), 2);

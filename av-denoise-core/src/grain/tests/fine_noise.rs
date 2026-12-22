@@ -152,7 +152,13 @@ fn fit_with(field: &[f64], fine_noise: f64) -> FittedEntry {
 
 /// The whole-field variance each scaling point of `entry` synthesises from its seed.
 fn fitted_variances(entry: &FittedEntry) -> Vec<f64> {
-    let sigma_template = seed_sigma(&entry.ar_coeffs, entry.ar_shift, TemplatePlane::Luma, entry.seed);
+    let sigma_template = seed_sigma(
+        &entry.ar_coeffs,
+        entry.ar_shift,
+        entry.grain_scale_shift,
+        TemplatePlane::Luma,
+        entry.seed,
+    );
     let scale = (1u32 << entry.scaling_shift) as f64;
     let mut variances = Vec::with_capacity(entry.points.len());
     for &(_, value) in &entry.points {

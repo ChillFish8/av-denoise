@@ -63,6 +63,7 @@ pub use self::grain::{
     DEFAULT_FINE_NOISE,
     DEFAULT_STRENGTH,
     FitOptions,
+    FittedEntry,
     FrameGrain,
     GrainChunk,
     GrainChunks,
@@ -70,9 +71,11 @@ pub use self::grain::{
     GrainRun,
     GrainTable,
     MAX_STRENGTH,
+    PlaneEntry,
     SceneGrain,
     StaticGrain,
     build_table,
+    format_table,
     frame_rows,
 };
 pub use self::nl4d::{Nl4dOptions, StabilizeStrength};

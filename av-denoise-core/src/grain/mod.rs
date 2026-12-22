@@ -30,7 +30,7 @@ pub(crate) use self::consts::{pattern_words, persistence_history_len, persistenc
 pub(crate) use self::fit::bucket_edges;
 pub use self::modes::{GrainMode, GrainRun, StaticGrain};
 pub use self::report::{FrameGrain, frame_rows};
-pub use self::segment::SceneGrain;
+pub use self::segment::{FittedEntry, PlaneEntry, SceneGrain};
 pub use self::table::{
     DEFAULT_FINE_NOISE,
     DEFAULT_STRENGTH,
@@ -38,4 +38,5 @@ pub use self::table::{
     GrainTable,
     MAX_STRENGTH,
     build_table,
+    format_table,
 };

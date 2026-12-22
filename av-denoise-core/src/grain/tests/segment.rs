@@ -73,7 +73,13 @@ fn decoded_stds(entry: &FittedEntry, plane: Option<ChromaPlane>) -> Vec<(f64, f6
         },
     };
 
-    let sigma_template = seed_sigma(coeffs, entry.ar_shift, template_plane, entry.seed);
+    let sigma_template = seed_sigma(
+        coeffs,
+        entry.ar_shift,
+        entry.grain_scale_shift,
+        template_plane,
+        entry.seed,
+    );
     let scale = (1u32 << entry.scaling_shift) as f64;
     let step = sigma_template / (255.0 * scale);
 

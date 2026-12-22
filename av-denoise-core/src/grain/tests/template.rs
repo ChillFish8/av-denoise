@@ -1,5 +1,6 @@
 use crate::grain::consts::{AR_COEFFS, AR_OFFSETS, LAGS};
 use crate::grain::gaussian::GAUSSIAN_SEQUENCE;
+use crate::grain::seeds::SeedSigmas;
 use crate::grain::template::{
     Av1Random,
     ChromaPlane,
@@ -63,7 +64,7 @@ fn lfsr_matches_the_specification() {
 
 #[test]
 fn template_matches_the_reference_port() {
-    let template = luma_template(&SCENE_EIGHT, 7, 1000);
+    let template = luma_template(&SCENE_EIGHT, 7, 0, 1000);
     let (sum, sum_sq) = sums(&template);
     let row = |y: usize, x: usize| template[y * 82 + x..y * 82 + x + 8].to_vec();
     let top_row = row(3, 0);
@@ -80,7 +81,7 @@ fn template_matches_the_reference_port() {
 
 #[test]
 fn zero_weights_give_the_raw_gaussian_template() {
-    let template = luma_template(&[0; AR_COEFFS], 6, 1000);
+    let template = luma_template(&[0; AR_COEFFS], 6, 0, 1000);
     let (sum, sum_sq) = sums(&template);
 
     assert_eq!(sum, 398);
@@ -118,7 +119,7 @@ fn calibration_luma_std(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> f64 {
     let templates: Vec<Vec<i32>> = (0..TEMPLATE_SEEDS)
         .map(|index| {
             let seed = template_seed(index);
-            luma_template(coeffs, ar_shift, seed)
+            luma_template(coeffs, ar_shift, 0, seed)
         })
         .collect();
 
@@ -136,8 +137,8 @@ fn calibration_templates_match_the_reference_port() {
 
 #[test]
 fn seed_sigma_keeps_its_recorded_value() {
-    let sigma = seed_sigma(&SCENE_EIGHT, 7, TemplatePlane::Luma, 1000);
-    let flat_sigma = seed_sigma(&[0; AR_COEFFS], 6, TemplatePlane::Luma, 1000);
+    let sigma = seed_sigma(&SCENE_EIGHT, 7, 0, TemplatePlane::Luma, 1000);
+    let flat_sigma = seed_sigma(&[0; AR_COEFFS], 6, 0, TemplatePlane::Luma, 1000);
 
     assert!((sigma - 44.128_652).abs() < 1e-4, "sigma {sigma}");
     assert!((flat_sigma - 31.928_815).abs() < 1e-4, "flat sigma {flat_sigma}");
@@ -158,7 +159,7 @@ fn raw_chroma_draws(seed: u16, count: usize) -> Vec<i32> {
 #[test]
 fn zero_weight_chroma_templates_are_the_raw_gaussian_draws() {
     for (plane, mask) in [(ChromaPlane::Cb, 0xb524), (ChromaPlane::Cr, 0x49d8)] {
-        let template = chroma_template(&[0; AR_COEFFS], 6, 1000, plane);
+        let template = chroma_template(&[0; AR_COEFFS], 6, 0, 1000, plane);
         let expected = raw_chroma_draws(1000 ^ mask, 38 * 44);
 
         assert_eq!(plane.seed_mask(), mask);
@@ -168,8 +169,8 @@ fn zero_weight_chroma_templates_are_the_raw_gaussian_draws() {
 
 #[test]
 fn chroma_templates_have_the_420_size() {
-    let cb_template = chroma_template(&SCENE_EIGHT, 7, 1000, ChromaPlane::Cb);
-    let cr_template = chroma_template(&SCENE_EIGHT, 7, 1000, ChromaPlane::Cr);
+    let cb_template = chroma_template(&SCENE_EIGHT, 7, 0, 1000, ChromaPlane::Cb);
+    let cr_template = chroma_template(&SCENE_EIGHT, 7, 0, 1000, ChromaPlane::Cr);
 
     assert_eq!(cb_template.len(), 38 * 44);
     assert_eq!(cr_template.len(), 38 * 44);
@@ -179,7 +180,7 @@ fn chroma_templates_have_the_420_size() {
 fn one_chroma_weight_filters_from_the_left() {
     let mut coeffs = [0; AR_COEFFS];
     coeffs[23] = 64;
-    let template = chroma_template(&coeffs, 6, 1000, ChromaPlane::Cb);
+    let template = chroma_template(&coeffs, 6, 0, 1000, ChromaPlane::Cb);
     let raw = raw_chroma_draws(1000 ^ 0xb524, 38 * 44);
     let at = |values: &[i32], y: usize, x: usize| values[y * 44 + x];
 
@@ -200,8 +201,8 @@ fn one_chroma_weight_filters_from_the_left() {
 
 #[test]
 fn cb_and_cr_templates_differ() {
-    let cb_template = chroma_template(&SCENE_EIGHT, 7, 1000, ChromaPlane::Cb);
-    let cr_template = chroma_template(&SCENE_EIGHT, 7, 1000, ChromaPlane::Cr);
+    let cb_template = chroma_template(&SCENE_EIGHT, 7, 0, 1000, ChromaPlane::Cb);
+    let cr_template = chroma_template(&SCENE_EIGHT, 7, 0, 1000, ChromaPlane::Cr);
 
     assert_ne!(cb_template, cr_template);
 }
@@ -211,7 +212,7 @@ fn mean_seed_sigma(coeffs: &[i32; AR_COEFFS], ar_shift: u32, plane: TemplatePlan
     let total: f64 = (0..4)
         .map(|index| {
             let seed = template_seed(index);
-            seed_sigma(coeffs, ar_shift, plane, seed)
+            seed_sigma(coeffs, ar_shift, 0, plane, seed)
         })
         .sum();
 
@@ -230,4 +231,65 @@ fn chroma_seed_sigma_grows_with_correlation() {
         "flat sigma {flat_sigma}"
     );
     assert!(sigma > flat_sigma, "sigma {sigma} flat sigma {flat_sigma}");
+}
+
+#[test]
+fn grain_scale_shift_matches_av1_gaussian_shift() {
+    let zero_coeffs = [0; AR_COEFFS];
+    let mut prev_sigma = f64::INFINITY;
+    for shift in 0..=3u32 {
+        let template = luma_template(&zero_coeffs, 6, shift, 1000);
+        let mut random = Av1Random::new(1000);
+        let expected: Vec<i32> = (0..73 * 82)
+            .map(|_| {
+                let index = random.next(11) as usize;
+                let gaussian = GAUSSIAN_SEQUENCE[index] as i32;
+                let total_shift = 4 + shift;
+                (gaussian + (1 << (total_shift - 1))) >> total_shift
+            })
+            .collect();
+        assert_eq!(template, expected, "mismatch at grain_scale_shift {shift}");
+
+        let sigma = seed_sigma(&zero_coeffs, 6, shift, TemplatePlane::Luma, 1000);
+        if shift > 0 {
+            let ratio = prev_sigma / sigma;
+            assert!(
+                (1.8..=2.2).contains(&ratio),
+                "expected sigma to roughly halve at shift {shift}, got ratio {ratio}"
+            );
+        }
+        prev_sigma = sigma;
+    }
+
+    // High-gain AR filter clips heavily at shift 0, but avoids clipping at shift 2.
+    let mut high_gain = [0; AR_COEFFS];
+    high_gain[23] = 96; // 0.75 at shift 7
+    high_gain[17] = 64; // 0.50 at shift 7
+    high_gain[16] = -48; // -0.375 at shift 7
+    let t0 = luma_template(&high_gain, 7, 0, 1000);
+    let t2 = luma_template(&high_gain, 7, 2, 1000);
+    let clips = |t: &[i32]| t.iter().filter(|&&x| x.abs() >= 127).count();
+    assert!(
+        clips(&t0) > clips(&t2),
+        "expected shift 2 to reduce clipping: s0={} vs s2={}",
+        clips(&t0),
+        clips(&t2)
+    );
+    assert_eq!(clips(&t2), 0, "expected zero clipping at shift 2");
+}
+
+#[test]
+fn seed_sigmas_cache_distinguishes_grain_scale_shift() {
+    let mut sigmas = SeedSigmas::new();
+    let s0 = sigmas.sigma(&SCENE_EIGHT, 7, 0, TemplatePlane::Luma, 1000);
+    let s1 = sigmas.sigma(&SCENE_EIGHT, 7, 1, TemplatePlane::Luma, 1000);
+    assert_eq!(
+        sigmas.len(),
+        2,
+        "cache must store distinct entries per grain_scale_shift"
+    );
+    assert!(
+        s0 > 1.8 * s1,
+        "expected shift 0 sigma ({s0}) > 1.8 * shift 1 sigma ({s1})"
+    );
 }

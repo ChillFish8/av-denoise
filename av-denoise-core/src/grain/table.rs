@@ -64,7 +64,8 @@ fn chroma_values(
     }
 }
 
-pub(crate) fn format_table(entries: &[FittedEntry], frame_rate: (u64, u64)) -> String {
+/// Formats `entries` into a `filmgrn1` grain table string at `frame_rate` (`numerator / denominator` fps).
+pub fn format_table(entries: &[FittedEntry], frame_rate: (u64, u64)) -> String {
     let mut zeroed_values = vec![0i32; AR_COEFFS];
     zeroed_values.push(-128);
     let zeroed_coeffs = join_values(&zeroed_values);
@@ -89,11 +90,11 @@ pub(crate) fn format_table(entries: &[FittedEntry], frame_rate: (u64, u64)) -> S
         let [cb_coeffs, cr_coeffs] = chroma_values(chroma, plane_coeffs, &zeroed_coeffs);
 
         writeln!(text, "E {start} {end} 1 {seed} 1").expect("writing to a String");
-        // Lag 3, the AR and scaling shifts, and overlap on.
+        // Lag 3, the AR, grain scale, and scaling shifts, and overlap on.
         writeln!(
             text,
-            "\tp 3 {} 0 {} 0 1 128 192 256 128 192 256",
-            entry.ar_shift, entry.scaling_shift
+            "\tp 3 {} {} {} 0 1 128 192 256 128 192 256",
+            entry.ar_shift, entry.grain_scale_shift, entry.scaling_shift
         )
         .expect("writing to a String");
         writeln!(text, "\tsY {point_count}  {points}").expect("writing to a String");

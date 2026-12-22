@@ -159,8 +159,14 @@ fn build_field(template: &[i32], seed: u16) -> Vec<f64> {
 ///
 /// A frame is made of 32x32 blocks cut from the seed's template. This is the largest
 /// autocorrelation at the `kept` lags plus twice their 99.9th percentile. Lower is calmer.
-pub(crate) fn repeat_score(coeffs: &[i32; AR_COEFFS], ar_shift: u32, seed: u16, kept: &[usize]) -> f64 {
-    let template = luma_template(coeffs, ar_shift, seed);
+pub(crate) fn repeat_score(
+    coeffs: &[i32; AR_COEFFS],
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    seed: u16,
+    kept: &[usize],
+) -> f64 {
+    let template = luma_template(coeffs, ar_shift, grain_scale_shift, seed);
     let mut real = build_field(&template, seed);
     let mean = real.iter().sum::<f64>() / real.len() as f64;
     real.iter_mut().for_each(|value| *value -= mean);
@@ -185,8 +191,8 @@ pub(crate) fn repeat_score(coeffs: &[i32; AR_COEFFS], ar_shift: u32, seed: u16, 
     largest + 2.0 * values[tail_index]
 }
 
-/// Quantised AR weights and their shift.
-type Weights = ([i32; AR_COEFFS], u32);
+/// Quantised AR weights, their shift, and grain scale shift.
+type Weights = ([i32; AR_COEFFS], u32, u32);
 
 /// A cache of every listed seed's repeat score, kept per set of AR weights.
 #[derive(Debug, Default)]
@@ -204,17 +210,23 @@ impl SeedScores {
     ///
     /// The earlier seed in the list wins a tie. Every seed is scored the first time a set of
     /// weights is asked for.
-    pub(crate) fn calmest(&mut self, coeffs: &[i32; AR_COEFFS], ar_shift: u32, taken: &[u16]) -> Option<u16> {
+    pub(crate) fn calmest(
+        &mut self,
+        coeffs: &[i32; AR_COEFFS],
+        ar_shift: u32,
+        grain_scale_shift: u32,
+        taken: &[u16],
+    ) -> Option<u16> {
         let all_taken = FGSE_SEEDS.iter().all(|seed| taken.contains(seed));
         if all_taken {
             return None;
         }
 
-        let key = (*coeffs, ar_shift);
+        let key = (*coeffs, ar_shift, grain_scale_shift);
         let scores = self
             .scores
             .entry(key)
-            .or_insert_with(|| list_scores(coeffs, ar_shift));
+            .or_insert_with(|| list_scores(coeffs, ar_shift, grain_scale_shift));
 
         let mut best: Option<(f64, u16)> = None;
         let candidates = FGSE_SEEDS
@@ -234,7 +246,7 @@ impl SeedScores {
 /// The repeat score of every listed seed, in list order.
 ///
 /// The seeds are scored in parallel across the available cores.
-fn list_scores(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> Vec<f64> {
+fn list_scores(coeffs: &[i32; AR_COEFFS], ar_shift: u32, grain_scale_shift: u32) -> Vec<f64> {
     let kept = kept_lags();
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
     let chunk_size = FGSE_SEEDS.len().div_ceil(workers).max(1);
@@ -247,7 +259,7 @@ fn list_scores(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> Vec<f64> {
                 scope.spawn(move || {
                     seeds
                         .iter()
-                        .map(|&seed| repeat_score(coeffs, ar_shift, seed, kept))
+                        .map(|&seed| repeat_score(coeffs, ar_shift, grain_scale_shift, seed, kept))
                         .collect::<Vec<f64>>()
                 })
             })

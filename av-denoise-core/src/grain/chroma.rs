@@ -37,6 +37,7 @@ pub(crate) struct ChromaScaling {
     plane: ChromaPlane,
     coeffs: [i32; AR_COEFFS],
     ar_shift: u32,
+    grain_scale_shift: u32,
     /// The whole-field grain std at each luma knot, in normalised units.
     targets: Vec<(u8, f64)>,
 }
@@ -96,7 +97,13 @@ fn plane_parts(chunks: &[GrainChunk], plane: ChromaPlane, edges: &[f32]) -> Chro
 }
 
 /// The plane's weights rounded at `ar_shift` and its 5-knot targets, times `dial`.
-pub(crate) fn chroma_scaling(fit: &ChromaFit, plane: ChromaPlane, ar_shift: u32, dial: f64) -> ChromaScaling {
+pub(crate) fn chroma_scaling(
+    fit: &ChromaFit,
+    plane: ChromaPlane,
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    dial: f64,
+) -> ChromaScaling {
     let coeffs = quantise_at(&fit.texture.weights, ar_shift);
     let targets = CURVE_LUMA_KNOTS
         .iter()
@@ -108,6 +115,7 @@ pub(crate) fn chroma_scaling(fit: &ChromaFit, plane: ChromaPlane, ar_shift: u32,
         plane,
         coeffs,
         ar_shift,
+        grain_scale_shift,
         targets,
     }
 }
@@ -117,7 +125,13 @@ impl ChromaScaling {
     pub(crate) fn seed_sigma(&self, seed: u16, sigmas: &mut SeedSigmas) -> f64 {
         let template_plane = TemplatePlane::Chroma(self.plane);
 
-        sigmas.sigma(&self.coeffs, self.ar_shift, template_plane, seed)
+        sigmas.sigma(
+            &self.coeffs,
+            self.ar_shift,
+            self.grain_scale_shift,
+            template_plane,
+            seed,
+        )
     }
 
     /// The largest scaling value the plane needs before the scaling shift, for a template std of
