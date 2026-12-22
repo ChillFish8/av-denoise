@@ -2,6 +2,7 @@
 
 mod bitstream;
 mod error;
+mod grain_params;
 mod ivf;
 mod obu;
 mod seq_header;
@@ -10,5 +11,6 @@ mod seq_header;
 mod tests;
 
 pub use self::error::Av1FgsError;
+pub use self::grain_params::{ChromaGrainParams, FilmGrainParams};
 pub use self::ivf::IvfHeader;
 pub use self::seq_header::{SequenceInfo, Subsampling};
