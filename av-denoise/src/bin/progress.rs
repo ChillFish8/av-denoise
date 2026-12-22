@@ -16,6 +16,8 @@ const DENOISE_UNBOUNDED_TEMPLATE: &str = "{msg} {pos} frames | {fps:.green}";
 const SPINNER_TEMPLATE: &str = "{spinner:.cyan} {msg} | {elapsed:.yellow}";
 const TUNE_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} sites | eta {eta:.yellow}";
 const TUNE_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30.cyan/dim}] {pos} / {len} kernels";
+const APPLY_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} passes | eta {eta:.yellow}";
+const APPLY_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30.cyan/dim}] {pos} / {len} frames | {fps:.green}";
 const SPINNER_TICK: Duration = Duration::from_millis(100);
 
 static PROGRESS: OnceLock<MultiProgress> = OnceLock::new();
@@ -43,6 +45,7 @@ pub struct ProgressVisibility {
     pub indexing: bool,
     pub tuning: bool,
     pub denoising: bool,
+    pub synthesizing: bool,
 }
 
 impl ProgressVisibility {
@@ -58,11 +61,13 @@ impl ProgressVisibility {
                 indexing: true,
                 tuning: true,
                 denoising: false,
+                synthesizing: true,
             },
             ProgressMode::On => Self {
                 indexing: true,
                 tuning: true,
                 denoising: true,
+                synthesizing: true,
             },
         }
     }
@@ -335,6 +340,218 @@ impl Drop for TuneProgressBar {
     }
 }
 
+struct ApplyBarState {
+    overall: ProgressBar,
+    detail: ProgressBar,
+    visible: bool,
+    overall_active: bool,
+    detail_active: bool,
+    current_pass: u64,
+}
+
+impl ApplyBarState {
+    fn ensure_overall(&mut self) {
+        if self.overall_active {
+            return;
+        }
+
+        let raw_bar = ProgressBar::new_spinner();
+        self.overall = multi().add(raw_bar);
+        self.overall_active = true;
+    }
+
+    fn clear_detail(&mut self) {
+        if self.detail_active {
+            finish(&self.detail);
+            self.detail = ProgressBar::hidden();
+            self.detail_active = false;
+        }
+    }
+
+    fn set_spinner(&mut self, message: &str) {
+        if !self.visible {
+            return;
+        }
+
+        self.clear_detail();
+        self.ensure_overall();
+        if let Ok(style) = ProgressStyle::with_template(SPINNER_TEMPLATE) {
+            self.overall.set_style(style);
+        }
+        self.overall.set_message(message.to_owned());
+        self.overall.enable_steady_tick(SPINNER_TICK);
+    }
+
+    fn start_passes(&mut self, total_passes: u64) {
+        if !self.visible {
+            return;
+        }
+
+        self.ensure_overall();
+        self.overall.disable_steady_tick();
+        if let Ok(style) = ProgressStyle::with_template(APPLY_OVERALL_TEMPLATE) {
+            self.overall.set_style(style);
+        }
+        self.overall.set_length(total_passes);
+        self.overall.set_position(0);
+        self.overall.reset_eta();
+        self.overall.set_message("applying grain".to_owned());
+    }
+
+    fn start_pass(
+        &mut self,
+        pass: u64,
+        total_passes: u64,
+        active_scenes: usize,
+        total_scenes: usize,
+        total_frames: u64,
+    ) {
+        if !self.visible {
+            return;
+        }
+
+        self.ensure_overall();
+        self.current_pass = pass;
+        self.overall.set_message(format!(
+            "applying grain (pass {pass}/{total_passes}, {active_scenes}/{total_scenes} scenes)"
+        ));
+
+        if !self.detail_active {
+            let detail_bar = ProgressBar::new(total_frames);
+            self.detail = multi().insert_after(&self.overall, detail_bar);
+            self.detail_active = true;
+        }
+        if let Ok(style) = denoise_style(APPLY_DETAIL_TEMPLATE) {
+            self.detail.set_style(style);
+        }
+        self.detail.set_length(total_frames);
+        self.detail.set_position(0);
+        self.detail.reset_elapsed();
+        self.detail
+            .set_message(format!("pass {pass}: scene 0/{active_scenes}"));
+    }
+
+    fn set_scene(&mut self, scene_index: usize, active_scenes: usize) {
+        if !self.visible || !self.detail_active {
+            return;
+        }
+
+        let pass = self.current_pass;
+        self.detail
+            .set_message(format!("pass {pass}: scene {scene_index}/{active_scenes}"));
+    }
+
+    fn inc_frame(&mut self) {
+        if !self.visible || !self.detail_active {
+            return;
+        }
+
+        self.detail.inc(1);
+    }
+
+    fn finish_pass(&mut self, pass: u64) {
+        if !self.visible || !self.overall_active {
+            return;
+        }
+
+        self.overall.set_position(pass);
+    }
+
+    fn clear(&mut self) {
+        self.clear_detail();
+        if self.overall_active {
+            finish(&self.overall);
+            self.overall_active = false;
+        }
+    }
+}
+
+/// Two-line progress display for `synthesize av1-apply`, tracking passes on top and window frames
+/// below.
+pub struct ApplyProgressBar {
+    state: Arc<Mutex<ApplyBarState>>,
+}
+
+impl ApplyProgressBar {
+    /// Builds an apply progress display that activates lazily on [multi].
+    pub fn new(visible: bool) -> Self {
+        let bar_state = ApplyBarState {
+            overall: ProgressBar::hidden(),
+            detail: ProgressBar::hidden(),
+            visible,
+            overall_active: false,
+            detail_active: false,
+            current_pass: 0,
+        };
+
+        Self {
+            state: Arc::new(Mutex::new(bar_state)),
+        }
+    }
+
+    /// Switches the overall bar to a spinner with `message` and removes any active detail bar.
+    pub fn set_spinner(&self, message: &str) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.set_spinner(message);
+        }
+    }
+
+    /// Configures the top bar for `total_passes` refinement passes.
+    pub fn start_passes(&self, total_passes: u64) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.start_passes(total_passes);
+        }
+    }
+
+    /// Begins `pass` of `total_passes`, attaching or updating the detail bar for `total_frames`.
+    pub fn start_pass(
+        &self,
+        pass: u64,
+        total_passes: u64,
+        active_scenes: usize,
+        total_scenes: usize,
+        total_frames: u64,
+    ) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.start_pass(pass, total_passes, active_scenes, total_scenes, total_frames);
+        }
+    }
+
+    /// Updates the detail bar's active scene counter.
+    pub fn set_scene(&self, scene_index: usize, active_scenes: usize) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.set_scene(scene_index, active_scenes);
+        }
+    }
+
+    /// Advances the detail bar by one measured frame.
+    pub fn inc_frame(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.inc_frame();
+        }
+    }
+
+    /// Marks `pass` complete on the overall pass bar.
+    pub fn finish_pass(&self, pass: u64) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.finish_pass(pass);
+        }
+    }
+
+    /// Clears both progress bars and removes them from [multi].
+    pub fn finish(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.clear();
+        }
+    }
+}
+
+impl Drop for ApplyProgressBar {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 /// Clears a finished bar and removes it from [multi] so it leaves no blank line behind.
 pub fn finish(progress_bar: &ProgressBar) {
     if progress_bar.is_finished() {
@@ -441,6 +658,7 @@ mod tests {
                 indexing: true,
                 tuning: true,
                 denoising: false,
+                synthesizing: true,
             }
         );
     }
@@ -455,6 +673,7 @@ mod tests {
                 indexing: true,
                 tuning: true,
                 denoising: true,
+                synthesizing: true,
             }
         );
     }
@@ -469,6 +688,7 @@ mod tests {
                 indexing: false,
                 tuning: false,
                 denoising: false,
+                synthesizing: false,
             }
         );
     }
@@ -752,5 +972,92 @@ mod tests {
         }
 
         drop(tune_bar);
+    }
+
+    #[test]
+    fn apply_templates_parse_and_render_all_placeholders() {
+        let overall_style =
+            ProgressStyle::with_template(APPLY_OVERALL_TEMPLATE).expect("apply overall template");
+        let overall = render_bar(
+            Some(3),
+            overall_style,
+            "applying grain (pass 1/3, 5/10 scenes)",
+            1,
+        );
+        assert!(overall.contains("passes"), "rendered: {overall:?}");
+        let (_, overall_eta) = overall
+            .split_once("eta ")
+            .expect("apply overall should contain eta label");
+        assert!(
+            !overall_eta.trim().is_empty(),
+            "apply overall eta was empty: {overall:?}"
+        );
+
+        let detail_style = denoise_style(APPLY_DETAIL_TEMPLATE).expect("apply detail template");
+        let detail = render_bar(Some(120), detail_style, "pass 1: scene 2/5", 48);
+        assert!(detail.contains("frames"), "rendered: {detail:?}");
+        assert!(detail.contains("fps"), "rendered: {detail:?}");
+    }
+
+    #[test]
+    fn apply_progress_bar_transitions_spinner_passes_and_drop_clears() {
+        let bar = ApplyProgressBar::new(true);
+
+        bar.set_spinner("scanning input IVF");
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "scanning input IVF");
+            assert!(guard.detail.is_hidden());
+        }
+
+        bar.start_passes(3);
+        bar.start_pass(1, 3, 10, 20, 240);
+        bar.set_scene(3, 10);
+        bar.inc_frame();
+        bar.finish_pass(1);
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "applying grain (pass 1/3, 10/20 scenes)");
+            assert_eq!(guard.overall.length(), Some(3));
+            assert_eq!(guard.overall.position(), 1);
+            assert_eq!(guard.detail.message(), "pass 1: scene 3/10");
+            assert_eq!(guard.detail.length(), Some(240));
+            assert_eq!(guard.detail.position(), 1);
+        }
+
+        bar.set_spinner("writing output IVF");
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "writing output IVF");
+            assert!(guard.detail.is_hidden());
+            assert!(!guard.detail_active);
+        }
+
+        let state = Arc::clone(&bar.state);
+        drop(bar);
+        {
+            let guard = state.lock().expect("state lock");
+            assert!(guard.overall.is_finished());
+            assert!(!guard.overall_active);
+        }
+    }
+
+    #[test]
+    fn apply_progress_bar_hidden_mode_stays_hidden() {
+        let bar = ApplyProgressBar::new(false);
+
+        bar.set_spinner("scanning input IVF");
+        bar.start_passes(3);
+        bar.start_pass(1, 3, 4, 8, 96);
+        bar.set_scene(1, 4);
+        bar.inc_frame();
+        bar.finish_pass(1);
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert!(guard.overall.is_hidden());
+            assert!(guard.detail.is_hidden());
+        }
+
+        bar.finish();
     }
 }
