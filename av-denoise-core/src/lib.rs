@@ -59,7 +59,10 @@ pub use self::gpu::{
     PendingBatchRead,
     PendingRead,
 };
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::grain::GpuSeedScorer;
 pub use self::grain::{
+    CpuSeedScorer,
     DEFAULT_FINE_NOISE,
     DEFAULT_STRENGTH,
     FitOptions,
@@ -73,8 +76,11 @@ pub use self::grain::{
     MAX_STRENGTH,
     PlaneEntry,
     SceneGrain,
+    SeedScore,
+    SeedScorer,
     StaticGrain,
     build_table,
+    build_table_with_scorer,
     format_table,
     frame_rows,
 };

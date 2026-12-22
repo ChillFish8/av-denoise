@@ -19,9 +19,11 @@ use av_denoise::{
     build_table,
     frame_rows,
 };
+use clap::Parser;
 
 use super::{SharedBuffer, grainy_clip, multi_scene_clip, pattern, y4m_decoder, y4m_reader};
 use crate::cli::{
+    Args,
     Av1FgsArgs,
     GrainPlane,
     ReportArgs,
@@ -183,12 +185,16 @@ fn chroma_grainy_clip(frames: u32) -> Vec<u8> {
     bytes
 }
 
+fn test_globals() -> Args {
+    Args::parse_from(["av-denoise", "list-devices"])
+}
+
 fn synthesize_report(input: PathBuf, output: PathBuf) {
     let report = ReportArgs { input, output };
     let kind = SynthesizeKind::Report(report);
     let args = SynthesizeArgs { kind };
 
-    run_synthesize(&args).expect("the report is synthesized");
+    run_synthesize(&args, &test_globals()).expect("the report is synthesized");
 }
 
 #[test]
@@ -279,7 +285,7 @@ fn synthesize_av1_fgs_matches_the_measured_table() {
     };
     let kind = SynthesizeKind::Av1Fgs(av1_fgs);
     let args = SynthesizeArgs { kind };
-    run_synthesize(&args).expect("the table is synthesized");
+    run_synthesize(&args, &test_globals()).expect("the table is synthesized");
 
     // The clip is 8-bit, and the synthesized table takes that rounding off.
     let options = FitOptions::default().with_bit_depth(8);

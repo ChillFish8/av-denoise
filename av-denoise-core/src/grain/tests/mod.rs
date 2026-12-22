@@ -5,6 +5,8 @@ mod divisors;
 mod export;
 mod fine_noise;
 mod fit;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_repeat;
 mod guard;
 mod kernel_checks;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

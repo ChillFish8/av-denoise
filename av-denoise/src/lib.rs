@@ -46,12 +46,21 @@ pub use av_denoise_core::{
     WindowSpan,
     build_table,
     frame_rows,
+    grain,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
     parse_prefilter,
 };
 
-pub use self::backend::{SharedDevice, accelerate, device, enumerate, selected_device_memory_bytes, sniff};
+pub use self::backend::{
+    SharedDevice,
+    accelerate,
+    device,
+    enumerate,
+    open_client,
+    selected_device_memory_bytes,
+    sniff,
+};
 pub use self::cache::{CACHE_ENV, cache_root, default_cache_dir, pipeline_cache_dir, tune_store_dir};
 pub use self::host::{
     Algorithm,

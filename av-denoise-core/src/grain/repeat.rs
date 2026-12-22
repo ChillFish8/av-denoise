@@ -1,9 +1,12 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::f64::consts::PI;
+use std::sync::OnceLock;
 
 use super::consts::AR_COEFFS;
+use super::guard::check_template_guard;
 use super::seeds::FGSE_SEEDS;
-use super::template::{LUMA_TEMPLATE_COLS, luma_template};
+use super::template::{ChromaPlane, LUMA_TEMPLATE_COLS, TemplatePlane, chroma_template, luma_template};
 
 const FIELD_SIZE: usize = 512;
 const BLOCK_SIZE: usize = 32;
@@ -11,6 +14,208 @@ const BLOCKS_PER_SIDE: usize = FIELD_SIZE / BLOCK_SIZE;
 const MAX_LAG: usize = 200;
 const MIN_LAG_DISTANCE: f64 = 12.0;
 const TAIL_QUANTILE: f64 = 0.999;
+
+/// Number of half-plane lag rows (`dy in 0..200`) in the compact autocorrelation buffer.
+pub(crate) const HALF_ROWS: usize = MAX_LAG;
+/// Number of compact columns per row (`0..200` for `dx >= 0`, `200..399` for `dx in -199..=-1`,
+/// `399` padding).
+pub(crate) const HALF_COLS: usize = 2 * MAX_LAG;
+
+/// Hard rejection threshold for the directional axis/diagonal streak score.
+pub(crate) const MAX_AXIS_STREAK: f64 = 0.08;
+/// Hard rejection threshold for 32x32 block grid periodicity.
+pub(crate) const MAX_BLOCK_GRID: f64 = 0.12;
+
+/// Number of top positive lags averaged in each directional streak band.
+const STREAK_TOP_K: usize = 8;
+/// Maximum passing seeds kept in a vetted fresh-run pool.
+const MAX_FRESH_POOL: usize = 64;
+/// Minimum passing seeds required before falling back to the top least-bad seeds.
+const MIN_FRESH_POOL: usize = 16;
+
+/// Composite quality score and pass/fail verdict for one candidate AV1 film grain seed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeedScore {
+    pub seed: u16,
+    pub tiling_score: f64,
+    pub axis_streak_score: f64,
+    pub block_grid_score: f64,
+    pub clump_excess: f64,
+    pub score: f64,
+    pub passed: bool,
+}
+
+/// Scores candidate AV1 film grain seeds via 512x512 2D FFT autocorrelation and template guards.
+pub trait SeedScorer {
+    /// Scores each seed in `seeds` for the given quantized luma AR parameters, preserving order.
+    fn score_seeds(
+        &mut self,
+        coeffs: &[i32; AR_COEFFS],
+        ar_shift: u32,
+        grain_scale_shift: u32,
+        seeds: &[u16],
+    ) -> Result<Vec<SeedScore>, anyhow::Error>;
+}
+
+/// Pure-CPU 512x512 2D FFT seed scorer with precomputed twiddles and half-plane inverse FFT.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CpuSeedScorer;
+
+impl SeedScorer for CpuSeedScorer {
+    fn score_seeds(
+        &mut self,
+        coeffs: &[i32; AR_COEFFS],
+        ar_shift: u32,
+        grain_scale_shift: u32,
+        seeds: &[u16],
+    ) -> Result<Vec<SeedScore>, anyhow::Error> {
+        if seeds.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let plan = Fft512Plan::global();
+        let coeffs_f64 = quantized_to_f64(coeffs, ar_shift);
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        let chunk_size = seeds.len().div_ceil(workers).max(1);
+
+        let scored = std::thread::scope(|scope| {
+            let handles: Vec<_> = seeds
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        let mut real = vec![0.0f64; FIELD_SIZE * FIELD_SIZE];
+                        let mut imag = vec![0.0f64; FIELD_SIZE * FIELD_SIZE];
+                        let mut col_re = vec![0.0f64; FIELD_SIZE];
+                        let mut col_im = vec![0.0f64; FIELD_SIZE];
+                        let mut half_plane = vec![0.0f64; HALF_ROWS * HALF_COLS];
+
+                        chunk
+                            .iter()
+                            .map(|&seed| {
+                                score_one_seed_cpu(
+                                    plan,
+                                    coeffs,
+                                    &coeffs_f64,
+                                    ar_shift,
+                                    grain_scale_shift,
+                                    seed,
+                                    &mut real,
+                                    &mut imag,
+                                    &mut col_re,
+                                    &mut col_im,
+                                    &mut half_plane,
+                                )
+                            })
+                            .collect::<Vec<SeedScore>>()
+                    })
+                })
+                .collect();
+
+            let mut out = Vec::with_capacity(seeds.len());
+            for handle in handles {
+                out.extend(handle.join().expect("a seed scoring worker panicked"));
+            }
+            out
+        });
+
+        Ok(scored)
+    }
+}
+
+/// Precomputed bit-reversal and twiddle tables for 512-point radix-2 FFTs.
+struct Fft512Plan {
+    bit_rev: [usize; FIELD_SIZE],
+    /// Forward twiddles (`cos, sin`) concatenated across stages `half = 1, 2, ..., 256` (511 total).
+    fwd_twiddles: Vec<(f64, f64)>,
+    /// Inverse twiddles (`cos, sin`) concatenated across stages `half = 1, 2, ..., 256` (511 total).
+    inv_twiddles: Vec<(f64, f64)>,
+}
+
+impl Fft512Plan {
+    fn global() -> &'static Self {
+        static PLAN: OnceLock<Fft512Plan> = OnceLock::new();
+        PLAN.get_or_init(Self::new)
+    }
+
+    fn new() -> Self {
+        let mut bit_rev = [0usize; FIELD_SIZE];
+        for (i, slot) in bit_rev.iter_mut().enumerate() {
+            *slot = (i.reverse_bits()) >> (usize::BITS - 9);
+        }
+
+        let mut fwd_twiddles = Vec::with_capacity(FIELD_SIZE - 1);
+        let mut inv_twiddles = Vec::with_capacity(FIELD_SIZE - 1);
+        let mut half = 1usize;
+        while half < FIELD_SIZE {
+            let step = PI / half as f64;
+            for k in 0..half {
+                let phase = step * k as f64;
+                let (sin, cos) = phase.sin_cos();
+                fwd_twiddles.push((cos, -sin));
+                inv_twiddles.push((cos, sin));
+            }
+            half *= 2;
+        }
+
+        Self {
+            bit_rev,
+            fwd_twiddles,
+            inv_twiddles,
+        }
+    }
+
+    fn fft_512(&self, real: &mut [f64], imag: &mut [f64], inverse: bool) {
+        debug_assert_eq!(real.len(), FIELD_SIZE);
+        debug_assert_eq!(imag.len(), FIELD_SIZE);
+
+        for (i, &j) in self.bit_rev.iter().enumerate() {
+            if i < j {
+                real.swap(i, j);
+                imag.swap(i, j);
+            }
+        }
+
+        let twiddles = if inverse {
+            &self.inv_twiddles
+        } else {
+            &self.fwd_twiddles
+        };
+
+        let mut half = 1usize;
+        let mut tw_offset = 0usize;
+        while half < FIELD_SIZE {
+            let stage_tw = &twiddles[tw_offset..tw_offset + half];
+            let span = half * 2;
+            for start in (0..FIELD_SIZE).step_by(span) {
+                for (k, &(cos, sin)) in stage_tw.iter().enumerate() {
+                    let even = start + k;
+                    let odd = even + half;
+                    let or = real[odd];
+                    let oi = imag[odd];
+                    let tr = or * cos - oi * sin;
+                    let ti = or * sin + oi * cos;
+
+                    real[odd] = real[even] - tr;
+                    imag[odd] = imag[even] - ti;
+                    real[even] += tr;
+                    imag[even] += ti;
+                }
+            }
+            tw_offset += half;
+            half *= 2;
+        }
+
+        if inverse {
+            let scale = 1.0 / FIELD_SIZE as f64;
+            for v in real.iter_mut() {
+                *v *= scale;
+            }
+            for v in imag.iter_mut() {
+                *v *= scale;
+            }
+        }
+    }
+}
 
 /// The template offsets an AV1 decoder picks for the blocks of one row of 32x32 blocks.
 pub(crate) fn block_offsets(seed: u16, row: u32, blocks: usize) -> Vec<(usize, usize)> {
@@ -33,6 +238,7 @@ pub(crate) fn block_offsets(seed: u16, row: u32, blocks: usize) -> Vec<(usize, u
 }
 
 /// An in-place radix-2 FFT. The inverse divides by the length.
+#[cfg(test)]
 pub(crate) fn fft(real: &mut [f64], imaginary: &mut [f64], inverse: bool) {
     let length = real.len();
     debug_assert!(length.is_power_of_two());
@@ -88,29 +294,7 @@ pub(crate) fn fft(real: &mut [f64], imaginary: &mut [f64], inverse: bool) {
     }
 }
 
-fn fft_2d(real: &mut [f64], imaginary: &mut [f64], inverse: bool) {
-    for row in 0..FIELD_SIZE {
-        let span = row * FIELD_SIZE..(row + 1) * FIELD_SIZE;
-        fft(&mut real[span.clone()], &mut imaginary[span], inverse);
-    }
-
-    let mut real_column = vec![0.0; FIELD_SIZE];
-    let mut imaginary_column = vec![0.0; FIELD_SIZE];
-    for column in 0..FIELD_SIZE {
-        for row in 0..FIELD_SIZE {
-            real_column[row] = real[row * FIELD_SIZE + column];
-            imaginary_column[row] = imaginary[row * FIELD_SIZE + column];
-        }
-
-        fft(&mut real_column, &mut imaginary_column, inverse);
-
-        for row in 0..FIELD_SIZE {
-            real[row * FIELD_SIZE + column] = real_column[row];
-            imaginary[row * FIELD_SIZE + column] = imaginary_column[row];
-        }
-    }
-}
-
+#[cfg(test)]
 fn wrapped_offset(index: usize) -> i64 {
     if index < FIELD_SIZE / 2 {
         index as i64
@@ -120,6 +304,7 @@ fn wrapped_offset(index: usize) -> i64 {
 }
 
 /// The autocorrelation indices that lie far enough from zero lag to count as a repeat.
+#[cfg(test)]
 pub(crate) fn kept_lags() -> Vec<usize> {
     let mut kept = Vec::new();
     for row in 0..FIELD_SIZE {
@@ -137,8 +322,8 @@ pub(crate) fn kept_lags() -> Vec<usize> {
     kept
 }
 
-fn build_field(template: &[i32], seed: u16) -> Vec<f64> {
-    let mut field = vec![0.0; FIELD_SIZE * FIELD_SIZE];
+fn fill_field(template: &[i32], seed: u16, field: &mut [f64]) {
+    let scale = 1.0 / 128.0;
     for block_row in 0..BLOCKS_PER_SIDE {
         let offsets = block_offsets(seed, block_row as u32, BLOCKS_PER_SIDE);
         for (block_column, &(x, y)) in offsets.iter().enumerate() {
@@ -146,59 +331,271 @@ fn build_field(template: &[i32], seed: u16) -> Vec<f64> {
                 let source = (y + line) * LUMA_TEMPLATE_COLS + x;
                 let target = (block_row * BLOCK_SIZE + line) * FIELD_SIZE + block_column * BLOCK_SIZE;
                 for offset in 0..BLOCK_SIZE {
-                    field[target + offset] = template[source + offset] as f64;
+                    field[target + offset] = template[source + offset] as f64 * scale;
                 }
             }
         }
     }
-
-    field
 }
 
-/// How strongly a frame of grain built from one seed repeats itself.
+fn quantized_to_f64(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> [f64; AR_COEFFS] {
+    let scale = (1u32 << ar_shift) as f64;
+    coeffs.map(|c| c as f64 / scale)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reuses caller-owned scratch buffers across seeds in a worker thread"
+)]
+fn score_one_seed_cpu(
+    plan: &Fft512Plan,
+    coeffs: &[i32; AR_COEFFS],
+    coeffs_f64: &[f64; AR_COEFFS],
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    seed: u16,
+    real: &mut [f64],
+    imag: &mut [f64],
+    col_re: &mut [f64],
+    col_im: &mut [f64],
+    half_plane: &mut [f64],
+) -> SeedScore {
+    let template = luma_template(coeffs, ar_shift, grain_scale_shift, seed);
+    let guard = check_template_guard(&template, TemplatePlane::Luma, coeffs_f64, grain_scale_shift);
+
+    fill_field(&template, seed, real);
+    imag.fill(0.0);
+
+    // Forward 2D FFT: rows then columns.
+    for row in 0..FIELD_SIZE {
+        let span = row * FIELD_SIZE..(row + 1) * FIELD_SIZE;
+        plan.fft_512(&mut real[span.clone()], &mut imag[span], false);
+    }
+
+    let psd_scale = 1.0 / ((FIELD_SIZE * FIELD_SIZE) as f64);
+    for col in 0..FIELD_SIZE {
+        for row in 0..FIELD_SIZE {
+            col_re[row] = real[row * FIELD_SIZE + col];
+            col_im[row] = imag[row * FIELD_SIZE + col];
+        }
+        plan.fft_512(col_re, col_im, false);
+
+        // Exact mean subtraction: zero DC bin `X[0, 0] = 0`, then compute normalized PSD.
+        for row in 0..FIELD_SIZE {
+            if col == 0 && row == 0 {
+                col_re[0] = 0.0;
+                col_im[0] = 0.0;
+            } else {
+                let r = col_re[row];
+                let i = col_im[row];
+                col_re[row] = (r * r + i * i) * psd_scale;
+                col_im[row] = 0.0;
+            }
+        }
+
+        // Inverse column FFT; only rows `0..HALF_ROWS` are needed for the half-plane.
+        plan.fft_512(col_re, col_im, true);
+        for row in 0..HALF_ROWS {
+            real[row * FIELD_SIZE + col] = col_re[row];
+            imag[row * FIELD_SIZE + col] = col_im[row];
+        }
+    }
+
+    // Half-plane inverse row FFT (`0..HALF_ROWS` only).
+    for row in 0..HALF_ROWS {
+        let span = row * FIELD_SIZE..(row + 1) * FIELD_SIZE;
+        plan.fft_512(&mut real[span.clone()], &mut imag[span], true);
+
+        let src = &real[row * FIELD_SIZE..(row + 1) * FIELD_SIZE];
+        let dst = &mut half_plane[row * HALF_COLS..(row + 1) * HALF_COLS];
+        dst[..HALF_ROWS].copy_from_slice(&src[..HALF_ROWS]);
+        dst[HALF_ROWS..HALF_COLS - 1].copy_from_slice(&src[FIELD_SIZE - (HALF_ROWS - 1)..FIELD_SIZE]);
+        dst[HALF_COLS - 1] = 0.0;
+    }
+
+    let zero_lag = half_plane[0];
+    score_half_plane_autocov(seed, half_plane, zero_lag, guard.passed, guard.clump_excess)
+}
+
+/// Computes the exact tiling, directional streak, 32x32 block-grid, and composite score from a
+/// compact `200 x 400` half-plane autocorrelation buffer.
 ///
-/// A frame is made of 32x32 blocks cut from the seed's template. This is the largest
-/// autocorrelation at the `kept` lags plus twice their 99.9th percentile. Lower is calmer.
+/// Layout of `half_plane[dy * 400 + col]`:
+/// - `col in 0..200` stores `dx = col` (`0..=199`).
+/// - `col in 200..399` stores `dx = -(399 - col)` (`-199..=-1`).
+pub(crate) fn score_half_plane_autocov(
+    seed: u16,
+    half_plane: &[f64],
+    zero_lag: f64,
+    template_passed: bool,
+    clump_excess: f64,
+) -> SeedScore {
+    debug_assert_eq!(half_plane.len(), HALF_ROWS * HALF_COLS);
+    if !zero_lag.is_finite() || zero_lag <= 0.0 {
+        return SeedScore {
+            seed,
+            tiling_score: f64::INFINITY,
+            axis_streak_score: f64::INFINITY,
+            block_grid_score: f64::INFINITY,
+            clump_excess,
+            score: f64::INFINITY,
+            passed: false,
+        };
+    }
+
+    let inv_zero = 1.0 / zero_lag;
+    let at = |dy: usize, dx: i32| -> f64 {
+        let col = if dx >= 0 {
+            dx as usize
+        } else {
+            HALF_ROWS + ((HALF_ROWS as i32 - 1) + dx) as usize
+        };
+        half_plane[dy * HALF_COLS + col] * inv_zero
+    };
+
+    // 1. Half-plane tiling score (`max(r) + 2.0 * p99.9(r)` over kept lags, O(N) selection).
+    let mut kept_vals = Vec::with_capacity(80_000);
+    let mut max_r = f64::NEG_INFINITY;
+    let min_dist_sq = MIN_LAG_DISTANCE * MIN_LAG_DISTANCE;
+    for dy in 0..HALF_ROWS {
+        let dy_sq = (dy * dy) as f64;
+        let dx_start = if dy == 0 { 0 } else { -(HALF_ROWS as i32 - 1) };
+        for dx in dx_start..(HALF_ROWS as i32) {
+            let dist_sq = dy_sq + (dx * dx) as f64;
+            if dist_sq > min_dist_sq {
+                let r = at(dy, dx);
+                if r > max_r {
+                    max_r = r;
+                }
+                kept_vals.push(r);
+            }
+        }
+    }
+
+    let tail_index = (TAIL_QUANTILE * (kept_vals.len() - 1) as f64) as usize;
+    let (_, p999_slot, _) = kept_vals.select_nth_unstable_by(tail_index, f64::total_cmp);
+    let tiling_score = max_r + 2.0 * *p999_slot;
+
+    // 2. Half-plane directional streak score (mean of top-8 positive `r` in 4 bands).
+    let top_k_mean = |mut vals: Vec<f64>| -> f64 {
+        if vals.len() > STREAK_TOP_K {
+            let nth = vals.len() - STREAK_TOP_K;
+            let (_, pivot, top) = vals.select_nth_unstable_by(nth, f64::total_cmp);
+            let sum: f64 = pivot.max(0.0) + top.iter().map(|&v| v.max(0.0)).sum::<f64>();
+            sum / STREAK_TOP_K as f64
+        } else {
+            let sum: f64 = vals.iter().map(|&v| v.max(0.0)).sum();
+            sum / STREAK_TOP_K as f64
+        }
+    };
+
+    let horiz = top_k_mean((13..HALF_ROWS as i32).map(|dx| at(0, dx)).collect());
+    let vert = top_k_mean((13..HALF_ROWS).map(|dy| at(dy, 0)).collect());
+    let diag1 = top_k_mean((9..141).map(|d| at(d, d as i32)).collect());
+    let diag2 = top_k_mean((9..141).map(|d| at(d, -(d as i32))).collect());
+    let axis_streak_score = horiz.max(vert).max(diag1).max(diag2);
+
+    // 3. 32x32 block grid periodicity score over half-plane multiples.
+    let mut block_grid_score = 0.0f64;
+    for dy in (0..HALF_ROWS).step_by(BLOCK_SIZE) {
+        let dx_start = if dy == 0 {
+            BLOCK_SIZE as i32
+        } else {
+            -((HALF_ROWS as i32 - 1) / BLOCK_SIZE as i32) * BLOCK_SIZE as i32
+        };
+        let mut dx = dx_start;
+        while dx < HALF_ROWS as i32 {
+            if dy != 0 || dx != 0 {
+                let r = at(dy, dx);
+                if r > block_grid_score {
+                    block_grid_score = r;
+                }
+            }
+            dx += BLOCK_SIZE as i32;
+        }
+    }
+
+    let score = tiling_score + 2.0 * axis_streak_score + 1.5 * block_grid_score + 0.25 * clump_excess;
+    let passed = template_passed
+        && axis_streak_score <= MAX_AXIS_STREAK
+        && block_grid_score <= MAX_BLOCK_GRID
+        && score.is_finite();
+
+    SeedScore {
+        seed,
+        tiling_score,
+        axis_streak_score,
+        block_grid_score,
+        clump_excess,
+        score,
+        passed,
+    }
+}
+
+/// How strongly a frame of grain built from one seed repeats itself (tiling metric only).
+#[cfg(test)]
 pub(crate) fn repeat_score(
     coeffs: &[i32; AR_COEFFS],
     ar_shift: u32,
     grain_scale_shift: u32,
     seed: u16,
-    kept: &[usize],
+    _kept: &[usize],
 ) -> f64 {
-    let template = luma_template(coeffs, ar_shift, grain_scale_shift, seed);
-    let mut real = build_field(&template, seed);
-    let mean = real.iter().sum::<f64>() / real.len() as f64;
-    real.iter_mut().for_each(|value| *value -= mean);
-    let mut imaginary = vec![0.0; real.len()];
-
-    fft_2d(&mut real, &mut imaginary, false);
-
-    for (real_value, imaginary_value) in real.iter_mut().zip(imaginary.iter_mut()) {
-        *real_value = *real_value * *real_value + *imaginary_value * *imaginary_value;
-        *imaginary_value = 0.0;
-    }
-
-    fft_2d(&mut real, &mut imaginary, true);
-
-    let zero_lag = real[0];
-    let mut values: Vec<f64> = kept.iter().map(|&index| real[index] / zero_lag).collect();
-    values.sort_by(f64::total_cmp);
-
-    let tail_index = (TAIL_QUANTILE * (values.len() - 1) as f64) as usize;
-    let largest = values[values.len() - 1];
-
-    largest + 2.0 * values[tail_index]
+    let mut scorer = CpuSeedScorer;
+    let scored = scorer
+        .score_seeds(coeffs, ar_shift, grain_scale_shift, &[seed])
+        .expect("CPU scoring succeeds");
+    scored[0].tiling_score
 }
 
-/// Quantised AR weights, their shift, and grain scale shift.
-type Weights = ([i32; AR_COEFFS], u32, u32);
+/// Quantised luma AR weights, their shift, and grain scale shift.
+type LumaWeightsKey = ([i32; AR_COEFFS], u32, u32);
+/// Quantised chroma AR weights, their shift, grain scale shift, and chroma plane.
+type ChromaWeightsKey = ([i32; AR_COEFFS], u32, u32, ChromaPlane);
 
-/// A cache of every listed seed's repeat score, kept per set of AR weights.
+/// Cache of 135-seed chroma template-guard pass masks, keyed strictly by each chroma plane's own
+/// AR weights so chroma changes never invalidate luma [SeedScores].
+#[derive(Debug, Default)]
+pub(crate) struct ChromaTemplateCache {
+    masks: HashMap<ChromaWeightsKey, [bool; FGSE_SEEDS.len()]>,
+}
+
+impl ChromaTemplateCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the 135-seed pass mask (in [FGSE_SEEDS] order) for `plane`'s AR weights.
+    pub(crate) fn pass_mask(
+        &mut self,
+        coeffs: &[i32; AR_COEFFS],
+        ar_shift: u32,
+        grain_scale_shift: u32,
+        plane: ChromaPlane,
+    ) -> &[bool; FGSE_SEEDS.len()] {
+        let key = (*coeffs, ar_shift, grain_scale_shift, plane);
+        self.masks.entry(key).or_insert_with(|| {
+            let coeffs_f64 = quantized_to_f64(coeffs, ar_shift);
+            let mut mask = [false; FGSE_SEEDS.len()];
+            for (slot, &seed) in mask.iter_mut().zip(FGSE_SEEDS.iter()) {
+                let template = chroma_template(coeffs, ar_shift, grain_scale_shift, seed, plane);
+                let report = check_template_guard(
+                    &template,
+                    TemplatePlane::Chroma(plane),
+                    &coeffs_f64,
+                    grain_scale_shift,
+                );
+                *slot = report.passed;
+            }
+            mask
+        })
+    }
+}
+
+/// A cache of every listed seed's composite score, keyed strictly by luma AR weights.
 #[derive(Debug, Default)]
 pub(crate) struct SeedScores {
-    /// Each listed seed's score, in list order.
-    scores: HashMap<Weights, Vec<f64>>,
+    scores: HashMap<LumaWeightsKey, Vec<SeedScore>>,
 }
 
 impl SeedScores {
@@ -206,71 +603,92 @@ impl SeedScores {
         Self::default()
     }
 
-    /// The listed seed with the lowest repeat score that is not in `taken`.
-    ///
-    /// The earlier seed in the list wins a tie. Every seed is scored the first time a set of
-    /// weights is asked for.
+    fn scores_for(
+        &mut self,
+        coeffs: &[i32; AR_COEFFS],
+        ar_shift: u32,
+        grain_scale_shift: u32,
+        scorer: &mut dyn SeedScorer,
+    ) -> Result<&[SeedScore], anyhow::Error> {
+        let key = (*coeffs, ar_shift, grain_scale_shift);
+        if let Entry::Vacant(entry) = self.scores.entry(key) {
+            let computed = scorer.score_seeds(coeffs, ar_shift, grain_scale_shift, &FGSE_SEEDS)?;
+            entry.insert(computed);
+        }
+
+        Ok(&self.scores[&key])
+    }
+
+    /// The listed seed with the lowest composite score that is not in `taken`, preferring seeds
+    /// passing both luma (FFT + template) and `chroma_pass_mask` when provided.
     pub(crate) fn calmest(
         &mut self,
         coeffs: &[i32; AR_COEFFS],
         ar_shift: u32,
         grain_scale_shift: u32,
         taken: &[u16],
-    ) -> Option<u16> {
-        let all_taken = FGSE_SEEDS.iter().all(|seed| taken.contains(seed));
-        if all_taken {
-            return None;
+        chroma_pass_mask: Option<&[bool]>,
+        scorer: &mut dyn SeedScorer,
+    ) -> Result<Option<u16>, anyhow::Error> {
+        if FGSE_SEEDS.iter().all(|seed| taken.contains(seed)) {
+            return Ok(None);
         }
 
-        let key = (*coeffs, ar_shift, grain_scale_shift);
-        let scores = self
-            .scores
-            .entry(key)
-            .or_insert_with(|| list_scores(coeffs, ar_shift, grain_scale_shift));
+        let scores = self.scores_for(coeffs, ar_shift, grain_scale_shift, scorer)?;
 
-        let mut best: Option<(f64, u16)> = None;
-        let candidates = FGSE_SEEDS
-            .iter()
-            .zip(scores.iter())
-            .filter(|(seed, _)| !taken.contains(seed));
-        for (&seed, &score) in candidates {
-            if best.is_none_or(|(best_score, _)| score < best_score) {
-                best = Some((score, seed));
+        let mut best_passing: Option<(f64, u16)> = None;
+        let mut best_any: Option<(f64, u16)> = None;
+        for (index, entry) in scores.iter().enumerate() {
+            if taken.contains(&entry.seed) {
+                continue;
+            }
+            if best_any.is_none_or(|(best_score, _)| entry.score < best_score) {
+                best_any = Some((entry.score, entry.seed));
+            }
+            let chroma_ok = chroma_pass_mask.is_none_or(|mask| mask[index]);
+            if entry.passed
+                && chroma_ok
+                && best_passing.is_none_or(|(best_score, _)| entry.score < best_score)
+            {
+                best_passing = Some((entry.score, entry.seed));
             }
         }
 
-        best.map(|(_, seed)| seed)
+        Ok(best_passing.or(best_any).map(|(_, seed)| seed))
     }
-}
 
-/// The repeat score of every listed seed, in list order.
-///
-/// The seeds are scored in parallel across the available cores.
-fn list_scores(coeffs: &[i32; AR_COEFFS], ar_shift: u32, grain_scale_shift: u32) -> Vec<f64> {
-    let kept = kept_lags();
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    let chunk_size = FGSE_SEEDS.len().div_ceil(workers).max(1);
-    let kept = kept.as_slice();
+    /// Returns a vetted, score-sorted pool of seeds for fresh runs: up to 64 seeds passing both
+    /// luma and chroma guards, falling back to the top 16 least-bad seeds if fewer than 16 pass.
+    pub(crate) fn vetted_fresh_pool(
+        &mut self,
+        coeffs: &[i32; AR_COEFFS],
+        ar_shift: u32,
+        grain_scale_shift: u32,
+        chroma_pass_mask: Option<&[bool]>,
+        scorer: &mut dyn SeedScorer,
+    ) -> Result<Vec<u16>, anyhow::Error> {
+        let scores = self.scores_for(coeffs, ar_shift, grain_scale_shift, scorer)?;
 
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = FGSE_SEEDS
-            .chunks(chunk_size)
-            .map(|seeds| {
-                scope.spawn(move || {
-                    seeds
-                        .iter()
-                        .map(|&seed| repeat_score(coeffs, ar_shift, grain_scale_shift, seed, kept))
-                        .collect::<Vec<f64>>()
-                })
-            })
+        let mut passing: Vec<(usize, f64, u16)> = scores
+            .iter()
+            .enumerate()
+            .filter(|&(index, entry)| entry.passed && chroma_pass_mask.is_none_or(|mask| mask[index]))
+            .map(|(index, entry)| (index, entry.score, entry.seed))
             .collect();
 
-        let mut scores = Vec::with_capacity(FGSE_SEEDS.len());
-        for handle in handles {
-            let chunk_scores = handle.join().expect("a seed scoring worker panicked");
-            scores.extend(chunk_scores);
+        if passing.len() >= MIN_FRESH_POOL {
+            passing.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            passing.truncate(MAX_FRESH_POOL);
+            return Ok(passing.into_iter().map(|(_, _, seed)| seed).collect());
         }
 
-        scores
-    })
+        let mut all: Vec<(usize, f64, u16)> = scores
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (index, entry.score, entry.seed))
+            .collect();
+        all.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        all.truncate(MIN_FRESH_POOL);
+        Ok(all.into_iter().map(|(_, _, seed)| seed).collect())
+    }
 }

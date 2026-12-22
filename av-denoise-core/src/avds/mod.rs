@@ -30,6 +30,7 @@ pub use self::synthesize::{
     AV1_TABLE_GROUPS,
     REPORT_GROUPS,
     av1_table,
+    av1_table_with_scorer,
     chroma_unavailable,
     report_rows,
 };

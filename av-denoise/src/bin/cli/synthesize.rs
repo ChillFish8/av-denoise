@@ -3,7 +3,6 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use av_denoise::FrameGrain;
 use av_denoise::avds::{
     AV1_CHROMA_TABLE_GROUPS,
     AV1_TABLE_GROUPS,
@@ -18,12 +17,15 @@ use av_denoise::avds::{
     MAX_STRENGTH,
     REPORT_GROUPS,
     StaticGrain,
-    av1_table,
+    av1_table_with_scorer,
     chroma_unavailable,
     read_avds_groups,
     report_rows,
 };
+use av_denoise::grain::{CpuSeedScorer, GpuSeedScorer, SeedScorer};
+use av_denoise::{FrameGrain, open_client};
 
+use super::Args;
 use crate::pipeline::StagedFile;
 
 /// Builds grain outputs from a grain data file.
@@ -187,14 +189,14 @@ impl Av1FgsArgs {
 }
 
 /// Runs `av-denoise synthesize`.
-pub fn run_synthesize(args: &SynthesizeArgs) -> Result<(), anyhow::Error> {
+pub fn run_synthesize(args: &SynthesizeArgs, globals: &Args) -> Result<(), anyhow::Error> {
     match &args.kind {
-        SynthesizeKind::Av1Fgs(av1_fgs) => write_av1_table(av1_fgs),
+        SynthesizeKind::Av1Fgs(av1_fgs) => write_av1_table(av1_fgs, globals),
         SynthesizeKind::Report(report) => write_report(report),
     }
 }
 
-fn write_av1_table(args: &Av1FgsArgs) -> Result<(), anyhow::Error> {
+fn write_av1_table(args: &Av1FgsArgs, globals: &Args) -> Result<(), anyhow::Error> {
     let mut options = args.fit_options()?;
     let output = StagedFile::create(&args.output, "grain table")?;
     let groups: &[AvdsGroup] = if options.chroma {
@@ -212,7 +214,18 @@ fn write_av1_table(args: &Av1FgsArgs) -> Result<(), anyhow::Error> {
         }
     }
 
-    let table = av1_table(&meta, rows, &options)?;
+    let mut scorer: Box<dyn SeedScorer> = match open_client(&globals.accelerators, &globals.device)
+        .map_err(anyhow::Error::from)
+        .and_then(|client| GpuSeedScorer::new(client).map_err(anyhow::Error::from))
+    {
+        Ok(gpu) => Box::new(gpu),
+        Err(error) => {
+            tracing::info!(%error, "GPU seed scoring unavailable; falling back to CPU FFT");
+            Box::new(CpuSeedScorer)
+        },
+    };
+
+    let table = av1_table_with_scorer(&meta, rows, &options, scorer.as_mut())?;
     warn_on_empty_table(&table.text);
     log_runs(&table.runs);
 

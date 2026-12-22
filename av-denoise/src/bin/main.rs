@@ -60,7 +60,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     if let Command::Synthesize(synthesize) = &args.command {
-        return run_synthesize(synthesize);
+        return run_synthesize(synthesize, &args);
     }
 
     run_command(&args)

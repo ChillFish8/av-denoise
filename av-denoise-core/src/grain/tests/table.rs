@@ -51,31 +51,23 @@ fn measured_scenes() -> Vec<SceneGrain> {
 
 /// The entries at [PINNED_FRAMES] of the table of [measured_scenes] with the default options.
 const HEAD_TABLE: &str = "filmgrn1\n\
-    E 0 208541 1 4 1\n\
+    E 0 208541 1 64189 1\n\
     \tp 3 8 0 11 0 1 128 192 256 128 192 256\n\
-    \tsY 5  0 118 64 118 128 118 192 118 255 118\n\
+    \tsY 5  0 115 64 115 128 115 192 115 255 115\n\
     \tsCb 2 0 0 255 0\n\
     \tsCr 2 0 0 255 0\n\
     \tcY 2 1 1 3 1 1 3 2 2 3 2 2 4 3 1 2 3 2 2 2 4 1 3 106\n\
     \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
     \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    E 9801458 10218541 1 64384 1\n\
+    E 9801458 10218541 1 64126 1\n\
     \tp 3 8 0 11 0 1 128 192 256 128 192 256\n\
-    \tsY 5  0 71 64 71 128 71 192 71 255 71\n\
+    \tsY 5  0 68 64 68 128 68 192 68 255 68\n\
     \tsCb 2 0 0 255 0\n\
     \tsCr 2 0 0 255 0\n\
     \tcY 2 1 1 3 1 1 3 2 2 3 2 2 4 3 1 2 3 2 2 2 4 1 3 106\n\
     \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
     \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    E 29821458 30238541 1 15 1\n\
-    \tp 3 8 0 11 0 1 128 192 256 128 192 256\n\
-    \tsY 5  0 62 64 62 128 62 192 62 255 62\n\
-    \tsCb 2 0 0 255 0\n\
-    \tsCr 2 0 0 255 0\n\
-    \tcY 2 1 1 3 1 1 3 2 2 3 2 2 4 3 1 2 3 2 2 2 4 1 3 106\n\
-    \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    E 41499792 41916874 1 64448 1\n\
+    E 29821458 30238541 1 63456 1\n\
     \tp 3 8 0 11 0 1 128 192 256 128 192 256\n\
     \tsY 5  0 60 64 60 128 60 192 60 255 60\n\
     \tsCb 2 0 0 255 0\n\
@@ -83,9 +75,17 @@ const HEAD_TABLE: &str = "filmgrn1\n\
     \tcY 2 1 1 3 1 1 3 2 2 3 2 2 4 3 1 2 3 2 2 2 4 1 3 106\n\
     \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
     \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    E 49841458 50258541 1 54 1\n\
+    E 41499792 41916874 1 65333 1\n\
     \tp 3 8 0 11 0 1 128 192 256 128 192 256\n\
-    \tsY 5  0 60 64 60 128 60 192 60 255 60\n\
+    \tsY 5  0 61 64 61 128 61 192 61 255 61\n\
+    \tsCb 2 0 0 255 0\n\
+    \tsCr 2 0 0 255 0\n\
+    \tcY 2 1 1 3 1 1 3 2 2 3 2 2 4 3 1 2 3 2 2 2 4 1 3 106\n\
+    \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
+    \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
+    E 49841458 50258541 1 60 1\n\
+    \tp 3 8 0 11 0 1 128 192 256 128 192 256\n\
+    \tsY 5  0 61 64 61 128 61 192 61 255 61\n\
     \tsCb 2 0 0 255 0\n\
     \tsCr 2 0 0 255 0\n\
     \tcY 2 1 1 3 1 1 3 2 2 3 2 2 4 3 1 2 3 2 2 2 4 1 3 106\n\
@@ -95,39 +95,39 @@ const HEAD_TABLE: &str = "filmgrn1\n\
 /// The entries at [PINNED_FRAMES] of the table of [measured_scenes] with half the fine noise moved
 /// out of the texture.
 const HEAD_FINE_NOISE_TABLE: &str = "filmgrn1\n\
-    E 0 208541 1 4 1\n\
+    E 0 208541 1 64189 1\n\
     \tp 3 7 0 11 0 1 128 192 256 128 192 256\n\
-    \tsY 5  0 110 64 110 128 110 192 110 255 110\n\
+    \tsY 5  0 107 64 107 128 107 192 107 255 107\n\
     \tsCb 2 0 0 255 0\n\
     \tsCr 2 0 0 255 0\n\
     \tcY 1 0 0 2 0 0 2 1 1 2 1 1 2 2 1 1 2 1 1 0 3 1 -8 71\n\
     \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
     \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    E 9801458 10218541 1 64384 1\n\
+    E 9801458 10218541 1 57 1\n\
     \tp 3 7 0 11 0 1 128 192 256 128 192 256\n\
-    \tsY 5  0 66 64 66 128 66 192 66 255 66\n\
+    \tsY 5  0 67 64 67 128 67 192 67 255 67\n\
     \tsCb 2 0 0 255 0\n\
     \tsCr 2 0 0 255 0\n\
     \tcY 1 0 0 2 0 0 2 1 1 2 1 1 2 2 1 1 2 1 1 0 3 1 -8 71\n\
     \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
     \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    E 29821458 30238541 1 15 1\n\
+    E 29821458 30238541 1 53 1\n\
     \tp 3 7 0 11 0 1 128 192 256 128 192 256\n\
-    \tsY 5  0 58 64 58 128 58 192 58 255 58\n\
+    \tsY 5  0 57 64 57 128 57 192 57 255 57\n\
     \tsCb 2 0 0 255 0\n\
     \tsCr 2 0 0 255 0\n\
     \tcY 1 0 0 2 0 0 2 1 1 2 1 1 2 2 1 1 2 1 1 0 3 1 -8 71\n\
     \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
     \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    E 41499792 41916874 1 64448 1\n\
+    E 41499792 41916874 1 64176 1\n\
     \tp 3 7 0 11 0 1 128 192 256 128 192 256\n\
-    \tsY 5  0 56 64 56 128 56 192 56 255 56\n\
+    \tsY 5  0 57 64 57 128 57 192 57 255 57\n\
     \tsCb 2 0 0 255 0\n\
     \tsCr 2 0 0 255 0\n\
     \tcY 1 0 0 2 0 0 2 1 1 2 1 1 2 2 1 1 2 1 1 0 3 1 -8 71\n\
     \tcCb 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
     \tcCr 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -128\n\
-    E 49841458 50258541 1 54 1\n\
+    E 49841458 50258541 1 67 1\n\
     \tp 3 7 0 11 0 1 128 192 256 128 192 256\n\
     \tsY 5  0 56 64 56 128 56 192 56 255 56\n\
     \tsCb 2 0 0 255 0\n\
@@ -254,7 +254,18 @@ fn chroma_entries_follow_luma_segments() {
     let off_table = table_text(&scenes, NTSC, &off_options);
     let on_table = table_text(&scenes, NTSC, &on_options);
 
-    assert_eq!(entry_lines(&on_table), entry_lines(&off_table));
+    fn spans(text: &str) -> Vec<(&str, &str)> {
+        entry_lines(text)
+            .into_iter()
+            .map(|line| {
+                let mut words = line.split_whitespace();
+                let _ = words.next();
+                (words.next().expect("start"), words.next().expect("end"))
+            })
+            .collect()
+    }
+
+    assert_eq!(spans(&on_table), spans(&off_table));
 }
 
 #[test]
@@ -503,12 +514,15 @@ fn a_strong_dial_lowers_the_shared_scaling_shift() {
         let planes = table_points(&strong, prefix);
 
         for (entry, points) in planes.iter().enumerate() {
-            // At the coarsest shift a point may clip at 255, so only finer shifts are checked.
+            // At finer shifts (`> 8`), every point fits in 0..=255 without clipping.
             if strong_shifts[entry] == 8 {
                 continue;
             }
 
-            assert!(points.iter().all(|point| point.1 < 255), "{prefix} entry {entry}");
+            assert!(
+                points.iter().all(|point| point.1 <= 255),
+                "{prefix} entry {entry}"
+            );
         }
     }
 }

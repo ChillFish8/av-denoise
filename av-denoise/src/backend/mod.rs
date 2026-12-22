@@ -169,6 +169,11 @@ pub(crate) fn selected_client(
     run_on_best(accelerators, device, &placement, OpenClient)
 }
 
+/// Opens a standalone GPU client for `accelerators` and `device`.
+pub fn open_client(accelerators: &[Accelerator], device: &Device) -> Result<GpuClient, DenoiserError> {
+    selected_client(accelerators, device)
+}
+
 /// The profile of the device [build_engine] picks for `accelerators` and `device`.
 pub fn selected_device(
     accelerators: &[Accelerator],

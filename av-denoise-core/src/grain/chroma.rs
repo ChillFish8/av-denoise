@@ -1,6 +1,8 @@
 use super::chunk::{GrainChunk, TableSums};
 use super::consts::{AR_COEFFS, CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
-use super::fit::{quantise_at, scaling_peak, scaling_points_at, undo_mean_removal};
+#[cfg(test)]
+use super::fit::quantise_at;
+use super::fit::{scaling_peak, scaling_points_at, undo_mean_removal};
 use super::guard::solve_safe_chroma_ar;
 use super::seeds::SeedSigmas;
 use super::segment::{PlaneEntry, curve_median, pooled_record, slice_median};
@@ -135,6 +137,11 @@ pub(crate) fn chroma_scaling_with_coeffs(
 }
 
 impl ChromaScaling {
+    /// The chroma plane's quantized AR coefficients.
+    pub(crate) fn coeffs(&self) -> &[i32; AR_COEFFS] {
+        &self.coeffs
+    }
+
     /// The template std, in 8-bit units, of the plane's weights drawn from `seed`.
     pub(crate) fn seed_sigma(&self, seed: u16, sigmas: &mut SeedSigmas) -> f64 {
         let template_plane = TemplatePlane::Chroma(self.plane);

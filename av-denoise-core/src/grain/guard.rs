@@ -432,12 +432,15 @@ fn quantized_to_f64(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> [f64; AR_COEFFS
     coeffs.map(|c| c as f64 / scale)
 }
 
+/// Per-plane chroma AR weights and target curves passed into [reconcile_ar_and_shift].
+pub(crate) type ChromaReconcileInput<'a> = [(&'a [f64; AR_COEFFS], &'a [(u8, f64)]); CHROMA_PLANES];
+
 /// Evaluates whether `(luma_w, chroma_w)` at radial damping `gamma` passes both post-quantization
 /// spectral guards and the 8-seed probe template guard for some `grain_scale_shift in 0..=3`.
 fn try_reconcile_at_gamma(
     luma_weights: &[f64; AR_COEFFS],
     luma_targets: &[(u8, f64)],
-    chroma: Option<[(&[f64; AR_COEFFS], &[(u8, f64)]); CHROMA_PLANES]>,
+    chroma: Option<ChromaReconcileInput<'_>>,
     gamma: f64,
 ) -> Option<ReconciledAr> {
     let luma_w = if gamma >= 1.0 {
@@ -557,7 +560,7 @@ fn try_reconcile_at_gamma(
 pub(crate) fn reconcile_ar_and_shift(
     luma_weights: &[f64; AR_COEFFS],
     luma_targets: &[(u8, f64)],
-    chroma: Option<[(&[f64; AR_COEFFS], &[(u8, f64)]); CHROMA_PLANES]>,
+    chroma: Option<ChromaReconcileInput<'_>>,
 ) -> ReconciledAr {
     if let Some(reconciled) = try_reconcile_at_gamma(luma_weights, luma_targets, chroma, 1.0) {
         return reconciled;

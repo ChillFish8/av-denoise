@@ -32,8 +32,10 @@ use super::fit::{
 };
 use super::guard::{ReconciledAr, reconcile_ar_and_shift, solve_safe_luma_ar};
 use super::modes::{GrainMode, GrainRun};
-use super::repeat::SeedScores;
-use super::seeds::{SeedSigmas, fresh_seed};
+#[cfg(test)]
+use super::repeat::CpuSeedScorer;
+use super::repeat::{ChromaTemplateCache, SeedScorer, SeedScores};
+use super::seeds::{FGSE_SEEDS, SeedSigmas};
 use super::table::FitOptions;
 use super::template::{ChromaPlane, TemplatePlane, median_of};
 
@@ -314,30 +316,50 @@ pub(crate) fn take_out_fine_noise(corrected: &mut [f64], floor: f64, fine_noise:
 /// Fits every scene's segments, borrowing missing strength or texture, and drops what has no donor.
 ///
 /// Each segment is cut at the edges of `runs`, which cover every frame of every scene's chunks. A
-/// fresh frame gets its own entry and seed. A frozen run holds one seed and one texture per plane,
-/// with one entry per segment.
+/// fresh frame gets its own entry and a vetted seed. A frozen run holds one seed and one texture
+/// per plane, with one entry per segment.
+#[cfg(test)]
 pub(crate) fn fit_scenes(
     scenes: &[&SceneGrain],
     options: &FitOptions,
     runs: &[GrainRun],
 ) -> Vec<FittedEntry> {
     let mut sigmas = SeedSigmas::new();
+    let mut scorer = CpuSeedScorer;
 
-    fit_scenes_with(scenes, options, runs, &mut sigmas)
+    fit_scenes_with_scorer(scenes, options, runs, &mut sigmas, &mut scorer)
+        .expect("CPU seed scoring is infallible")
 }
 
 /// Fits as [fit_scenes] does, reading each seed's template strength through `sigmas`.
+#[cfg(test)]
 pub(crate) fn fit_scenes_with(
     scenes: &[&SceneGrain],
     options: &FitOptions,
     runs: &[GrainRun],
     sigmas: &mut SeedSigmas,
 ) -> Vec<FittedEntry> {
+    let mut scorer = CpuSeedScorer;
+
+    fit_scenes_with_scorer(scenes, options, runs, sigmas, &mut scorer)
+        .expect("CPU seed scoring is infallible")
+}
+
+/// Fits every scene's segments using `scorer` for 512x512 FFT seed vetting and `sigmas` for
+/// template-std caching.
+pub(crate) fn fit_scenes_with_scorer(
+    scenes: &[&SceneGrain],
+    options: &FitOptions,
+    runs: &[GrainRun],
+    sigmas: &mut SeedSigmas,
+    scorer: &mut dyn SeedScorer,
+) -> Result<Vec<FittedEntry>, anyhow::Error> {
     let edges = bucket_edges();
     let parts = parts_of(scenes, options, &edges);
     let run_textures = run_textures(&parts, runs, options, &edges);
 
     let mut scores = SeedScores::new();
+    let mut chroma_cache = ChromaTemplateCache::new();
     let mut run_seeds = vec![None; runs.len()];
     let mut taken = Vec::new();
     let mut entries = Vec::new();
@@ -355,15 +377,31 @@ pub(crate) fn fit_scenes_with(
                 continue;
             };
 
+            let chroma_mask = plan_chroma_pass_mask(&plan, &mut chroma_cache);
+            let chroma_slice = chroma_mask.as_ref().map(|mask| mask.as_slice());
             match piece.frozen_run {
                 Some(run) => {
-                    let seed = run_seed(&mut run_seeds[run], &plan, &mut taken, &mut scores);
+                    let seed = run_seed(
+                        &mut run_seeds[run],
+                        &plan,
+                        &mut taken,
+                        chroma_slice,
+                        &mut scores,
+                        scorer,
+                    )?;
                     let entry = seeded_entry(&plan, piece.first_frame, piece.last_frame, seed, sigmas);
                     entries.push(entry);
                 },
                 None => {
+                    let pool = scores.vetted_fresh_pool(
+                        &plan.ar_coeffs,
+                        plan.ar_shift,
+                        plan.grain_scale_shift,
+                        chroma_slice,
+                        scorer,
+                    )?;
                     for frame in piece.first_frame..=piece.last_frame {
-                        let seed = fresh_seed(frame);
+                        let seed = pool[(frame as usize) % pool.len()];
                         let entry = seeded_entry(&plan, frame, frame, seed, sigmas);
                         entries.push(entry);
                     }
@@ -372,7 +410,31 @@ pub(crate) fn fit_scenes_with(
         }
     }
 
-    entries
+    Ok(entries)
+}
+
+fn plan_chroma_pass_mask(
+    plan: &EntryPlan,
+    chroma_cache: &mut ChromaTemplateCache,
+) -> Option<[bool; FGSE_SEEDS.len()]> {
+    let [cb, cr] = plan.chroma.as_ref()?;
+    let cb_mask = *chroma_cache.pass_mask(
+        cb.coeffs(),
+        plan.ar_shift,
+        plan.grain_scale_shift,
+        ChromaPlane::Cb,
+    );
+    let cr_mask = *chroma_cache.pass_mask(
+        cr.coeffs(),
+        plan.ar_shift,
+        plan.grain_scale_shift,
+        ChromaPlane::Cr,
+    );
+    let mut combined = [false; FGSE_SEEDS.len()];
+    for i in 0..FGSE_SEEDS.len() {
+        combined[i] = cb_mask[i] && cr_mask[i];
+    }
+    Some(combined)
 }
 
 /// Every scene's segments with their own measurements, in frame order.
@@ -633,23 +695,44 @@ fn piece_plan(
 ///
 /// The run takes the calmest seed for the plan's weights that no earlier run holds. Once every
 /// listed seed is held, it takes the calmest of all of them.
-fn run_seed(held: &mut Option<u16>, plan: &EntryPlan, taken: &mut Vec<u16>, scores: &mut SeedScores) -> u16 {
+fn run_seed(
+    held: &mut Option<u16>,
+    plan: &EntryPlan,
+    taken: &mut Vec<u16>,
+    chroma_pass_mask: Option<&[bool]>,
+    scores: &mut SeedScores,
+    scorer: &mut dyn SeedScorer,
+) -> Result<u16, anyhow::Error> {
     if let Some(seed) = *held {
-        return seed;
+        return Ok(seed);
     }
 
-    let untaken = scores.calmest(&plan.ar_coeffs, plan.ar_shift, plan.grain_scale_shift, taken);
+    let untaken = scores.calmest(
+        &plan.ar_coeffs,
+        plan.ar_shift,
+        plan.grain_scale_shift,
+        taken,
+        chroma_pass_mask,
+        scorer,
+    )?;
     let seed = match untaken {
         Some(seed) => seed,
         None => scores
-            .calmest(&plan.ar_coeffs, plan.ar_shift, plan.grain_scale_shift, &[])
+            .calmest(
+                &plan.ar_coeffs,
+                plan.ar_shift,
+                plan.grain_scale_shift,
+                &[],
+                chroma_pass_mask,
+                scorer,
+            )?
             .expect("the seed list has seeds"),
     };
 
     taken.push(seed);
     *held = Some(seed);
 
-    seed
+    Ok(seed)
 }
 
 /// The chroma measurements of the scene's chroma chunks the segment covers.

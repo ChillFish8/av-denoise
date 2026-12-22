@@ -16,8 +16,8 @@ use super::synthetic::{
 use crate::grain::chunk::GrainChunk;
 use crate::grain::consts::{AR_COEFFS, AR_OFFSETS, CHUNK_FRAMES};
 use crate::grain::modes::{GrainMode, GrainRun, StaticGrain, grain_runs};
-use crate::grain::repeat::SeedScores;
-use crate::grain::seeds::{FGSE_SEEDS, SeedSigmas, fresh_seed};
+use crate::grain::repeat::{CpuSeedScorer, SeedScores};
+use crate::grain::seeds::{FGSE_SEEDS, SeedSigmas};
 use crate::grain::segment::{FittedEntry, SceneGrain, fit_scenes, fit_scenes_with};
 use crate::grain::table::{FitOptions, boundary_ticks, build_table, format_table};
 use crate::grain::template::{TemplatePlane, seed_sigma};
@@ -221,8 +221,22 @@ fn fresh_entries_take_the_listed_seed_of_their_frame() {
 
     assert_eq!(entries.len(), 2 * CHUNK_FRAMES as usize);
     assert_eq!(entries[CHUNK_FRAMES as usize].first_frame, 200);
+    // Fresh entries cycle through a vetted pool of listed seeds deterministically by frame index.
+    let mut scores = SeedScores::new();
+    let mut scorer = CpuSeedScorer;
+    let pool = scores
+        .vetted_fresh_pool(
+            &entries[0].ar_coeffs,
+            entries[0].ar_shift,
+            entries[0].grain_scale_shift,
+            None,
+            &mut scorer,
+        )
+        .expect("vetted pool succeeds");
+    assert!(!pool.is_empty());
     for entry in &entries {
-        let expected = fresh_seed(entry.first_frame);
+        assert!(FGSE_SEEDS.contains(&entry.seed));
+        let expected = pool[(entry.first_frame as usize) % pool.len()];
         assert_eq!(entry.seed, expected, "frame {}", entry.first_frame);
     }
 }
@@ -384,7 +398,17 @@ fn the_frozen_seed_is_the_calmest_for_the_runs_weights() {
     let entries = fit_detected(&scenes);
     let entry = &entries[0];
     let mut scores = SeedScores::new();
-    let calmest = scores.calmest(&entry.ar_coeffs, entry.ar_shift, entry.grain_scale_shift, &[]);
+    let mut scorer = CpuSeedScorer;
+    let calmest = scores
+        .calmest(
+            &entry.ar_coeffs,
+            entry.ar_shift,
+            entry.grain_scale_shift,
+            &[],
+            None,
+            &mut scorer,
+        )
+        .expect("scoring succeeds");
 
     assert_eq!(entries.len(), 1);
     assert_eq!(Some(entry.seed), calmest);

@@ -18,6 +18,7 @@ pub(crate) const FGSE_SEEDS: [u16; 135] = [
 ];
 
 /// The seed a frame draws when none is held over from before.
+#[cfg(test)]
 pub(crate) fn fresh_seed(frame: u64) -> u16 {
     let index = frame % FGSE_SEEDS.len() as u64;
 

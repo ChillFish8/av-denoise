@@ -5,6 +5,8 @@ pub(crate) mod consts;
 pub(crate) mod export;
 mod fit;
 mod gaussian;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod gpu_repeat;
 pub(crate) mod guard;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod kernels;
@@ -29,7 +31,10 @@ pub(crate) use self::consts::{GrainGeometry, MeasuredPlanes};
 pub(crate) use self::consts::{pattern_words, persistence_history_len, persistence_partials_len};
 #[cfg(test)]
 pub(crate) use self::fit::bucket_edges;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub use self::gpu_repeat::GpuSeedScorer;
 pub use self::modes::{GrainMode, GrainRun, StaticGrain};
+pub use self::repeat::{CpuSeedScorer, SeedScore, SeedScorer};
 pub use self::report::{FrameGrain, frame_rows};
 pub use self::segment::{FittedEntry, PlaneEntry, SceneGrain};
 pub use self::table::{
@@ -39,5 +44,6 @@ pub use self::table::{
     GrainTable,
     MAX_STRENGTH,
     build_table,
+    build_table_with_scorer,
     format_table,
 };

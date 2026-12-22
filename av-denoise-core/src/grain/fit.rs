@@ -255,6 +255,7 @@ fn ar_denominator(coeffs: &[f64; AR_COEFFS], frequency_y: f64, frequency_x: f64)
 /// Rounds the weights to AV1 integers with the finest shift that keeps each in a signed byte.
 ///
 /// AV1 allows an AR shift between 6 and 9. Weights that overflow at a shift of 6 are clamped.
+#[cfg(test)]
 pub(crate) fn quantise_ar(coeffs: &[f64; AR_COEFFS]) -> ([i32; AR_COEFFS], u32) {
     let shift = finest_ar_shift(coeffs);
     let quantised = quantise_at(coeffs, shift);

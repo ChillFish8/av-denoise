@@ -3,7 +3,9 @@ use std::ops::RangeInclusive;
 
 use super::consts::{AR_COEFFS, CHROMA_PLANES};
 use super::modes::{GrainRun, StaticGrain, grain_runs};
-use super::segment::{FittedEntry, PlaneEntry, SceneGrain, fit_scenes};
+use super::repeat::{CpuSeedScorer, SeedScorer};
+use super::seeds::SeedSigmas;
+use super::segment::{FittedEntry, PlaneEntry, SceneGrain, fit_scenes_with_scorer};
 
 /// Grain table timestamps count 100 ns ticks.
 const TICKS_PER_SECOND: u128 = 10_000_000;
@@ -262,12 +264,23 @@ pub fn build_table(
     frame_rate: (u64, u64),
     options: &FitOptions,
 ) -> Result<GrainTable, anyhow::Error> {
+    build_table_with_scorer(scenes, frame_rate, options, &mut CpuSeedScorer)
+}
+
+/// Fits every scene into a `filmgrn1` table using `scorer` for 512x512 FFT seed vetting.
+pub fn build_table_with_scorer(
+    scenes: &[SceneGrain],
+    frame_rate: (u64, u64),
+    options: &FitOptions,
+    scorer: &mut dyn SeedScorer,
+) -> Result<GrainTable, anyhow::Error> {
     let mut sorted: Vec<&SceneGrain> = scenes.iter().collect();
     sorted.sort_by_key(|scene| scene.first_frame);
 
     let clamped = options.clamped();
     let runs = grain_runs(scenes, &clamped)?;
-    let entries = fit_scenes(&sorted, &clamped, &runs);
+    let mut sigmas = SeedSigmas::new();
+    let entries = fit_scenes_with_scorer(&sorted, &clamped, &runs, &mut sigmas, scorer)?;
     let text = format_table(&entries, frame_rate);
 
     Ok(GrainTable { text, runs })

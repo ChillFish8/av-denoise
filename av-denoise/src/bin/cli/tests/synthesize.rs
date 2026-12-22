@@ -426,6 +426,10 @@ fn bit_depth_outside_one_to_sixteen_is_refused() {
     }
 }
 
+fn test_globals() -> Args {
+    Args::parse_from(["av-denoise", "list-devices"])
+}
+
 #[test]
 fn chroma_alone_is_refused() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -433,7 +437,7 @@ fn chroma_alone_is_refused() {
     let output = dir.path().join("grain.tbl");
 
     let args = av1_fgs(input, output.clone(), vec![GrainPlane::Chroma]);
-    let error = run_synthesize(&args).expect_err("chroma alone is refused");
+    let error = run_synthesize(&args, &test_globals()).expect_err("chroma alone is refused");
     let message = error.to_string();
 
     assert!(message.contains("--planes needs luma"), "got {message}");
@@ -451,9 +455,10 @@ fn a_luma_only_file_writes_the_luma_table_and_warns() {
     let both_planes = vec![GrainPlane::Luma, GrainPlane::Chroma];
     let both_args = av1_fgs(input.clone(), both_output.clone(), both_planes);
     let luma_args = av1_fgs(input, luma_output.clone(), vec![GrainPlane::Luma]);
+    let globals = test_globals();
 
-    let warnings = capture_log(|| run_synthesize(&both_args).expect("the table is written"));
-    run_synthesize(&luma_args).expect("the table is written");
+    let warnings = capture_log(|| run_synthesize(&both_args, &globals).expect("the table is written"));
+    run_synthesize(&luma_args, &globals).expect("the table is written");
 
     let both = std::fs::read_to_string(both_output).expect("the table is written");
     let luma = std::fs::read_to_string(luma_output).expect("the table is written");
@@ -473,9 +478,10 @@ fn a_file_without_chroma_sigma_writes_the_luma_table_and_warns() {
     let both_planes = vec![GrainPlane::Luma, GrainPlane::Chroma];
     let both_args = av1_fgs(input.clone(), both_output.clone(), both_planes);
     let luma_args = av1_fgs(input, luma_output.clone(), vec![GrainPlane::Luma]);
+    let globals = test_globals();
 
-    let warnings = capture_log(|| run_synthesize(&both_args).expect("the table is written"));
-    run_synthesize(&luma_args).expect("the table is written");
+    let warnings = capture_log(|| run_synthesize(&both_args, &globals).expect("the table is written"));
+    run_synthesize(&luma_args, &globals).expect("the table is written");
 
     let both = std::fs::read_to_string(both_output).expect("the table is written");
     let luma = std::fs::read_to_string(luma_output).expect("the table is written");
@@ -495,7 +501,7 @@ fn luma_planes_match_the_luma_only_table() {
     let output = dir.path().join("grain.tbl");
     write_avds_file(&input, 40, ChromaRows::Measured);
     let args = av1_fgs(input.clone(), output.clone(), vec![GrainPlane::Luma]);
-    run_synthesize(&args).expect("the table is written");
+    run_synthesize(&args, &test_globals()).expect("the table is written");
 
     let (meta, rows) = read_file(&input, &AV1_TABLE_GROUPS).expect("the file reads");
     let options = FitOptions::with_fine_noise(0.0);
@@ -513,7 +519,7 @@ fn chroma_planes_match_the_chroma_table() {
     write_avds_file(&input, 40, ChromaRows::Measured);
     let both_planes = vec![GrainPlane::Luma, GrainPlane::Chroma];
     let args = av1_fgs(input.clone(), output.clone(), both_planes);
-    run_synthesize(&args).expect("the table is written");
+    run_synthesize(&args, &test_globals()).expect("the table is written");
 
     let (meta, rows) = read_file(&input, &AV1_CHROMA_TABLE_GROUPS).expect("the file reads");
     let options = FitOptions::with_fine_noise(0.0).with_chroma(true);
@@ -547,14 +553,14 @@ fn a_foreign_parquet_file_is_refused_and_writes_nothing() {
     write_foreign_parquet(&input);
 
     let table_args = av1_fgs(input.clone(), table.clone(), vec![GrainPlane::Luma]);
-    let table_error = run_synthesize(&table_args).expect_err("the file is refused");
+    let table_error = run_synthesize(&table_args, &test_globals()).expect_err("the file is refused");
     let report_args = ReportArgs {
         input,
         output: report.clone(),
     };
     let kind = SynthesizeKind::Report(report_args);
     let report_args = SynthesizeArgs { kind };
-    let report_error = run_synthesize(&report_args).expect_err("the file is refused");
+    let report_error = run_synthesize(&report_args, &test_globals()).expect_err("the file is refused");
 
     let table_message = format!("{table_error:#}");
     let report_message = format!("{report_error:#}");
@@ -580,14 +586,14 @@ fn an_unwritable_output_fails_before_reading() {
     let report = PathBuf::from("/nonexistent-directory/report.jsonl");
 
     let table_args = av1_fgs(input.clone(), table, vec![GrainPlane::Luma]);
-    let table_error = run_synthesize(&table_args).expect_err("cannot write there");
+    let table_error = run_synthesize(&table_args, &test_globals()).expect_err("cannot write there");
     let report_args = ReportArgs {
         input,
         output: report,
     };
     let kind = SynthesizeKind::Report(report_args);
     let report_args = SynthesizeArgs { kind };
-    let report_error = run_synthesize(&report_args).expect_err("cannot write there");
+    let report_error = run_synthesize(&report_args, &test_globals()).expect_err("cannot write there");
 
     let table_message = table_error.to_string();
     let report_message = report_error.to_string();
@@ -718,7 +724,7 @@ fn a_range_past_the_end_fails_and_writes_nothing() {
     let past_the_end = 30..=40;
     av1_fgs.static_frames = vec![past_the_end];
 
-    let error = run_synthesize(&args).expect_err("the range is refused");
+    let error = run_synthesize(&args, &test_globals()).expect_err("the range is refused");
     let message = format!("{error:#}");
 
     assert!(message.contains("past the last frame 39"), "got {message}");
@@ -740,7 +746,7 @@ fn the_runs_are_logged() {
     let frozen_frames = 10..=19;
     av1_fgs.static_frames = vec![frozen_frames];
 
-    let log = capture_log(|| run_synthesize(&args).expect("the table is written"));
+    let log = capture_log(|| run_synthesize(&args, &test_globals()).expect("the table is written"));
 
     assert!(log.contains("frames 0 to 9 fresh"), "got {log}");
     assert!(log.contains("frames 10 to 19 frozen"), "got {log}");
