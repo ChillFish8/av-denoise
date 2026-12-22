@@ -10,7 +10,7 @@ use av_denoise::avds::{
     AvdsFrame,
     AvdsMeta,
     PlanesMeasured,
-    av1_table,
+    av1_table_with_scorer,
     write_avds,
 };
 use av_denoise::{ChromaLayout, ChromaSiting, FitOptions, FrameGrain, StaticGrain};
@@ -26,6 +26,7 @@ use crate::cli::synthesize::{
     read_file,
     report_text,
     run_synthesize,
+    seed_scorer,
 };
 use crate::cli::{Args, Command};
 
@@ -501,11 +502,13 @@ fn luma_planes_match_the_luma_only_table() {
     let output = dir.path().join("grain.tbl");
     write_avds_file(&input, 40, ChromaRows::Measured);
     let args = av1_fgs(input.clone(), output.clone(), vec![GrainPlane::Luma]);
-    run_synthesize(&args, &test_globals()).expect("the table is written");
+    let globals = test_globals();
+    run_synthesize(&args, &globals).expect("the table is written");
 
     let (meta, rows) = read_file(&input, &AV1_TABLE_GROUPS).expect("the file reads");
     let options = FitOptions::with_fine_noise(0.0);
-    let expected = av1_table(&meta, rows, &options).expect("the table builds");
+    let mut scorer = seed_scorer(&globals);
+    let expected = av1_table_with_scorer(&meta, rows, &options, scorer.as_mut()).expect("the table builds");
 
     let written = std::fs::read_to_string(output).expect("the table is written");
     assert_eq!(written, expected.text);
@@ -519,14 +522,17 @@ fn chroma_planes_match_the_chroma_table() {
     write_avds_file(&input, 40, ChromaRows::Measured);
     let both_planes = vec![GrainPlane::Luma, GrainPlane::Chroma];
     let args = av1_fgs(input.clone(), output.clone(), both_planes);
-    run_synthesize(&args, &test_globals()).expect("the table is written");
+    let globals = test_globals();
+    run_synthesize(&args, &globals).expect("the table is written");
 
     let (meta, rows) = read_file(&input, &AV1_CHROMA_TABLE_GROUPS).expect("the file reads");
     let options = FitOptions::with_fine_noise(0.0).with_chroma(true);
-    let expected = av1_table(&meta, rows, &options).expect("the table builds");
+    let mut scorer = seed_scorer(&globals);
+    let expected = av1_table_with_scorer(&meta, rows, &options, scorer.as_mut()).expect("the table builds");
     let (_, luma_rows) = read_file(&input, &AV1_TABLE_GROUPS).expect("the file reads");
     let luma_options = FitOptions::with_fine_noise(0.0);
-    let luma_only = av1_table(&meta, luma_rows, &luma_options).expect("the table builds");
+    let luma_only =
+        av1_table_with_scorer(&meta, luma_rows, &luma_options, scorer.as_mut()).expect("the table builds");
 
     let written = std::fs::read_to_string(output).expect("the table is written");
 

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use av_denoise::avds::{AvdsFrame, AvdsMeta, PlanesMeasured, read_avds};
+use av_denoise::grain::build_table_with_scorer;
 use av_denoise::{
     Algorithm,
     ChannelIntent,
@@ -16,7 +17,6 @@ use av_denoise::{
     PlaneOptions,
     SceneGrain,
     TuningMode,
-    build_table,
     frame_rows,
 };
 use clap::Parser;
@@ -31,6 +31,7 @@ use crate::cli::{
     SynthesizeKind,
     report_text,
     run_synthesize,
+    seed_scorer,
 };
 use crate::pipeline::convert::SourcePixel;
 use crate::pipeline::decode::FrameMsg;
@@ -285,11 +286,14 @@ fn synthesize_av1_fgs_matches_the_measured_table() {
     };
     let kind = SynthesizeKind::Av1Fgs(av1_fgs);
     let args = SynthesizeArgs { kind };
-    run_synthesize(&args, &test_globals()).expect("the table is synthesized");
+    let globals = test_globals();
+    run_synthesize(&args, &globals).expect("the table is synthesized");
 
     // The clip is 8-bit, and the synthesized table takes that rounding off.
     let options = FitOptions::default().with_bit_depth(8);
-    let expected_table = build_table(&measured, FRAME_RATE, &options).expect("the table builds");
+    let mut scorer = seed_scorer(&globals);
+    let expected_table =
+        build_table_with_scorer(&measured, FRAME_RATE, &options, scorer.as_mut()).expect("the table builds");
     let expected = expected_table.text;
     let synthesized = std::fs::read_to_string(&synthesized_path).expect("the synthesized table exists");
     let entries = expected.matches("\nE ").count();

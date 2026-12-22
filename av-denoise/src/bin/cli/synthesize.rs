@@ -196,6 +196,20 @@ pub fn run_synthesize(args: &SynthesizeArgs, globals: &Args) -> Result<(), anyho
     }
 }
 
+/// Builds the GPU seed scorer for `globals`, falling back to CPU FFT when no GPU is available.
+pub(crate) fn seed_scorer(globals: &Args) -> Box<dyn SeedScorer> {
+    match open_client(&globals.accelerators, &globals.device)
+        .map_err(anyhow::Error::from)
+        .and_then(|client| GpuSeedScorer::new(client).map_err(anyhow::Error::from))
+    {
+        Ok(gpu) => Box::new(gpu),
+        Err(error) => {
+            tracing::info!(%error, "GPU seed scoring unavailable; falling back to CPU FFT");
+            Box::new(CpuSeedScorer)
+        },
+    }
+}
+
 fn write_av1_table(args: &Av1FgsArgs, globals: &Args) -> Result<(), anyhow::Error> {
     let mut options = args.fit_options()?;
     let output = StagedFile::create(&args.output, "grain table")?;
@@ -214,17 +228,7 @@ fn write_av1_table(args: &Av1FgsArgs, globals: &Args) -> Result<(), anyhow::Erro
         }
     }
 
-    let mut scorer: Box<dyn SeedScorer> = match open_client(&globals.accelerators, &globals.device)
-        .map_err(anyhow::Error::from)
-        .and_then(|client| GpuSeedScorer::new(client).map_err(anyhow::Error::from))
-    {
-        Ok(gpu) => Box::new(gpu),
-        Err(error) => {
-            tracing::info!(%error, "GPU seed scoring unavailable; falling back to CPU FFT");
-            Box::new(CpuSeedScorer)
-        },
-    };
-
+    let mut scorer = seed_scorer(globals);
     let table = av1_table_with_scorer(&meta, rows, &options, scorer.as_mut())?;
     warn_on_empty_table(&table.text);
     log_runs(&table.runs);

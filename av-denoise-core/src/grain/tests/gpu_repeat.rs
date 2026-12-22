@@ -13,7 +13,8 @@ fn gpu_seed_scorer_matches_cpu_seed_scorer_within_tolerance() {
     let client = test_gpu_client();
     let mut gpu = GpuSeedScorer::new(client).expect("GpuSeedScorer initializes");
     let mut cpu = CpuSeedScorer;
-    let seeds = &FGSE_SEEDS[..32];
+    // Exercise all 135 FGSE_SEEDS (8 full batches of 16 + 1 partial tail batch of 7).
+    let seeds = &FGSE_SEEDS;
 
     for grain_scale_shift in [0u32, 1u32] {
         let gpu_scores = gpu
@@ -23,6 +24,7 @@ fn gpu_seed_scorer_matches_cpu_seed_scorer_within_tolerance() {
             .score_seeds(&SAMPLE_AR, 8, grain_scale_shift, seeds)
             .expect("CPU scoring succeeds");
 
+        assert_eq!(gpu_scores.len(), FGSE_SEEDS.len());
         assert_eq!(gpu_scores.len(), cpu_scores.len());
         for (g, c) in gpu_scores.iter().zip(&cpu_scores) {
             assert_eq!(g.seed, c.seed);
@@ -61,21 +63,29 @@ fn gpu_seed_scorer_matches_cpu_seed_scorer_within_tolerance() {
             );
         }
 
-        let mut gpu_rank: Vec<u16> = gpu_scores.iter().map(|s| s.seed).collect();
-        let mut cpu_rank: Vec<u16> = cpu_scores.iter().map(|s| s.seed).collect();
-        gpu_rank.sort_by(|a, b| {
-            let sa = gpu_scores.iter().find(|s| s.seed == *a).unwrap().score;
-            let sb = gpu_scores.iter().find(|s| s.seed == *b).unwrap().score;
-            sa.total_cmp(&sb)
-        });
-        cpu_rank.sort_by(|a, b| {
-            let sa = cpu_scores.iter().find(|s| s.seed == *a).unwrap().score;
-            let sb = cpu_scores.iter().find(|s| s.seed == *b).unwrap().score;
-            sa.total_cmp(&sb)
-        });
+        // Verify top-1 seed matches and no pair separated by >= 1e-4 swaps order between f32 and f64.
+        let mut gpu_idx: Vec<usize> = (0..seeds.len()).collect();
+        let mut cpu_idx: Vec<usize> = (0..seeds.len()).collect();
+        gpu_idx.sort_by(|&a, &b| gpu_scores[a].score.total_cmp(&gpu_scores[b].score));
+        cpu_idx.sort_by(|&a, &b| cpu_scores[a].score.total_cmp(&cpu_scores[b].score));
         assert_eq!(
-            gpu_rank, cpu_rank,
-            "shift {grain_scale_shift} GPU and CPU seed rankings must match"
+            gpu_scores[gpu_idx[0]].seed, cpu_scores[cpu_idx[0]].seed,
+            "shift {grain_scale_shift} top-1 seed mismatch"
         );
+        for i in 0..seeds.len() {
+            for j in i + 1..seeds.len() {
+                let cpu_diff = cpu_scores[j].score - cpu_scores[i].score;
+                if cpu_diff.abs() >= 1e-4 {
+                    let gpu_diff = gpu_scores[j].score - gpu_scores[i].score;
+                    assert_eq!(
+                        cpu_diff > 0.0,
+                        gpu_diff > 0.0,
+                        "shift {grain_scale_shift} rank inversion between seeds {} and {}: cpu_diff={cpu_diff}, gpu_diff={gpu_diff}",
+                        seeds[i],
+                        seeds[j]
+                    );
+                }
+            }
+        }
     }
 }

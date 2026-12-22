@@ -25,7 +25,7 @@ pub use self::nl4d::Nl4dArgs;
 pub use self::nlmeans::NlmeansArgs;
 pub use self::nlmeans_hq::NlmeansHqArgs;
 #[cfg(all(test, feature = "vulkan"))]
-pub use self::synthesize::{Av1FgsArgs, GrainPlane, ReportArgs, SynthesizeKind, report_text};
+pub use self::synthesize::{Av1FgsArgs, GrainPlane, ReportArgs, SynthesizeKind, report_text, seed_scorer};
 pub use self::synthesize::{SynthesizeArgs, run_synthesize};
 pub use self::tune::{TuneArgs, run_tune};
 
