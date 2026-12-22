@@ -197,7 +197,7 @@ pub fn run_synthesize(args: &SynthesizeArgs, globals: &Args) -> Result<(), anyho
 }
 
 /// Builds the GPU seed scorer for `globals`, falling back to CPU FFT when no GPU is available.
-pub(crate) fn seed_scorer(globals: &Args) -> Box<dyn SeedScorer> {
+pub fn seed_scorer(globals: &Args) -> Box<dyn SeedScorer> {
     match open_client(&globals.accelerators, &globals.device)
         .map_err(anyhow::Error::from)
         .and_then(|client| GpuSeedScorer::new(client).map_err(anyhow::Error::from))
