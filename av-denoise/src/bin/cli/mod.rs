@@ -24,17 +24,16 @@ pub use self::list_devices::run_list_devices;
 pub use self::nl4d::Nl4dArgs;
 pub use self::nlmeans::NlmeansArgs;
 pub use self::nlmeans_hq::NlmeansHqArgs;
-pub use self::synthesize::{Av1ApplyArgs, ExplicitGlobalFlags, SynthesizeArgs, run_synthesize};
-#[cfg(test)]
 pub use self::synthesize::{
-    Av1FgsArgs,
-    GrainFitArgs,
-    GrainPlane,
-    ReportArgs,
-    SynthesizeKind,
-    report_text,
+    Av1ApplyArgs,
+    ExplicitGlobalFlags,
+    SynthesizeArgs,
+    log_runs,
+    run_synthesize,
     seed_scorer,
 };
+#[cfg(test)]
+pub use self::synthesize::{Av1FgsArgs, GrainFitArgs, GrainPlane, ReportArgs, SynthesizeKind, report_text};
 pub use self::tune::{TuneArgs, run_tune};
 
 /// Controls which progress indicators are drawn on a terminal.

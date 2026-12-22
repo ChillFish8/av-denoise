@@ -1,3 +1,4 @@
+mod av1_apply;
 mod avds_file;
 mod bestsource;
 mod convert;
@@ -23,6 +24,7 @@ use av_denoise::avds::{AvdsMeta, PlanesMeasured};
 use av_denoise::{ChannelIntent, Depth, FrameLayout, PlaneOptions, selected_device_memory_bytes};
 use avtbx_bestsource::IndexCache;
 
+pub use self::av1_apply::run_av1_apply;
 use self::avds_file::AvdsPath;
 use self::convert::SourcePixel;
 use self::coordinator::spawn_coordinator;

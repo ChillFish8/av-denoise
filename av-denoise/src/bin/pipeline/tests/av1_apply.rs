@@ -1,0 +1,337 @@
+use std::fs::File;
+#[cfg(feature = "vulkan")]
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use av_denoise::avds::{AvdsFrame, AvdsMeta, PlanesMeasured, write_avds};
+#[cfg(feature = "vulkan")]
+use av_denoise::{Algorithm, ChannelIntent, DenoisingMode, Nl4dOptions, PlaneOptions};
+use av_denoise::{ChromaLayout, ChromaSiting, TuningMode};
+use avtbx_bestsource::IndexCache;
+use clap::Parser;
+
+#[cfg(feature = "vulkan")]
+use super::{SharedBuffer, grainy_clip};
+use crate::cli::{Args, Av1ApplyArgs, GrainFitArgs, GrainPlane};
+use crate::pipeline::av1_apply::run_av1_apply;
+use crate::pipeline::bestsource::open_bestsource;
+#[cfg(feature = "vulkan")]
+use crate::pipeline::source::open_y4m;
+#[cfg(feature = "vulkan")]
+use crate::pipeline::{RunSettings, run_with};
+#[cfg(feature = "vulkan")]
+use crate::progress::ProgressVisibility;
+
+fn test_globals() -> Args {
+    Args::parse_from(["av-denoise", "list-devices"])
+}
+
+fn default_apply_args(input: PathBuf, avds: PathBuf, output: PathBuf) -> Av1ApplyArgs {
+    Av1ApplyArgs {
+        input,
+        avds,
+        output,
+        export_table: None,
+        passes: 3,
+        window_frames: 24,
+        tolerance: 0.05,
+        temp_dir: None,
+        workers: Some(1),
+        tune: TuningMode::Off,
+        deterministic: false,
+        shared_device: false,
+        fit: GrainFitArgs {
+            planes: vec![GrainPlane::Luma, GrainPlane::Chroma],
+            fine_noise_floor: 0.5,
+            strength: 1.0,
+            bit_depth: None,
+            static_grain: false,
+            no_static: false,
+            static_scenes: Vec::new(),
+            static_frames: Vec::new(),
+        },
+    }
+}
+
+/// Encodes a flat mid-grey 8-bit 4:2:0 AV1 IVF of `width x height` and `frames` frames.
+fn ffmpeg_flat_av1_ivf(
+    directory: &Path,
+    name: &str,
+    width: u32,
+    height: u32,
+    frames: u32,
+) -> Option<PathBuf> {
+    let path = directory.join(name);
+    let source = format!("color=c=#808080:size={width}x{height}:rate=25");
+    for (encoder, extra) in [
+        ("libsvtav1", &["-g", "16", "-svtav1-params", "film-grain=0"][..]),
+        ("libaom-av1", &["-g", "16", "-cpu-used", "8"][..]),
+    ] {
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source])
+            .args([
+                "-frames:v",
+                &frames.to_string(),
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                encoder,
+            ])
+            .args(extra)
+            .arg(&path)
+            .status();
+
+        if matches!(status, Ok(status) if status.success()) {
+            return Some(path);
+        }
+    }
+
+    eprintln!("skipping, ffmpeg has neither libsvtav1 nor libaom-av1");
+    None
+}
+
+fn write_minimal_avds(path: &Path, width: u32, height: u32, frames: u64) {
+    let meta = AvdsMeta {
+        writer: "av-denoise test".to_owned(),
+        frame_rate: (25, 1),
+        width,
+        height,
+        bit_depth: Some(8),
+        subsampling: ChromaLayout::Yuv420,
+        chroma_siting: ChromaSiting::Left,
+        frames,
+        planes_measured: PlanesMeasured::Luma,
+    };
+    let mut table = vec![0.0f32; 16 * 47];
+    let group_start = 6 * 47;
+    table[group_start] = 0.001 * 100_000.0;
+    table[group_start + 46] = 100_000.0;
+    let sigma = vec![6.0f32 / 255.0; 6];
+    let rows: Vec<AvdsFrame> = (0..frames)
+        .map(|frame| AvdsFrame {
+            frame,
+            scene: 0,
+            first_of_scene: frame == 0,
+            table: Some(table.clone()),
+            chroma_table: None,
+            persistence: None,
+            chroma_persistence: None,
+            frame_sigma: Some(sigma.clone()),
+            chroma_sigma: None,
+        })
+        .collect();
+
+    let file = File::create(path).expect("avds creates");
+    write_avds(file, &meta, &rows).expect("avds writes");
+}
+
+fn plane_std_u8(samples: &[u8]) -> f64 {
+    let n = samples.len() as f64;
+    let mean = samples.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let var = samples
+        .iter()
+        .map(|&v| {
+            let d = f64::from(v) - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / n;
+    var.sqrt()
+}
+
+#[test]
+fn invalid_ivf_and_dimension_or_frame_mismatch_fail_fast_without_leaving_temp_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let globals = test_globals();
+
+    // (a) Non-IVF file fails with InvalidIvf before opening .avds.
+    let bad_ivf = dir.path().join("not_an_ivf.ivf");
+    std::fs::write(&bad_ivf, b"not a valid DKIF file").expect("writes junk");
+    let out_a = dir.path().join("out_a.ivf");
+    let tbl_a = dir.path().join("out_a.tbl");
+    let mut args_a = default_apply_args(bad_ivf, dir.path().join("missing.avds"), out_a.clone());
+    args_a.export_table = Some(tbl_a.clone());
+    assert!(run_av1_apply(&args_a, &globals).is_err());
+    assert!(!out_a.exists());
+    assert!(!dir.path().join("out_a.ivf.tmp").exists());
+    assert!(!tbl_a.exists());
+
+    let Some(valid_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "valid.ivf", 64, 64, 16) else {
+        return;
+    };
+
+    // (b) Display resolution mismatch fails cleanly without leaving temp files.
+    let wrong_res_avds = dir.path().join("wrong_res.avds");
+    write_minimal_avds(&wrong_res_avds, 128, 64, 16);
+    let out_b = dir.path().join("out_b.ivf");
+    let tbl_b = dir.path().join("out_b.tbl");
+    let mut args_b = default_apply_args(valid_ivf.clone(), wrong_res_avds, out_b.clone());
+    args_b.export_table = Some(tbl_b.clone());
+    let err_b = run_av1_apply(&args_b, &globals).expect_err("resolution mismatch must fail");
+    assert!(err_b.to_string().contains("resolution mismatch"), "got {err_b}");
+    assert!(!out_b.exists());
+    assert!(!dir.path().join("out_b.ivf.tmp").exists());
+    assert!(!tbl_b.exists());
+
+    // (c) Frame count mismatch fails cleanly without leaving temp files.
+    let wrong_cnt_avds = dir.path().join("wrong_cnt.avds");
+    write_minimal_avds(&wrong_cnt_avds, 64, 64, 24);
+    let out_c = dir.path().join("out_c.ivf");
+    let args_c = default_apply_args(valid_ivf, wrong_cnt_avds, out_c.clone());
+    let err_c = run_av1_apply(&args_c, &globals).expect_err("frame count mismatch must fail");
+    assert!(err_c.to_string().contains("frame count mismatch"), "got {err_c}");
+    assert!(!out_c.exists());
+    assert!(!dir.path().join("out_c.ivf.tmp").exists());
+}
+
+#[test]
+fn strength_zero_writes_apply_grain_zero_ivf_and_zero_table_without_gpu_loop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 64, 64, 16) else {
+        return;
+    };
+    let avds = dir.path().join("src.avds");
+    write_minimal_avds(&avds, 64, 64, 16);
+
+    let out_ivf = dir.path().join("out.ivf");
+    let out_tbl = dir.path().join("out.tbl");
+    let mut args = default_apply_args(clean_ivf.clone(), avds, out_ivf.clone());
+    args.fit.strength = 0.0;
+    args.fit.planes = vec![GrainPlane::Luma];
+    args.passes = 3;
+    args.export_table = Some(out_tbl.clone());
+
+    run_av1_apply(&args, &test_globals()).expect("strength 0 apply succeeds");
+
+    let (mut orig_reader, orig_info) =
+        open_bestsource(&clean_ivf, IndexCache::Disabled, false).expect("orig opens");
+    let (mut out_reader, out_info) =
+        open_bestsource(&out_ivf, IndexCache::Disabled, false).expect("out opens");
+    for f in 0..16 {
+        let a = orig_reader
+            .read_planes_at(f, orig_info.layout)
+            .expect("orig decodes");
+        let b = out_reader
+            .read_planes_at(f, out_info.layout)
+            .expect("out decodes");
+        assert_eq!(a.y, b.y);
+        assert_eq!(a.u, b.u);
+        assert_eq!(a.v, b.v);
+    }
+
+    let table = std::fs::read_to_string(&out_tbl).expect("table reads");
+    assert!(table.starts_with("filmgrn1\n"));
+    for line in table.lines().filter(|l| l.starts_with("\tsY ")) {
+        let vals: Vec<&str> = line.split_whitespace().skip(2).collect();
+        assert!(vals.iter().skip(1).step_by(2).all(|&v| v == "0"), "got {line}");
+    }
+}
+
+#[test]
+fn passes_zero_applies_safeguarded_open_loop_and_exports_matching_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 64, 64, 16) else {
+        return;
+    };
+    let avds = dir.path().join("src.avds");
+    write_minimal_avds(&avds, 64, 64, 16);
+
+    let out_ivf = dir.path().join("out.ivf");
+    let out_tbl = dir.path().join("out.tbl");
+    let mut args = default_apply_args(clean_ivf, avds, out_ivf.clone());
+    args.passes = 0;
+    args.fit.planes = vec![GrainPlane::Luma];
+    args.export_table = Some(out_tbl.clone());
+
+    run_av1_apply(&args, &test_globals()).expect("passes 0 apply succeeds");
+
+    let (mut reader, info) = open_bestsource(&out_ivf, IndexCache::Disabled, false).expect("out opens");
+    let frame = reader.read_planes_at(0, info.layout).expect("frame decodes");
+    let std = plane_std_u8(&frame.y);
+    assert!(
+        std > 2.0,
+        "expected rendered FGS grain on flat frame, got std={std}"
+    );
+
+    let table = std::fs::read_to_string(&out_tbl).expect("table reads");
+    assert!(table.contains("\nE "), "exported table must contain entries");
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn end_to_end_closed_loop_converges_total_grain_on_gpu() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 192, 128, 48) else {
+        return;
+    };
+
+    // Capture source.avds via nl4d on a 192x128 48-frame synthetic noisy clip.
+    let avds_path = dir.path().join("source.avds");
+    let clip = grainy_clip(48);
+    let options = PlaneOptions {
+        accelerators: vec![av_denoise::testing::test_accelerator()],
+        device: av_denoise::testing::test_device(),
+        intent: ChannelIntent::Luma,
+        mode: DenoisingMode::Temporal { radius: 1 },
+        algorithm: Algorithm::Nl4d(Nl4dOptions {
+            grain_data: true,
+            ..Nl4dOptions::default()
+        }),
+        luma_strength: None,
+        chroma_strength: None,
+        luma_lambda_ht: None,
+        chroma_lambda_ht: None,
+        luma_sigma_scale: None,
+        chroma_sigma_scale: None,
+        luma_lambda_ht_scale: None,
+        chroma_lambda_ht_scale: None,
+        tuning: TuningMode::Off,
+        deterministic: false,
+    };
+    let opener = move || {
+        let cursor = Cursor::new(clip);
+        let reader: Box<dyn Read> = Box::new(cursor);
+        open_y4m(reader)
+    };
+    let settings = RunSettings {
+        workers: Some(1),
+        frame_budget_bytes: Some(1 << 30),
+        progress: ProgressVisibility::default(),
+        avds: Some(avds_path.clone()),
+        timing_report: false,
+        shared_device: false,
+    };
+    run_with(&options, opener, settings, SharedBuffer::default()).expect("nl4d export-avds succeeds");
+
+    let temp_root = dir.path().join("work_tmp");
+    std::fs::create_dir_all(&temp_root).expect("temp root creates");
+
+    let out_ivf = dir.path().join("converged.ivf");
+    let out_tbl = dir.path().join("converged.tbl");
+    let mut args = default_apply_args(clean_ivf, avds_path, out_ivf.clone());
+    args.passes = 3;
+    args.window_frames = 24;
+    args.temp_dir = Some(temp_root.clone());
+    args.export_table = Some(out_tbl.clone());
+    args.fit.planes = vec![GrainPlane::Luma];
+
+    run_av1_apply(&args, &test_globals()).expect("closed-loop av1-apply succeeds");
+
+    let (mut reader, info) = open_bestsource(&out_ivf, IndexCache::Disabled, false).expect("out opens");
+    for f in [0i64, 24, 47] {
+        let frame = reader.read_planes_at(f, info.layout).expect("frame decodes");
+        assert!(
+            plane_std_u8(&frame.y) > 0.5,
+            "frame {f} should carry synthesized grain"
+        );
+    }
+
+    let table = std::fs::read_to_string(&out_tbl).expect("table reads");
+    assert!(table.starts_with("filmgrn1\n"));
+    assert!(table.contains("\nE "));
+
+    // TempDir should have been removed cleanly.
+    let leftover = std::fs::read_dir(&temp_root).expect("temp root lists").count();
+    assert_eq!(leftover, 0, "temporary pass directory must be cleaned up");
+}

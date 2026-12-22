@@ -1,3 +1,4 @@
+mod av1_apply;
 mod avds;
 mod bestsource;
 mod convert;

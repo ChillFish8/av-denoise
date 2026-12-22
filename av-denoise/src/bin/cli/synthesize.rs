@@ -335,8 +335,7 @@ pub fn run_synthesize(
         SynthesizeKind::Av1Fgs(av1_fgs) => write_av1_table(av1_fgs, globals),
         SynthesizeKind::Av1Apply(av1_apply) => {
             warn_explicit_global_flags(explicit);
-            let _ = (av1_apply, globals);
-            anyhow::bail!("unimplemented")
+            crate::pipeline::run_av1_apply(av1_apply, globals)
         },
         SynthesizeKind::Report(report) => write_report(report),
     }
@@ -394,7 +393,7 @@ fn write_av1_table(args: &Av1FgsArgs, globals: &Args) -> Result<(), anyhow::Erro
 }
 
 /// Logs one line for every run of frames.
-pub(crate) fn log_runs(runs: &[GrainRun]) {
+pub fn log_runs(runs: &[GrainRun]) {
     for run in runs {
         let first_frame = run.first_frame;
         let last_frame = run.last_frame;
