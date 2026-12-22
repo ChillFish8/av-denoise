@@ -1,5 +1,6 @@
 pub mod grain;
 pub mod persistence;
+pub mod seed_score;
 pub mod stabilise;
 
 use crate::helpers::read_unchecked;
