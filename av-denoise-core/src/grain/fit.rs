@@ -2,8 +2,8 @@ use super::consts::{
     AR_COEFFS,
     AR_OFFSETS,
     CELL,
-    LAG_COUNT,
     LAGS,
+    LAG_COUNT,
     MAX_LAG_X,
     MAX_LAG_Y,
     STD_BUCKETS,
@@ -87,39 +87,89 @@ fn cell_mean_term(rho: &[f64], dy: i32, dx: i32) -> f64 {
     total
 }
 
-/// Undoes the bias that removing each cell's mean puts in a measured record.
+/// Fixed-point solver for the unbiased correlation `rho` given a cell-mean-removed record.
 ///
 /// The mean-removed products average `R(l) - a(l)`. Normalised by the zero lag, the true
 /// correlation solves `rho(l) = m(l) * (1 - a(0)) + a(l)` for the measured `m`, found by
-/// fixed-point iteration from `rho = m`. Lags past the measured set count as zero. The result
-/// holds `rho` scaled by the measured zero-lag sum, then the unchanged pixel count.
-pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
-    let zero_lag = record[0];
-    let mut corrected = record.to_vec();
-    if zero_lag <= 0.0 {
-        return corrected;
+/// fixed-point iteration from `rho = m`. Lags past the measured set count as zero.
+fn solve_unbiased_rho(record: &[f64]) -> Option<[f64; LAG_COUNT]> {
+    if record.len() < LAG_COUNT {
+        return None;
     }
 
-    let measured: Vec<f64> = record[..LAG_COUNT].iter().map(|&sum| sum / zero_lag).collect();
-    let mut rho = measured.clone();
+    let zero_lag = record[0];
+    if !zero_lag.is_finite() || zero_lag <= 0.0 {
+        return None;
+    }
+
+    let mut measured = [0.0f64; LAG_COUNT];
+    for (dst, &sum) in measured.iter_mut().zip(&record[..LAG_COUNT]) {
+        if !sum.is_finite() {
+            return None;
+        }
+        *dst = sum / zero_lag;
+    }
+
+    let mut rho = measured;
     rho[0] = 1.0;
 
     for _ in 0..MEAN_REMOVAL_ROUNDS {
         let zero_term = cell_mean_term(&rho, 0, 0);
-        let mut next = Vec::with_capacity(LAG_COUNT);
-        for (&(dy, dx), &measured_lag) in LAGS.iter().zip(&measured) {
+        let mut next = [0.0f64; LAG_COUNT];
+        for (dst, (&(dy, dx), &measured_lag)) in next.iter_mut().zip(LAGS.iter().zip(&measured)) {
             let lag_term = cell_mean_term(&rho, dy, dx);
-            next.push(measured_lag * (1.0 - zero_term) + lag_term);
+            *dst = measured_lag * (1.0 - zero_term) + lag_term;
         }
 
         rho = next;
     }
 
+    rho.iter().all(|v| v.is_finite()).then_some(rho)
+}
+
+/// Undoes the bias that removing each cell's mean puts in a measured record.
+///
+/// The result holds `rho` scaled by the measured zero-lag sum, then the unchanged pixel count.
+pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
+    let mut corrected = record.to_vec();
+    let Some(rho) = solve_unbiased_rho(record) else {
+        return corrected;
+    };
+
+    let zero_lag = record[0];
     for (sum, &value) in corrected.iter_mut().zip(&rho) {
         *sum = value * zero_lag;
     }
 
     corrected
+}
+
+/// Recovers the unbiased per-pixel 46-lag autocovariance `C_base` from a cell-mean-removed
+/// `nl4d` record (`[lag_0..lag_45, pixels]`).
+///
+/// Unlike [undo_mean_removal], which leaves the `(1 - a(0))` cell-mean attenuation in lag 0,
+/// this also divides the zero-lag per-pixel variance by `(1 - a(0))` so `C_base` is on the exact
+/// same per-pixel variance scale as direct-diff `C_fgs` and can be added directly.
+pub(crate) fn unbiased_autocov(record: &[f64]) -> Option<[f64; LAG_COUNT]> {
+    if record.len() <= LAG_COUNT {
+        return None;
+    }
+
+    let zero_lag = record[0];
+    let pixels = record[LAG_COUNT];
+    if !zero_lag.is_finite() || zero_lag <= 0.0 || !pixels.is_finite() || pixels <= 0.0 {
+        return None;
+    }
+
+    let rho = solve_unbiased_rho(record)?;
+    let zero_term = cell_mean_term(&rho, 0, 0);
+    let r0_true = (zero_lag / pixels) / (1.0 - zero_term).max(0.25);
+    if !r0_true.is_finite() || r0_true <= 0.0 {
+        return None;
+    }
+
+    let cov = rho.map(|r| r0_true * r);
+    cov.iter().all(|v| v.is_finite()).then_some(cov)
 }
 
 /// Solves AV1's 24 lag-3 weights from the summed autocovariance.

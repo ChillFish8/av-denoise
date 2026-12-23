@@ -5,8 +5,8 @@ use crate::grain::consts::{
     AR_OFFSETS,
     AUTOCOV_LEN,
     FRAME_TABLE_LEN,
-    LAG_COUNT,
     LAGS,
+    LAG_COUNT,
     STD_BUCKETS,
     STD_MAX,
     STD_MIN,
@@ -23,6 +23,7 @@ use crate::grain::fit::{
     scaling_peak,
     scaling_points,
     scaling_points_at,
+    unbiased_autocov,
     undo_mean_removal,
     yule_walker,
 };
@@ -273,4 +274,80 @@ fn mean_correction_recovers_an_ar_fields_correlation() {
     }
 
     assert!(truth[1] - measured[1] > 0.03, "{} vs {}", measured[1], truth[1]);
+}
+
+#[test]
+fn unbiased_autocov_reverses_white_noise_bessel_bias() {
+    let field = gaussian_field(600, 600, 21);
+    let record = cell_mean_removed_record(&field, 600, 600);
+    let raw_var = record[0] / record[LAG_COUNT];
+    assert!(raw_var < 0.992, "expected ~63/64 cell-mean bias, got {raw_var}");
+
+    let cov = unbiased_autocov(&record).expect("white record solves");
+    assert!((cov[0] - 1.0).abs() < 0.02, "unbiased lag-0 variance: {}", cov[0]);
+    for (lane, &value) in cov.iter().enumerate().skip(1) {
+        assert!(value.abs() < 0.02, "unbiased lag {lane}: {value}");
+    }
+}
+
+#[test]
+fn unbiased_autocov_recovers_ar_variance_and_lags_without_re_undo() {
+    let size = 1016;
+    let mut weights = [0.0f64; AR_COEFFS];
+    set_weight(&mut weights, (0, -1), 0.3);
+    set_weight(&mut weights, (-1, 0), 0.3);
+    let field = ar_field(&weights, size, size, 3);
+    let full = autocov_of(&field, size, size);
+    let record = cell_mean_removed_record(&field, size, size);
+
+    let cov = unbiased_autocov(&record).expect("ar record solves");
+    let true_var = full[0] / full[LAG_COUNT];
+    let rel_var_err = (cov[0] - true_var).abs() / true_var;
+    assert!(
+        rel_var_err < 0.02,
+        "lag-0 variance {} vs {} (rel err {rel_var_err})",
+        cov[0],
+        true_var
+    );
+
+    for lane in 0..LAG_COUNT {
+        let got_rho = cov[lane] / cov[0];
+        let want_rho = full[lane] / full[0];
+        assert!(
+            (got_rho - want_rho).abs() < 0.02,
+            "lane {lane}: {got_rho} vs {want_rho}"
+        );
+    }
+
+    let mut packed = [0.0f64; LAG_COUNT + 1];
+    packed[..LAG_COUNT].copy_from_slice(&cov);
+    packed[LAG_COUNT] = 1.0;
+    let solved = yule_walker(&packed).expect("unbiased autocov solves directly");
+    let full_weights = yule_walker(&full).expect("full autocov solves");
+    for (index, (&got, &want)) in solved.iter().zip(&full_weights).enumerate() {
+        assert!((got - want).abs() < 0.02, "weight {index}: {got} vs {want}");
+    }
+}
+
+#[test]
+fn unbiased_autocov_rejects_empty_zero_or_non_finite_records() {
+    assert!(unbiased_autocov(&[]).is_none());
+
+    let mut zero_pixels = vec![0.0f64; LAG_COUNT + 1];
+    zero_pixels[0] = 10.0;
+    assert!(unbiased_autocov(&zero_pixels).is_none());
+
+    let mut zero_lag = vec![0.0f64; LAG_COUNT + 1];
+    zero_lag[LAG_COUNT] = 100.0;
+    assert!(unbiased_autocov(&zero_lag).is_none());
+
+    let mut neg_lag = vec![0.0f64; LAG_COUNT + 1];
+    neg_lag[0] = -1.0;
+    neg_lag[LAG_COUNT] = 100.0;
+    assert!(unbiased_autocov(&neg_lag).is_none());
+
+    let mut nan_lag = vec![0.0f64; LAG_COUNT + 1];
+    nan_lag[0] = f64::NAN;
+    nan_lag[LAG_COUNT] = 100.0;
+    assert!(unbiased_autocov(&nan_lag).is_none());
 }
