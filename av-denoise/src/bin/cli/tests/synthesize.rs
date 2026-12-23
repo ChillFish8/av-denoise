@@ -925,4 +925,17 @@ fn av1_apply_warns_only_on_explicit_cli_channel_mode_or_preset_not_env_vars() {
     assert!(!explicit_default.preset);
     let log = capture_log(|| warn_explicit_global_flags(explicit_default));
     assert!(log.is_empty(), "expected no warnings for defaults, got {log}");
+
+    // Environment-variable sources (AVD_CHANNEL_MODE / AVD_PRESET) must produce zero warnings.
+    let explicit_env = ExplicitGlobalFlags::from_sources(
+        Some(clap::parser::ValueSource::EnvVariable),
+        Some(clap::parser::ValueSource::EnvVariable),
+    );
+    assert!(!explicit_env.channel_mode);
+    assert!(!explicit_env.preset);
+    let env_log = capture_log(|| warn_explicit_global_flags(explicit_env));
+    assert!(
+        env_log.is_empty(),
+        "expected no warnings for env vars, got {env_log}"
+    );
 }

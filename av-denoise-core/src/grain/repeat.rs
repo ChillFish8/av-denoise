@@ -657,6 +657,27 @@ impl SeedScores {
         Ok(best_passing.or(best_any).map(|(_, seed)| seed))
     }
 
+    /// Returns whether `seed` passes both luma (FFT + template) and `chroma_pass_mask` guards for
+    /// the given quantized AR parameters.
+    pub(crate) fn seed_passes(
+        &mut self,
+        seed: u16,
+        coeffs: &[i32; AR_COEFFS],
+        ar_shift: u32,
+        grain_scale_shift: u32,
+        chroma_pass_mask: Option<&[bool]>,
+        scorer: &mut dyn SeedScorer,
+    ) -> Result<bool, anyhow::Error> {
+        let scores = self.scores_for(coeffs, ar_shift, grain_scale_shift, scorer)?;
+        for (index, entry) in scores.iter().enumerate() {
+            if entry.seed == seed {
+                let chroma_ok = chroma_pass_mask.is_none_or(|mask| mask[index]);
+                return Ok(entry.passed && chroma_ok);
+            }
+        }
+        Ok(false)
+    }
+
     /// Returns a vetted, score-sorted pool of seeds for fresh runs: up to 64 seeds passing both
     /// luma and chroma guards, falling back to the top 16 least-bad seeds if fewer than 16 pass.
     pub(crate) fn vetted_fresh_pool(

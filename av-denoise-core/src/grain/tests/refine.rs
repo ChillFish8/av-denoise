@@ -937,3 +937,81 @@ fn multi_chunk_window_measurement_aggregates_all_chunks() {
     assert!(fitter.active_windows().is_empty());
     let _ = FGSE_SEEDS;
 }
+
+#[test]
+fn frozen_run_ar_or_seed_regression_rolls_back_on_finalize() {
+    let target = [6.0 / 255.0; CURVE_KNOTS];
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![synthetic_luma_chunk(24, target, &[5_000.0; 24], &white_lags())],
+        chroma_chunks: Vec::new(),
+    };
+    let options = FitOptions::default().with_static_grain(StaticGrain::All);
+    let refine = RefineOptions {
+        max_passes: 3,
+        window_frames: 24,
+        tolerance: 0.02,
+    };
+    let mut scorer = FastMockScorer;
+    let mut sigmas = SeedSigmas::new();
+    let mut fitter = ClosedLoopFitter::new(&[scene], &options, &refine, &mut scorer).expect("fitter builds");
+
+    let initial_entries = fitter.current_entries();
+    let initial_seed = initial_entries[0].seed;
+    let initial_ar = initial_entries[0].ar_coeffs;
+
+    // Pass 1: mild error (gain = 0.98, mild lowpass) -> records Pass 0 as best_state,
+    // and updates frozen-run AR weights for Pass 2 because LSD > 0.15.
+    let active1 = fitter.active_windows();
+    let lowpass = lowpass_3x3_filter();
+    let m1 = mock_measure_unit(
+        active1[0].unit_id,
+        active1[0].window_first,
+        active1[0].window_last,
+        &initial_entries,
+        0.98,
+        [0.0; CURVE_KNOTS],
+        None,
+        Some(&lowpass),
+        1.0,
+        uniform_histogram(),
+        &mut sigmas,
+    );
+    fitter
+        .apply_pass_measurements(1, &[m1], &mut scorer)
+        .expect("pass 1 succeeds");
+    let after_pass1 = fitter.current_entries();
+    assert_ne!(
+        after_pass1[0].ar_coeffs, initial_ar,
+        "pass 1 should update frozen-run AR weights"
+    );
+
+    // Pass 2: severe regression (gain = 2.5 + lowpass) -> E^(2) >> E^(1) -> must NOT overwrite best_state.
+    let active2 = fitter.active_windows();
+    let m2 = mock_measure_unit(
+        active2[0].unit_id,
+        active2[0].window_first,
+        active2[0].window_last,
+        &after_pass1,
+        2.5,
+        [0.0; CURVE_KNOTS],
+        None,
+        Some(&lowpass),
+        1.0,
+        uniform_histogram(),
+        &mut sigmas,
+    );
+    fitter
+        .apply_pass_measurements(2, &[m2], &mut scorer)
+        .expect("pass 2 succeeds");
+
+    let (final_entries, _) = fitter.finalize();
+    assert_eq!(
+        final_entries[0].seed, initial_seed,
+        "finalize must roll back regressed frozen-run seed"
+    );
+    assert_eq!(
+        final_entries[0].ar_coeffs, initial_ar,
+        "finalize must roll back regressed frozen-run AR coeffs"
+    );
+}

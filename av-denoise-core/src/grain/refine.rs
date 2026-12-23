@@ -141,6 +141,15 @@ struct UnitSnapshot {
 }
 
 #[derive(Debug, Clone)]
+struct FrozenRunSnapshot {
+    ar_coeffs: [i32; AR_COEFFS],
+    chroma_coeffs: Option<[[i32; AR_COEFFS]; CHROMA_PLANES]>,
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    seed: u16,
+}
+
+#[derive(Debug, Clone)]
 struct FrozenRunState {
     ar_coeffs: [i32; AR_COEFFS],
     luma_weights: [f64; AR_COEFFS],
@@ -153,8 +162,20 @@ struct FrozenRunState {
     target_luma_spec: Vec<f64>,
     target_luma_hv_ratio: f64,
     target_chroma_spec: Option<[Vec<f64>; CHROMA_PLANES]>,
-    prev_cmd_luma_spec: Option<Vec<f64>>,
-    prev_cmd_chroma_spec: Option<[Vec<f64>; CHROMA_PLANES]>,
+    best_run_error: f64,
+    best_state: FrozenRunSnapshot,
+}
+
+impl FrozenRunState {
+    fn snapshot(&self) -> FrozenRunSnapshot {
+        FrozenRunSnapshot {
+            ar_coeffs: self.ar_coeffs,
+            chroma_coeffs: self.chroma_coeffs,
+            ar_shift: self.ar_shift,
+            grain_scale_shift: self.grain_scale_shift,
+            seed: self.seed,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -527,15 +548,32 @@ impl ClosedLoopFitter {
 
             if let Some(run_id) = unit.frozen_run_id {
                 let run_state = &self.frozen_runs[&run_id];
+                let (seed, ar_coeffs, ar_shift, grain_scale_shift, chroma_coeffs) = if use_best {
+                    (
+                        run_state.best_state.seed,
+                        run_state.best_state.ar_coeffs,
+                        run_state.best_state.ar_shift,
+                        run_state.best_state.grain_scale_shift,
+                        run_state.best_state.chroma_coeffs.as_ref(),
+                    )
+                } else {
+                    (
+                        run_state.seed,
+                        run_state.ar_coeffs,
+                        run_state.ar_shift,
+                        run_state.grain_scale_shift,
+                        run_state.chroma_coeffs.as_ref(),
+                    )
+                };
                 let entry = make_fitted_entry(
                     unit.first_frame,
                     unit.last_frame,
-                    run_state.seed,
-                    run_state.ar_coeffs,
-                    run_state.ar_shift,
-                    run_state.grain_scale_shift,
+                    seed,
+                    ar_coeffs,
+                    ar_shift,
+                    grain_scale_shift,
                     &cmd_luma,
-                    run_state.chroma_coeffs.as_ref().zip(cmd_chroma.as_ref()),
+                    chroma_coeffs.zip(cmd_chroma.as_ref()),
                     sigmas,
                 );
                 entries.push(entry);
@@ -620,18 +658,36 @@ impl ClosedLoopFitter {
             parsed_map.insert(m.unit_id, parsed);
         }
 
-        // 2. Compute actual delivered sigma_eff, error E^(pass)(u), best-state updates, and rollback.
+        // 2. Compute actual delivered sigma_eff, rendered AR spectra S_cmd^(t), error E^(pass)(u),
+        //    best-state updates, and regression rollback BEFORE Step 3 mutates frozen runs.
         let mut eff_luma_map: HashMap<usize, [f64; CURVE_KNOTS]> = HashMap::new();
         let mut eff_chroma_map: HashMap<usize, [[f64; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
         let mut luma_sat_ceil_map: HashMap<usize, [bool; CURVE_KNOTS]> = HashMap::new();
         let mut chroma_sat_ceil_map: HashMap<usize, [[bool; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
         let mut lsd_y_map: HashMap<usize, Option<f64>> = HashMap::new();
         let mut lsd_c_map: HashMap<usize, [Option<f64>; CHROMA_PLANES]> = HashMap::new();
+        let mut rendered_luma_spec_map: HashMap<usize, Vec<f64>> = HashMap::new();
+        let mut rendered_chroma_spec_map: HashMap<usize, Option<[Vec<f64>; CHROMA_PLANES]>> = HashMap::new();
 
         for (&unit_id, parsed) in &parsed_map {
             let unit = &self.units[unit_id];
             let (eff_luma, eff_chroma, luma_ceil, chroma_ceil) =
                 compute_delivered_eff(unit, &self.frozen_runs, &mut self.sigmas);
+
+            let rendered_luma_w = unit
+                .frozen_run_id
+                .map(|id| self.frozen_runs[&id].luma_weights)
+                .unwrap_or(unit.luma_weights);
+            rendered_luma_spec_map.insert(unit_id, normalized_ar_spectrum(&rendered_luma_w));
+
+            let rendered_chroma_w = unit
+                .frozen_run_id
+                .and_then(|id| self.frozen_runs[&id].chroma_weights)
+                .or(unit.chroma_weights);
+            rendered_chroma_spec_map.insert(
+                unit_id,
+                rendered_chroma_w.map(|[cb, cr]| [normalized_ar_spectrum(&cb), normalized_ar_spectrum(&cr)]),
+            );
 
             let lsd_y = parsed.luma_meas_spec.as_ref().map(|meas_spec| {
                 let target_spec = unit
@@ -678,6 +734,31 @@ impl ClosedLoopFitter {
             lsd_c_map.insert(unit_id, lsd_c);
         }
 
+        // Update best-observed frozen-run AR/seed snapshot from aggregate error across its segments.
+        measured_frozen_runs.sort_unstable();
+        for &run_id in &measured_frozen_runs {
+            let mut err_sum = 0.0f64;
+            let mut err_cnt = 0usize;
+            for unit in &self.units {
+                if unit.frozen_run_id == Some(run_id)
+                    && let Some(e) = unit.latest_error
+                    && e.is_finite()
+                {
+                    err_sum += e;
+                    err_cnt += 1;
+                }
+            }
+            if err_cnt > 0
+                && let Some(rs) = self.frozen_runs.get_mut(&run_id)
+            {
+                let run_error = err_sum / err_cnt as f64;
+                if run_error <= rs.best_run_error {
+                    rs.best_run_error = run_error;
+                    rs.best_state = rs.snapshot();
+                }
+            }
+        }
+
         // 3. Frozen-run pooled AR refinement, directional anomaly seed blacklisting, and reopening.
         let mut frozen_run_changed: HashMap<usize, bool> = HashMap::new();
         for run_id in measured_frozen_runs {
@@ -702,7 +783,8 @@ impl ClosedLoopFitter {
         }
 
         // 4. Per-unit convergence check, fresh AR update, and scaling update.
-        let unit_ids: Vec<usize> = parsed_map.keys().copied().collect();
+        let mut unit_ids: Vec<usize> = parsed_map.keys().copied().collect();
+        unit_ids.sort_unstable();
         for unit_id in unit_ids {
             let parsed = &parsed_map[&unit_id];
             let eff_luma = eff_luma_map[&unit_id];
@@ -735,30 +817,20 @@ impl ClosedLoopFitter {
                 continue;
             }
 
-            // Compute LSD of commanded AR between pass t-1 and pass t for secant AR-stability guard.
-            let current_luma_spec = {
-                let unit = &self.units[unit_id];
-                let w = unit
-                    .frozen_run_id
-                    .map(|id| self.frozen_runs[&id].luma_weights)
-                    .unwrap_or(unit.luma_weights);
-                normalized_ar_spectrum(&w)
-            };
+            // Use the rendered spectrum S_cmd^(t) snapshotted BEFORE Step 3 / fresh AR update.
+            let rendered_luma_spec = rendered_luma_spec_map
+                .remove(&unit_id)
+                .expect("rendered luma spectrum snapshotted");
             let ar_lsd_cmd_luma = self.units[unit_id]
                 .prev_cmd_luma_spec
                 .as_ref()
-                .map_or(0.0, |prev| log_spectral_distance(&current_luma_spec, prev));
+                .map_or(0.0, |prev| log_spectral_distance(&rendered_luma_spec, prev));
 
-            let current_chroma_spec = {
-                let unit = &self.units[unit_id];
-                let cw = unit
-                    .frozen_run_id
-                    .and_then(|id| self.frozen_runs[&id].chroma_weights)
-                    .or(unit.chroma_weights);
-                cw.map(|[cb, cr]| [normalized_ar_spectrum(&cb), normalized_ar_spectrum(&cr)])
-            };
+            let rendered_chroma_spec = rendered_chroma_spec_map
+                .remove(&unit_id)
+                .expect("rendered chroma spectrum snapshotted");
             let ar_lsd_cmd_chroma = match (
-                current_chroma_spec.as_ref(),
+                rendered_chroma_spec.as_ref(),
                 self.units[unit_id].prev_cmd_chroma_spec.as_ref(),
             ) {
                 (Some([cb, cr]), Some([pcb, pcr])) => {
@@ -818,8 +890,8 @@ impl ClosedLoopFitter {
                 unit.prev_meas_chroma = Some(meas_c);
             }
 
-            unit.prev_cmd_luma_spec = Some(current_luma_spec);
-            unit.prev_cmd_chroma_spec = current_chroma_spec;
+            unit.prev_cmd_luma_spec = Some(rendered_luma_spec);
+            unit.prev_cmd_chroma_spec = rendered_chroma_spec;
         }
 
         // 5. Build PassSummary.
@@ -1108,10 +1180,6 @@ impl ClosedLoopFitter {
         let changed = ar_changed || seed_changed;
 
         let rs = self.frozen_runs.get_mut(&run_id).expect("frozen run exists");
-        rs.prev_cmd_luma_spec = Some(normalized_ar_spectrum(&rs.luma_weights));
-        rs.prev_cmd_chroma_spec = rs
-            .chroma_weights
-            .map(|[cb, cr]| [normalized_ar_spectrum(&cb), normalized_ar_spectrum(&cr)]);
         rs.ar_coeffs = reconciled.luma_coeffs;
         rs.luma_weights = reconciled.luma_weights;
         rs.chroma_coeffs = new_chroma_coeffs;
@@ -1133,10 +1201,8 @@ impl ClosedLoopFitter {
         chroma_mask: Option<&[bool]>,
         scorer: &mut dyn SeedScorer,
     ) -> Result<bool, anyhow::Error> {
-        let pool = self
-            .scores
-            .vetted_fresh_pool(coeffs, ar_shift, grain_scale_shift, chroma_mask, scorer)?;
-        Ok(pool.contains(&seed))
+        self.scores
+            .seed_passes(seed, coeffs, ar_shift, grain_scale_shift, chroma_mask, scorer)
     }
 
     #[expect(
@@ -2141,6 +2207,14 @@ fn build_frozen_run_state(
     let target_luma_spec = normalized_ar_spectrum(&reconciled.luma_weights);
     let target_luma_hv_ratio = hv_ratio_from_spectrum(&target_luma_spec);
 
+    let initial_snapshot = FrozenRunSnapshot {
+        ar_coeffs: reconciled.luma_coeffs,
+        chroma_coeffs,
+        ar_shift: reconciled.ar_shift,
+        grain_scale_shift: reconciled.grain_scale_shift,
+        seed,
+    };
+
     Ok(Some(FrozenRunState {
         ar_coeffs: reconciled.luma_coeffs,
         luma_weights: reconciled.luma_weights,
@@ -2153,8 +2227,8 @@ fn build_frozen_run_state(
         target_luma_spec,
         target_luma_hv_ratio,
         target_chroma_spec,
-        prev_cmd_luma_spec: None,
-        prev_cmd_chroma_spec: None,
+        best_run_error: f64::INFINITY,
+        best_state: initial_snapshot,
     }))
 }
 

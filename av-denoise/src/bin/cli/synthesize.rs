@@ -242,9 +242,18 @@ pub struct ExplicitGlobalFlags {
 impl ExplicitGlobalFlags {
     /// Inspects `matches` to record whether `--channel-mode` or `--preset` came from CLI args.
     pub fn from_matches(matches: &clap::ArgMatches) -> Self {
+        Self::from_sources(
+            matches.value_source("channel_mode"),
+            matches.value_source("preset"),
+        )
+    }
+
+    /// Classifies explicit CLI flags from their `clap` value sources, ignoring env vars and
+    /// defaults.
+    pub fn from_sources(channel_mode: Option<ValueSource>, preset: Option<ValueSource>) -> Self {
         Self {
-            channel_mode: matches.value_source("channel_mode") == Some(ValueSource::CommandLine),
-            preset: matches.value_source("preset") == Some(ValueSource::CommandLine),
+            channel_mode: channel_mode == Some(ValueSource::CommandLine),
+            preset: preset == Some(ValueSource::CommandLine),
         }
     }
 }

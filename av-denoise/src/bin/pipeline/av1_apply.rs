@@ -172,7 +172,7 @@ enum MeasureRunner {
     Pool {
         tx: Option<crossbeam_channel::Sender<WindowJob>>,
         rx: crossbeam_channel::Receiver<Result<UnitMeasurement, anyhow::Error>>,
-        handles: Vec<thread::JoinHandle<Result<(), anyhow::Error>>>,
+        handles: Vec<thread::JoinHandle<()>>,
     },
 }
 
@@ -203,19 +203,25 @@ impl MeasureRunner {
             let res_tx = res_tx.clone();
             let placement = settings.placement;
 
-            let handle = thread::spawn(move || -> Result<(), anyhow::Error> {
+            let handle = thread::spawn(move || {
                 let mut denoiser_slot: Option<PlanarDenoiser> = None;
                 while let Ok(job) = job_rx.recv() {
                     if denoiser_slot.is_none() {
-                        let denoiser = match placement {
+                        let created = match placement {
                             WorkerPlacement::SharedDevice => {
-                                PlanarDenoiser::create_on_lane(&opts, layout, &shared, worker_id)?
+                                PlanarDenoiser::create_on_lane(&opts, layout, &shared, worker_id)
                             },
                             WorkerPlacement::SharedQueuesOrOwnDevice => {
-                                PlanarDenoiser::create_on_lane_or_own(&opts, layout, &shared, worker_id)?
+                                PlanarDenoiser::create_on_lane_or_own(&opts, layout, &shared, worker_id)
                             },
                         };
-                        denoiser_slot = Some(denoiser);
+                        match created {
+                            Ok(denoiser) => denoiser_slot = Some(denoiser),
+                            Err(err) => {
+                                let _ = res_tx.send(Err(err.into()));
+                                continue;
+                            },
+                        }
                     }
                     let denoiser = denoiser_slot.as_mut().expect("denoiser initialized");
                     let outcome =
@@ -224,7 +230,6 @@ impl MeasureRunner {
                         break;
                     }
                 }
-                Ok(())
             });
             handles.push(handle);
         }
@@ -299,16 +304,27 @@ impl MeasureRunner {
         }
     }
 
-    fn shutdown(self) -> Result<(), anyhow::Error> {
-        if let Self::Pool { mut tx, handles, .. } = self {
+    fn shutdown(mut self) -> Result<(), anyhow::Error> {
+        if let Self::Pool { tx, handles, .. } = &mut self {
             drop(tx.take());
-            for handle in handles {
+            for handle in handles.drain(..) {
                 handle
                     .join()
-                    .map_err(|panic| anyhow::anyhow!("measurement worker panicked: {panic:?}"))??;
+                    .map_err(|panic| anyhow::anyhow!("measurement worker panicked: {panic:?}"))?;
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for MeasureRunner {
+    fn drop(&mut self) {
+        if let Self::Pool { tx, handles, .. } = self {
+            drop(tx.take());
+            for handle in handles.drain(..) {
+                let _ = handle.join();
+            }
+        }
     }
 }
 
