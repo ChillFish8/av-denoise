@@ -1019,10 +1019,6 @@ fn frozen_run_ar_or_seed_regression_rolls_back_on_finalize() {
 }
 
 /// Synthesizes a mock direct-diff measurement (`r_fgs` only, independent of `sigma_base`).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mock direct-diff renderer helper with explicit gain, filter, and anomaly knobs"
-)]
 fn mock_diff_measure_unit(
     unit_id: usize,
     window_first: u64,
@@ -1075,10 +1071,12 @@ fn mock_diff_measure_unit(
 
     let chroma = entry.chroma.as_ref().map(|c| {
         let mut planes = Vec::with_capacity(2);
-        for p in 0..2 {
+        for (p, plane_entry) in c.iter().enumerate() {
             let eff_c = entry_eff_chroma(entry, p, sigmas);
             let curve_c = eff_c.map(|e| gain * e);
-            let c_ar = c[p].ar_coeffs.map(|v| v as f64 / (1u32 << entry.ar_shift) as f64);
+            let c_ar = plane_entry
+                .ar_coeffs
+                .map(|v| v as f64 / (1u32 << entry.ar_shift) as f64);
             let mut c_spec = ar_spectrum(&c_ar);
             if let Some(filt) = spectral_filter {
                 for (s, &f) in c_spec.iter_mut().zip(filt.iter()) {

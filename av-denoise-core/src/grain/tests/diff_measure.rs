@@ -135,17 +135,16 @@ fn synthetic_five_knot_curve_recovery_across_8_10_12_bit_studio_and_full_range()
                     "letterbox Y=16 must be excluded by base-only studio margin ({depth:?})"
                 );
             }
-            for k in 0..CURVE_KNOTS {
+            for (k, &want) in true_curve.iter().enumerate() {
                 assert!(
                     m.luma.populated[k],
                     "knot {k} should be populated ({depth:?}, full_range={full_range})"
                 );
-                let rel_err = (m.luma.sigma_curve[k] - true_curve[k]).abs() / true_curve[k];
+                let rel_err = (m.luma.sigma_curve[k] - want).abs() / want;
                 assert!(
                     rel_err < 0.03,
-                    "depth={depth:?} full_range={full_range} knot {k}: got {} vs {} (rel_err={rel_err:.4})",
+                    "depth={depth:?} full_range={full_range} knot {k}: got {} vs {want} (rel_err={rel_err:.4})",
                     m.luma.sigma_curve[k],
-                    true_curve[k]
                 );
             }
         }
@@ -230,17 +229,16 @@ fn chroma_420_luma_indexing_recovers_distinct_cb_and_cr_curves() {
         let m = acc.finish();
         let chroma = m.chroma.expect("chroma measurement present");
         for (plane_idx, expected) in [cb_curve, cr_curve].iter().enumerate() {
-            for k in 0..CURVE_KNOTS {
+            for (k, &want) in expected.iter().enumerate() {
                 assert!(
                     chroma[plane_idx].populated[k],
                     "depth={depth:?} plane {plane_idx} knot {k} not populated"
                 );
-                let rel_err = (chroma[plane_idx].sigma_curve[k] - expected[k]).abs() / expected[k];
+                let rel_err = (chroma[plane_idx].sigma_curve[k] - want).abs() / want;
                 assert!(
                     rel_err < 0.04,
-                    "depth={depth:?} plane {plane_idx} knot {k}: got {} vs {} (rel_err={rel_err:.4})",
+                    "depth={depth:?} plane {plane_idx} knot {k}: got {} vs {want} (rel_err={rel_err:.4})",
                     chroma[plane_idx].sigma_curve[k],
-                    expected[k]
                 );
             }
         }

@@ -646,10 +646,6 @@ fn measure_frame_typed<R: SampleReader>(
     Ok(total)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal strip worker keeps immutable frame/bounds/range arguments explicit"
-)]
 fn process_strip<R: SampleReader>(
     base: &DiffFrameView<'_>,
     fgs: &DiffFrameView<'_>,
@@ -1020,10 +1016,11 @@ fn solve_5x5(
         }
 
         let diag = a[col][col];
+        let pivot_row = a[col];
         for row in col + 1..CURVE_KNOTS {
             let factor = a[row][col] / diag;
-            for k in col..CURVE_KNOTS {
-                a[row][k] -= factor * a[col][k];
+            for (dst, &src) in a[row][col..].iter_mut().zip(&pivot_row[col..]) {
+                *dst -= factor * src;
             }
             b[row] -= factor * b[col];
         }
@@ -1147,10 +1144,10 @@ fn finalize_plane(stats: &PlaneStats, max_val: f64) -> DiffPlaneMeasurement {
     let mut autocov = [0.0f64; LAG_COUNT];
     if autocov_pixels >= MIN_AR_PIXELS {
         let mean_center = chosen.sum_center as f64 / autocov_pixels;
-        for lag in 0..LAG_COUNT {
+        for (lag, slot) in autocov.iter_mut().enumerate() {
             let mean_nbr = chosen.sum_neighbor[lag] as f64 / autocov_pixels;
             let raw = chosen.lag_sum[lag] as f64 / autocov_pixels;
-            autocov[lag] = (raw - mean_center * mean_nbr) * inv_max_sq;
+            *slot = (raw - mean_center * mean_nbr) * inv_max_sq;
         }
     }
 

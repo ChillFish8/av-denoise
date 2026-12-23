@@ -586,10 +586,12 @@ impl ClosedLoopFitter {
 
             unit.base_luma = base_luma;
             unit.base_luma_autocov = base_luma_autocov;
-            for k in 0..CURVE_KNOTS {
-                unit.cmd_luma[k] = (unit.target_luma[k].powi(2) - base_luma[k].powi(2))
-                    .max(0.0)
-                    .sqrt();
+            for (dst, (&t, &b)) in unit
+                .cmd_luma
+                .iter_mut()
+                .zip(unit.target_luma.iter().zip(&base_luma))
+            {
+                *dst = (t * t - b * b).max(0.0).sqrt();
             }
 
             if let Some(target_c) = unit.target_chroma {
@@ -695,13 +697,19 @@ impl ClosedLoopFitter {
             }
 
             let mut total_luma = [0.0f64; CURVE_KNOTS];
-            for k in 0..CURVE_KNOTS {
-                total_luma[k] = (unit.base_luma[k].powi(2) + m.luma.sigma_curve[k].powi(2)).sqrt();
+            for (dst, (&b, &f)) in total_luma
+                .iter_mut()
+                .zip(unit.base_luma.iter().zip(&m.luma.sigma_curve))
+            {
+                *dst = (b * b + f * f).sqrt();
             }
 
             let mut c_total_y = [0.0f64; LAG_COUNT];
-            for l in 0..LAG_COUNT {
-                c_total_y[l] = unit.base_luma_autocov[l] + m.luma.autocov[l];
+            for (dst, (&b, &f)) in c_total_y
+                .iter_mut()
+                .zip(unit.base_luma_autocov.iter().zip(&m.luma.autocov))
+            {
+                *dst = b + f;
             }
             let luma_meas_spec = if m.luma.autocov_pixels >= MIN_AR_PIXELS && c_total_y[0] > 0.0 {
                 spectrum_from_unbiased_autocov(&c_total_y)
