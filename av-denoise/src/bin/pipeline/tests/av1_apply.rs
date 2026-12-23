@@ -103,11 +103,13 @@ fn write_minimal_avds(path: &Path, width: u32, height: u32, frames: u64) {
         frames,
         planes_measured: PlanesMeasured::Luma,
     };
+    let sigma_val = 6.0f32 / 255.0;
     let mut table = vec![0.0f32; 16 * 47];
-    let group_start = 6 * 47;
-    table[group_start] = 0.001 * 100_000.0;
+    // Strength group 11 covers sigma in [4.24/255, 6.35/255], matching `sigma_val = 6.0/255`.
+    let group_start = 11 * 47;
+    table[group_start] = sigma_val * sigma_val * 100_000.0;
     table[group_start + 46] = 100_000.0;
-    let sigma = vec![6.0f32 / 255.0; 6];
+    let sigma = vec![sigma_val; 6];
     let rows: Vec<AvdsFrame> = (0..frames)
         .map(|frame| AvdsFrame {
             frame,

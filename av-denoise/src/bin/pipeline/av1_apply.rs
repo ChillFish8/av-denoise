@@ -22,7 +22,6 @@ use av_denoise::{
     ChannelIntent,
     DenoisingMode,
     Depth,
-    FitOptions,
     FrameLayout,
     GrainMode,
     Nl4dOptions,
@@ -126,8 +125,8 @@ fn accumulate_luma_histogram(planes: &Planes, depth: Depth, hist: &mut [u64; 256
         },
         Depth::Ten | Depth::Twelve => {
             let shift = depth.bits() - 8;
-            for pair in planes.y.chunks_exact(2) {
-                let value = u16::from_le_bytes([pair[0], pair[1]]);
+            for pair in planes.y.as_chunks::<2>().0 {
+                let value = u16::from_le_bytes(*pair);
                 let bin = ((value >> shift) as usize).min(255);
                 hist[bin] += 1;
             }
@@ -168,7 +167,7 @@ struct WindowJob {
 }
 
 enum MeasureRunner {
-    Single(PlanarDenoiser),
+    Single(Box<PlanarDenoiser>),
     Pool {
         tx: Option<crossbeam_channel::Sender<WindowJob>>,
         rx: crossbeam_channel::Receiver<Result<UnitMeasurement, anyhow::Error>>,
@@ -189,7 +188,7 @@ impl MeasureRunner {
 
         if workers <= 1 {
             let denoiser = PlanarDenoiser::create_on_lane(opts, layout, &shared, 0)?;
-            return Ok(Self::Single(denoiser));
+            return Ok(Self::Single(Box::new(denoiser)));
         }
 
         let (job_tx, job_rx) = crossbeam_channel::bounded::<WindowJob>(0);
@@ -218,7 +217,7 @@ impl MeasureRunner {
                         match created {
                             Ok(denoiser) => denoiser_slot = Some(denoiser),
                             Err(err) => {
-                                let _ = res_tx.send(Err(err.into()));
+                                let _ = res_tx.send(Err(err));
                                 continue;
                             },
                         }
@@ -421,9 +420,9 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
     }
 
     let scenes = scenes_from_rows(rows);
-    let depth_options = FitOptions {
-        bit_depth,
-        ..fit_options
+    let depth_options = match bit_depth {
+        Some(depth) => fit_options.with_bit_depth(depth),
+        None => fit_options,
     };
     let refine_opts = args.refine_options();
     let run_closed_loop = args.passes > 0 && depth_options.strength > 0.0;

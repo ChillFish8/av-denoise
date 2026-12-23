@@ -594,8 +594,14 @@ fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
     // 4. Closed-GOP slice_and_rewrite_ivf decodes bit-identically to the full rewritten IVF.
     let sliced_ivf = directory.path().join("sliced.ivf");
     let out = File::create(&sliced_ivf).expect("sliced IVF creates");
-    let (_, sliced_map) = slice_and_rewrite_ivf(&clean_ivf, out, &index, &[8..=15], &active_map)
-        .expect("slice_and_rewrite_ivf succeeds");
+    let (_, sliced_map) = slice_and_rewrite_ivf(
+        &clean_ivf,
+        out,
+        &index,
+        std::slice::from_ref(&(8..=15)),
+        &active_map,
+    )
+    .expect("slice_and_rewrite_ivf succeeds");
     let range = &sliced_map.window_ranges[0];
     let (mut sliced_reader, sliced_info) =
         open_bestsource(&sliced_ivf, IndexCache::Disabled, false).expect("sliced IVF opens");
