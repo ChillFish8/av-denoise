@@ -14,16 +14,20 @@ use super::consts::{
     FRAME_TABLE_LEN,
     LAG_COUNT,
     LAGS,
+    MIN_AR_PIXELS,
     STRENGTH_GROUPS,
 };
+use super::diff_measure::{DiffClipMargins, DiffUnitMeasurement};
 use super::fit::{
     SPECTRUM_STEPS,
+    ar_denominators,
     ar_spectrum,
     bucket_edges,
     finest_scaling_shift,
     scaling_peak,
     scaling_points,
     scaling_points_at,
+    unbiased_autocov,
     undo_mean_removal,
     yule_walker_ridge,
 };
@@ -75,6 +79,10 @@ const SECANT_BETA: f64 = 0.85;
 const PASS1_ALPHA: f64 = 0.80;
 const FALLBACK_ALPHA: f64 = 0.65;
 const ZERO_TRAP_ALPHA: f64 = 0.80;
+const DIFF_GAIN_MIN: f64 = 0.35;
+const DIFF_GAIN_MAX: f64 = 2.5;
+const DIFF_BETA: f64 = 0.85;
+const UNBIASED_RIDGES: [f64; 4] = [0.0, 1e-4, 1e-3, 1e-2];
 const AR_ETA: f64 = 0.50;
 const ANOMALY_HV_RATIO_LIMIT: f64 = 2.5;
 const REGRESSION_FACTOR: f64 = 1.05;
@@ -190,6 +198,10 @@ struct TargetUnit {
     target_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
     target_luma_spec: Vec<f64>,
     target_chroma_spec: Option<[Vec<f64>; CHROMA_PLANES]>,
+    base_luma: [f64; CURVE_KNOTS],
+    base_luma_autocov: [f64; LAG_COUNT],
+    base_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+    base_chroma_autocov: Option<[[f64; LAG_COUNT]; CHROMA_PLANES]>,
     cmd_luma: [f64; CURVE_KNOTS],
     cmd_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
     luma_weights: [f64; AR_COEFFS],
@@ -211,6 +223,8 @@ struct TargetUnit {
     latest_luma_sigmas: Vec<f64>,
     latest_chroma_tables: Option<[TableSums; CHROMA_PLANES]>,
     latest_chroma_sigmas: [Vec<f64>; CHROMA_PLANES],
+    latest_luma_autocov: Option<([f64; LAG_COUNT], f64)>,
+    latest_chroma_autocov: [Option<([f64; LAG_COUNT], f64)>; CHROMA_PLANES],
     latest_error: Option<f64>,
     best_error: f64,
     best_state: UnitSnapshot,
@@ -459,6 +473,10 @@ impl ClosedLoopFitter {
                     target_chroma: cmd_chroma,
                     target_luma_spec,
                     target_chroma_spec,
+                    base_luma: [0.0; CURVE_KNOTS],
+                    base_luma_autocov: [0.0; LAG_COUNT],
+                    base_chroma: None,
+                    base_chroma_autocov: None,
                     cmd_luma: target_luma,
                     cmd_chroma,
                     luma_weights,
@@ -480,6 +498,8 @@ impl ClosedLoopFitter {
                     latest_luma_sigmas: Vec::new(),
                     latest_chroma_tables: None,
                     latest_chroma_sigmas: [Vec::new(), Vec::new()],
+                    latest_luma_autocov: None,
+                    latest_chroma_autocov: [None, None],
                     latest_error: None,
                     best_error: f64::INFINITY,
                     best_state: initial_snap,
@@ -523,6 +543,435 @@ impl ClosedLoopFitter {
     pub fn current_entries(&self) -> Vec<FittedEntry> {
         let mut sigmas = SeedSigmas::new();
         self.build_entries(false, &mut sigmas)
+    }
+
+    /// Base-only adaptive clip safety margins for `unit_id` derived strictly from its current
+    /// commanded curves.
+    pub fn diff_margins(&self, unit_id: usize) -> DiffClipMargins {
+        let Some(unit) = self.units.get(unit_id) else {
+            return DiffClipMargins::default();
+        };
+        DiffClipMargins::from_commanded(&unit.cmd_luma, unit.cmd_chroma.as_ref())
+    }
+
+    /// Applies one-time Pass-0 `nl4d` base-grain measurements from `decoded_without_fgs`,
+    /// initializing Pass-1 commanded curves from the exact variance deficit and marking
+    /// floor-saturated (zero-FGS) units converged immediately.
+    pub fn apply_base_measurements(&mut self, measurements: &[UnitMeasurement]) -> PassSummary {
+        for m in measurements {
+            let Some(unit) = self.units.get_mut(m.unit_id) else {
+                continue;
+            };
+            let parsed = parse_unit_measurement(m, &self.edges);
+
+            let mut base_luma = [0.0f64; CURVE_KNOTS];
+            if let Some(ml) = parsed.meas_luma {
+                for (dst, &v) in base_luma.iter_mut().zip(&ml) {
+                    if v.is_finite() && v > 0.0 {
+                        *dst = v;
+                    }
+                }
+            }
+            let med_base_y = slice_median(&parsed.luma_sigmas).unwrap_or(0.0);
+            let base_luma_autocov = slice_median(&parsed.luma_sigmas)
+                .and_then(|med| pooled_record(&parsed.luma_table, med, &self.edges))
+                .and_then(|rec| unbiased_autocov(&rec))
+                .unwrap_or_else(|| {
+                    let mut cov = [0.0f64; LAG_COUNT];
+                    if med_base_y.is_finite() && med_base_y >= SIGMA_FLOOR {
+                        cov[0] = med_base_y * med_base_y;
+                    }
+                    cov
+                });
+
+            unit.base_luma = base_luma;
+            unit.base_luma_autocov = base_luma_autocov;
+            for k in 0..CURVE_KNOTS {
+                unit.cmd_luma[k] = (unit.target_luma[k].powi(2) - base_luma[k].powi(2))
+                    .max(0.0)
+                    .sqrt();
+            }
+
+            if let Some(target_c) = unit.target_chroma {
+                let mut base_c = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
+                if let Some(mc) = parsed.meas_chroma {
+                    for p in 0..CHROMA_PLANES {
+                        for k in 0..CURVE_KNOTS {
+                            let v = mc[p][k];
+                            if v.is_finite() && v > 0.0 {
+                                base_c[p][k] = v;
+                            }
+                        }
+                    }
+                }
+                let mut base_c_cov = [[0.0f64; LAG_COUNT]; CHROMA_PLANES];
+                for p in 0..CHROMA_PLANES {
+                    let med_c = slice_median(&parsed.chroma_sigmas[p]).unwrap_or(0.0);
+                    let cov = parsed
+                        .chroma_tables
+                        .as_ref()
+                        .and_then(|tables| {
+                            slice_median(&parsed.chroma_sigmas[p])
+                                .and_then(|med| pooled_record(&tables[p], med, &self.edges))
+                                .and_then(|rec| unbiased_autocov(&rec))
+                        })
+                        .unwrap_or_else(|| {
+                            let mut c = [0.0f64; LAG_COUNT];
+                            if med_c.is_finite() && med_c >= SIGMA_FLOOR {
+                                c[0] = med_c * med_c;
+                            }
+                            c
+                        });
+                    base_c_cov[p] = cov;
+                }
+                unit.base_chroma = Some(base_c);
+                unit.base_chroma_autocov = Some(base_c_cov);
+
+                let mut next_cmd_c = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
+                for p in 0..CHROMA_PLANES {
+                    for k in 0..CURVE_KNOTS {
+                        next_cmd_c[p][k] = (target_c[p][k].powi(2) - base_c[p][k].powi(2)).max(0.0).sqrt();
+                    }
+                }
+                unit.cmd_chroma = Some(next_cmd_c);
+            }
+
+            unit.best_state = unit.snapshot();
+
+            if !unit_has_nonzero_cmd(unit) {
+                unit.converged = true;
+                let overshoot = compute_scalar_error_curves(
+                    &unit.target_luma,
+                    Some(&unit.base_luma),
+                    &parsed.populated_luma,
+                    unit.target_chroma.as_ref(),
+                    unit.base_chroma.as_ref(),
+                    &parsed.populated_chroma,
+                    None,
+                    [None, None],
+                );
+                unit.latest_error = Some(overshoot);
+                unit.best_error = overshoot;
+            }
+        }
+
+        build_pass_summary(0, measurements.len(), &self.units)
+    }
+
+    /// Processes direct-diff (`decoded_with_fgs - decoded_without_fgs`) measurements from
+    /// `pass >= 1`, combining them with Pass-0 base grain via variance and autocovariance
+    /// additivity without double-applying `undo_mean_removal`.
+    pub fn apply_diff_pass_measurements(
+        &mut self,
+        pass: u32,
+        measurements: &[DiffUnitMeasurement],
+        scorer: &mut dyn SeedScorer,
+    ) -> Result<PassSummary, anyhow::Error> {
+        struct DiffEval {
+            total_luma: [f64; CURVE_KNOTS],
+            fgs_luma: [f64; CURVE_KNOTS],
+            populated_luma: [bool; CURVE_KNOTS],
+            luma_meas_spec: Option<Vec<f64>>,
+            total_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+            fgs_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+            populated_chroma: [[bool; CURVE_KNOTS]; CHROMA_PLANES],
+            chroma_meas_spec: [Option<Vec<f64>>; CHROMA_PLANES],
+        }
+
+        let active_units = measurements.len();
+        let mut eval_map: HashMap<usize, DiffEval> = HashMap::with_capacity(measurements.len());
+        let mut measured_frozen_runs: Vec<usize> = Vec::new();
+
+        // 1. Combine base + FGS via variance/autocovariance additivity; handle Pass-1 unmeasurable.
+        for m in measurements {
+            let Some(unit) = self.units.get_mut(m.unit_id) else {
+                continue;
+            };
+
+            if pass == 1 && !m.luma.populated.iter().any(|&p| p) {
+                unit.converged = true;
+                unit.latest_error = Some(0.0);
+                continue;
+            }
+
+            let mut total_luma = [0.0f64; CURVE_KNOTS];
+            for k in 0..CURVE_KNOTS {
+                total_luma[k] = (unit.base_luma[k].powi(2) + m.luma.sigma_curve[k].powi(2)).sqrt();
+            }
+
+            let mut c_total_y = [0.0f64; LAG_COUNT];
+            for l in 0..LAG_COUNT {
+                c_total_y[l] = unit.base_luma_autocov[l] + m.luma.autocov[l];
+            }
+            let luma_meas_spec = if m.luma.autocov_pixels >= MIN_AR_PIXELS && c_total_y[0] > 0.0 {
+                spectrum_from_unbiased_autocov(&c_total_y)
+            } else {
+                None
+            };
+            unit.latest_luma_autocov =
+                (m.luma.autocov_pixels >= MIN_AR_PIXELS).then_some((c_total_y, m.luma.autocov_pixels));
+
+            let (total_chroma, fgs_chroma, populated_chroma, chroma_meas_spec) =
+                if unit.target_chroma.is_some()
+                    && let Some(mc) = &m.chroma
+                {
+                    let base_c = unit.base_chroma.unwrap_or([[0.0; CURVE_KNOTS]; CHROMA_PLANES]);
+                    let base_c_cov = unit
+                        .base_chroma_autocov
+                        .unwrap_or([[0.0; LAG_COUNT]; CHROMA_PLANES]);
+                    let mut tot_c = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
+                    let mut fgs_c = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
+                    let mut pop_c = [[false; CURVE_KNOTS]; CHROMA_PLANES];
+                    let mut specs_c = [None, None];
+                    for p in 0..CHROMA_PLANES {
+                        fgs_c[p] = mc[p].sigma_curve;
+                        pop_c[p] = mc[p].populated;
+                        for k in 0..CURVE_KNOTS {
+                            tot_c[p][k] = (base_c[p][k].powi(2) + mc[p].sigma_curve[k].powi(2)).sqrt();
+                        }
+                        let mut c_tot = [0.0f64; LAG_COUNT];
+                        for l in 0..LAG_COUNT {
+                            c_tot[l] = base_c_cov[p][l] + mc[p].autocov[l];
+                        }
+                        if mc[p].autocov_pixels >= MIN_AR_PIXELS && c_tot[0] > 0.0 {
+                            specs_c[p] = spectrum_from_unbiased_autocov(&c_tot);
+                        }
+                        unit.latest_chroma_autocov[p] =
+                            (mc[p].autocov_pixels >= MIN_AR_PIXELS).then_some((c_tot, mc[p].autocov_pixels));
+                    }
+                    (Some(tot_c), Some(fgs_c), pop_c, specs_c)
+                } else {
+                    (None, None, [[false; CURVE_KNOTS]; CHROMA_PLANES], [None, None])
+                };
+
+            if let Some(run_id) = unit.frozen_run_id
+                && !measured_frozen_runs.contains(&run_id)
+            {
+                measured_frozen_runs.push(run_id);
+            }
+
+            eval_map.insert(
+                m.unit_id,
+                DiffEval {
+                    total_luma,
+                    fgs_luma: m.luma.sigma_curve,
+                    populated_luma: m.luma.populated,
+                    luma_meas_spec,
+                    total_chroma,
+                    fgs_chroma,
+                    populated_chroma,
+                    chroma_meas_spec,
+                },
+            );
+        }
+
+        // 2. Error, best-state tracking, and regression rollback BEFORE Step 3 mutates frozen runs.
+        let mut eff_luma_map: HashMap<usize, [f64; CURVE_KNOTS]> = HashMap::new();
+        let mut eff_chroma_map: HashMap<usize, [[f64; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
+        let mut luma_sat_ceil_map: HashMap<usize, [bool; CURVE_KNOTS]> = HashMap::new();
+        let mut chroma_sat_ceil_map: HashMap<usize, [[bool; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
+        let mut lsd_y_map: HashMap<usize, Option<f64>> = HashMap::new();
+        let mut lsd_c_map: HashMap<usize, [Option<f64>; CHROMA_PLANES]> = HashMap::new();
+        let mut rolled_back_map: HashMap<usize, bool> = HashMap::new();
+
+        for (&unit_id, eval) in &eval_map {
+            let unit = &self.units[unit_id];
+            let (eff_luma, eff_chroma, luma_ceil, chroma_ceil) =
+                compute_delivered_eff(unit, &self.frozen_runs, &mut self.sigmas);
+
+            let lsd_y = eval.luma_meas_spec.as_ref().map(|meas_spec| {
+                let target_spec = unit
+                    .frozen_run_id
+                    .map(|id| self.frozen_runs[&id].target_luma_spec.as_slice())
+                    .unwrap_or(unit.target_luma_spec.as_slice());
+                log_spectral_distance(meas_spec, target_spec)
+            });
+
+            let mut lsd_c = [None, None];
+            if let Some(target_c_specs) = unit
+                .frozen_run_id
+                .and_then(|id| self.frozen_runs[&id].target_chroma_spec.as_ref())
+                .or(unit.target_chroma_spec.as_ref())
+            {
+                for p in 0..CHROMA_PLANES {
+                    if let Some(meas_spec) = &eval.chroma_meas_spec[p] {
+                        lsd_c[p] = Some(log_spectral_distance(meas_spec, &target_c_specs[p]));
+                    }
+                }
+            }
+
+            let error = compute_scalar_error_curves(
+                &unit.target_luma,
+                Some(&eval.total_luma),
+                &eval.populated_luma,
+                unit.target_chroma.as_ref(),
+                eval.total_chroma.as_ref(),
+                &eval.populated_chroma,
+                lsd_y,
+                lsd_c,
+            );
+            let unit_mut = &mut self.units[unit_id];
+            unit_mut.latest_error = Some(error);
+            let mut rolled_back = false;
+            if error <= unit_mut.best_error {
+                unit_mut.best_error = error;
+                unit_mut.best_state = unit_mut.snapshot();
+            } else if error > REGRESSION_FACTOR * unit_mut.best_error {
+                let best = unit_mut.best_state.clone();
+                unit_mut.restore(&best);
+                unit_mut.step_scale = (unit_mut.step_scale * 0.5).max(0.125);
+                rolled_back = true;
+            }
+
+            eff_luma_map.insert(unit_id, eff_luma);
+            if let Some(ec) = eff_chroma {
+                eff_chroma_map.insert(unit_id, ec);
+            }
+            luma_sat_ceil_map.insert(unit_id, luma_ceil);
+            if let Some(cc) = chroma_ceil {
+                chroma_sat_ceil_map.insert(unit_id, cc);
+            }
+            lsd_y_map.insert(unit_id, lsd_y);
+            lsd_c_map.insert(unit_id, lsd_c);
+            rolled_back_map.insert(unit_id, rolled_back);
+        }
+
+        // Update best-observed frozen-run AR/seed snapshot from aggregate error across its segments.
+        measured_frozen_runs.sort_unstable();
+        for &run_id in &measured_frozen_runs {
+            let mut err_sum = 0.0f64;
+            let mut err_cnt = 0usize;
+            for unit in &self.units {
+                if unit.frozen_run_id == Some(run_id)
+                    && let Some(e) = unit.latest_error
+                    && e.is_finite()
+                {
+                    err_sum += e;
+                    err_cnt += 1;
+                }
+            }
+            if err_cnt > 0
+                && let Some(rs) = self.frozen_runs.get_mut(&run_id)
+            {
+                let run_error = err_sum / err_cnt as f64;
+                if run_error <= rs.best_run_error {
+                    rs.best_run_error = run_error;
+                    rs.best_state = rs.snapshot();
+                }
+            }
+        }
+
+        // 3. Frozen-run pooled unbiased AR refinement, anomaly blacklisting, and reopening.
+        let mut frozen_run_changed: HashMap<usize, bool> = HashMap::new();
+        for run_id in measured_frozen_runs {
+            let changed = self.update_frozen_run_diff(run_id, scorer)?;
+            frozen_run_changed.insert(run_id, changed);
+            if changed {
+                for unit in &mut self.units {
+                    if unit.frozen_run_id == Some(run_id) {
+                        let rs = &self.frozen_runs[&run_id];
+                        unit.ar_coeffs = rs.ar_coeffs;
+                        unit.luma_weights = rs.luma_weights;
+                        unit.ar_shift = rs.ar_shift;
+                        unit.grain_scale_shift = rs.grain_scale_shift;
+                        if unit.target_chroma.is_some() {
+                            unit.chroma_coeffs = rs.chroma_coeffs;
+                            unit.chroma_weights = rs.chroma_weights;
+                        }
+                        if unit_has_nonzero_cmd(unit) {
+                            unit.converged = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Per-unit convergence check, fresh AR update, and direct-gain scaling update.
+        let mut unit_ids: Vec<usize> = eval_map.keys().copied().collect();
+        unit_ids.sort_unstable();
+        for unit_id in unit_ids {
+            let eval = &eval_map[&unit_id];
+            let eff_luma = eff_luma_map[&unit_id];
+            let eff_chroma = eff_chroma_map.get(&unit_id).copied();
+            let luma_ceil = luma_sat_ceil_map[&unit_id];
+            let chroma_ceil = chroma_sat_ceil_map.get(&unit_id).copied();
+            let lsd_y = lsd_y_map[&unit_id];
+            let lsd_c = lsd_c_map[&unit_id];
+            let rolled_back = rolled_back_map[&unit_id];
+
+            let run_changed = self.units[unit_id]
+                .frozen_run_id
+                .and_then(|id| frozen_run_changed.get(&id).copied())
+                .unwrap_or(false);
+
+            let is_converged = !run_changed
+                && check_unit_converged_curves(
+                    &self.units[unit_id],
+                    Some(&eval.total_luma),
+                    &eval.populated_luma,
+                    eval.total_chroma.as_ref(),
+                    &eval.populated_chroma,
+                    &eff_luma,
+                    eff_chroma.as_ref(),
+                    &luma_ceil,
+                    chroma_ceil.as_ref(),
+                    lsd_y,
+                    lsd_c,
+                    self.refine.tolerance,
+                );
+
+            if is_converged {
+                self.units[unit_id].converged = true;
+                continue;
+            }
+
+            if self.units[unit_id].frozen_run_id.is_none() {
+                self.update_fresh_unit_ar_from_specs(
+                    unit_id,
+                    eval.luma_meas_spec.as_deref(),
+                    [
+                        eval.chroma_meas_spec[0].as_deref(),
+                        eval.chroma_meas_spec[1].as_deref(),
+                    ],
+                    scorer,
+                )?;
+            }
+
+            let unit = &mut self.units[unit_id];
+            let step_scale = unit.step_scale;
+            unit.cmd_luma = update_diff_scaling_curve(
+                &unit.target_luma,
+                &unit.base_luma,
+                &unit.cmd_luma,
+                &eff_luma,
+                &eval.fgs_luma,
+                &eval.populated_luma,
+                rolled_back,
+                step_scale,
+            );
+
+            if let (Some(target_c), Some(cmd_c), Some(eff_c), Some(fgs_c)) =
+                (unit.target_chroma, unit.cmd_chroma, eff_chroma, eval.fgs_chroma)
+            {
+                let base_c = unit.base_chroma.unwrap_or([[0.0; CURVE_KNOTS]; CHROMA_PLANES]);
+                let mut next_c = cmd_c;
+                for p in 0..CHROMA_PLANES {
+                    next_c[p] = update_diff_scaling_curve(
+                        &target_c[p],
+                        &base_c[p],
+                        &cmd_c[p],
+                        &eff_c[p],
+                        &fgs_c[p],
+                        &eval.populated_chroma[p],
+                        rolled_back,
+                        step_scale,
+                    );
+                }
+                unit.cmd_chroma = Some(next_c);
+            }
+        }
+
+        Ok(build_pass_summary(pass, active_units, &self.units))
     }
 
     /// Final best-observed `FittedEntry` list and runs for writing the output IVF / table.
@@ -895,28 +1344,7 @@ impl ClosedLoopFitter {
         }
 
         // 5. Build PassSummary.
-        let total_units = self.units.len();
-        let converged_units = self.units.iter().filter(|u| u.converged).count();
-        let mut errors: Vec<f64> = self
-            .units
-            .iter()
-            .filter_map(|u| u.latest_error.filter(|e| e.is_finite()))
-            .collect();
-        let max_error = errors.iter().copied().fold(0.0f64, f64::max);
-        let median_error = if errors.is_empty() {
-            0.0
-        } else {
-            median_of(&mut errors)
-        };
-
-        Ok(PassSummary {
-            pass,
-            active_units,
-            converged_units,
-            total_units,
-            median_error,
-            max_error,
-        })
+        Ok(build_pass_summary(pass, active_units, &self.units))
     }
 
     fn update_fresh_unit_ar(
@@ -925,10 +1353,28 @@ impl ClosedLoopFitter {
         parsed: &ParsedMeasurement,
         scorer: &mut dyn SeedScorer,
     ) -> Result<(), anyhow::Error> {
+        self.update_fresh_unit_ar_from_specs(
+            unit_id,
+            parsed.luma_meas_spec.as_deref(),
+            [
+                parsed.chroma_meas_spec[0].as_deref(),
+                parsed.chroma_meas_spec[1].as_deref(),
+            ],
+            scorer,
+        )
+    }
+
+    fn update_fresh_unit_ar_from_specs(
+        &mut self,
+        unit_id: usize,
+        luma_meas_spec: Option<&[f64]>,
+        chroma_meas_spec: [Option<&[f64]>; CHROMA_PLANES],
+        scorer: &mut dyn SeedScorer,
+    ) -> Result<(), anyhow::Error> {
         let unit = &self.units[unit_id];
         let eta = AR_ETA * unit.step_scale;
         let luma_active = curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
-        let next_luma_w = if luma_active && let Some(meas_spec) = &parsed.luma_meas_spec {
+        let next_luma_w = if luma_active && let Some(meas_spec) = luma_meas_spec {
             spectral_ratio_ar_update(&unit.luma_weights, &unit.target_luma_spec, meas_spec, eta)
                 .unwrap_or(unit.luma_weights)
         } else {
@@ -945,7 +1391,7 @@ impl ClosedLoopFitter {
             for p in 0..CHROMA_PLANES {
                 let c_active = curve_median_val(&cmd_c[p]) >= 0.25 * curve_median_val(&target_c[p]);
                 if c_active
-                    && let Some(meas_spec) = &parsed.chroma_meas_spec[p]
+                    && let Some(meas_spec) = chroma_meas_spec[p]
                     && let Some(w) = spectral_ratio_ar_update(&cur_cw[p], &target_cs[p], meas_spec, eta)
                 {
                     updated[p] = w;
@@ -1153,6 +1599,187 @@ impl ClosedLoopFitter {
             held_by_others.extend_from_slice(&new_blacklist);
 
             // Keep current seed if not blacklisted and still passes under new weights.
+            let keep_current = !seed_blacklisted
+                && self.seed_still_passes(
+                    run_state.seed,
+                    &reconciled.luma_coeffs,
+                    reconciled.ar_shift,
+                    reconciled.grain_scale_shift,
+                    mask.as_ref().map(|m| m.as_slice()),
+                    scorer,
+                )?;
+
+            if !keep_current {
+                new_seed = self.pick_frozen_seed(
+                    &reconciled.luma_coeffs,
+                    reconciled.ar_shift,
+                    reconciled.grain_scale_shift,
+                    &held_by_others,
+                    &new_blacklist,
+                    mask.as_ref().map(|m| m.as_slice()),
+                    scorer,
+                )?;
+            }
+        }
+
+        let seed_changed = new_seed != run_state.seed;
+        let changed = ar_changed || seed_changed;
+
+        let rs = self.frozen_runs.get_mut(&run_id).expect("frozen run exists");
+        rs.ar_coeffs = reconciled.luma_coeffs;
+        rs.luma_weights = reconciled.luma_weights;
+        rs.chroma_coeffs = new_chroma_coeffs;
+        rs.chroma_weights = new_chroma_weights;
+        rs.ar_shift = reconciled.ar_shift;
+        rs.grain_scale_shift = reconciled.grain_scale_shift;
+        rs.seed = new_seed;
+        rs.blacklisted_seeds = new_blacklist;
+
+        Ok(changed)
+    }
+
+    fn update_frozen_run_diff(
+        &mut self,
+        run_id: usize,
+        scorer: &mut dyn SeedScorer,
+    ) -> Result<bool, anyhow::Error> {
+        let mut luma_cov_sum = [0.0f64; LAG_COUNT];
+        let mut luma_weight_sum = 0.0f64;
+        let mut chroma_cov_sum = [[0.0f64; LAG_COUNT]; CHROMA_PLANES];
+        let mut chroma_weight_sum = [0.0f64; CHROMA_PLANES];
+        let mut max_luma_cmd = [0.0f64; CURVE_KNOTS];
+        let mut max_cb_cmd = [0.0f64; CURVE_KNOTS];
+        let mut max_cr_cmd = [0.0f64; CURVE_KNOTS];
+        let mut has_chroma = false;
+        let mut min_step_scale = 1.0f64;
+
+        for unit in &self.units {
+            if unit.frozen_run_id != Some(run_id) {
+                continue;
+            }
+            min_step_scale = min_step_scale.min(unit.step_scale);
+            for (slot, &v) in max_luma_cmd.iter_mut().zip(&unit.cmd_luma) {
+                *slot = slot.max(v);
+            }
+            let luma_active = curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
+            if luma_active && let Some((cov, px)) = unit.latest_luma_autocov {
+                for l in 0..LAG_COUNT {
+                    luma_cov_sum[l] += cov[l] * px;
+                }
+                luma_weight_sum += px;
+            }
+
+            if let (Some(tc), Some(cc)) = (unit.target_chroma, unit.cmd_chroma) {
+                has_chroma = true;
+                for (slot, &v) in max_cb_cmd.iter_mut().zip(&cc[0]) {
+                    *slot = slot.max(v);
+                }
+                for (slot, &v) in max_cr_cmd.iter_mut().zip(&cc[1]) {
+                    *slot = slot.max(v);
+                }
+                for p in 0..CHROMA_PLANES {
+                    let c_active = curve_median_val(&cc[p]) >= 0.25 * curve_median_val(&tc[p]);
+                    if c_active && let Some((cov, px)) = unit.latest_chroma_autocov[p] {
+                        for l in 0..LAG_COUNT {
+                            chroma_cov_sum[p][l] += cov[l] * px;
+                        }
+                        chroma_weight_sum[p] += px;
+                    }
+                }
+            }
+        }
+
+        let Some(run_state) = self.frozen_runs.get(&run_id).cloned() else {
+            return Ok(false);
+        };
+
+        let pooled_luma_cov =
+            (luma_weight_sum >= MIN_AR_PIXELS).then(|| luma_cov_sum.map(|v| v / luma_weight_sum));
+
+        let mut seed_blacklisted = false;
+        let mut new_blacklist = run_state.blacklisted_seeds.clone();
+
+        if let Some(ref cov) = pooled_luma_cov {
+            let meas_hv = hv_lag_ratio(cov);
+            let target_hv = run_state.target_luma_hv_ratio;
+            let distortion = (meas_hv / target_hv).max(target_hv / meas_hv);
+            if distortion.is_finite() && distortion > ANOMALY_HV_RATIO_LIMIT {
+                if !new_blacklist.contains(&run_state.seed) {
+                    new_blacklist.push(run_state.seed);
+                }
+                seed_blacklisted = true;
+            }
+        }
+
+        let eta = AR_ETA * min_step_scale;
+        let next_luma_w = if let Some(ref cov) = pooled_luma_cov
+            && let Some(meas_spec) = spectrum_from_unbiased_autocov(cov)
+            && log_spectral_distance(&meas_spec, &run_state.target_luma_spec) > AR_LSD_TOL
+        {
+            spectral_ratio_ar_update(
+                &run_state.luma_weights,
+                &run_state.target_luma_spec,
+                &meas_spec,
+                eta,
+            )
+            .unwrap_or(run_state.luma_weights)
+        } else {
+            run_state.luma_weights
+        };
+
+        let next_chroma_w = if has_chroma
+            && let (Some(cur_cw), Some(target_cs)) =
+                (run_state.chroma_weights, run_state.target_chroma_spec.as_ref())
+        {
+            let mut updated = cur_cw;
+            for p in 0..CHROMA_PLANES {
+                if chroma_weight_sum[p] >= MIN_AR_PIXELS {
+                    let cov = chroma_cov_sum[p].map(|v| v / chroma_weight_sum[p]);
+                    if let Some(meas_spec) = spectrum_from_unbiased_autocov(&cov)
+                        && log_spectral_distance(&meas_spec, &target_cs[p]) > AR_LSD_TOL
+                        && let Some(w) = spectral_ratio_ar_update(&cur_cw[p], &target_cs[p], &meas_spec, eta)
+                    {
+                        updated[p] = w;
+                    }
+                }
+            }
+            Some(updated)
+        } else {
+            run_state.chroma_weights
+        };
+
+        let luma_t = curve_targets(&max_luma_cmd);
+        let reconciled = if has_chroma && let Some(cw) = next_chroma_w {
+            let cb_t = curve_targets(&max_cb_cmd);
+            let cr_t = curve_targets(&max_cr_cmd);
+            reconcile_ar_and_shift(&next_luma_w, &luma_t, Some([(&cw[0], &cb_t), (&cw[1], &cr_t)]))
+        } else {
+            reconcile_ar_and_shift(&next_luma_w, &luma_t, None)
+        };
+
+        let new_chroma_coeffs = reconciled.chroma.map(|[(cb, _), (cr, _)]| [cb, cr]);
+        let new_chroma_weights = reconciled.chroma.map(|[(_, cb_w), (_, cr_w)]| [cb_w, cr_w]);
+        let ar_changed = reconciled.luma_coeffs != run_state.ar_coeffs
+            || reconciled.ar_shift != run_state.ar_shift
+            || reconciled.grain_scale_shift != run_state.grain_scale_shift
+            || new_chroma_coeffs != run_state.chroma_coeffs;
+
+        let mut new_seed = run_state.seed;
+        if seed_blacklisted || ar_changed {
+            let mask = chroma_pass_mask(
+                new_chroma_coeffs.as_ref(),
+                reconciled.ar_shift,
+                reconciled.grain_scale_shift,
+                &mut self.chroma_cache,
+            );
+            let mut held_by_others: Vec<u16> = self
+                .frozen_runs
+                .iter()
+                .filter(|&(&other_id, _)| other_id != run_id)
+                .map(|(_, st)| st.seed)
+                .collect();
+            held_by_others.extend_from_slice(&new_blacklist);
+
             let keep_current = !seed_blacklisted
                 && self.seed_still_passes(
                     run_state.seed,
@@ -1510,14 +2137,48 @@ fn check_unit_converged(
     lsd_c: [Option<f64>; CHROMA_PLANES],
     tol: f64,
 ) -> bool {
-    let Some(meas_luma) = parsed.meas_luma else {
+    check_unit_converged_curves(
+        unit,
+        parsed.meas_luma.as_ref(),
+        &parsed.populated_luma,
+        parsed.meas_chroma.as_ref(),
+        &parsed.populated_chroma,
+        eff_luma,
+        eff_chroma,
+        luma_ceil,
+        chroma_ceil,
+        lsd_y,
+        lsd_c,
+        tol,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared convergence check across nl4d and direct-diff measurement paths"
+)]
+fn check_unit_converged_curves(
+    unit: &TargetUnit,
+    meas_luma: Option<&[f64; CURVE_KNOTS]>,
+    populated_luma: &[bool; CURVE_KNOTS],
+    meas_chroma: Option<&[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+    populated_chroma: &[[bool; CURVE_KNOTS]; CHROMA_PLANES],
+    eff_luma: &[f64; CURVE_KNOTS],
+    eff_chroma: Option<&[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+    luma_ceil: &[bool; CURVE_KNOTS],
+    chroma_ceil: Option<&[[bool; CURVE_KNOTS]; CHROMA_PLANES]>,
+    lsd_y: Option<f64>,
+    lsd_c: [Option<f64>; CHROMA_PLANES],
+    tol: f64,
+) -> bool {
+    let Some(meas_luma) = meas_luma else {
         return false;
     };
     if !curve_converged(
         &unit.target_luma,
-        &meas_luma,
+        meas_luma,
         eff_luma,
-        &parsed.populated_luma,
+        populated_luma,
         luma_ceil,
         tol,
     ) {
@@ -1525,7 +2186,7 @@ fn check_unit_converged(
     }
 
     if let (Some(target_c), Some(meas_c), Some(eff_c), Some(ceil_c)) =
-        (unit.target_chroma, parsed.meas_chroma, eff_chroma, chroma_ceil)
+        (unit.target_chroma, meas_chroma, eff_chroma, chroma_ceil)
     {
         let tol_c = (1.6 * tol).max(0.08);
         for p in 0..CHROMA_PLANES {
@@ -1533,7 +2194,7 @@ fn check_unit_converged(
                 &target_c[p],
                 &meas_c[p],
                 &eff_c[p],
-                &parsed.populated_chroma[p],
+                &populated_chroma[p],
                 &ceil_c[p],
                 tol_c,
             ) {
@@ -1599,13 +2260,37 @@ fn compute_scalar_error(
     lsd_y: Option<f64>,
     lsd_c: [Option<f64>; CHROMA_PLANES],
 ) -> f64 {
-    let rms_y = parsed.meas_luma.map_or(0.0, |ml| {
-        curve_rms_rel(&unit.target_luma, &ml, &parsed.populated_luma)
-    });
-    let rms_cbcr = match (unit.target_chroma, parsed.meas_chroma) {
+    compute_scalar_error_curves(
+        &unit.target_luma,
+        parsed.meas_luma.as_ref(),
+        &parsed.populated_luma,
+        unit.target_chroma.as_ref(),
+        parsed.meas_chroma.as_ref(),
+        &parsed.populated_chroma,
+        lsd_y,
+        lsd_c,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared scalar error computation across nl4d, Pass-0 base, and direct-diff paths"
+)]
+fn compute_scalar_error_curves(
+    target_luma: &[f64; CURVE_KNOTS],
+    meas_luma: Option<&[f64; CURVE_KNOTS]>,
+    populated_luma: &[bool; CURVE_KNOTS],
+    target_chroma: Option<&[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+    meas_chroma: Option<&[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+    populated_chroma: &[[bool; CURVE_KNOTS]; CHROMA_PLANES],
+    lsd_y: Option<f64>,
+    lsd_c: [Option<f64>; CHROMA_PLANES],
+) -> f64 {
+    let rms_y = meas_luma.map_or(0.0, |ml| curve_rms_rel(target_luma, ml, populated_luma));
+    let rms_cbcr = match (target_chroma, meas_chroma) {
         (Some(tc), Some(mc)) => {
-            let r0 = curve_rms_rel(&tc[0], &mc[0], &parsed.populated_chroma[0]);
-            let r1 = curve_rms_rel(&tc[1], &mc[1], &parsed.populated_chroma[1]);
+            let r0 = curve_rms_rel(&tc[0], &mc[0], &populated_chroma[0]);
+            let r1 = curve_rms_rel(&tc[1], &mc[1], &populated_chroma[1]);
             0.5 * (r0 + r1)
         },
         _ => 0.0,
@@ -1617,6 +2302,130 @@ fn compute_scalar_error(
         [None, None] => 0.0,
     };
     rms_y + 0.5 * rms_cbcr + 0.35 * lsd_y_val + 0.15 * lsd_c_val
+}
+
+fn unit_has_nonzero_cmd(unit: &TargetUnit) -> bool {
+    if unit.cmd_luma.iter().any(|&v| v > 0.0) {
+        return true;
+    }
+    if let Some(cmd_c) = unit.cmd_chroma {
+        return cmd_c.iter().any(|curve| curve.iter().any(|&v| v > 0.0));
+    }
+    false
+}
+
+fn build_pass_summary(pass: u32, active_units: usize, units: &[TargetUnit]) -> PassSummary {
+    let total_units = units.len();
+    let converged_units = units.iter().filter(|u| u.converged).count();
+    let mut errors: Vec<f64> = units
+        .iter()
+        .filter_map(|u| u.latest_error.filter(|e| e.is_finite()))
+        .collect();
+    let max_error = errors.iter().copied().fold(0.0f64, f64::max);
+    let median_error = if errors.is_empty() {
+        0.0
+    } else {
+        median_of(&mut errors)
+    };
+
+    PassSummary {
+        pass,
+        active_units,
+        converged_units,
+        total_units,
+        median_error,
+        max_error,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "implements direct per-knot gain scaling with rollback anchor and knot propagation"
+)]
+fn update_diff_scaling_curve(
+    target: &[f64; CURVE_KNOTS],
+    base: &[f64; CURVE_KNOTS],
+    cmd: &[f64; CURVE_KNOTS],
+    eff: &[f64; CURVE_KNOTS],
+    fgs: &[f64; CURVE_KNOTS],
+    populated: &[bool; CURVE_KNOTS],
+    rolled_back: bool,
+    step_scale: f64,
+) -> [f64; CURVE_KNOTS] {
+    let mut next = *cmd;
+    let mut ratios = Vec::with_capacity(CURVE_KNOTS);
+
+    for k in 0..CURVE_KNOTS {
+        if !populated[k] {
+            continue;
+        }
+        let t = target[k];
+        let want = (t * t - base[k] * base[k]).max(0.0).sqrt();
+        let anchor = if rolled_back { cmd[k] } else { eff[k] };
+
+        let updated = if want == 0.0 {
+            0.0
+        } else if anchor == 0.0 || eff[k] == 0.0 {
+            (ZERO_TRAP_ALPHA * step_scale) * want
+        } else if fgs[k] > 1e-5 {
+            let g_hat = (fgs[k] / eff[k]).clamp(DIFF_GAIN_MIN, DIFF_GAIN_MAX);
+            let cmd_star = want / g_hat;
+            let beta = DIFF_BETA * step_scale;
+            ((1.0 - beta) * anchor + beta * cmd_star).clamp(0.0, 2.5 * t)
+        } else {
+            damped_ratio_update(anchor, want, fgs[k], FALLBACK_ALPHA * step_scale)
+        };
+
+        next[k] = updated;
+        if anchor > 1e-5 {
+            ratios.push(updated / anchor);
+        }
+    }
+
+    if !ratios.is_empty() {
+        let med_ratio = median_of(&mut ratios);
+        for k in 0..CURVE_KNOTS {
+            if !populated[k] {
+                next[k] = (cmd[k] * med_ratio).clamp(0.0, 2.5 * target[k]);
+            }
+        }
+    }
+
+    next
+}
+
+/// Solves a unit-mean normalized AR spectrum directly from an unbiased 46-lag autocovariance
+/// `C_total = C_base + C_fgs` WITHOUT calling `undo_mean_removal`, stepping through diagonal
+/// ridge values to guard against slightly indefinite finite-window estimates.
+fn spectrum_from_unbiased_autocov(autocov: &[f64; LAG_COUNT]) -> Option<Vec<f64>> {
+    if !autocov[0].is_finite() || autocov[0] <= 0.0 || !autocov.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+
+    let mut rec = [0.0f64; LAG_COUNT + 1];
+    rec[..LAG_COUNT].copy_from_slice(autocov);
+    rec[LAG_COUNT] = 1.0;
+
+    for ridge in UNBIASED_RIDGES {
+        let Some(weights) = yule_walker_ridge(&rec, ridge) else {
+            continue;
+        };
+        let denoms = ar_denominators(&weights);
+        if !denoms.iter().all(|&d| d.is_finite() && d > 1e-6) {
+            continue;
+        }
+        let spec: Vec<f64> = denoms.into_iter().map(|d| 1.0 / d).collect();
+        let mean = spec.iter().sum::<f64>() / spec.len() as f64;
+        if !mean.is_finite() || mean <= 0.0 {
+            continue;
+        }
+        let normalized: Vec<f64> = spec.into_iter().map(|s| s / mean).collect();
+        if normalized.iter().all(|v| v.is_finite() && *v > 0.0) {
+            return Some(normalized);
+        }
+    }
+
+    None
 }
 
 fn curve_rms_rel(
