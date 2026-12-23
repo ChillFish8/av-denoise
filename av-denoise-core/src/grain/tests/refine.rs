@@ -1609,3 +1609,80 @@ fn direct_diff_unmeasurable_pass1_and_regression_rollback() {
         "finalize must restore best_state after regression rollback"
     );
 }
+
+#[test]
+fn new_with_progress_reports_monotonic_bounded_updates() {
+    let curve_a = [4.0 / 255.0; CURVE_KNOTS];
+    let curve_b = [6.0 / 255.0; CURVE_KNOTS];
+    let curve_c = [8.0 / 255.0; CURVE_KNOTS];
+    let scenes = vec![
+        SceneGrain {
+            first_frame: 0,
+            chunks: vec![synthetic_luma_chunk(24, curve_a, &[5_000.0; 24], &white_lags())],
+            chroma_chunks: Vec::new(),
+        },
+        SceneGrain {
+            first_frame: 24,
+            chunks: vec![synthetic_luma_chunk(24, curve_b, &[5_000.0; 24], &white_lags())],
+            chroma_chunks: Vec::new(),
+        },
+        SceneGrain {
+            first_frame: 48,
+            chunks: vec![synthetic_luma_chunk(24, curve_c, &[5_000.0; 24], &white_lags())],
+            chroma_chunks: Vec::new(),
+        },
+    ];
+    let refine = RefineOptions::default();
+    let mut scorer = FastMockScorer;
+
+    // Fresh mode: each scene's fresh part advances progress from (0, total) to (total, total).
+    let fresh_opts = FitOptions::default().with_static_grain(StaticGrain::Off);
+    let mut fresh_events = Vec::new();
+    let _fitter = ClosedLoopFitter::new_with_progress(
+        &scenes,
+        &fresh_opts,
+        &refine,
+        &mut scorer,
+        &mut |done, total| fresh_events.push((done, total)),
+    )
+    .expect("fresh fitter builds");
+    assert!(
+        !fresh_events.is_empty(),
+        "progress callback must be invoked at least once"
+    );
+    let fresh_total = fresh_events[0].1;
+    assert!(
+        fresh_total >= 3,
+        "expected total >= 3 for 3 fresh scenes, got {fresh_total}"
+    );
+    let expected_fresh: Vec<(usize, usize)> = (0..=fresh_total).map(|done| (done, fresh_total)).collect();
+    assert_eq!(fresh_events, expected_fresh);
+
+    // Frozen mode: frozen runs advance progress from (0, total) to (total, total).
+    let frozen_opts = FitOptions::default().with_static_grain(StaticGrain::All);
+    let mut frozen_events = Vec::new();
+    let _fitter = ClosedLoopFitter::new_with_progress(
+        &scenes,
+        &frozen_opts,
+        &refine,
+        &mut scorer,
+        &mut |done, total| frozen_events.push((done, total)),
+    )
+    .expect("frozen fitter builds");
+    let frozen_total = frozen_events[0].1;
+    assert!(
+        frozen_total > 0,
+        "expected total > 0 for frozen scenes, got {frozen_total}"
+    );
+    let expected_frozen: Vec<(usize, usize)> = (0..=frozen_total).map(|done| (done, frozen_total)).collect();
+    assert_eq!(frozen_events, expected_frozen);
+
+    // Empty input: reports (0, 0).
+    let mut empty_events = Vec::new();
+    let _fitter =
+        ClosedLoopFitter::new_with_progress(&[], &fresh_opts, &refine, &mut scorer, &mut |done, total| {
+            empty_events.push((done, total))
+        })
+        .expect("empty fitter builds");
+    assert_eq!(empty_events, vec![(0, 0)]);
+}

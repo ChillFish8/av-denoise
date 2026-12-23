@@ -668,7 +668,13 @@ pub(crate) fn run_av1_apply_with_cache_budget(
     // 5. Build initial safeguarded open-loop candidate parameters and SNR windows.
     progress.set_spinner("preparing initial grain");
     let mut scorer = seed_scorer(globals);
-    let mut fitter = ClosedLoopFitter::new(&scenes, &depth_options, &refine_opts, scorer.as_mut())?;
+    let mut fitter = ClosedLoopFitter::new_with_progress(
+        &scenes,
+        &depth_options,
+        &refine_opts,
+        scorer.as_mut(),
+        &mut |done, total| progress.update_initial_grain(done, total),
+    )?;
     if index.reused_show_existing() > 0 && fitter.runs().iter().any(|run| run.mode == GrainMode::Fresh) {
         tracing::warn!(
             reused = index.reused_show_existing(),

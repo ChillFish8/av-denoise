@@ -16,6 +16,7 @@ const DENOISE_UNBOUNDED_TEMPLATE: &str = "{msg} {pos} frames | {fps:.green}";
 const SPINNER_TEMPLATE: &str = "{spinner:.cyan} {msg} | {elapsed:.yellow}";
 const TUNE_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} sites | eta {eta:.yellow}";
 const TUNE_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30.cyan/dim}] {pos} / {len} kernels";
+const APPLY_INIT_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} | eta {eta:.yellow}";
 const APPLY_BASE_OVERALL_TEMPLATE: &str =
     "{msg} [{bar:40.cyan/dim}] {pos} / {len} scenes | eta {eta:.yellow}";
 const APPLY_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} passes | eta {eta:.yellow}";
@@ -348,6 +349,7 @@ struct ApplyBarState {
     visible: bool,
     overall_active: bool,
     detail_active: bool,
+    initial_grain_active: bool,
     current_pass: u64,
 }
 
@@ -375,8 +377,10 @@ impl ApplyBarState {
             return;
         }
 
+        self.initial_grain_active = false;
         self.clear_detail();
         self.ensure_overall();
+        self.overall.unset_length();
         if let Ok(style) = ProgressStyle::with_template(SPINNER_TEMPLATE) {
             self.overall.set_style(style);
         }
@@ -384,11 +388,40 @@ impl ApplyBarState {
         self.overall.enable_steady_tick(SPINNER_TICK);
     }
 
+    fn update_initial_grain(&mut self, done: usize, total: usize) {
+        if !self.visible {
+            return;
+        }
+
+        if total == 0 {
+            self.set_spinner("preparing initial grain");
+            return;
+        }
+
+        if !self.initial_grain_active {
+            self.clear_detail();
+            self.ensure_overall();
+            self.overall.disable_steady_tick();
+            if let Ok(style) = ProgressStyle::with_template(APPLY_INIT_TEMPLATE) {
+                self.overall.set_style(style);
+            }
+            self.overall.set_length(total as u64);
+            self.overall.set_position(done.min(total) as u64);
+            self.overall.reset_eta();
+            self.overall.set_message("preparing initial grain");
+            self.initial_grain_active = true;
+        } else {
+            self.overall.set_length(total as u64);
+            self.overall.set_position(done.min(total) as u64);
+        }
+    }
+
     fn start_base_scan(&mut self, total_scenes: usize, total_frames: u64) {
         if !self.visible {
             return;
         }
 
+        self.initial_grain_active = false;
         self.ensure_overall();
         self.overall.disable_steady_tick();
         if let Ok(style) = ProgressStyle::with_template(APPLY_BASE_OVERALL_TEMPLATE) {
@@ -446,6 +479,7 @@ impl ApplyBarState {
             return;
         }
 
+        self.initial_grain_active = false;
         self.ensure_overall();
         self.overall.disable_steady_tick();
         if let Ok(style) = ProgressStyle::with_template(APPLY_OVERALL_TEMPLATE) {
@@ -517,6 +551,7 @@ impl ApplyBarState {
     }
 
     fn clear(&mut self) {
+        self.initial_grain_active = false;
         self.clear_detail();
         if self.overall_active {
             finish(&self.overall);
@@ -540,6 +575,7 @@ impl ApplyProgressBar {
             visible,
             overall_active: false,
             detail_active: false,
+            initial_grain_active: false,
             current_pass: 0,
         };
 
@@ -552,6 +588,13 @@ impl ApplyProgressBar {
     pub fn set_spinner(&self, message: &str) {
         if let Ok(mut guard) = self.state.lock() {
             guard.set_spinner(message);
+        }
+    }
+
+    /// Updates the bounded progress bar for initial open-loop grain preparation.
+    pub fn update_initial_grain(&self, done: usize, total: usize) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.update_initial_grain(done, total);
         }
     }
 
@@ -1089,6 +1132,20 @@ mod tests {
             !base_eta.trim().is_empty(),
             "apply base overall eta was empty: {base_overall:?}"
         );
+
+        let init_style = ProgressStyle::with_template(APPLY_INIT_TEMPLATE).expect("apply init template");
+        let init_overall = render_bar(Some(10), init_style, "preparing initial grain", 3);
+        assert!(
+            init_overall.contains("preparing initial grain"),
+            "rendered: {init_overall:?}"
+        );
+        let (_, init_eta) = init_overall
+            .split_once("eta ")
+            .expect("apply init overall should contain eta label");
+        assert!(
+            !init_eta.trim().is_empty(),
+            "apply init overall eta was empty: {init_overall:?}"
+        );
     }
 
     #[test]
@@ -1181,10 +1238,54 @@ mod tests {
     }
 
     #[test]
+    fn apply_progress_bar_initial_grain_transitions_and_zero_total() {
+        let bar = ApplyProgressBar::new(true);
+
+        bar.set_spinner("scanning input IVF");
+        bar.update_initial_grain(0, 4);
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "preparing initial grain");
+            assert_eq!(guard.overall.length(), Some(4));
+            assert_eq!(guard.overall.position(), 0);
+            assert!(guard.detail.is_hidden());
+            assert!(!guard.detail_active);
+        }
+
+        bar.update_initial_grain(2, 4);
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "preparing initial grain");
+            assert_eq!(guard.overall.length(), Some(4));
+            assert_eq!(guard.overall.position(), 2);
+        }
+
+        bar.update_initial_grain(6, 4);
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.length(), Some(4));
+            assert_eq!(guard.overall.position(), 4);
+        }
+
+        bar.update_initial_grain(0, 0);
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "preparing initial grain");
+            assert_eq!(guard.overall.length(), None);
+            assert!(guard.detail.is_hidden());
+        }
+
+        bar.finish();
+    }
+
+    #[test]
     fn apply_progress_bar_hidden_mode_stays_hidden() {
         let bar = ApplyProgressBar::new(false);
 
         bar.set_spinner("scanning input IVF");
+        bar.update_initial_grain(0, 4);
+        bar.update_initial_grain(2, 4);
+        bar.update_initial_grain(0, 0);
         bar.start_base_scan(4, 96);
         bar.set_base_scene(1, 4);
         bar.inc_frame();

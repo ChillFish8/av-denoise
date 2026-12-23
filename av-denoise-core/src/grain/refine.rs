@@ -292,6 +292,19 @@ impl ClosedLoopFitter {
         refine: &RefineOptions,
         scorer: &mut dyn SeedScorer,
     ) -> Result<Self, anyhow::Error> {
+        Self::new_with_progress(scenes, options, refine, scorer, &mut |_, _| {})
+    }
+
+    /// Builds Pass-0 safeguarded open-loop parameters and SNR-guided measurement windows for every
+    /// scene/run target unit, reporting `(done, total)` progress across frozen-run and fresh-segment
+    /// seed-scoring steps.
+    pub fn new_with_progress(
+        scenes: &[SceneGrain],
+        options: &FitOptions,
+        refine: &RefineOptions,
+        scorer: &mut dyn SeedScorer,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<Self, anyhow::Error> {
         let mut sorted: Vec<&SceneGrain> = scenes.iter().collect();
         sorted.sort_by_key(|scene| scene.first_frame);
 
@@ -302,6 +315,24 @@ impl ClosedLoopFitter {
 
         // Precompute per-frame flat-pixel counts for SNR-guided window selection.
         let frame_flat_pixels = build_frame_flat_pixels(&sorted, &parts, &edges);
+
+        let frozen_runs_count = runs.iter().filter(|run| run.mode == GrainMode::Frozen).count();
+        let fresh_pieces_count: usize = (0..parts.len())
+            .filter(|&index| {
+                borrow_part(&parts, index, |p| p.strength).is_some()
+                    && borrow_part(&parts, index, |p| p.luma_weights).is_some()
+            })
+            .map(|index| {
+                let part = &parts[index];
+                split_by_runs(part.first_frame, part.last_frame, &runs)
+                    .into_iter()
+                    .filter(|&(_, _, frozen_run_id)| frozen_run_id.is_none())
+                    .count()
+            })
+            .sum();
+        let total = frozen_runs_count + fresh_pieces_count;
+        let mut done = 0usize;
+        on_progress(0, total);
 
         let mut scores = SeedScores::new();
         let mut chroma_cache = ChromaTemplateCache::new();
@@ -325,6 +356,8 @@ impl ClosedLoopFitter {
             )? {
                 frozen_runs.insert(run_id, state);
             }
+            done += 1;
+            on_progress(done, total);
         }
 
         let mut units = Vec::new();
@@ -427,6 +460,8 @@ impl ClosedLoopFitter {
                         chroma_mask.as_ref().map(|m| m.as_slice()),
                         scorer,
                     )?;
+                    done += 1;
+                    on_progress(done, total);
                     let luma_spec = normalized_ar_spectrum(&reconciled.luma_weights);
 
                     (
@@ -506,6 +541,8 @@ impl ClosedLoopFitter {
                 });
             }
         }
+
+        debug_assert_eq!(done, total);
 
         Ok(Self {
             runs,
