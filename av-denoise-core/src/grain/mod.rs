@@ -1,6 +1,7 @@
 mod chroma;
 mod chunk;
 pub(crate) mod consts;
+mod diff_measure;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod export;
 mod fit;
@@ -30,6 +31,18 @@ pub use self::chunk::{GrainChunk, GrainChunks};
 pub(crate) use self::consts::{GrainGeometry, MeasuredPlanes};
 #[cfg(test)]
 pub(crate) use self::consts::{pattern_words, persistence_history_len, persistence_partials_len};
+pub use self::diff_measure::{
+    DiffBitDepth,
+    DiffClipMargins,
+    DiffFrameFormat,
+    DiffFrameStats,
+    DiffFrameView,
+    DiffPlaneMeasurement,
+    DiffUnitMeasurement,
+    DiffWindowAccumulator,
+    measure_diff_frame,
+    measure_temporal_lag1_corr,
+};
 #[cfg(test)]
 pub(crate) use self::fit::bucket_edges;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

@@ -1,5 +1,6 @@
 mod cases;
 mod chroma;
+mod diff_measure;
 #[cfg(feature = "vulkan")]
 mod divisors;
 mod export;

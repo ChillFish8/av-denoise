@@ -69,6 +69,14 @@ pub use self::grain::{
     DEFAULT_STRENGTH,
     DEFAULT_TOLERANCE,
     DEFAULT_WINDOW_FRAMES,
+    DiffBitDepth,
+    DiffClipMargins,
+    DiffFrameFormat,
+    DiffFrameStats,
+    DiffFrameView,
+    DiffPlaneMeasurement,
+    DiffUnitMeasurement,
+    DiffWindowAccumulator,
     FitOptions,
     FittedEntry,
     FrameGrain,
@@ -96,6 +104,8 @@ pub use self::grain::{
     build_table_with_scorer,
     format_table,
     frame_rows,
+    measure_diff_frame,
+    measure_temporal_lag1_corr,
 };
 pub use self::nl4d::{Nl4dOptions, StabilizeStrength};
 pub use self::nlmeans::{
