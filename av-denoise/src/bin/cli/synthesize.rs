@@ -227,6 +227,11 @@ pub struct Av1ApplyArgs {
     #[arg(long)]
     pub shared_device: bool,
 
+    /// Skip the Pass-0 nl4d base scan of the input IVF (assumes the encode is already grain-free;
+    /// runs Passes 1..=N with zero nl4d denoising).
+    #[arg(long)]
+    pub skip_base_scan: bool,
+
     #[command(flatten)]
     pub fit: GrainFitArgs,
 }

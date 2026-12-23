@@ -41,6 +41,7 @@ fn default_apply_args(input: PathBuf, avds: PathBuf, output: PathBuf) -> Av1Appl
         tune: TuningMode::Off,
         deterministic: false,
         shared_device: false,
+        skip_base_scan: false,
         fit: GrainFitArgs {
             planes: vec![GrainPlane::Luma, GrainPlane::Chroma],
             fine_noise_floor: 0.5,

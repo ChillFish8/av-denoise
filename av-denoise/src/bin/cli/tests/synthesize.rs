@@ -811,6 +811,23 @@ fn av1_apply_parses_defaults_and_required_paths() {
     assert_eq!(apply.fit.planes, [GrainPlane::Luma, GrainPlane::Chroma]);
     assert_eq!(apply.fit.fine_noise_floor, 0.5);
     assert_eq!(apply.fit.strength, 1.0);
+    assert!(!apply.skip_base_scan);
+}
+
+#[test]
+fn av1_apply_parses_skip_base_scan_flag() {
+    let apply = parsed_av1_apply(&[
+        "av1-apply",
+        "-i",
+        "enc.ivf",
+        "--avds",
+        "src.avds",
+        "-o",
+        "out.ivf",
+        "--skip-base-scan",
+    ]);
+
+    assert!(apply.skip_base_scan);
 }
 
 #[test]

@@ -16,6 +16,8 @@ const DENOISE_UNBOUNDED_TEMPLATE: &str = "{msg} {pos} frames | {fps:.green}";
 const SPINNER_TEMPLATE: &str = "{spinner:.cyan} {msg} | {elapsed:.yellow}";
 const TUNE_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} sites | eta {eta:.yellow}";
 const TUNE_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30.cyan/dim}] {pos} / {len} kernels";
+const APPLY_BASE_OVERALL_TEMPLATE: &str =
+    "{msg} [{bar:40.cyan/dim}] {pos} / {len} scenes | eta {eta:.yellow}";
 const APPLY_OVERALL_TEMPLATE: &str = "{msg} [{bar:40.cyan/dim}] {pos} / {len} passes | eta {eta:.yellow}";
 const APPLY_DETAIL_TEMPLATE: &str = "  {msg} [{bar:30.cyan/dim}] {pos} / {len} frames | {fps:.green}";
 const SPINNER_TICK: Duration = Duration::from_millis(100);
@@ -382,6 +384,63 @@ impl ApplyBarState {
         self.overall.enable_steady_tick(SPINNER_TICK);
     }
 
+    fn start_base_scan(&mut self, total_scenes: usize, total_frames: u64) {
+        if !self.visible {
+            return;
+        }
+
+        self.ensure_overall();
+        self.overall.disable_steady_tick();
+        if let Ok(style) = ProgressStyle::with_template(APPLY_BASE_OVERALL_TEMPLATE) {
+            self.overall.set_style(style);
+        }
+        self.overall.set_length(total_scenes as u64);
+        self.overall.set_position(0);
+        self.overall.reset_eta();
+        self.overall
+            .set_message(format!("scanning base grain (pass 0, {total_scenes} scenes)"));
+
+        if !self.detail_active {
+            let detail_bar = ProgressBar::new(total_frames);
+            self.detail = multi().insert_after(&self.overall, detail_bar);
+            self.detail_active = true;
+        }
+        if let Ok(style) = denoise_style(APPLY_DETAIL_TEMPLATE) {
+            self.detail.set_style(style);
+        }
+        self.detail.set_length(total_frames);
+        self.detail.set_position(0);
+        self.detail.reset_elapsed();
+        self.detail
+            .set_message(format!("base scan: scene 0/{total_scenes}"));
+    }
+
+    fn set_base_scene(&mut self, scene_index: usize, total_scenes: usize) {
+        if !self.visible {
+            return;
+        }
+
+        if self.overall_active {
+            self.overall.set_position(scene_index.saturating_sub(1) as u64);
+        }
+        if self.detail_active {
+            self.detail
+                .set_message(format!("base scan: scene {scene_index}/{total_scenes}"));
+        }
+    }
+
+    fn finish_base_scan(&mut self) {
+        if !self.visible {
+            return;
+        }
+
+        if self.overall_active {
+            let len = self.overall.length().unwrap_or(0);
+            self.overall.set_position(len);
+        }
+        self.clear_detail();
+    }
+
     fn start_passes(&mut self, total_passes: u64) {
         if !self.visible {
             return;
@@ -493,6 +552,27 @@ impl ApplyProgressBar {
     pub fn set_spinner(&self, message: &str) {
         if let Ok(mut guard) = self.state.lock() {
             guard.set_spinner(message);
+        }
+    }
+
+    /// Configures the top and detail bars for the one-time Pass-0 base grain scan.
+    pub fn start_base_scan(&self, total_scenes: usize, total_frames: u64) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.start_base_scan(total_scenes, total_frames);
+        }
+    }
+
+    /// Updates the Pass-0 base scan scene counter.
+    pub fn set_base_scene(&self, scene_index: usize, total_scenes: usize) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.set_base_scene(scene_index, total_scenes);
+        }
+    }
+
+    /// Completes the Pass-0 base scan bar and clears the detail bar before Passes `1..=N`.
+    pub fn finish_base_scan(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.finish_base_scan();
         }
     }
 
@@ -997,6 +1077,64 @@ mod tests {
         let detail = render_bar(Some(120), detail_style, "pass 1: scene 2/5", 48);
         assert!(detail.contains("frames"), "rendered: {detail:?}");
         assert!(detail.contains("fps"), "rendered: {detail:?}");
+
+        let base_style =
+            ProgressStyle::with_template(APPLY_BASE_OVERALL_TEMPLATE).expect("apply base template");
+        let base_overall = render_bar(Some(10), base_style, "scanning base grain (pass 0, 10 scenes)", 3);
+        assert!(base_overall.contains("scenes"), "rendered: {base_overall:?}");
+        let (_, base_eta) = base_overall
+            .split_once("eta ")
+            .expect("apply base overall should contain eta label");
+        assert!(
+            !base_eta.trim().is_empty(),
+            "apply base overall eta was empty: {base_overall:?}"
+        );
+    }
+
+    #[test]
+    fn apply_progress_bar_transitions_through_base_scan_into_passes() {
+        let bar = ApplyProgressBar::new(true);
+
+        bar.start_base_scan(4, 96);
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.message(), "scanning base grain (pass 0, 4 scenes)");
+            assert_eq!(guard.overall.length(), Some(4));
+            assert_eq!(guard.overall.position(), 0);
+            assert_eq!(guard.detail.message(), "base scan: scene 0/4");
+            assert_eq!(guard.detail.length(), Some(96));
+            assert_eq!(guard.detail.position(), 0);
+        }
+
+        bar.set_base_scene(2, 4);
+        bar.inc_frame();
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.position(), 1);
+            assert_eq!(guard.detail.message(), "base scan: scene 2/4");
+            assert_eq!(guard.detail.position(), 1);
+        }
+
+        bar.finish_base_scan();
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.position(), 4);
+            assert!(guard.detail.is_hidden());
+            assert!(!guard.detail_active);
+        }
+
+        bar.start_passes(3);
+        bar.start_pass(1, 3, 3, 4, 72);
+        {
+            let guard = bar.state.lock().expect("state lock");
+            assert_eq!(guard.overall.length(), Some(3));
+            assert_eq!(guard.overall.position(), 0);
+            assert_eq!(guard.overall.message(), "applying grain (pass 1/3, 3/4 scenes)");
+            assert_eq!(guard.detail.length(), Some(72));
+            assert_eq!(guard.detail.message(), "pass 1: scene 0/3");
+        }
+
+        bar.finish();
     }
 
     #[test]
@@ -1047,6 +1185,10 @@ mod tests {
         let bar = ApplyProgressBar::new(false);
 
         bar.set_spinner("scanning input IVF");
+        bar.start_base_scan(4, 96);
+        bar.set_base_scene(1, 4);
+        bar.inc_frame();
+        bar.finish_base_scan();
         bar.start_passes(3);
         bar.start_pass(1, 3, 4, 8, 96);
         bar.set_scene(1, 4);
