@@ -5,16 +5,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use av_denoise::avds::{AvdsFrame, AvdsMeta, PlanesMeasured, write_avds};
+use av_denoise::grain::{
+    DiffBitDepth,
+    DiffClipMargins,
+    DiffFrameFormat,
+    DiffFrameView,
+    DiffWindowAccumulator,
+};
 #[cfg(feature = "vulkan")]
 use av_denoise::{Algorithm, ChannelIntent, DenoisingMode, Nl4dOptions, PlaneOptions};
 use av_denoise::{ChromaLayout, ChromaSiting, TuningMode};
+use av1_fgs::{FilmGrainParams, FrameGrainMap, rewrite_ivf, scan_ivf};
 use avtbx_bestsource::IndexCache;
 use clap::Parser;
 
 #[cfg(feature = "vulkan")]
 use super::{SharedBuffer, grainy_clip};
 use crate::cli::{Args, Av1ApplyArgs, GrainFitArgs, GrainPlane};
-use crate::pipeline::av1_apply::run_av1_apply;
+use crate::pipeline::av1_apply::{run_av1_apply, run_av1_apply_with_cache_budget};
 use crate::pipeline::bestsource::open_bestsource;
 #[cfg(feature = "vulkan")]
 use crate::pipeline::source::open_y4m;
@@ -337,4 +345,327 @@ fn end_to_end_closed_loop_converges_total_grain_on_gpu() {
     // TempDir should have been removed cleanly.
     let leftover = std::fs::read_dir(&temp_root).expect("temp root lists").count();
     assert_eq!(leftover, 0, "temporary pass directory must be cleaned up");
+}
+
+fn write_avds_with_sigma(path: &Path, width: u32, height: u32, frames: u64, sigma_8bit: f32, scenes: u64) {
+    let meta = AvdsMeta {
+        writer: "av-denoise test".to_owned(),
+        frame_rate: (25, 1),
+        width,
+        height,
+        bit_depth: Some(8),
+        subsampling: ChromaLayout::Yuv420,
+        chroma_siting: ChromaSiting::Left,
+        frames,
+        planes_measured: PlanesMeasured::Luma,
+    };
+    let sigma_val = sigma_8bit / 255.0;
+    let mut table = vec![0.0f32; 16 * 47];
+    // Pick strength group matching sigma_val (group 10/11 covers ~3..6.35/255).
+    let group_start = if sigma_8bit >= 4.24 { 11 * 47 } else { 10 * 47 };
+    table[group_start] = sigma_val * sigma_val * 100_000.0;
+    table[group_start + 46] = 100_000.0;
+    let sigma = vec![sigma_val; 6];
+    let scene_len = (frames / scenes.max(1)).max(1);
+    let rows: Vec<AvdsFrame> = (0..frames)
+        .map(|frame| {
+            let scene = (frame / scene_len).min(scenes.saturating_sub(1));
+            AvdsFrame {
+                frame,
+                scene,
+                first_of_scene: frame == scene * scene_len,
+                table: Some(table.clone()),
+                chroma_table: None,
+                persistence: None,
+                chroma_persistence: None,
+                frame_sigma: Some(sigma.clone()),
+                chroma_sigma: None,
+            }
+        })
+        .collect();
+
+    let file = File::create(path).expect("avds creates");
+    write_avds(file, &meta, &rows).expect("avds writes");
+}
+
+fn inject_uniform_fgs(input: &Path, output: &Path, params: FilmGrainParams) {
+    let index = scan_ivf(input).expect("scan input ivf");
+    let map = FrameGrainMap::from_vec(vec![Some(params); index.display_frame_count() as usize]);
+    let out = File::create(output).expect("create fgs ivf");
+    rewrite_ivf(input, out, &index, &map).expect("rewrite ivf");
+}
+
+#[test]
+fn direct_diff_matches_dav1d_injected_fgs_sigma_and_spectrum() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 192, 128, 24) else {
+        return;
+    };
+
+    let mut ar_coeffs = [0i8; 24];
+    ar_coeffs[23] = 20;
+    ar_coeffs[20] = 16;
+    let params = FilmGrainParams {
+        seed: 7391,
+        ar_shift: 7,
+        scaling_shift: 9,
+        grain_scale_shift: 0,
+        luma_points: [(0, 40), (64, 50), (128, 60), (192, 50), (255, 40)],
+        luma_ar_coeffs: ar_coeffs,
+        chroma: None,
+    };
+    let fgs_ivf = dir.path().join("fgs.ivf");
+    inject_uniform_fgs(&clean_ivf, &fgs_ivf, params);
+
+    let index = scan_ivf(&fgs_ivf).expect("scan fgs ivf");
+    let (mut base_reader, base_info) =
+        open_bestsource(&clean_ivf, IndexCache::Disabled, false).expect("open clean");
+    let (mut fgs_reader, fgs_info) =
+        open_bestsource(&fgs_ivf, IndexCache::Disabled, false).expect("open fgs");
+
+    let format = DiffFrameFormat {
+        width: base_info.layout.width,
+        height: base_info.layout.height,
+        depth: DiffBitDepth::Eight,
+        full_range: index.sequence().color_range,
+        measure_chroma: false,
+    };
+    let mut acc = DiffWindowAccumulator::new(0, format, DiffClipMargins::default());
+    let mut std_sum = 0.0f64;
+
+    for f in 0..24 {
+        let base_p = base_reader
+            .read_planes_at(f, base_info.layout)
+            .expect("base frame");
+        let fgs_p = fgs_reader.read_planes_at(f, fgs_info.layout).expect("fgs frame");
+        std_sum += plane_std_u8(&fgs_p.y);
+        acc.push_frame(
+            &DiffFrameView {
+                y: &base_p.y,
+                chroma: None,
+            },
+            &DiffFrameView {
+                y: &fgs_p.y,
+                chroma: None,
+            },
+        )
+        .expect("diff push");
+    }
+
+    let m = acc.finish();
+    let dav1d_std = (std_sum / 24.0) / 255.0;
+    let rel_err = (m.luma.frame_sigma - dav1d_std).abs() / dav1d_std;
+    assert!(
+        rel_err < 0.05,
+        "direct-diff sigma {} vs dav1d std {} (rel_err={rel_err:.4})",
+        m.luma.frame_sigma,
+        dav1d_std
+    );
+    assert!(
+        m.luma.autocov_pixels >= 50_000.0,
+        "expected >= 50k autocov pixels, got {}",
+        m.luma.autocov_pixels
+    );
+    assert!(m.luma.autocov[0].is_finite() && m.luma.autocov[0] > 0.0);
+}
+
+#[test]
+fn preexisting_fgs_is_stripped_before_diff_measurement() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 192, 128, 24) else {
+        return;
+    };
+
+    // Pre-inject strong stale FGS (`scaling = 120` at shift 8).
+    let stale_ivf = dir.path().join("stale.ivf");
+    inject_uniform_fgs(
+        &clean_ivf,
+        &stale_ivf,
+        FilmGrainParams {
+            seed: 1234,
+            ar_shift: 7,
+            scaling_shift: 8,
+            grain_scale_shift: 0,
+            luma_points: [(0, 120), (64, 120), (128, 120), (192, 120), (255, 120)],
+            luma_ar_coeffs: [0; 24],
+            chroma: None,
+        },
+    );
+    assert!(
+        scan_ivf(&stale_ivf)
+            .expect("scan stale")
+            .sequence()
+            .film_grain_params_present,
+        "stale IVF must have film_grain_params_present = true"
+    );
+
+    let avds = dir.path().join("target.avds");
+    write_avds_with_sigma(&avds, 192, 128, 24, 4.0, 1);
+
+    // Run with --skip-base-scan.
+    let out_skip = dir.path().join("out_skip.ivf");
+    let mut args = default_apply_args(stale_ivf.clone(), avds.clone(), out_skip.clone());
+    args.passes = 2;
+    args.skip_base_scan = true;
+    args.fit.planes = vec![GrainPlane::Luma];
+    run_av1_apply(&args, &test_globals()).expect("skip-base-scan apply on stale IVF succeeds");
+
+    let (mut reader, info) = open_bestsource(&out_skip, IndexCache::Disabled, false).expect("open out_skip");
+    let frame = reader.read_planes_at(0, info.layout).expect("decode out_skip");
+    let std_skip = plane_std_u8(&frame.y);
+    assert!(
+        (std_skip - 4.0).abs() <= 1.5,
+        "skip-base-scan output std {std_skip:.2} should match target 4.0 ± 1.5 (not stale strong FGS)"
+    );
+
+    // Also verify default (non-skip) Pass 0 base scan strips stale FGS under vulkan.
+    #[cfg(feature = "vulkan")]
+    {
+        let out_base = dir.path().join("out_base.ivf");
+        let mut args_base = default_apply_args(stale_ivf, avds, out_base.clone());
+        args_base.passes = 2;
+        args_base.skip_base_scan = false;
+        args_base.fit.planes = vec![GrainPlane::Luma];
+        run_av1_apply(&args_base, &test_globals()).expect("base-scan apply on stale IVF succeeds");
+
+        let (mut r2, i2) = open_bestsource(&out_base, IndexCache::Disabled, false).expect("open out_base");
+        let f2 = r2.read_planes_at(0, i2.layout).expect("decode out_base");
+        let std_base = plane_std_u8(&f2.y);
+        assert!(
+            (std_base - 4.0).abs() <= 1.5,
+            "base-scan output std {std_base:.2} should match target 4.0 ± 1.5"
+        );
+    }
+}
+
+#[test]
+fn skip_base_scan_converges_closed_loop_with_zero_nl4d() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 192, 128, 24) else {
+        return;
+    };
+    let avds = dir.path().join("target.avds");
+    write_avds_with_sigma(&avds, 192, 128, 24, 6.0, 1);
+
+    let out_ivf = dir.path().join("out.ivf");
+    let out_tbl = dir.path().join("out.tbl");
+    let mut args = default_apply_args(clean_ivf, avds, out_ivf.clone());
+    args.passes = 2;
+    args.skip_base_scan = true;
+    args.fit.planes = vec![GrainPlane::Luma];
+    args.export_table = Some(out_tbl.clone());
+
+    run_av1_apply(&args, &test_globals()).expect("skip-base-scan closed-loop succeeds");
+
+    let (mut reader, info) = open_bestsource(&out_ivf, IndexCache::Disabled, false).expect("open out");
+    let mut std_sum = 0.0f64;
+    for f in 0..8 {
+        let frame = reader.read_planes_at(f, info.layout).expect("decode frame");
+        std_sum += plane_std_u8(&frame.y);
+    }
+    let mean_std = std_sum / 8.0;
+    assert!(
+        (mean_std - 6.0).abs() / 6.0 < 0.20,
+        "expected mean decoded grain std within 20% of 6.0, got {mean_std:.2}"
+    );
+    let table = std::fs::read_to_string(&out_tbl).expect("table reads");
+    assert!(table.starts_with("filmgrn1\n") && table.contains("\nE "));
+}
+
+#[test]
+fn base_cache_budget_zero_and_tiny_match_unbounded_cache_bit_identically() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 192, 128, 48) else {
+        return;
+    };
+    let avds = dir.path().join("two_scenes.avds");
+    write_avds_with_sigma(&avds, 192, 128, 48, 6.0, 2);
+
+    let mut outputs = Vec::new();
+    let mut tables = Vec::new();
+    for (label, budget) in [("zero", 0usize), ("tiny", 1usize), ("full", 256 * 1024 * 1024)] {
+        let out_ivf = dir.path().join(format!("out_{label}.ivf"));
+        let out_tbl = dir.path().join(format!("out_{label}.tbl"));
+        let mut args = default_apply_args(clean_ivf.clone(), avds.clone(), out_ivf.clone());
+        args.passes = 2;
+        args.skip_base_scan = true;
+        args.fit.planes = vec![GrainPlane::Luma];
+        args.export_table = Some(out_tbl.clone());
+
+        run_av1_apply_with_cache_budget(&args, &test_globals(), budget)
+            .expect("apply with cache budget succeeds");
+        outputs.push(std::fs::read(&out_ivf).expect("read out ivf"));
+        tables.push(std::fs::read_to_string(&out_tbl).expect("read out tbl"));
+    }
+
+    assert_eq!(tables[0], tables[2], "budget=0 table must match full cache");
+    assert_eq!(tables[1], tables[2], "budget=1 table must match full cache");
+    assert_eq!(
+        outputs[0], outputs[2],
+        "budget=0 IVF must be bit-identical to full cache"
+    );
+    assert_eq!(
+        outputs[1], outputs[2],
+        "budget=1 IVF must be bit-identical to full cache"
+    );
+}
+
+#[test]
+fn empty_measurable_avds_skips_closed_loop_without_slicing_empty_base_ivf() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 64, 64, 16) else {
+        return;
+    };
+
+    // Give input IVF film_grain_params_present = true so an unguarded base.ivf slice would panic/fail.
+    let fgs_ivf = dir.path().join("with_fgs.ivf");
+    inject_uniform_fgs(
+        &clean_ivf,
+        &fgs_ivf,
+        FilmGrainParams {
+            seed: 42,
+            ar_shift: 7,
+            scaling_shift: 9,
+            grain_scale_shift: 0,
+            luma_points: [(0, 40), (64, 40), (128, 40), (192, 40), (255, 40)],
+            luma_ar_coeffs: [0; 24],
+            chroma: None,
+        },
+    );
+
+    let avds = dir.path().join("empty_grain.avds");
+    let meta = AvdsMeta {
+        writer: "av-denoise test".to_owned(),
+        frame_rate: (25, 1),
+        width: 64,
+        height: 64,
+        bit_depth: Some(8),
+        subsampling: ChromaLayout::Yuv420,
+        chroma_siting: ChromaSiting::Left,
+        frames: 16,
+        planes_measured: PlanesMeasured::Luma,
+    };
+    let rows: Vec<AvdsFrame> = (0..16)
+        .map(|frame| AvdsFrame {
+            frame,
+            scene: 0,
+            first_of_scene: frame == 0,
+            table: Some(vec![0.0; 16 * 47]),
+            chroma_table: None,
+            persistence: None,
+            chroma_persistence: None,
+            frame_sigma: Some(vec![0.0; 6]),
+            chroma_sigma: None,
+        })
+        .collect();
+    let file = File::create(&avds).expect("avds creates");
+    write_avds(file, &meta, &rows).expect("avds writes");
+
+    let out_ivf = dir.path().join("out.ivf");
+    let mut args = default_apply_args(fgs_ivf, avds, out_ivf.clone());
+    args.passes = 2;
+    args.fit.planes = vec![GrainPlane::Luma];
+
+    run_av1_apply(&args, &test_globals()).expect("empty measurable avds must skip closed-loop cleanly");
+    assert!(out_ivf.exists());
 }

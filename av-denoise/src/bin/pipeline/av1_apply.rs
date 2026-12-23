@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::IsTerminal;
 use std::ops::RangeInclusive;
@@ -15,7 +16,17 @@ use av_denoise::avds::{
     read_avds_groups,
     scenes_from_rows,
 };
-use av_denoise::grain::{ClosedLoopFitter, FittedEntry, TargetUnitWindow, UnitMeasurement, format_table};
+use av_denoise::grain::{
+    ClosedLoopFitter,
+    DiffBitDepth,
+    DiffFrameFormat,
+    DiffFrameView,
+    DiffWindowAccumulator,
+    FittedEntry,
+    TargetUnitWindow,
+    UnitMeasurement,
+    format_table,
+};
 use av_denoise::tune::{SearchMode, TuneRequest, is_tuned, tune_planes, tuning_frame_count};
 use av_denoise::{
     Algorithm,
@@ -43,13 +54,16 @@ use av1_fgs::{
 };
 use avtbx_bestsource::IndexCache;
 
-use super::bestsource::open_bestsource;
+use super::bestsource::{BestSourceReader, open_bestsource};
 use super::resolve_workers;
 use super::staged_file::StagedFile;
 use super::tune::worker_options;
 use super::worker::{WorkerPlacement, WorkerSettings};
 use crate::cli::{Args, Av1ApplyArgs, log_runs, seed_scorer};
 use crate::progress::{ApplyProgressBar, ProgressVisibility, TuneProgressBar};
+
+/// Default RAM budget for cached grain-free base windows (`1 GiB`).
+const DEFAULT_BASE_CACHE_BYTES: usize = 1024 * 1024 * 1024;
 
 /// Converts one core `FittedEntry` into `av1-fgs`'s bitstream `FilmGrainParams`.
 ///
@@ -116,6 +130,159 @@ fn build_frame_grain_map(entries: &[FittedEntry], frame_count: u64, zero_strengt
     FrameGrainMap::from_vec(per_frame)
 }
 
+fn diff_frame_format(
+    layout: FrameLayout,
+    color_range: bool,
+    measure_chroma: bool,
+) -> Result<DiffFrameFormat, anyhow::Error> {
+    let depth = match layout.depth {
+        Depth::Eight => DiffBitDepth::Eight,
+        Depth::Ten => DiffBitDepth::Ten,
+        Depth::Twelve => DiffBitDepth::Twelve,
+        other => anyhow::bail!("unsupported AV1 decoded bit depth for direct-diff measurement: {other:?}"),
+    };
+
+    Ok(DiffFrameFormat {
+        width: layout.width,
+        height: layout.height,
+        depth,
+        full_range: color_range,
+        measure_chroma,
+    })
+}
+
+fn planes_to_diff_view(planes: &Planes, keep_chroma: bool) -> DiffFrameView<'_> {
+    DiffFrameView {
+        y: &planes.y,
+        chroma: keep_chroma.then_some((&planes.u, &planes.v)),
+    }
+}
+
+struct CachedBaseFrame {
+    y: Vec<u8>,
+    chroma: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+impl CachedBaseFrame {
+    /// Moves plane buffers from `planes` without cloning, dropping chroma when disabled.
+    fn from_planes(planes: Planes, keep_chroma: bool) -> Self {
+        Self {
+            y: planes.y,
+            chroma: keep_chroma.then_some((planes.u, planes.v)),
+        }
+    }
+
+    fn as_view(&self) -> DiffFrameView<'_> {
+        DiffFrameView {
+            y: &self.y,
+            chroma: self.chroma.as_ref().map(|(u, v)| (u.as_slice(), v.as_slice())),
+        }
+    }
+
+    fn byte_len(&self) -> usize {
+        self.y.len()
+            + self
+                .chroma
+                .as_ref()
+                .map_or(0, |(u, v)| u.len().saturating_add(v.len()))
+    }
+}
+
+struct BaseWindowCache {
+    budget_bytes: usize,
+    used_bytes: usize,
+    reserved_bytes: usize,
+    entries: HashMap<usize, Vec<CachedBaseFrame>>,
+    hits: u64,
+    misses: u64,
+}
+
+impl BaseWindowCache {
+    fn new(budget_bytes: usize) -> Self {
+        Self {
+            budget_bytes,
+            used_bytes: 0,
+            reserved_bytes: 0,
+            entries: HashMap::new(),
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    fn frame_byte_len(format: DiffFrameFormat) -> usize {
+        let chroma_bytes = if format.measure_chroma {
+            format.chroma_byte_len().saturating_mul(2)
+        } else {
+            0
+        };
+        format.luma_byte_len().saturating_add(chroma_bytes)
+    }
+
+    fn can_fit(&self, window_bytes: usize) -> bool {
+        self.used_bytes
+            .saturating_add(self.reserved_bytes)
+            .saturating_add(window_bytes)
+            <= self.budget_bytes
+    }
+
+    fn try_reserve(&mut self, window_bytes: usize) -> bool {
+        if self.can_fit(window_bytes) {
+            self.reserved_bytes = self.reserved_bytes.saturating_add(window_bytes);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn commit_reserved(&mut self, unit_id: usize, frames: Vec<CachedBaseFrame>, reserved_bytes: usize) {
+        self.reserved_bytes = self.reserved_bytes.saturating_sub(reserved_bytes);
+        let bytes: usize = frames.iter().map(CachedBaseFrame::byte_len).sum();
+        if let Some(old) = self.entries.insert(unit_id, frames) {
+            let old_bytes: usize = old.iter().map(CachedBaseFrame::byte_len).sum();
+            self.used_bytes = self.used_bytes.saturating_sub(old_bytes);
+        }
+        self.used_bytes = self.used_bytes.saturating_add(bytes);
+    }
+
+    fn release_reserved(&mut self, reserved_bytes: usize) {
+        self.reserved_bytes = self.reserved_bytes.saturating_sub(reserved_bytes);
+    }
+
+    fn insert_if_fits(&mut self, unit_id: usize, frames: Vec<CachedBaseFrame>) -> bool {
+        let bytes: usize = frames.iter().map(CachedBaseFrame::byte_len).sum();
+        if !self.can_fit(bytes) {
+            return false;
+        }
+        if let Some(old) = self.entries.insert(unit_id, frames) {
+            let old_bytes: usize = old.iter().map(CachedBaseFrame::byte_len).sum();
+            self.used_bytes = self.used_bytes.saturating_sub(old_bytes);
+        }
+        self.used_bytes = self.used_bytes.saturating_add(bytes);
+        true
+    }
+
+    fn get(&mut self, unit_id: usize) -> Option<&[CachedBaseFrame]> {
+        if let Some(frames) = self.entries.get(&unit_id) {
+            self.hits += 1;
+            Some(frames.as_slice())
+        } else {
+            self.misses += 1;
+            None
+        }
+    }
+
+    fn retain_active(&mut self, active_unit_ids: &[usize]) {
+        self.entries.retain(|unit_id, frames| {
+            let keep = active_unit_ids.contains(unit_id);
+            if !keep {
+                let bytes: usize = frames.iter().map(CachedBaseFrame::byte_len).sum();
+                self.used_bytes = self.used_bytes.saturating_sub(bytes);
+            }
+            keep
+        });
+    }
+}
+
 fn accumulate_luma_histogram(planes: &Planes, depth: Depth, hist: &mut [u64; 256]) {
     match depth {
         Depth::Eight => {
@@ -164,13 +331,18 @@ struct WindowJob {
     unit_id: usize,
     frames: Vec<Planes>,
     luma_histogram: [u64; 256],
+    keep_for_cache: bool,
+    keep_chroma: bool,
+    reserved_bytes: usize,
 }
+
+type WorkerOutcome = Result<(UnitMeasurement, Option<(Vec<CachedBaseFrame>, usize)>), (anyhow::Error, usize)>;
 
 enum MeasureRunner {
     Single(Box<PlanarDenoiser>),
     Pool {
         tx: Option<crossbeam_channel::Sender<WindowJob>>,
-        rx: crossbeam_channel::Receiver<Result<UnitMeasurement, anyhow::Error>>,
+        rx: crossbeam_channel::Receiver<WorkerOutcome>,
         handles: Vec<thread::JoinHandle<()>>,
     },
 }
@@ -192,7 +364,7 @@ impl MeasureRunner {
         }
 
         let (job_tx, job_rx) = crossbeam_channel::bounded::<WindowJob>(0);
-        let (res_tx, res_rx) = crossbeam_channel::unbounded::<Result<UnitMeasurement, anyhow::Error>>();
+        let (res_tx, res_rx) = crossbeam_channel::unbounded::<WorkerOutcome>();
         let mut handles = Vec::with_capacity(workers);
 
         for worker_id in 0..workers {
@@ -217,7 +389,7 @@ impl MeasureRunner {
                         match created {
                             Ok(denoiser) => denoiser_slot = Some(denoiser),
                             Err(err) => {
-                                let _ = res_tx.send(Err(err));
+                                let _ = res_tx.send(Err((err, job.reserved_bytes)));
                                 continue;
                             },
                         }
@@ -225,7 +397,27 @@ impl MeasureRunner {
                     let denoiser = denoiser_slot.as_mut().expect("denoiser initialized");
                     let outcome =
                         measure_window_on_denoiser(denoiser, &job.frames, job.unit_id, job.luma_histogram);
-                    if res_tx.send(outcome).is_err() {
+                    let wrapped = match outcome {
+                        Ok(measurement) => {
+                            let cached = if job.keep_for_cache {
+                                let moved: Vec<CachedBaseFrame> = job
+                                    .frames
+                                    .into_iter()
+                                    .map(|planes| CachedBaseFrame::from_planes(planes, job.keep_chroma))
+                                    .collect();
+                                Some((moved, job.reserved_bytes))
+                            } else {
+                                drop(job.frames);
+                                None
+                            };
+                            Ok((measurement, cached))
+                        },
+                        Err(err) => {
+                            drop(job.frames);
+                            Err((err, job.reserved_bytes))
+                        },
+                    };
+                    if res_tx.send(wrapped).is_err() {
                         break;
                     }
                 }
@@ -240,63 +432,101 @@ impl MeasureRunner {
         })
     }
 
-    fn measure_pass(
+    fn measure_base_pass(
         &mut self,
-        temp_ivf: &Path,
+        base_reader: &mut BestSourceReader,
         ivf_layout: FrameLayout,
         ordered: &[(TargetUnitWindow, RangeInclusive<u64>)],
+        diff_format: DiffFrameFormat,
+        base_cache: &mut BaseWindowCache,
         progress: &ApplyProgressBar,
     ) -> Result<Vec<UnitMeasurement>, anyhow::Error> {
-        let (mut reader, _) = open_bestsource(temp_ivf, IndexCache::Disabled, false)?;
         let active_count = ordered.len();
+        let keep_chroma = diff_format.measure_chroma;
+        let frame_bytes = BaseWindowCache::frame_byte_len(diff_format);
 
         match self {
             Self::Single(denoiser) => {
                 let mut measurements = Vec::with_capacity(active_count);
-                for (scene_idx, (window, sliced_range)) in ordered.iter().enumerate() {
-                    progress.set_scene(scene_idx + 1, active_count);
-                    let len = (*sliced_range.end() - *sliced_range.start() + 1) as usize;
+                for (scene_idx, (window, base_range)) in ordered.iter().enumerate() {
+                    progress.set_base_scene(scene_idx + 1, active_count);
+                    let len = (*base_range.end() - *base_range.start() + 1) as usize;
                     let mut frames = Vec::with_capacity(len);
                     let mut hist = [0u64; 256];
-                    for temp_idx in *sliced_range.start()..=*sliced_range.end() {
-                        let planes = reader.read_planes_at(temp_idx as i64, ivf_layout)?;
+                    for frame_idx in *base_range.start()..=*base_range.end() {
+                        let planes = base_reader.read_planes_at(frame_idx as i64, ivf_layout)?;
                         accumulate_luma_histogram(&planes, ivf_layout.depth, &mut hist);
                         frames.push(planes);
                         progress.inc_frame();
                     }
                     let m = measure_window_on_denoiser(denoiser, &frames, window.unit_id, hist)?;
+                    let window_bytes = len.saturating_mul(frame_bytes);
+                    if base_cache.can_fit(window_bytes) {
+                        let cached: Vec<CachedBaseFrame> = frames
+                            .into_iter()
+                            .map(|planes| CachedBaseFrame::from_planes(planes, keep_chroma))
+                            .collect();
+                        base_cache.insert_if_fits(window.unit_id, cached);
+                    }
                     measurements.push(m);
                 }
                 Ok(measurements)
             },
             Self::Pool { tx, rx, .. } => {
                 let sender = tx.as_ref().expect("worker pool is active");
-                for (scene_idx, (window, sliced_range)) in ordered.iter().enumerate() {
-                    progress.set_scene(scene_idx + 1, active_count);
-                    let len = (*sliced_range.end() - *sliced_range.start() + 1) as usize;
+                for (scene_idx, (window, base_range)) in ordered.iter().enumerate() {
+                    progress.set_base_scene(scene_idx + 1, active_count);
+                    let len = (*base_range.end() - *base_range.start() + 1) as usize;
                     let mut frames = Vec::with_capacity(len);
                     let mut hist = [0u64; 256];
-                    for temp_idx in *sliced_range.start()..=*sliced_range.end() {
-                        let planes = reader.read_planes_at(temp_idx as i64, ivf_layout)?;
+                    for frame_idx in *base_range.start()..=*base_range.end() {
+                        let planes = base_reader.read_planes_at(frame_idx as i64, ivf_layout)?;
                         accumulate_luma_histogram(&planes, ivf_layout.depth, &mut hist);
                         frames.push(planes);
                         progress.inc_frame();
                     }
-                    sender
+                    let window_bytes = len.saturating_mul(frame_bytes);
+                    let keep_for_cache = base_cache.try_reserve(window_bytes);
+                    let reserved_bytes = if keep_for_cache { window_bytes } else { 0 };
+                    if sender
                         .send(WindowJob {
                             unit_id: window.unit_id,
                             frames,
                             luma_histogram: hist,
+                            keep_for_cache,
+                            keep_chroma,
+                            reserved_bytes,
                         })
-                        .map_err(|_| anyhow::anyhow!("closed-loop measurement worker disconnected"))?;
+                        .is_err()
+                    {
+                        base_cache.release_reserved(reserved_bytes);
+                        anyhow::bail!("closed-loop measurement worker disconnected");
+                    }
                 }
 
                 let mut measurements = Vec::with_capacity(active_count);
+                let mut first_err: Option<anyhow::Error> = None;
                 for _ in 0..active_count {
-                    let result = rx
+                    match rx
                         .recv()
-                        .map_err(|_| anyhow::anyhow!("closed-loop measurement worker disconnected"))??;
-                    measurements.push(result);
+                        .map_err(|_| anyhow::anyhow!("closed-loop measurement worker disconnected"))?
+                    {
+                        Ok((measurement, cached)) => {
+                            if let Some((frames, reserved)) = cached {
+                                base_cache.commit_reserved(measurement.unit_id, frames, reserved);
+                            }
+                            measurements.push(measurement);
+                        },
+                        Err((err, reserved)) => {
+                            base_cache.release_reserved(reserved);
+                            if first_err.is_none() {
+                                first_err = Some(err);
+                            }
+                        },
+                    }
+                }
+                if let Some(err) = first_err {
+                    return Err(err);
                 }
                 Ok(measurements)
             },
@@ -335,6 +565,14 @@ fn read_avds_file(path: &Path, groups: &[AvdsGroup]) -> Result<(AvdsMeta, Vec<Av
 
 /// Runs `av-denoise synthesize av1-apply`.
 pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::Error> {
+    run_av1_apply_with_cache_budget(args, globals, DEFAULT_BASE_CACHE_BYTES)
+}
+
+pub(crate) fn run_av1_apply_with_cache_budget(
+    args: &Av1ApplyArgs,
+    globals: &Args,
+    cache_budget_bytes: usize,
+) -> Result<(), anyhow::Error> {
     if args.workers == Some(0) {
         anyhow::bail!("--workers must be at least 1");
     }
@@ -355,7 +593,7 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
         .map(|path| StagedFile::create(path, "grain table"))
         .transpose()?;
 
-    // 3. Validate 4:0:0 grayscale constraint when closed-loop GPU measurement is requested.
+    // 3. Validate 4:0:0 grayscale constraint when closed-loop measurement is requested.
     if index.sequence().subsampling == Av1Subsampling::Yuv400 && args.passes > 0 {
         anyhow::bail!(
             "closed-loop av1-apply (--passes > 0) does not support 4:0:0 grayscale streams; \
@@ -427,71 +665,9 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
     let refine_opts = args.refine_options();
     let run_closed_loop = args.passes > 0 && depth_options.strength > 0.0;
 
-    // 5. Pre-loop GPU init & kernel tuning before Pass 0 / ApplyProgressBar.
+    // 5. Build initial safeguarded open-loop candidate parameters and SNR windows.
+    progress.set_spinner("preparing initial grain");
     let mut scorer = seed_scorer(globals);
-
-    let loop_setup = if run_closed_loop {
-        let (mut input_reader, input_info) = open_bestsource(&args.input, IndexCache::Disabled, false)?;
-        let ivf_layout = input_info.layout;
-        let device_mem = selected_device_memory_bytes(&globals.accelerators, &globals.device);
-        let workers = resolve_workers(ivf_layout, device_mem, args.workers);
-
-        let nl4d_options = Nl4dOptions {
-            grain_data: true,
-            ..Nl4dOptions::default()
-        };
-        let intent = if depth_options.chroma {
-            ChannelIntent::LumaChroma
-        } else {
-            ChannelIntent::Luma
-        };
-        let plane_opts = PlaneOptions {
-            accelerators: globals.accelerators.clone(),
-            device: globals.device,
-            intent,
-            mode: DenoisingMode::Temporal {
-                radius: nl4d_options.temporal_radius,
-            },
-            algorithm: Algorithm::Nl4d(nl4d_options),
-            luma_strength: None,
-            chroma_strength: None,
-            luma_lambda_ht: None,
-            chroma_lambda_ht: None,
-            luma_sigma_scale: None,
-            chroma_sigma_scale: None,
-            luma_lambda_ht_scale: None,
-            chroma_lambda_ht_scale: None,
-            tuning: args.tuning_mode(),
-            deterministic: args.deterministic,
-        };
-
-        if !is_tuned(&plane_opts, ivf_layout) {
-            progress.finish();
-            let needed =
-                tuning_frame_count(&plane_opts, ivf_layout).min(index.display_frame_count() as usize);
-            let mut tune_frames = Vec::with_capacity(needed);
-            for frame_idx in 0..needed {
-                tune_frames.push(input_reader.read_planes_at(frame_idx as i64, ivf_layout)?);
-            }
-            if !tune_frames.is_empty() {
-                let tune_bar = TuneProgressBar::new(visibility.tuning);
-                let request = TuneRequest {
-                    force: false,
-                    mode: SearchMode::Families,
-                    progress: Some(tune_bar.callback()),
-                };
-                let _ = tune_planes(&plane_opts, ivf_layout, &tune_frames, &request);
-                tune_bar.finish();
-            }
-        }
-        drop(input_reader);
-
-        Some((ivf_layout, workers, worker_options(&plane_opts)))
-    } else {
-        None
-    };
-
-    // 6. Pass 0: build safeguarded open-loop candidate parameters.
     let mut fitter = ClosedLoopFitter::new(&scenes, &depth_options, &refine_opts, scorer.as_mut())?;
     if index.reused_show_existing() > 0 && fitter.runs().iter().any(|run| run.mode == GrainMode::Fresh) {
         tracing::warn!(
@@ -500,9 +676,12 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
         );
     }
 
-    // 7. Closed-loop refinement passes.
+    let mut initial_windows = fitter.active_windows();
+    initial_windows.sort_by_key(|w| w.window_first);
+
+    // 6. Optional Pass 0 base scan (nl4d once) + fast direct-diff Passes 1..=N (zero nl4d).
     let mut last_summary = None;
-    if let Some((ivf_layout, workers, worker_planes)) = loop_setup {
+    if run_closed_loop && !initial_windows.is_empty() {
         let mut temp_builder = tempfile::Builder::new();
         temp_builder.prefix("av1-apply-");
         let temp_dir = match &args.temp_dir {
@@ -510,12 +689,145 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
             None => temp_builder.tempdir(),
         }
         .context("unable to create temporary directory for closed-loop pass IVFs")?;
-        let temp_ivf = temp_dir.path().join("pass.ivf");
 
-        let mut runner = MeasureRunner::new(&worker_planes, ivf_layout, workers, args.shared_device)?;
-        let total_units = fitter.active_windows().len();
-        progress.start_passes(u64::from(args.passes));
+        // Obtain guaranteed grain-free base video, stripping stale FGS if present.
+        let mut base_ranges: HashMap<usize, RangeInclusive<u64>> =
+            HashMap::with_capacity(initial_windows.len());
+        let base_ivf_path = if index.sequence().film_grain_params_present {
+            progress.set_spinner("stripping existing FGS");
+            let base_ivf = temp_dir.path().join("base.ivf");
+            let base_file = File::create(&base_ivf)
+                .with_context(|| format!("unable to create temp base IVF at {}", base_ivf.display()))?;
+            let window_ranges: Vec<RangeInclusive<u64>> = initial_windows
+                .iter()
+                .map(|w| w.window_first..=w.window_last)
+                .collect();
+            let zero_map = FrameGrainMap::new(index.display_frame_count() as usize);
+            let (_, sliced_map) =
+                slice_and_rewrite_ivf(&args.input, base_file, &index, &window_ranges, &zero_map)?;
+            for (window, range) in initial_windows.iter().zip(sliced_map.window_ranges) {
+                base_ranges.insert(window.unit_id, range);
+            }
+            base_ivf
+        } else {
+            for window in &initial_windows {
+                base_ranges.insert(window.unit_id, window.window_first..=window.window_last);
+            }
+            args.input.clone()
+        };
 
+        let (mut base_reader, base_info) = open_bestsource(&base_ivf_path, IndexCache::Disabled, false)?;
+        let ivf_layout = base_info.layout;
+        let diff_format = diff_frame_format(ivf_layout, index.sequence().color_range, depth_options.chroma)?;
+        let mut base_cache = BaseWindowCache::new(cache_budget_bytes);
+
+        // Pass 0: one-time nl4d base scan (skipped completely when --skip-base-scan is set).
+        if !args.skip_base_scan {
+            let nl4d_options = Nl4dOptions {
+                grain_data: true,
+                ..Nl4dOptions::default()
+            };
+            let intent = if depth_options.chroma {
+                ChannelIntent::LumaChroma
+            } else {
+                ChannelIntent::Luma
+            };
+            let plane_opts = PlaneOptions {
+                accelerators: globals.accelerators.clone(),
+                device: globals.device,
+                intent,
+                mode: DenoisingMode::Temporal {
+                    radius: nl4d_options.temporal_radius,
+                },
+                algorithm: Algorithm::Nl4d(nl4d_options),
+                luma_strength: None,
+                chroma_strength: None,
+                luma_lambda_ht: None,
+                chroma_lambda_ht: None,
+                luma_sigma_scale: None,
+                chroma_sigma_scale: None,
+                luma_lambda_ht_scale: None,
+                chroma_lambda_ht_scale: None,
+                tuning: args.tuning_mode(),
+                deterministic: args.deterministic,
+            };
+
+            if !is_tuned(&plane_opts, ivf_layout) {
+                progress.finish();
+                let available_frames = base_info
+                    .estimated_frames
+                    .unwrap_or(index.display_frame_count() as usize);
+                let needed = tuning_frame_count(&plane_opts, ivf_layout).min(available_frames);
+                let mut tune_frames = Vec::with_capacity(needed);
+                for frame_idx in 0..needed {
+                    tune_frames.push(base_reader.read_planes_at(frame_idx as i64, ivf_layout)?);
+                }
+                if !tune_frames.is_empty() {
+                    let tune_bar = TuneProgressBar::new(visibility.tuning);
+                    let request = TuneRequest {
+                        force: false,
+                        mode: SearchMode::Families,
+                        progress: Some(tune_bar.callback()),
+                    };
+                    let _ = tune_planes(&plane_opts, ivf_layout, &tune_frames, &request);
+                    tune_bar.finish();
+                }
+            }
+
+            let device_mem = selected_device_memory_bytes(&globals.accelerators, &globals.device);
+            let workers = resolve_workers(ivf_layout, device_mem, args.workers);
+            let worker_planes = worker_options(&plane_opts);
+            let mut runner = MeasureRunner::new(&worker_planes, ivf_layout, workers, args.shared_device)?;
+
+            let mut pass0_ordered: Vec<(TargetUnitWindow, RangeInclusive<u64>)> = initial_windows
+                .iter()
+                .map(|w| (*w, base_ranges[&w.unit_id].clone()))
+                .collect();
+            pass0_ordered.sort_by_key(|(_, range)| *range.start());
+
+            let total_base_frames: u64 = pass0_ordered
+                .iter()
+                .map(|(_, range)| *range.end() - *range.start() + 1)
+                .sum();
+            progress.start_base_scan(pass0_ordered.len(), total_base_frames);
+
+            let base_measurements = runner.measure_base_pass(
+                &mut base_reader,
+                ivf_layout,
+                &pass0_ordered,
+                diff_format,
+                &mut base_cache,
+                &progress,
+            )?;
+            // Free all denoiser GPU VRAM immediately before Pass 1.
+            runner.shutdown()?;
+
+            let base_summary = fitter.apply_base_measurements(&base_measurements);
+            progress.finish_base_scan();
+
+            let still_active: Vec<usize> = fitter.active_windows().iter().map(|w| w.unit_id).collect();
+            base_cache.retain_active(&still_active);
+
+            tracing::info!(
+                pass = 0,
+                converged = base_summary.converged_units,
+                total = base_summary.total_units,
+                cached_windows = base_cache.entries.len(),
+                median_error = format_args!("{:.4}", base_summary.median_error),
+                max_error = format_args!("{:.4}", base_summary.max_error),
+                "base grain scan complete"
+            );
+            last_summary = Some(base_summary);
+        }
+
+        // Passes 1..=N: pure-CPU direct-diff r_fgs = decoded_with_fgs - decoded_without_fgs.
+        let total_units = initial_windows.len();
+        let pass_ivf = temp_dir.path().join("pass.ivf");
+        if !fitter.active_windows().is_empty() {
+            progress.start_passes(u64::from(args.passes));
+        }
+
+        let frame_bytes = BaseWindowCache::frame_byte_len(diff_format);
         for pass in 1..=args.passes {
             let active = fitter.active_windows();
             if active.is_empty() {
@@ -527,8 +839,8 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
             let window_ranges: Vec<RangeInclusive<u64>> =
                 active.iter().map(|w| w.window_first..=w.window_last).collect();
 
-            let temp_file = File::create(&temp_ivf)
-                .with_context(|| format!("unable to create temp IVF at {}", temp_ivf.display()))?;
+            let temp_file = File::create(&pass_ivf)
+                .with_context(|| format!("unable to create temp IVF at {}", pass_ivf.display()))?;
             let (_, sliced_map) =
                 slice_and_rewrite_ivf(&args.input, temp_file, &index, &window_ranges, &grain_map)?;
 
@@ -548,8 +860,53 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
                 total_frames,
             );
 
-            let measurements = runner.measure_pass(&temp_ivf, ivf_layout, &ordered, &progress)?;
-            let summary = fitter.apply_pass_measurements(pass, &measurements, scorer.as_mut())?;
+            let (mut fgs_reader, _) = open_bestsource(&pass_ivf, IndexCache::Disabled, false)?;
+            let mut diff_measurements = Vec::with_capacity(ordered.len());
+
+            for (scene_idx, (window, fgs_range)) in ordered.iter().enumerate() {
+                progress.set_scene(scene_idx + 1, ordered.len());
+                let margins = fitter.diff_margins(window.unit_id);
+                let mut acc = DiffWindowAccumulator::new(window.unit_id, diff_format, margins);
+
+                if let Some(cached_frames) = base_cache.get(window.unit_id) {
+                    for (cached, fgs_idx) in cached_frames.iter().zip(*fgs_range.start()..=*fgs_range.end()) {
+                        let fgs_planes = fgs_reader.read_planes_at(fgs_idx as i64, ivf_layout)?;
+                        let fgs_view = planes_to_diff_view(&fgs_planes, diff_format.measure_chroma);
+                        acc.push_frame(&cached.as_view(), &fgs_view)?;
+                        progress.inc_frame();
+                    }
+                } else {
+                    let base_range = &base_ranges[&window.unit_id];
+                    let window_len = (*base_range.end() - *base_range.start() + 1) as usize;
+                    let window_bytes = window_len.saturating_mul(frame_bytes);
+                    let mut to_cache = (pass < args.passes && base_cache.can_fit(window_bytes))
+                        .then(|| Vec::with_capacity(window_len));
+
+                    for (base_idx, fgs_idx) in
+                        (*base_range.start()..=*base_range.end()).zip(*fgs_range.start()..=*fgs_range.end())
+                    {
+                        let base_planes = base_reader.read_planes_at(base_idx as i64, ivf_layout)?;
+                        let fgs_planes = fgs_reader.read_planes_at(fgs_idx as i64, ivf_layout)?;
+                        let cached = CachedBaseFrame::from_planes(base_planes, diff_format.measure_chroma);
+                        let fgs_view = planes_to_diff_view(&fgs_planes, diff_format.measure_chroma);
+                        acc.push_frame(&cached.as_view(), &fgs_view)?;
+                        if let Some(buf) = &mut to_cache {
+                            buf.push(cached);
+                        }
+                        progress.inc_frame();
+                    }
+                    if let Some(buf) = to_cache {
+                        base_cache.insert_if_fits(window.unit_id, buf);
+                    }
+                }
+
+                diff_measurements.push(acc.finish());
+            }
+            drop(fgs_reader);
+
+            let summary = fitter.apply_diff_pass_measurements(pass, &diff_measurements, scorer.as_mut())?;
+            let still_active: Vec<usize> = fitter.active_windows().iter().map(|w| w.unit_id).collect();
+            base_cache.retain_active(&still_active);
             progress.finish_pass(u64::from(pass));
 
             tracing::info!(
@@ -557,17 +914,17 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
                 active = summary.active_units,
                 converged = summary.converged_units,
                 total = summary.total_units,
+                cache_hits = base_cache.hits,
+                cache_misses = base_cache.misses,
                 median_error = format_args!("{:.4}", summary.median_error),
                 max_error = format_args!("{:.4}", summary.max_error),
-                "closed-loop pass complete"
+                "closed-loop direct-diff pass complete"
             );
             last_summary = Some(summary);
         }
-
-        runner.shutdown()?;
     }
 
-    // 8. Finalize and rewrite full output IVF (and optional filmgrn1 table).
+    // 7. Finalize and rewrite full output IVF (and optional filmgrn1 table).
     let (final_entries, runs) = fitter.finalize();
     progress.set_spinner("writing output IVF");
 
