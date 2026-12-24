@@ -1,0 +1,425 @@
+use std::collections::HashMap;
+
+use super::super::chunk::TableSums;
+use super::super::consts::{CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
+use super::super::curve_guard::guarded_curve_median;
+use super::super::repeat::SeedScorer;
+use super::super::segment::{chunk_luma_sigmas, pooled_record, slice_median};
+use super::spectrum::{log_spectral_distance, normalized_ar_spectrum, spectrum_from_record};
+use super::update::{
+    build_pass_summary,
+    check_unit_converged,
+    compute_delivered_eff,
+    compute_scalar_error,
+    update_scaling_curve,
+};
+use super::{
+    ClosedLoopFitter,
+    FrozenGroupKey,
+    MIN_KNOT_FRAC,
+    PassSummary,
+    REGRESSION_FACTOR,
+    UnitMeasurement,
+};
+
+pub(super) struct ParsedMeasurement {
+    pub(super) luma_table: TableSums,
+    pub(super) luma_sigmas: Vec<f64>,
+    pub(super) meas_luma: Option<[f64; CURVE_KNOTS]>,
+    pub(super) populated_luma: [bool; CURVE_KNOTS],
+    pub(super) luma_meas_spec: Option<Vec<f64>>,
+    pub(super) chroma_tables: Option<[TableSums; CHROMA_PLANES]>,
+    pub(super) chroma_sigmas: [Vec<f64>; CHROMA_PLANES],
+    pub(super) meas_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+    pub(super) populated_chroma: [[bool; CURVE_KNOTS]; CHROMA_PLANES],
+    pub(super) chroma_meas_spec: [Option<Vec<f64>>; CHROMA_PLANES],
+}
+
+impl ClosedLoopFitter {
+    /// Processes `nl4d` measurements from `pass`, updating scaling curves, AR spectra, seeds,
+    /// convergence flags, and best-observed snapshots.
+    pub fn apply_pass_measurements(
+        &mut self,
+        pass: u32,
+        measurements: &[UnitMeasurement],
+        scorer: &mut dyn SeedScorer,
+    ) -> Result<PassSummary, anyhow::Error> {
+        let active_units = measurements.len();
+        let mut parsed_map: HashMap<usize, ParsedMeasurement> = HashMap::with_capacity(measurements.len());
+        let mut measured_frozen_runs: Vec<FrozenGroupKey> = Vec::new();
+
+        // 1. Aggregate multi-chunk measurements and handle unmeasurable units on Pass 1.
+        for m in measurements {
+            let Some(unit) = self.units.get_mut(m.unit_id) else {
+                continue;
+            };
+            let parsed = parse_unit_measurement(m, &self.edges);
+
+            unit.latest_luma_table = Some(parsed.luma_table.clone());
+            unit.latest_luma_sigmas = parsed.luma_sigmas.clone();
+            if let Some(chroma_tables) = &parsed.chroma_tables {
+                unit.latest_chroma_tables = Some(chroma_tables.clone());
+                unit.latest_chroma_sigmas = parsed.chroma_sigmas.clone();
+            }
+
+            let unmeasurable =
+                parsed.luma_sigmas.is_empty() || !parsed.populated_luma.iter().any(|&populated| populated);
+            if pass == 1 && unmeasurable {
+                unit.converged = true;
+                unit.latest_error = Some(0.0);
+                continue;
+            }
+
+            if let Some(run_id) = unit.frozen_run_id
+                && !measured_frozen_runs.contains(&run_id)
+            {
+                measured_frozen_runs.push(run_id);
+            }
+            parsed_map.insert(m.unit_id, parsed);
+        }
+
+        // 2. Compute actual delivered sigma_eff, rendered AR spectra S_cmd^(t), error E^(pass)(u),
+        //    best-state updates, and regression rollback BEFORE Step 3 mutates frozen runs.
+        let mut eff_luma_map: HashMap<usize, [f64; CURVE_KNOTS]> = HashMap::new();
+        let mut eff_chroma_map: HashMap<usize, [[f64; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
+        let mut luma_sat_ceil_map: HashMap<usize, [bool; CURVE_KNOTS]> = HashMap::new();
+        let mut chroma_sat_ceil_map: HashMap<usize, [[bool; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
+        let mut lsd_y_map: HashMap<usize, Option<f64>> = HashMap::new();
+        let mut lsd_c_map: HashMap<usize, [Option<f64>; CHROMA_PLANES]> = HashMap::new();
+        let mut rendered_luma_spec_map: HashMap<usize, Vec<f64>> = HashMap::new();
+        let mut rendered_chroma_spec_map: HashMap<usize, Option<[Vec<f64>; CHROMA_PLANES]>> = HashMap::new();
+
+        for (&unit_id, parsed) in &parsed_map {
+            let unit = &self.units[unit_id];
+            let (eff_luma, eff_chroma, luma_ceil, chroma_ceil) =
+                compute_delivered_eff(unit, &self.frozen_runs, &mut self.sigmas);
+
+            let rendered_luma_w = unit
+                .frozen_run_id
+                .map(|id| self.frozen_runs[&id].luma_weights)
+                .unwrap_or(unit.luma_weights);
+            rendered_luma_spec_map.insert(unit_id, normalized_ar_spectrum(&rendered_luma_w));
+
+            let rendered_chroma_w = unit
+                .frozen_run_id
+                .and_then(|id| self.frozen_runs[&id].chroma_weights)
+                .or(unit.chroma_weights);
+            rendered_chroma_spec_map.insert(
+                unit_id,
+                rendered_chroma_w.map(|[cb, cr]| [normalized_ar_spectrum(&cb), normalized_ar_spectrum(&cr)]),
+            );
+
+            let lsd_y = parsed.luma_meas_spec.as_ref().map(|meas_spec| {
+                let target_spec = unit
+                    .frozen_run_id
+                    .map(|id| self.frozen_runs[&id].target_luma_spec.as_slice())
+                    .unwrap_or(unit.target_luma_spec.as_slice());
+                log_spectral_distance(meas_spec, target_spec)
+            });
+
+            let mut lsd_c = [None, None];
+            if let Some(target_c_specs) = unit
+                .frozen_run_id
+                .and_then(|id| self.frozen_runs[&id].target_chroma_spec.as_ref())
+                .or(unit.target_chroma_spec.as_ref())
+            {
+                for p in 0..CHROMA_PLANES {
+                    if let Some(meas_spec) = &parsed.chroma_meas_spec[p] {
+                        lsd_c[p] = Some(log_spectral_distance(meas_spec, &target_c_specs[p]));
+                    }
+                }
+            }
+
+            let error = compute_scalar_error(unit, parsed, lsd_y, lsd_c);
+            let unit_mut = &mut self.units[unit_id];
+            unit_mut.latest_error = Some(error);
+            if error <= unit_mut.best_error {
+                unit_mut.best_error = error;
+                unit_mut.best_state = unit_mut.snapshot();
+            } else if error > REGRESSION_FACTOR * unit_mut.best_error {
+                let best = unit_mut.best_state.clone();
+                unit_mut.restore(&best);
+                unit_mut.step_scale = (unit_mut.step_scale * 0.5).max(0.125);
+            }
+
+            eff_luma_map.insert(unit_id, eff_luma);
+            if let Some(ec) = eff_chroma {
+                eff_chroma_map.insert(unit_id, ec);
+            }
+            luma_sat_ceil_map.insert(unit_id, luma_ceil);
+            if let Some(cc) = chroma_ceil {
+                chroma_sat_ceil_map.insert(unit_id, cc);
+            }
+            lsd_y_map.insert(unit_id, lsd_y);
+            lsd_c_map.insert(unit_id, lsd_c);
+        }
+
+        // Update best-observed frozen-run AR/seed snapshot from aggregate error across its segments.
+        measured_frozen_runs.sort_unstable();
+        for &run_id in &measured_frozen_runs {
+            let mut err_sum = 0.0f64;
+            let mut err_cnt = 0usize;
+            for unit in &self.units {
+                if unit.frozen_run_id == Some(run_id)
+                    && let Some(e) = unit.latest_error
+                    && e.is_finite()
+                {
+                    err_sum += e;
+                    err_cnt += 1;
+                }
+            }
+            if err_cnt > 0
+                && let Some(rs) = self.frozen_runs.get_mut(&run_id)
+            {
+                let run_error = err_sum / err_cnt as f64;
+                if run_error <= rs.best_run_error {
+                    rs.best_run_error = run_error;
+                    rs.best_state = rs.snapshot();
+                }
+            }
+        }
+
+        // 3. Frozen-run pooled AR refinement, directional anomaly seed blacklisting, and reopening.
+        let mut frozen_run_changed: HashMap<FrozenGroupKey, bool> = HashMap::new();
+        for run_id in measured_frozen_runs {
+            let changed = self.update_frozen_run(run_id, scorer)?;
+            frozen_run_changed.insert(run_id, changed);
+            if changed {
+                for unit in &mut self.units {
+                    if unit.frozen_run_id == Some(run_id) {
+                        let rs = &self.frozen_runs[&run_id];
+                        unit.ar_coeffs = rs.ar_coeffs;
+                        unit.luma_weights = rs.luma_weights;
+                        unit.ar_shift = rs.ar_shift;
+                        unit.grain_scale_shift = rs.grain_scale_shift;
+                        if unit.target_chroma.is_some() {
+                            unit.chroma_coeffs = rs.chroma_coeffs;
+                            unit.chroma_weights = rs.chroma_weights;
+                        }
+                        unit.converged = false;
+                    }
+                }
+            }
+        }
+
+        // 4. Per-unit convergence check, fresh AR update, and scaling update.
+        let mut unit_ids: Vec<usize> = parsed_map.keys().copied().collect();
+        unit_ids.sort_unstable();
+        for unit_id in unit_ids {
+            let parsed = &parsed_map[&unit_id];
+            let eff_luma = eff_luma_map[&unit_id];
+            let eff_chroma = eff_chroma_map.get(&unit_id).copied();
+            let luma_ceil = luma_sat_ceil_map[&unit_id];
+            let chroma_ceil = chroma_sat_ceil_map.get(&unit_id).copied();
+            let lsd_y = lsd_y_map[&unit_id];
+            let lsd_c = lsd_c_map[&unit_id];
+
+            let run_changed = self.units[unit_id]
+                .frozen_run_id
+                .and_then(|id| frozen_run_changed.get(&id).copied())
+                .unwrap_or(false);
+
+            let is_converged = !run_changed
+                && check_unit_converged(
+                    &self.units[unit_id],
+                    parsed,
+                    &eff_luma,
+                    eff_chroma.as_ref(),
+                    &luma_ceil,
+                    chroma_ceil.as_ref(),
+                    lsd_y,
+                    lsd_c,
+                    self.refine.tolerance,
+                );
+
+            if is_converged {
+                self.units[unit_id].converged = true;
+                continue;
+            }
+
+            // Use the rendered spectrum S_cmd^(t) snapshotted BEFORE Step 3 / fresh AR update.
+            let rendered_luma_spec = rendered_luma_spec_map
+                .remove(&unit_id)
+                .expect("rendered luma spectrum snapshotted");
+            let ar_lsd_cmd_luma = self.units[unit_id]
+                .prev_cmd_luma_spec
+                .as_ref()
+                .map_or(0.0, |prev| log_spectral_distance(&rendered_luma_spec, prev));
+
+            let rendered_chroma_spec = rendered_chroma_spec_map
+                .remove(&unit_id)
+                .expect("rendered chroma spectrum snapshotted");
+            let ar_lsd_cmd_chroma = match (
+                rendered_chroma_spec.as_ref(),
+                self.units[unit_id].prev_cmd_chroma_spec.as_ref(),
+            ) {
+                (Some([cb, cr]), Some([pcb, pcr])) => {
+                    [log_spectral_distance(cb, pcb), log_spectral_distance(cr, pcr)]
+                },
+                _ => [0.0, 0.0],
+            };
+
+            // Fresh-unit AR update (Y, and Cb/Cr if chroma) + joint reconciliation + fresh pool refresh.
+            if self.units[unit_id].frozen_run_id.is_none() {
+                self.update_fresh_unit_ar(unit_id, parsed, scorer)?;
+            }
+
+            // Scaling curve updates (luma and chroma).
+            let unit = &mut self.units[unit_id];
+            let step_scale = unit.step_scale;
+            if let Some(meas_luma) = parsed.meas_luma {
+                unit.cmd_luma = update_scaling_curve(
+                    pass,
+                    &unit.target_luma,
+                    &unit.cmd_luma,
+                    &eff_luma,
+                    &meas_luma,
+                    &parsed.populated_luma,
+                    unit.prev_eff_luma.as_ref(),
+                    unit.prev_meas_luma.as_ref(),
+                    ar_lsd_cmd_luma,
+                    step_scale,
+                );
+                unit.prev_eff_luma = Some(eff_luma);
+                unit.prev_meas_luma = Some(meas_luma);
+            }
+
+            if let (Some(target_c), Some(cmd_c), Some(eff_c), Some(meas_c)) = (
+                unit.target_chroma,
+                unit.cmd_chroma,
+                eff_chroma,
+                parsed.meas_chroma,
+            ) {
+                let mut next_c = cmd_c;
+                for p in 0..CHROMA_PLANES {
+                    next_c[p] = update_scaling_curve(
+                        pass,
+                        &target_c[p],
+                        &cmd_c[p],
+                        &eff_c[p],
+                        &meas_c[p],
+                        &parsed.populated_chroma[p],
+                        unit.prev_eff_chroma.as_ref().map(|e| &e[p]),
+                        unit.prev_meas_chroma.as_ref().map(|m| &m[p]),
+                        ar_lsd_cmd_chroma[p],
+                        step_scale,
+                    );
+                }
+                unit.cmd_chroma = Some(next_c);
+                unit.prev_eff_chroma = Some(eff_c);
+                unit.prev_meas_chroma = Some(meas_c);
+            }
+
+            unit.prev_cmd_luma_spec = Some(rendered_luma_spec);
+            unit.prev_cmd_chroma_spec = rendered_chroma_spec;
+        }
+
+        // 5. Build PassSummary.
+        Ok(build_pass_summary(pass, active_units, &self.units))
+    }
+}
+
+pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> ParsedMeasurement {
+    let mut luma_table = TableSums::zeroed();
+    let mut luma_sigmas = Vec::new();
+    let mut luma_curves = Vec::new();
+    for chunk in &m.luma_chunks {
+        luma_table.add(&chunk.summed_table());
+        let (s, c) = chunk_luma_sigmas(chunk);
+        luma_sigmas.extend(s);
+        luma_curves.extend(c);
+    }
+
+    let meas_luma = guarded_curve_median(&luma_curves, &luma_sigmas);
+    let luma_meas_spec = slice_median(&luma_sigmas)
+        .and_then(|med| pooled_record(&luma_table, med, edges))
+        .and_then(|rec| spectrum_from_record(&rec));
+
+    let hist_total: u64 = m.luma_histogram.iter().sum();
+    let mut knot_hist_ok = [false; CURVE_KNOTS];
+    if hist_total > 0 {
+        for (k, &luma) in CURVE_LUMA_KNOTS.iter().enumerate() {
+            let lo = usize::from(luma.saturating_sub(32));
+            let hi = usize::from(luma.saturating_add(32));
+            let count: u64 = m.luma_histogram[lo..=hi].iter().sum();
+            knot_hist_ok[k] = (count as f64 / hist_total as f64) >= MIN_KNOT_FRAC;
+        }
+    }
+
+    let mut populated_luma = [false; CURVE_KNOTS];
+    if let Some(ml) = meas_luma {
+        for k in 0..CURVE_KNOTS {
+            populated_luma[k] = knot_hist_ok[k] && ml[k].is_finite() && ml[k] > 0.0;
+        }
+    }
+
+    let (chroma_tables, chroma_sigmas, meas_chroma, populated_chroma, chroma_meas_spec) =
+        if !m.chroma_chunks.is_empty() {
+            let mut tables = [TableSums::zeroed(), TableSums::zeroed()];
+            let mut sigmas = [Vec::new(), Vec::new()];
+            let mut curves = [Vec::new(), Vec::new()];
+            for chunk in &m.chroma_chunks {
+                for (p, table) in tables.iter_mut().enumerate() {
+                    table.add(&chunk.summed_chroma_table(p));
+                }
+                let (frames, _) = chunk.frame_sigma.as_chunks::<CHROMA_SIGMA_LEN>();
+                for frame in frames {
+                    for p in 0..CHROMA_PLANES {
+                        let s = f64::from(frame[p]);
+                        let start = CHROMA_PLANES + p * CURVE_KNOTS;
+                        let mut c = [0.0f64; CURVE_KNOTS];
+                        for (slot, &v) in c.iter_mut().zip(&frame[start..start + CURVE_KNOTS]) {
+                            *slot = f64::from(v);
+                        }
+                        let s_pos = s.is_finite() && s > 0.0;
+                        let c_pos = c.iter().all(|v| v.is_finite()) && c.iter().any(|&v| v > 0.0);
+                        if s_pos {
+                            sigmas[p].push(s);
+                        }
+                        if s_pos || c_pos {
+                            curves[p].push(c);
+                        }
+                    }
+                }
+            }
+            let cb_med = guarded_curve_median(&curves[0], &sigmas[0]);
+            let cr_med = guarded_curve_median(&curves[1], &sigmas[1]);
+            let meas_c = cb_med.zip(cr_med).map(|(cb, cr)| [cb, cr]);
+            let mut pop_c = [[false; CURVE_KNOTS]; CHROMA_PLANES];
+            if let Some(mc) = meas_c {
+                for p in 0..CHROMA_PLANES {
+                    for k in 0..CURVE_KNOTS {
+                        pop_c[p][k] = knot_hist_ok[k] && mc[p][k].is_finite() && mc[p][k] > 0.0;
+                    }
+                }
+            }
+            let mut specs = [None, None];
+            for p in 0..CHROMA_PLANES {
+                specs[p] = slice_median(&sigmas[p])
+                    .and_then(|med| pooled_record(&tables[p], med, edges))
+                    .and_then(|rec| spectrum_from_record(&rec));
+            }
+            (Some(tables), sigmas, meas_c, pop_c, specs)
+        } else {
+            (
+                None,
+                [Vec::new(), Vec::new()],
+                None,
+                [[false; CURVE_KNOTS]; 2],
+                [None, None],
+            )
+        };
+
+    ParsedMeasurement {
+        luma_table,
+        luma_sigmas,
+        meas_luma,
+        populated_luma,
+        luma_meas_spec,
+        chroma_tables,
+        chroma_sigmas,
+        meas_chroma,
+        populated_chroma,
+        chroma_meas_spec,
+    }
+}
