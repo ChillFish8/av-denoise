@@ -1,0 +1,419 @@
+use super::compose::{
+    compose_lags,
+    ComposeLagEntry,
+    ComposeScratch,
+    ComposedSceneLags,
+    OffsetMode,
+    MAX_COMPOSE_STEPS,
+};
+use super::consistency::run_fb_consistency_and_cut;
+use super::constants::PAIR_FLAG_CUT;
+use super::guide::{build_guide_frame, GuideLayout, GuideRing};
+use super::params::FlowParams;
+use super::patchmatch::{run_patchmatch, PatchMatchScratch};
+use super::repeat::{run_repeat_check, RepeatScratch};
+use super::ring::{BackwardFlow, FlowRing, FlowRingBuffers, FlowRingLayout};
+use super::smooth::run_edge_aware_smooth;
+use super::subpixel::run_ic_subpixel;
+use crate::engine::align::StorageAlign;
+use crate::gpu::{zero_words, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::motion::pass::grid::{fine_motion_ctx, PassGrid};
+use crate::motion::pass::params::FINE;
+use crate::motion::pass::ring::lag_slice;
+use crate::motion::MotionCtx;
+
+/// Adjacent-pair bidirectional optical flow engine with on-demand multi-lag composition.
+pub(crate) struct FlowPass {
+    guide_layout: GuideLayout,
+    pass_grid: PassGrid,
+    align: StorageAlign,
+    guides: GuideRing,
+    repeat_scratch: RepeatScratch,
+    pm_scratch: PatchMatchScratch,
+    ic_active: GpuBuffer,
+    flow_ring: FlowRing,
+    compose_scratch: ComposeScratch,
+    params: FlowParams,
+    subpixel_enabled: bool,
+    last_frame: Option<u64>,
+    pair_frames: Vec<Option<u64>>,
+    neg_one_conf: GpuBuffer,
+}
+
+impl FlowPass {
+    /// Allocates GPU buffers for a `width x height` frame stream with `ring_depth` pair slots.
+    pub(crate) fn new(
+        client: &GpuClient,
+        width: u32,
+        height: u32,
+        temporal_radius: u32,
+        ring_depth: u32,
+        params: FlowParams,
+    ) -> Result<Self, GpuError> {
+        let align = StorageAlign::from_gpu_client(client);
+        let guide_layout = GuideLayout::new(width, height);
+        let pass_grid = PassGrid::for_level(width, height, &FINE);
+        let grid = fine_motion_ctx(width, height, temporal_radius.max(1), align);
+        let ring_depth = ring_depth.max(2);
+        let ring_layout = FlowRingLayout::new(&grid, ring_depth, align);
+
+        let guides = GuideRing::new(client, &guide_layout)?;
+        let repeat_scratch = RepeatScratch::new(client, &guide_layout)?;
+        repeat_scratch.reset(client)?;
+        let pm_scratch = PatchMatchScratch::new(client, &guide_layout)?;
+        let l1 = guide_layout.l1();
+        let ic_active_bytes = u64::from(l1.width) * u64::from(l1.height) * 2 * WORD_BYTES;
+        let ic_active = client.alloc(ic_active_bytes)?;
+        let flow_ring = FlowRing::new(client, ring_layout)?;
+        let max_lags = (2 * temporal_radius.max(2)) as usize;
+        let compose_scratch = ComposeScratch::new(client, max_lags)?;
+
+        let conf_words = (grid.confidence_bytes_per_neighbour() / WORD_BYTES) as usize;
+        let neg_one_conf = client.upload_read_only(&vec![-1.0_f32; conf_words])?;
+
+        Ok(Self {
+            guide_layout,
+            pass_grid,
+            align,
+            guides,
+            repeat_scratch,
+            pm_scratch,
+            ic_active,
+            flow_ring,
+            compose_scratch,
+            params,
+            subpixel_enabled: true,
+            last_frame: None,
+            pair_frames: vec![None; ring_depth as usize],
+            neg_one_conf,
+        })
+    }
+
+    /// Enables or disables Stage 3 IC sub-pixel polish.
+    pub(crate) fn set_subpixel(&mut self, enabled: bool) {
+        self.subpixel_enabled = enabled;
+    }
+
+    /// Returns the guide pyramid layout.
+    #[cfg(test)]
+    pub(crate) fn guide_layout(&self) -> &GuideLayout {
+        &self.guide_layout
+    }
+
+    /// Allocates a depth-1, span-4 scratch buffer set for `compose_scene_lags`.
+    #[cfg(test)]
+    pub(crate) fn alloc_scene_lags(&self, client: &GpuClient) -> Result<ComposedSceneLags, GpuError> {
+        ComposedSceneLags::new(client, &self.pass_grid, self.align)
+    }
+
+    /// Ingests frame `frame`'s luma plane, building its Stage 0 guide and solving Stages 1 to 5
+    /// for adjacent pair `(frame - 1, frame)` when `frame > 0`.
+    pub(crate) fn add_frame(
+        &mut self,
+        client: &GpuClient,
+        frame: u64,
+        plane: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        let curr_slot = (frame as usize) & 1;
+        build_guide_frame(
+            client,
+            plane,
+            curr_slot,
+            &self.guide_layout,
+            &mut self.guides,
+            self.params.census_tau_min,
+            self.params.census_tau_scale,
+        )?;
+
+        if self.last_frame.is_some_and(|prev| prev + 1 == frame) {
+            let prev_slot = ((frame - 1) as usize) & 1;
+            let pair_slot = (frame % u64::from(self.flow_ring.layout.depth)) as u32;
+            let prev_guide = self.guides.slot(prev_slot);
+            let curr_guide = self.guides.slot(curr_slot);
+
+            run_repeat_check(
+                client,
+                prev_guide,
+                curr_guide,
+                &self.guide_layout,
+                pair_slot,
+                self.subpixel_enabled,
+                &self.flow_ring,
+                &self.repeat_scratch,
+            )?;
+
+            let pm_out = run_patchmatch(
+                client,
+                prev_guide,
+                curr_guide,
+                &self.guide_layout,
+                &self.flow_ring,
+                &self.repeat_scratch,
+                &self.pm_scratch,
+                frame as u32,
+                &self.params,
+            )?;
+
+            let smooth_in = if self.subpixel_enabled {
+                let ic_out = if std::ptr::eq(pm_out, &self.pm_scratch.ping) {
+                    &self.pm_scratch.pong
+                } else {
+                    &self.pm_scratch.ping
+                };
+                run_ic_subpixel(
+                    client,
+                    prev_guide,
+                    curr_guide,
+                    &self.guide_layout,
+                    pm_out,
+                    ic_out,
+                    &self.ic_active,
+                    self.pm_scratch.dir_stride_words(),
+                    &self.repeat_scratch,
+                    &self.params,
+                )?;
+                ic_out
+            } else {
+                pm_out
+            };
+
+            run_edge_aware_smooth(
+                client,
+                prev_guide,
+                curr_guide,
+                &self.guide_layout,
+                smooth_in,
+                &self.ic_active,
+                self.pm_scratch.dir_stride_words(),
+                self.subpixel_enabled,
+                &self.flow_ring,
+                pair_slot,
+                &self.repeat_scratch,
+            )?;
+
+            run_fb_consistency_and_cut(
+                client,
+                prev_guide,
+                curr_guide,
+                &self.guide_layout,
+                &self.flow_ring,
+                pair_slot,
+                &self.repeat_scratch,
+                &self.params,
+            )?;
+
+            self.pair_frames[pair_slot as usize] = Some(frame);
+        }
+
+        self.last_frame = Some(frame);
+        Ok(())
+    }
+
+    /// Returns the ring slot holding adjacent pair `(frame - 1, frame)`, if still resident.
+    pub(crate) fn pair_slot(&self, frame: u64) -> Option<u32> {
+        let slot = (frame % u64::from(self.flow_ring.layout.depth)) as usize;
+        (self.pair_frames[slot] == Some(frame)).then_some(slot as u32)
+    }
+
+    /// Whether adjacent pair `(frame - 1, frame)` is resident in the flow ring.
+    #[expect(dead_code, reason = "used by FrameFront in Task 8")]
+    pub(crate) fn holds_pair(&self, frame: u64) -> bool {
+        self.pair_slot(frame).is_some()
+    }
+
+    /// Borrowed view of the underlying adjacent-pair [FlowRing].
+    pub(crate) fn pair_ring(&self) -> FlowRingBuffers<'_> {
+        self.flow_ring.buffers()
+    }
+
+    /// Builds a [ComposeLagEntry] chaining adjacent pairs from `centre` to `centre + lag`.
+    fn build_lag_entry(
+        &self,
+        centre: u64,
+        lag: i32,
+        out_vec_base: u32,
+        out_conf_base: u32,
+        out_stats_base: u32,
+    ) -> ComposeLagEntry {
+        let steps = lag.unsigned_abs() as usize;
+        if steps == 0 || steps > MAX_COMPOSE_STEPS {
+            return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
+        }
+
+        let mut slots = Vec::with_capacity(steps);
+        if lag > 0 {
+            for s in 1..=(steps as u64) {
+                let Some(pair_frame) = centre.checked_add(s) else {
+                    return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
+                };
+                let Some(slot) = self.pair_slot(pair_frame) else {
+                    return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
+                };
+                slots.push(slot);
+            }
+        } else {
+            for s in 0..(steps as u64) {
+                let Some(pair_frame) = centre.checked_sub(s) else {
+                    return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
+                };
+                if pair_frame == 0 {
+                    return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
+                }
+                let Some(slot) = self.pair_slot(pair_frame) else {
+                    return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
+                };
+                slots.push(slot);
+            }
+        }
+
+        ComposeLagEntry::present(lag, &slots, out_vec_base, out_conf_base, out_stats_base)
+    }
+
+    /// Composes a denoise window (`neighbours` relative to `centre`) directly into gathered
+    /// consumer buffers (`vectors`, `confidence`, and optional total `subpixel` offsets).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes centre, neighbour list, grid, and output buffers"
+    )]
+    pub(crate) fn compose_window(
+        &mut self,
+        client: &GpuClient,
+        centre: u64,
+        neighbours: &[u64],
+        grid: &MotionCtx,
+        out_vectors: &GpuBuffer,
+        out_confidence: &GpuBuffer,
+        out_subpixel: Option<&GpuBuffer>,
+    ) -> Result<(), GpuError> {
+        let mv_stride = grid.mv_stride();
+        let conf_stride = grid.conf_stride();
+        let mut entries = Vec::with_capacity(neighbours.len());
+
+        for (idx, &nb_frame) in neighbours.iter().enumerate() {
+            let lag = (nb_frame as i64 - centre as i64) as i32;
+            let vec_base = idx as u32 * mv_stride;
+            let conf_base = idx as u32 * conf_stride;
+            entries.push(self.build_lag_entry(centre, lag, vec_base, conf_base, 0));
+        }
+
+        let offset_mode = if out_subpixel.is_some() {
+            OffsetMode::Total
+        } else {
+            OffsetMode::None
+        };
+
+        compose_lags(
+            client,
+            self.flow_ring.buffers(),
+            &entries,
+            &self.compose_scratch,
+            out_vectors,
+            out_subpixel,
+            out_confidence,
+            None,
+            offset_mode,
+        )
+    }
+
+    /// Composes scene-reading lags (typically `[-2, -1, 1, 2]`) into a depth-1 [ComposedSceneLags].
+    pub(crate) fn compose_scene_lags(
+        &mut self,
+        client: &GpuClient,
+        centre: u64,
+        lags: &[i32],
+        out: &ComposedSceneLags,
+    ) -> Result<(), GpuError> {
+        let vec_stride = out.layout.vector_stride();
+        let conf_stride = out.layout.cost_stride();
+        let stats_stride = (out.layout.stats_stride_bytes / WORD_BYTES) as u32;
+        let span = out.layout.span();
+
+        let mut entries = Vec::with_capacity(lags.len());
+        for &lag in lags {
+            let slice = lag_slice(lag, span);
+            let vec_base = slice * vec_stride;
+            let conf_base = slice * conf_stride;
+            let stats_base = slice * stats_stride;
+            entries.push(self.build_lag_entry(centre, lag, vec_base, conf_base, stats_base));
+        }
+
+        compose_lags(
+            client,
+            self.flow_ring.buffers(),
+            &entries,
+            &self.compose_scratch,
+            &out.vectors,
+            Some(&out.offsets),
+            &out.confidence,
+            Some(&out.stats),
+            OffsetMode::Fractional,
+        )
+    }
+
+    /// Copies direct 1-step backward flow `B_{t->t-1}`, `conf_B`, and `pair_flags` for
+    /// `centre_pass_frame` into `dst`, emitting `PAIR_FLAG_CUT` (`flow = 0, conf = -1.0`) on
+    /// stream frame 0 or when the pair is absent.
+    pub(crate) fn copy_backward_flow(
+        &self,
+        client: &GpuClient,
+        centre_pass_frame: u64,
+        is_stream_start: bool,
+        dst: &BackwardFlow,
+    ) -> Result<(), GpuError> {
+        let Some(slot) = (!is_stream_start)
+            .then(|| self.pair_slot(centre_pass_frame))
+            .flatten()
+        else {
+            zero_words(client, dst.flow.whole())?;
+            client.copy(&self.neg_one_conf, &dst.confidence)?;
+            client.write_small(&dst.pair_flags, &[PAIR_FLAG_CUT])?;
+            return Ok(());
+        };
+
+        let layout = &self.flow_ring.layout;
+        client.copy_range(
+            self.flow_ring
+                .flow_bwd
+                .range(layout.flow_offset(slot), layout.flow_stride_bytes),
+            dst.flow.whole(),
+        )?;
+        client.copy_range(
+            self.flow_ring
+                .conf_bwd
+                .range(layout.conf_offset(slot), layout.conf_stride_bytes),
+            dst.confidence.whole(),
+        )?;
+        client.copy_range(
+            self.flow_ring.flags.range(layout.flags_offset(slot), WORD_BYTES),
+            dst.pair_flags.whole(),
+        )?;
+
+        Ok(())
+    }
+
+    /// Clears stream state, rolling repeat history, and resident pair tags.
+    pub(crate) fn reset(&mut self, client: &GpuClient) -> Result<(), GpuError> {
+        self.repeat_scratch.reset(client)?;
+        self.last_frame = None;
+        self.pair_frames.fill(None);
+
+        Ok(())
+    }
+
+    /// Total GPU memory in bytes held by a [FlowPass] of `width x height` and `ring_depth`.
+    pub(crate) fn memory_bytes(width: u32, height: u32, ring_depth: u32, align: StorageAlign) -> u64 {
+        let guide_layout = GuideLayout::new(width, height);
+        let grid = fine_motion_ctx(width, height, 2, align);
+        let ring_layout = FlowRingLayout::new(&grid, ring_depth.max(2), align);
+        let l1 = guide_layout.l1();
+        let ic_active_bytes = u64::from(l1.width) * u64::from(l1.height) * 2 * WORD_BYTES;
+
+        2 * guide_layout.slot_bytes()
+            + RepeatScratch::memory_bytes(&guide_layout)
+            + PatchMatchScratch::memory_bytes(&guide_layout)
+            + ic_active_bytes
+            + ring_layout.total_bytes()
+            + ComposeScratch::memory_bytes(MAX_COMPOSE_STEPS)
+            + grid.confidence_bytes_per_neighbour()
+    }
+}

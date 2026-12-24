@@ -1,0 +1,185 @@
+use crate::engine::align::StorageAlign;
+use crate::gpu::WORD_BYTES;
+use crate::motion::flow::compose::{compose_lags, ComposeLagEntry, ComposeScratch, OffsetMode};
+use crate::motion::flow::constants::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT, STATS_PAIR_FLAGS};
+use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
+use crate::motion::pass::constants::STATS_CUT;
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::motion::pass::ring::PAIR_STATS_WORDS;
+use crate::testing::test_gpu_client;
+
+#[test]
+fn compose_chains_multi_lag_skips_repeats_and_stops_at_cut() {
+    let client = test_gpu_client();
+    let (width, height) = (64u32, 64u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 5, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+    let blocks = (ring_layout.blocks_x * ring_layout.blocks_y) as usize;
+    let flow_stride = ring_layout.flow_stride_words() as usize;
+    let conf_stride = ring_layout.conf_stride_words() as usize;
+    let flag_stride = ring_layout.flags_stride_words() as usize;
+
+    // 5 pair slots:
+    // slot 0: fwd = (+2.25, -1.0), bwd = (-2.25, +1.0), conf = 0.9, flags = 0
+    // slot 1: REPEAT (should be skipped!)
+    // slot 2: fwd = (+3.5, +0.25), bwd = (-3.5, -0.25), conf = 0.8, flags = 0
+    // slot 3: CUT (lag +4 crossing slot 3 must stop with mv=0, conf=-1, cut=1)
+    let mut fwd = vec![0.0_f32; flow_stride * 5];
+    let mut bwd = vec![0.0_f32; flow_stride * 5];
+    let mut conf_f = vec![1.0_f32; conf_stride * 5];
+    let mut conf_b = vec![1.0_f32; conf_stride * 5];
+    let mut flags = vec![0_u32; flag_stride * 5];
+
+    for b in 0..blocks {
+        fwd[b * 2] = 2.25;
+        fwd[b * 2 + 1] = -1.0;
+        bwd[b * 2] = -2.25;
+        bwd[b * 2 + 1] = 1.0;
+        conf_f[b] = 0.9;
+        conf_b[b] = 0.9;
+
+        let s2 = 2 * flow_stride;
+        fwd[s2 + b * 2] = 3.5;
+        fwd[s2 + b * 2 + 1] = 0.25;
+        bwd[s2 + b * 2] = -3.5;
+        bwd[s2 + b * 2 + 1] = -0.25;
+        conf_f[2 * conf_stride + b] = 0.8;
+        conf_b[2 * conf_stride + b] = 0.8;
+    }
+    flags[flag_stride] = PAIR_FLAG_REPEAT;
+    flags[3 * flag_stride] = PAIR_FLAG_CUT;
+
+    client.upload_into(&ring.flow_fwd, &fwd).expect("upload fwd");
+    client.upload_into(&ring.flow_bwd, &bwd).expect("upload bwd");
+    client.upload_into(&ring.conf_fwd, &conf_f).expect("upload cf");
+    client.upload_into(&ring.conf_bwd, &conf_b).expect("upload cb");
+    client.upload_into(&ring.flags, &flags).expect("upload flags");
+
+    let vec_stride_words = grid.mv_stride();
+    let conf_out_stride_words = grid.conf_stride();
+    let stats_stride_words = (align.pad_bytes(PAIR_STATS_WORDS * WORD_BYTES) / WORD_BYTES) as u32;
+
+    let out_vectors = client
+        .alloc(2 * grid.mv_field_bytes_per_neighbour())
+        .expect("out_v");
+    let out_offsets = client
+        .alloc(2 * grid.mv_field_bytes_per_neighbour())
+        .expect("out_o");
+    let out_conf = client
+        .alloc(2 * grid.confidence_bytes_per_neighbour())
+        .expect("out_c");
+    let out_stats = client
+        .alloc(2 * u64::from(stats_stride_words) * WORD_BYTES)
+        .expect("out_s");
+    let scratch = ComposeScratch::new(&client, 4).expect("compose scratch");
+
+    let entries = [
+        ComposeLagEntry::present(3, &[0, 1, 2], 0, 0, 0),
+        ComposeLagEntry::present(
+            4,
+            &[0, 1, 2, 3],
+            vec_stride_words,
+            conf_out_stride_words,
+            stats_stride_words,
+        ),
+    ];
+
+    compose_lags(
+        &client,
+        ring.buffers(),
+        &entries,
+        &scratch,
+        &out_vectors,
+        Some(&out_offsets),
+        &out_conf,
+        Some(&out_stats),
+        OffsetMode::Fractional,
+    )
+    .expect("compose lags");
+
+    let vecs: Vec<i32> = client.read(&out_vectors).expect("read vecs");
+    let offs: Vec<f32> = client.read(&out_offsets).expect("read offs");
+    let confs: Vec<f32> = client.read(&out_conf).expect("read confs");
+    let stats: Vec<u32> = client.read(&out_stats).expect("read stats");
+
+    // Lag +3 = (2.25 + 3.5, -1.0 + 0.25) = (5.75, -0.75) -> round (6, -1), frac (-0.25, +0.25).
+    let center = (8 * ring_layout.blocks_x + 8) as usize;
+    assert_eq!(vecs[center * 2], 6);
+    assert_eq!(vecs[center * 2 + 1], -1);
+    assert!((offs[center * 2] - -0.25).abs() < 1e-4);
+    assert!((offs[center * 2 + 1] - 0.25).abs() < 1e-4);
+    assert!((confs[center] - 0.8).abs() < 1e-4);
+    assert_eq!(stats[STATS_PAIR_FLAGS as usize], PAIR_FLAG_REPEAT);
+    assert_eq!(stats[STATS_CUT as usize], 0);
+
+    // Lag +4 hits PAIR_FLAG_CUT at slot 3 -> mv = (0, 0), conf = -1.0, STATS_CUT = 1.
+    let v1 = vec_stride_words as usize + center * 2;
+    let c1 = conf_out_stride_words as usize + center;
+    let s1 = stats_stride_words as usize;
+    assert_eq!(vecs[v1], 0);
+    assert_eq!(vecs[v1 + 1], 0);
+    assert_eq!(confs[c1], -1.0);
+    assert_eq!(stats[s1 + STATS_CUT as usize], 1);
+}
+
+#[test]
+fn compose_multi_step_fb_check_detects_long_window_occlusion() {
+    let client = test_gpu_client();
+    let (width, height) = (64u32, 64u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 4, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+    let blocks = (ring_layout.blocks_x * ring_layout.blocks_y) as usize;
+    let flow_stride = ring_layout.flow_stride_words() as usize;
+    let conf_stride = ring_layout.conf_stride_words() as usize;
+
+    let mut fwd = vec![0.0_f32; flow_stride * 4];
+    let mut bwd = vec![0.0_f32; flow_stride * 4];
+    let conf_f = vec![0.95_f32; conf_stride * 4];
+    let conf_b = vec![0.95_f32; conf_stride * 4];
+    let flags = vec![0_u32; ring_layout.flags_stride_words() as usize * 4];
+
+    // 4 hops each shifting +2 px forward, but hop 3's backward flow diverges by 4 px!
+    for hop in 0..4usize {
+        for b in 0..blocks {
+            fwd[hop * flow_stride + b * 2] = 2.0;
+            bwd[hop * flow_stride + b * 2] = if hop == 3 { 2.0 } else { -2.0 };
+        }
+    }
+    client.upload_into(&ring.flow_fwd, &fwd).expect("fwd");
+    client.upload_into(&ring.flow_bwd, &bwd).expect("bwd");
+    client.upload_into(&ring.conf_fwd, &conf_f).expect("cf");
+    client.upload_into(&ring.conf_bwd, &conf_b).expect("cb");
+    client.upload_into(&ring.flags, &flags).expect("flags");
+
+    let out_vectors = client.alloc(grid.mv_field_bytes_per_neighbour()).expect("out_v");
+    let out_conf = client
+        .alloc(grid.confidence_bytes_per_neighbour())
+        .expect("out_c");
+    let scratch = ComposeScratch::new(&client, 4).expect("compose scratch");
+
+    let entries = [ComposeLagEntry::present(4, &[0, 1, 2, 3], 0, 0, 0)];
+    compose_lags(
+        &client,
+        ring.buffers(),
+        &entries,
+        &scratch,
+        &out_vectors,
+        None,
+        &out_conf,
+        None,
+        OffsetMode::None,
+    )
+    .expect("compose 4 hops");
+
+    let confs: Vec<f32> = client.read(&out_conf).expect("read conf");
+    let center = (8 * ring_layout.blocks_x + 8) as usize;
+    assert!(
+        confs[center] < 0.0,
+        "4-hop forward/backward divergence of 4 px must yield conf < 0.0, got {}",
+        confs[center]
+    );
+}

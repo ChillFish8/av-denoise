@@ -1,7 +1,9 @@
+mod compose;
 mod consistency;
 mod guide;
 mod patchmatch;
 mod repeat;
+mod run;
 mod smooth;
 mod subpixel;
 

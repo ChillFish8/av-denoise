@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use av_denoise_core::bench_api::flow_run::BenchFlowRun;
 use av_denoise_core::bench_api::harness::{score, synthesise, Clip, KindScore, MotionClass, Score, Still};
 use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
@@ -22,16 +23,27 @@ struct NamedStill {
     still: Still,
 }
 
+enum ArmKind {
+    Denoiser(fn() -> Nl4dParams),
+    FlowPass,
+}
+
 struct Arm {
     name: &'static str,
-    params: fn() -> Nl4dParams,
+    kind: ArmKind,
 }
 
 fn arms() -> Vec<Arm> {
-    vec![Arm {
-        name: "baseline",
-        params: Nl4dParams::default,
-    }]
+    vec![
+        Arm {
+            name: "baseline",
+            kind: ArmKind::Denoiser(Nl4dParams::default),
+        },
+        Arm {
+            name: "flow_pass",
+            kind: ArmKind::FlowPass,
+        },
+    ]
 }
 
 fn parse_still(spec: &str) -> Result<NamedStill, String> {
@@ -93,10 +105,28 @@ fn run_all(client: &GpuClient, stills: &[NamedStill]) {
         for still in stills {
             for class in MotionClass::ALL {
                 for grain in GRAIN {
-                    let params = (arm.params)();
                     let sigma = grain / 255.0;
-                    let clip = synthesise(&still.still, class, params.temporal_radius, sigma, 7);
-                    let clip_score = run_clip(client, params, &clip, sigma);
+                    let clip_score = match arm.kind {
+                        ArmKind::Denoiser(make_params) => {
+                            let params = make_params();
+                            let clip = synthesise(&still.still, class, params.temporal_radius, sigma, 7);
+                            run_clip(client, params, &clip, sigma)
+                        },
+                        ArmKind::FlowPass => {
+                            let radius = Nl4dParams::default().temporal_radius;
+                            let clip = synthesise(&still.still, class, radius, sigma, 7);
+                            let snapshot = BenchFlowRun::snapshot_clip(
+                                client,
+                                clip.width,
+                                clip.height,
+                                clip.radius,
+                                &clip.frames,
+                                true,
+                            )
+                            .expect("flow_pass snapshot failed");
+                            score(&clip, &snapshot, 0)
+                        },
+                    };
                     let class_label = class.label();
 
                     println!("  {:<10} {:<9} grain {grain:>4.0}", still.name, class_label);

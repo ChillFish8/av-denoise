@@ -1,6 +1,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+use av_denoise_core::bench_api::flow_run::BenchFlowRun;
 use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::motion::BenchPairModelProducer;
 use av_denoise_core::bench_api::motion_pass_run::BenchPassRun;
@@ -256,9 +257,47 @@ fn run_pass(backend: &str, client: &GpuClient) {
     result.print();
 }
 
+fn bench_flow_run(
+    client: &GpuClient,
+    backend: &str,
+    label: &str,
+    width: u32,
+    height: u32,
+    radius: u32,
+) -> BenchResult {
+    let still = make_synthetic_frame(width, height, 1);
+    let mut moved = Vec::with_capacity(still.len());
+    for row in still.chunks(width as usize) {
+        for x in 0..width as usize {
+            moved.push(row[x.saturating_sub(PRODUCER_PAN)]);
+        }
+    }
+    let frames = [still.as_slice(), moved.as_slice()];
+    let mut fixture =
+        BenchFlowRun::new(client, width, height, radius, &frames, true).expect("flow pass builds");
+    let name = format!("flow_run/{label}/r{radius}");
+
+    run_pipeline_bench(&name, backend, client, WARMUP_PIPELINE, ITERS_PIPELINE, || {
+        fixture.step(client).unwrap();
+    })
+}
+
+fn run_flow(backend: &str, client: &GpuClient) {
+    println!();
+    println!("--- {backend}: FlowPass (1080p & 4K across R = 2, 4, 8) ---");
+
+    for &(label, width, height) in &[("1080p", WIDTH, HEIGHT), ("4k", 3840, 2160)] {
+        for &radius in &[2u32, 4, 8] {
+            let result = bench_flow_run(client, backend, label, width, height, radius);
+            result.print();
+        }
+    }
+}
+
 fn run_all(backend: &str, client: &GpuClient) {
     run_producer(backend, client);
     run_pass(backend, client);
+    run_flow(backend, client);
     run_pipelines(backend, client);
     run_mc_radius_comparison(backend, client);
 }

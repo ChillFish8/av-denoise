@@ -1,5 +1,6 @@
 #![expect(dead_code, reason = "shared flow helpers used across FlowPass stages")]
 
+pub mod compose;
 pub mod consistency;
 pub mod guide;
 pub mod pm_init;

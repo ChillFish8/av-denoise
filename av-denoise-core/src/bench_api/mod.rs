@@ -1,5 +1,7 @@
 //! Internal items and host helpers shared by the benches and tests. Not a stable interface.
 
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub mod flow_run;
 pub mod grain_autocov;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod motion_fit;
