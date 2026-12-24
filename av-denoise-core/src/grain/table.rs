@@ -129,7 +129,7 @@ pub struct FitOptions {
     /// The share of the fine, fresh scan noise moved out of the grain's texture, between 0 and 1.
     ///
     /// The grain keeps its measured strength and only the texture shifts towards the textured
-    /// grain. [DEFAULT_FINE_NOISE] (`0.0`) preserves the measured texture faithfully; values such
+    /// grain. [DEFAULT_FINE_NOISE] (`0.0`) preserves the measured texture faithfully. Values such
     /// as `0.3` to `0.5` strip white scanner noise from coarse film scans.
     pub fine_noise: f64,
     /// Whether entries carry Cb and Cr grain as well as luma, off by default.

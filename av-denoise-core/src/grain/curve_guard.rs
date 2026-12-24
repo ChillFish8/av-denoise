@@ -11,10 +11,10 @@ const LEVER_FULL_LOG_RATIO: f64 = core::f64::consts::LN_2; // 2.0_f64.ln()
 /// ramp reaches 1.0 (`1.15x`), eliminating any jump discontinuity at `k_adj == k_mid`.
 const LEVER_FULL_PROTRUSION: f64 = 0.139_761_942_375_158_63; // 1.15_f64.ln()
 
-/// C1-continuous cubic Hermite smoothstep mapping `x` from `[edge0, edge1]` into `[0.0, 1.0]`.
+/// C1-continuous cubic Hermite smoothstep mapping `x` from `edge0..=edge1` into `0.0..=1.0`.
 fn smoothstep(x: f64, edge0: f64, edge1: f64) -> f64 {
-    let u = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    u * u * (3.0 - 2.0 * u)
+    let unit = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    unit * unit * (3.0 - 2.0 * unit)
 }
 
 /// Guards one boundary pair `(edge, adj)` against an unsupported lever-arm dipole anchored at
@@ -70,7 +70,9 @@ pub(crate) fn guard_leveraged_curve(
     mut curve: [f64; CURVE_KNOTS],
     frame_sigma: Option<f64>,
 ) -> [f64; CURVE_KNOTS] {
-    let frame_log = frame_sigma.filter(|v| v.is_finite() && *v > 0.0).map(f64::ln);
+    let frame_log = frame_sigma
+        .filter(|sigma| sigma.is_finite() && *sigma > 0.0)
+        .map(f64::ln);
     guard_boundary(&mut curve, 0, 1, 2, frame_log);
     guard_boundary(&mut curve, 4, 3, 2, frame_log);
     curve

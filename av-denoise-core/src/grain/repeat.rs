@@ -340,7 +340,7 @@ fn fill_field(template: &[i32], seed: u16, field: &mut [f64]) {
 
 fn quantized_to_f64(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> [f64; AR_COEFFS] {
     let scale = (1u32 << ar_shift) as f64;
-    coeffs.map(|c| c as f64 / scale)
+    coeffs.map(|coeff| coeff as f64 / scale)
 }
 
 #[expect(
@@ -453,7 +453,7 @@ pub(crate) fn score_half_plane_autocov(
         half_plane[dy * HALF_COLS + col] * inv_zero
     };
 
-    // 1. Half-plane tiling score (`max(r) + 2.0 * p99.9(r)` over kept lags, O(N) selection).
+    // Half-plane tiling score (`max(r) + 2.0 * p99.9(r)` over kept lags, O(N) selection).
     let mut kept_vals = Vec::with_capacity(80_000);
     let mut max_r = f64::NEG_INFINITY;
     let min_dist_sq = MIN_LAG_DISTANCE * MIN_LAG_DISTANCE;
@@ -463,11 +463,11 @@ pub(crate) fn score_half_plane_autocov(
         for dx in dx_start..(HALF_ROWS as i32) {
             let dist_sq = dy_sq + (dx * dx) as f64;
             if dist_sq > min_dist_sq {
-                let r = at(dy, dx);
-                if r > max_r {
-                    max_r = r;
+                let corr = at(dy, dx);
+                if corr > max_r {
+                    max_r = corr;
                 }
-                kept_vals.push(r);
+                kept_vals.push(corr);
             }
         }
     }
@@ -476,26 +476,26 @@ pub(crate) fn score_half_plane_autocov(
     let (_, p999_slot, _) = kept_vals.select_nth_unstable_by(tail_index, f64::total_cmp);
     let tiling_score = max_r + 2.0 * *p999_slot;
 
-    // 2. Half-plane directional streak score (mean of top-8 positive `r` in 4 bands).
+    // Half-plane directional streak score (mean of top-8 positive `r` in 4 bands).
     let top_k_mean = |mut vals: Vec<f64>| -> f64 {
         if vals.len() > STREAK_TOP_K {
             let nth = vals.len() - STREAK_TOP_K;
             let (_, pivot, top) = vals.select_nth_unstable_by(nth, f64::total_cmp);
-            let sum: f64 = pivot.max(0.0) + top.iter().map(|&v| v.max(0.0)).sum::<f64>();
+            let sum: f64 = pivot.max(0.0) + top.iter().map(|&val| val.max(0.0)).sum::<f64>();
             sum / STREAK_TOP_K as f64
         } else {
-            let sum: f64 = vals.iter().map(|&v| v.max(0.0)).sum();
+            let sum: f64 = vals.iter().map(|&val| val.max(0.0)).sum();
             sum / STREAK_TOP_K as f64
         }
     };
 
     let horiz = top_k_mean((13..HALF_ROWS as i32).map(|dx| at(0, dx)).collect());
     let vert = top_k_mean((13..HALF_ROWS).map(|dy| at(dy, 0)).collect());
-    let diag1 = top_k_mean((9..141).map(|d| at(d, d as i32)).collect());
-    let diag2 = top_k_mean((9..141).map(|d| at(d, -(d as i32))).collect());
+    let diag1 = top_k_mean((9..141).map(|dist| at(dist, dist as i32)).collect());
+    let diag2 = top_k_mean((9..141).map(|dist| at(dist, -(dist as i32))).collect());
     let axis_streak_score = horiz.max(vert).max(diag1).max(diag2);
 
-    // 3. 32x32 block grid periodicity score over half-plane multiples.
+    // 32x32 block grid periodicity score over half-plane multiples.
     let mut block_grid_score = 0.0f64;
     for dy in (0..HALF_ROWS).step_by(BLOCK_SIZE) {
         let dx_start = if dy == 0 {
@@ -506,9 +506,9 @@ pub(crate) fn score_half_plane_autocov(
         let mut dx = dx_start;
         while dx < HALF_ROWS as i32 {
             if dy != 0 || dx != 0 {
-                let r = at(dy, dx);
-                if r > block_grid_score {
-                    block_grid_score = r;
+                let corr = at(dy, dx);
+                if corr > block_grid_score {
+                    block_grid_score = corr;
                 }
             }
             dx += BLOCK_SIZE as i32;

@@ -1,10 +1,3 @@
-use super::super::super::consts::{AR_COEFFS, CURVE_KNOTS};
-use super::super::super::fit::ar_spectrum;
-use super::super::super::modes::StaticGrain;
-use super::super::super::refine::{ClosedLoopFitter, RefineOptions, UnitMeasurement};
-use super::super::super::seeds::SeedSigmas;
-use super::super::super::segment::SceneGrain;
-use super::super::super::table::{FitOptions, build_table_with_scorer, format_table};
 use super::{
     FastMockScorer,
     entry_eff_chroma,
@@ -16,6 +9,13 @@ use super::{
     uniform_histogram,
     white_lags,
 };
+use crate::grain::consts::{AR_COEFFS, CURVE_KNOTS};
+use crate::grain::fit::ar_spectrum;
+use crate::grain::modes::StaticGrain;
+use crate::grain::refine::{ClosedLoopFitter, RefineOptions, UnitMeasurement};
+use crate::grain::seeds::SeedSigmas;
+use crate::grain::segment::SceneGrain;
+use crate::grain::table::{FitOptions, build_table_with_scorer, format_table};
 
 #[test]
 fn new_with_progress_reports_monotonic_bounded_updates() {

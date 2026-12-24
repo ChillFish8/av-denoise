@@ -1,21 +1,3 @@
-use super::super::super::chunk::GrainChunk;
-use super::super::super::consts::{
-    AR_COEFFS,
-    AUTOCOV_LEN,
-    BUCKETS_PER_GROUP,
-    CURVE_KNOTS,
-    FRAME_TABLE_LEN,
-    LAG_COUNT,
-    LUMA_SIGMA_LEN,
-};
-use super::super::super::diff_measure::{DiffPlaneMeasurement, DiffUnitMeasurement};
-use super::super::super::fit::{ar_spectrum, bucket_edges, bucket_of};
-use super::super::super::modes::StaticGrain;
-use super::super::super::refine::{ClosedLoopFitter, RefineOptions, UnitMeasurement};
-use super::super::super::seeds::SeedSigmas;
-use super::super::super::segment::SceneGrain;
-use super::super::super::table::FitOptions;
-use super::super::synthetic::{ar_field, cell_mean_removed_record};
 use super::{
     FastMockScorer,
     entry_eff_luma,
@@ -27,6 +9,24 @@ use super::{
     uniform_histogram,
     white_lags,
 };
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{
+    AR_COEFFS,
+    AUTOCOV_LEN,
+    BUCKETS_PER_GROUP,
+    CURVE_KNOTS,
+    FRAME_TABLE_LEN,
+    LAG_COUNT,
+    LUMA_SIGMA_LEN,
+};
+use crate::grain::diff_measure::{DiffPlaneMeasurement, DiffUnitMeasurement};
+use crate::grain::fit::{ar_spectrum, bucket_edges, bucket_of};
+use crate::grain::modes::StaticGrain;
+use crate::grain::refine::{ClosedLoopFitter, RefineOptions, UnitMeasurement};
+use crate::grain::seeds::SeedSigmas;
+use crate::grain::segment::SceneGrain;
+use crate::grain::table::FitOptions;
+use crate::grain::tests::synthetic::{ar_field, cell_mean_removed_record};
 
 #[test]
 fn pass0_base_subtraction_and_direct_diff_converges_within_two_passes() {

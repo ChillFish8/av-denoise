@@ -2,8 +2,8 @@ mod diff;
 mod guards;
 mod nl4d;
 
-use super::super::chunk::GrainChunk;
-use super::super::consts::{
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{
     AR_COEFFS,
     AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
@@ -14,13 +14,13 @@ use super::super::consts::{
     LAGS,
     LUMA_SIGMA_LEN,
 };
-use super::super::diff_measure::{DiffPlaneMeasurement, DiffUnitMeasurement};
-use super::super::fit::{SPECTRUM_STEPS, ar_spectrum, bucket_edges, bucket_of};
-use super::super::refine::UnitMeasurement;
-use super::super::repeat::{SeedScore, SeedScorer};
-use super::super::seeds::SeedSigmas;
-use super::super::segment::FittedEntry;
-use super::super::template::{ChromaPlane, TemplatePlane};
+use crate::grain::diff_measure::{DiffPlaneMeasurement, DiffUnitMeasurement};
+use crate::grain::fit::{SPECTRUM_STEPS, ar_spectrum, bucket_edges, bucket_of};
+use crate::grain::refine::UnitMeasurement;
+use crate::grain::repeat::{SeedScore, SeedScorer};
+use crate::grain::seeds::SeedSigmas;
+use crate::grain::segment::FittedEntry;
+use crate::grain::template::{ChromaPlane, TemplatePlane};
 
 /// Fast deterministic stub scorer for pure-CPU closed-loop state machine tests.
 pub(super) struct FastMockScorer;

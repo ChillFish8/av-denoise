@@ -1,10 +1,5 @@
 use std::collections::HashMap;
 
-use super::super::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, CURVE_LUMA_KNOTS};
-use super::super::fit::{finest_scaling_shift, scaling_peak, scaling_points, scaling_points_at};
-use super::super::seeds::SeedSigmas;
-use super::super::segment::{FittedEntry, PlaneEntry};
-use super::super::template::{ChromaPlane, TemplatePlane, median_of};
 use super::nl4d_pass::ParsedMeasurement;
 use super::{
     ABS_SIGMA_TOL,
@@ -26,6 +21,11 @@ use super::{
     TargetUnit,
     ZERO_TRAP_ALPHA,
 };
+use crate::grain::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, CURVE_LUMA_KNOTS};
+use crate::grain::fit::{finest_scaling_shift, scaling_peak, scaling_points, scaling_points_at};
+use crate::grain::seeds::SeedSigmas;
+use crate::grain::segment::{FittedEntry, PlaneEntry};
+use crate::grain::template::{ChromaPlane, TemplatePlane, median_of};
 
 #[expect(
     clippy::type_complexity,
@@ -356,10 +356,10 @@ pub(super) fn unit_has_nonzero_cmd(unit: &TargetUnit) -> bool {
 
 pub(super) fn build_pass_summary(pass: u32, active_units: usize, units: &[TargetUnit]) -> PassSummary {
     let total_units = units.len();
-    let converged_units = units.iter().filter(|u| u.converged).count();
+    let converged_units = units.iter().filter(|unit| unit.converged).count();
     let mut errors: Vec<f64> = units
         .iter()
-        .filter_map(|u| u.latest_error.filter(|e| e.is_finite()))
+        .filter_map(|unit| unit.latest_error.filter(|err| err.is_finite()))
         .collect();
     let max_error = errors.iter().copied().fold(0.0f64, f64::max);
     let median_error = if errors.is_empty() {

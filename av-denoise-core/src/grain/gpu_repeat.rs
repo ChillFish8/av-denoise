@@ -186,7 +186,7 @@ impl SeedScorer for GpuSeedScorer {
         }
 
         let scale = (1u32 << ar_shift) as f64;
-        let coeffs_f64 = coeffs.map(|c| c as f64 / scale);
+        let coeffs_f64 = coeffs.map(|coeff| coeff as f64 / scale);
         let mut results = Vec::with_capacity(seeds.len());
         for batch in seeds.chunks(BATCH_SEEDS) {
             let batch_scores = self.score_batch(coeffs, &coeffs_f64, ar_shift, grain_scale_shift, batch)?;

@@ -1,15 +1,15 @@
 use std::f64::consts::PI;
 
-use super::super::consts::{AR_COEFFS, LAG_COUNT, LAGS};
-use super::super::fit::{SPECTRUM_STEPS, ar_denominators, ar_spectrum, undo_mean_removal, yule_walker_ridge};
-use super::super::guard::solve_safe_chroma_ar;
 use super::UNBIASED_RIDGES;
+use crate::grain::consts::{AR_COEFFS, LAG_COUNT, LAGS};
+use crate::grain::fit::{SPECTRUM_STEPS, ar_denominators, ar_spectrum, undo_mean_removal, yule_walker_ridge};
+use crate::grain::guard::solve_safe_chroma_ar;
 
 /// Solves a unit-mean normalized AR spectrum directly from an unbiased 46-lag autocovariance
 /// `C_total = C_base + C_fgs` WITHOUT calling `undo_mean_removal`, stepping through diagonal
 /// ridge values to guard against slightly indefinite finite-window estimates.
 pub(super) fn spectrum_from_unbiased_autocov(autocov: &[f64; LAG_COUNT]) -> Option<Vec<f64>> {
-    if !autocov[0].is_finite() || autocov[0] <= 0.0 || !autocov.iter().all(|v| v.is_finite()) {
+    if !autocov[0].is_finite() || autocov[0] <= 0.0 || !autocov.iter().all(|val| val.is_finite()) {
         return None;
     }
 
@@ -25,13 +25,13 @@ pub(super) fn spectrum_from_unbiased_autocov(autocov: &[f64; LAG_COUNT]) -> Opti
         if !denoms.iter().all(|&d| d.is_finite() && d > 1e-6) {
             continue;
         }
-        let spec: Vec<f64> = denoms.into_iter().map(|d| 1.0 / d).collect();
+        let spec: Vec<f64> = denoms.into_iter().map(|denom| 1.0 / denom).collect();
         let mean = spec.iter().sum::<f64>() / spec.len() as f64;
         if !mean.is_finite() || mean <= 0.0 {
             continue;
         }
-        let normalized: Vec<f64> = spec.into_iter().map(|s| s / mean).collect();
-        if normalized.iter().all(|v| v.is_finite() && *v > 0.0) {
+        let normalized: Vec<f64> = spec.into_iter().map(|val| val / mean).collect();
+        if normalized.iter().all(|val| val.is_finite() && *val > 0.0) {
             return Some(normalized);
         }
     }
@@ -76,10 +76,10 @@ pub(super) fn spectrum_from_record(record: &[f64]) -> Option<Vec<f64>> {
     if !mean.is_finite() || mean <= 0.0 {
         return None;
     }
-    let normalized: Vec<f64> = spec.into_iter().map(|s| s / mean).collect();
+    let normalized: Vec<f64> = spec.into_iter().map(|val| val / mean).collect();
     normalized
         .iter()
-        .all(|v| v.is_finite() && *v > 0.0)
+        .all(|val| val.is_finite() && *val > 0.0)
         .then_some(normalized)
 }
 
@@ -89,7 +89,7 @@ pub(super) fn normalized_ar_spectrum(weights: &[f64; AR_COEFFS]) -> Vec<f64> {
     if !mean.is_finite() || mean <= 0.0 {
         return vec![1.0; SPECTRUM_STEPS * SPECTRUM_STEPS];
     }
-    spec.into_iter().map(|s| s / mean).collect()
+    spec.into_iter().map(|val| val / mean).collect()
 }
 
 pub(super) fn log_spectral_distance(a: &[f64], b: &[f64]) -> f64 {

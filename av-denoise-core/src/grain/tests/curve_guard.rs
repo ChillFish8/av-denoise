@@ -1,5 +1,5 @@
-use super::super::consts::CURVE_KNOTS;
-use super::super::curve_guard::{guard_leveraged_curve, guarded_curve_median};
+use crate::grain::consts::CURVE_KNOTS;
+use crate::grain::curve_guard::{guard_leveraged_curve, guarded_curve_median};
 
 fn assert_curve_close(actual: [f64; CURVE_KNOTS], expected: [f64; CURVE_KNOTS], tol: f64, label: &str) {
     for (knot, (&got, &want)) in actual.iter().zip(&expected).enumerate() {

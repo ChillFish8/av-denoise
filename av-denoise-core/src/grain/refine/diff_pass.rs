@@ -1,10 +1,5 @@
 use std::collections::HashMap;
 
-use super::super::consts::{CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, MIN_AR_PIXELS};
-use super::super::diff_measure::DiffUnitMeasurement;
-use super::super::fit::unbiased_autocov;
-use super::super::repeat::SeedScorer;
-use super::super::segment::{pooled_record, slice_median};
 use super::nl4d_pass::parse_unit_measurement;
 use super::spectrum::{log_spectral_distance, spectrum_from_unbiased_autocov};
 use super::update::{
@@ -16,6 +11,11 @@ use super::update::{
     update_diff_scaling_curve,
 };
 use super::{ClosedLoopFitter, FrozenGroupKey, PassSummary, REGRESSION_FACTOR, SIGMA_FLOOR, UnitMeasurement};
+use crate::grain::consts::{CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, MIN_AR_PIXELS};
+use crate::grain::diff_measure::DiffUnitMeasurement;
+use crate::grain::fit::unbiased_autocov;
+use crate::grain::repeat::SeedScorer;
+use crate::grain::segment::{pooled_record, slice_median};
 
 impl ClosedLoopFitter {
     /// Applies one-time Pass-0 `nl4d` base-grain measurements from `decoded_without_fgs`,
@@ -148,7 +148,7 @@ impl ClosedLoopFitter {
         let mut eval_map: HashMap<usize, DiffEval> = HashMap::with_capacity(measurements.len());
         let mut measured_frozen_runs: Vec<FrozenGroupKey> = Vec::new();
 
-        // 1. Combine base + FGS via variance/autocovariance additivity; handle Pass-1 unmeasurable.
+        // Combine base + FGS via variance/autocovariance additivity; handle Pass-1 unmeasurable.
         for m in measurements {
             let Some(unit) = self.units.get_mut(m.unit_id) else {
                 continue;
@@ -237,7 +237,7 @@ impl ClosedLoopFitter {
             );
         }
 
-        // 2. Error, best-state tracking, and regression rollback BEFORE Step 3 mutates frozen runs.
+        // Error, best-state tracking, and regression rollback BEFORE Step 3 mutates frozen runs.
         let mut eff_luma_map: HashMap<usize, [f64; CURVE_KNOTS]> = HashMap::new();
         let mut eff_chroma_map: HashMap<usize, [[f64; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
         let mut luma_sat_ceil_map: HashMap<usize, [bool; CURVE_KNOTS]> = HashMap::new();
@@ -333,7 +333,7 @@ impl ClosedLoopFitter {
             }
         }
 
-        // 3. Frozen-run pooled unbiased AR refinement, anomaly blacklisting, and reopening.
+        // Frozen-run pooled unbiased AR refinement, anomaly blacklisting, and reopening.
         let mut frozen_run_changed: HashMap<FrozenGroupKey, bool> = HashMap::new();
         for run_id in measured_frozen_runs {
             let changed = self.update_frozen_run_diff(run_id, scorer)?;
@@ -358,7 +358,7 @@ impl ClosedLoopFitter {
             }
         }
 
-        // 4. Per-unit convergence check, fresh AR update, and direct-gain scaling update.
+        // Per-unit convergence check, fresh AR update, and direct-gain scaling update.
         let mut unit_ids: Vec<usize> = eval_map.keys().copied().collect();
         unit_ids.sort_unstable();
         for unit_id in unit_ids {

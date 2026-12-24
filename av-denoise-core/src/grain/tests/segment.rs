@@ -248,8 +248,6 @@ fn a_fitted_entry_has_points_and_weights() {
     assert!(entries[0].ar_coeffs.iter().any(|&coeff| coeff != 0));
 }
 
-/// The chunks around the thin one read different curve strengths, so one segment over all three
-/// gives frames 24 and 72 the same strength.
 #[test]
 fn a_thin_chunk_never_gets_its_own_entry() {
     let first_chunk = chunk_at(1.0, 300, None);

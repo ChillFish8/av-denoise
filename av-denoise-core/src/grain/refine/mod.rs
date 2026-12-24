@@ -251,13 +251,13 @@ impl ClosedLoopFitter {
     pub fn active_windows(&self) -> Vec<TargetUnitWindow> {
         self.units
             .iter()
-            .filter(|u| !u.converged)
-            .map(|u| TargetUnitWindow {
-                unit_id: u.unit_id,
-                first_frame: u.first_frame,
-                last_frame: u.last_frame,
-                window_first: u.window_first,
-                window_last: u.window_last,
+            .filter(|unit| !unit.converged)
+            .map(|unit| TargetUnitWindow {
+                unit_id: unit.unit_id,
+                first_frame: unit.first_frame,
+                last_frame: unit.last_frame,
+                window_first: unit.window_first,
+                window_last: unit.window_last,
             })
             .collect()
     }

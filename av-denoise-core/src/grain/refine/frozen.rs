@@ -1,8 +1,3 @@
-use super::super::chunk::TableSums;
-use super::super::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, MIN_AR_PIXELS};
-use super::super::guard::reconcile_ar_and_shift;
-use super::super::repeat::SeedScorer;
-use super::super::segment::{pooled_record, slice_median};
 use super::init::chroma_pass_mask;
 use super::nl4d_pass::ParsedMeasurement;
 use super::spectrum::{
@@ -14,6 +9,11 @@ use super::spectrum::{
 };
 use super::update::{curve_median_val, curve_targets};
 use super::{ANOMALY_HV_RATIO_LIMIT, AR_ETA, AR_LSD_TOL, ClosedLoopFitter, FrozenGroupKey};
+use crate::grain::chunk::TableSums;
+use crate::grain::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, MIN_AR_PIXELS};
+use crate::grain::guard::reconcile_ar_and_shift;
+use crate::grain::repeat::SeedScorer;
+use crate::grain::segment::{pooled_record, slice_median};
 
 impl ClosedLoopFitter {
     pub(super) fn update_fresh_unit_ar(
@@ -98,7 +98,7 @@ impl ClosedLoopFitter {
                 &reconciled.luma_coeffs,
                 reconciled.ar_shift,
                 reconciled.grain_scale_shift,
-                mask.as_ref().map(|m| m.as_slice()),
+                mask.as_ref().map(|values| values.as_slice()),
                 scorer,
             )?)
         } else {
@@ -274,7 +274,7 @@ impl ClosedLoopFitter {
                     &reconciled.luma_coeffs,
                     reconciled.ar_shift,
                     reconciled.grain_scale_shift,
-                    mask.as_ref().map(|m| m.as_slice()),
+                    mask.as_ref().map(|values| values.as_slice()),
                     scorer,
                 )?;
 
@@ -285,7 +285,7 @@ impl ClosedLoopFitter {
                     reconciled.grain_scale_shift,
                     &held_by_others,
                     &new_blacklist,
-                    mask.as_ref().map(|m| m.as_slice()),
+                    mask.as_ref().map(|values| values.as_slice()),
                     scorer,
                 )?;
             }
@@ -363,7 +363,7 @@ impl ClosedLoopFitter {
         };
 
         let pooled_luma_cov =
-            (luma_weight_sum >= MIN_AR_PIXELS).then(|| luma_cov_sum.map(|v| v / luma_weight_sum));
+            (luma_weight_sum >= MIN_AR_PIXELS).then(|| luma_cov_sum.map(|val| val / luma_weight_sum));
 
         let mut seed_blacklisted = false;
         let mut new_blacklist = run_state.blacklisted_seeds.clone();
@@ -403,7 +403,7 @@ impl ClosedLoopFitter {
             let mut updated = cur_cw;
             for p in 0..CHROMA_PLANES {
                 if chroma_weight_sum[p] >= MIN_AR_PIXELS {
-                    let cov = chroma_cov_sum[p].map(|v| v / chroma_weight_sum[p]);
+                    let cov = chroma_cov_sum[p].map(|val| val / chroma_weight_sum[p]);
                     if let Some(meas_spec) = spectrum_from_unbiased_autocov(&cov)
                         && log_spectral_distance(&meas_spec, &target_cs[p]) > AR_LSD_TOL
                         && let Some(w) = spectral_ratio_ar_update(&cur_cw[p], &target_cs[p], &meas_spec, eta)
@@ -455,7 +455,7 @@ impl ClosedLoopFitter {
                     &reconciled.luma_coeffs,
                     reconciled.ar_shift,
                     reconciled.grain_scale_shift,
-                    mask.as_ref().map(|m| m.as_slice()),
+                    mask.as_ref().map(|values| values.as_slice()),
                     scorer,
                 )?;
 
@@ -466,7 +466,7 @@ impl ClosedLoopFitter {
                     reconciled.grain_scale_shift,
                     &held_by_others,
                     &new_blacklist,
-                    mask.as_ref().map(|m| m.as_slice()),
+                    mask.as_ref().map(|values| values.as_slice()),
                     scorer,
                 )?;
             }

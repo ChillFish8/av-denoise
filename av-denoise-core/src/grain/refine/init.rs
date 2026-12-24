@@ -1,26 +1,5 @@
 use std::collections::HashMap;
 
-use super::super::chroma::{ChromaParts, ChromaTexture, chroma_parts, chroma_texture_of};
-use super::super::chunk::TableSums;
-use super::super::consts::{
-    AR_COEFFS,
-    AUTOCOV_LEN,
-    BUCKETS_PER_GROUP,
-    CHROMA_PLANES,
-    CURVE_KNOTS,
-    FRAME_TABLE_LEN,
-    LAG_COUNT,
-    STRENGTH_GROUPS,
-};
-use super::super::curve_guard::guarded_curve_median;
-use super::super::fit::{bucket_edges, undo_mean_removal};
-use super::super::guard::{ReconciledAr, reconcile_ar_and_shift, solve_safe_luma_ar};
-use super::super::modes::{GrainMode, GrainRun, grain_runs};
-use super::super::repeat::{ChromaTemplateCache, SeedScorer, SeedScores};
-use super::super::seeds::{FGSE_SEEDS, SeedSigmas};
-use super::super::segment::{BAND_HIGH, BAND_LOW, SceneGrain, pooled_record, segment_scene, slice_median};
-use super::super::table::FitOptions;
-use super::super::template::ChromaPlane;
 use super::spectrum::{hv_ratio_from_spectrum, normalized_ar_spectrum};
 use super::update::{curve_targets, scale_curve};
 use super::{
@@ -32,6 +11,27 @@ use super::{
     TargetUnit,
     UnitSnapshot,
 };
+use crate::grain::chroma::{ChromaParts, ChromaTexture, chroma_parts, chroma_texture_of};
+use crate::grain::chunk::TableSums;
+use crate::grain::consts::{
+    AR_COEFFS,
+    AUTOCOV_LEN,
+    BUCKETS_PER_GROUP,
+    CHROMA_PLANES,
+    CURVE_KNOTS,
+    FRAME_TABLE_LEN,
+    LAG_COUNT,
+    STRENGTH_GROUPS,
+};
+use crate::grain::curve_guard::guarded_curve_median;
+use crate::grain::fit::{bucket_edges, undo_mean_removal};
+use crate::grain::guard::{ReconciledAr, reconcile_ar_and_shift, solve_safe_luma_ar};
+use crate::grain::modes::{GrainMode, GrainRun, grain_runs};
+use crate::grain::repeat::{ChromaTemplateCache, SeedScorer, SeedScores};
+use crate::grain::seeds::{FGSE_SEEDS, SeedSigmas};
+use crate::grain::segment::{BAND_HIGH, BAND_LOW, SceneGrain, pooled_record, segment_scene, slice_median};
+use crate::grain::table::FitOptions;
+use crate::grain::template::ChromaPlane;
 
 struct InitPart {
     first_frame: u64,
@@ -97,8 +97,8 @@ impl ClosedLoopFitter {
 
         let fresh_pieces_count: usize = (0..parts.len())
             .filter(|&index| {
-                borrow_part(&parts, index, |p| p.strength).is_some()
-                    && borrow_part(&parts, index, |p| p.luma_weights).is_some()
+                borrow_part(&parts, index, |part| part.strength).is_some()
+                    && borrow_part(&parts, index, |part| part.luma_weights).is_some()
             })
             .map(|index| {
                 let part = &parts[index];
@@ -150,7 +150,7 @@ impl ClosedLoopFitter {
 
         let mut units = Vec::new();
         for index in 0..parts.len() {
-            let Some(strength) = borrow_part(&parts, index, |p| p.strength) else {
+            let Some(strength) = borrow_part(&parts, index, |part| part.strength) else {
                 continue;
             };
             let part = &parts[index];
@@ -161,8 +161,8 @@ impl ClosedLoopFitter {
                 let target_luma = scale_curve(&strength, clamped.strength);
                 let target_chroma = if clamped.chroma {
                     match (
-                        borrow_part(&parts, index, |p| p.chroma[0].target),
-                        borrow_part(&parts, index, |p| p.chroma[1].target),
+                        borrow_part(&parts, index, |part| part.chroma[0].target),
+                        borrow_part(&parts, index, |part| part.chroma[1].target),
                     ) {
                         (Some(cb), Some(cr)) => Some([
                             scale_curve(&cb, clamped.strength),
@@ -209,13 +209,13 @@ impl ClosedLoopFitter {
                         },
                     )
                 } else {
-                    let Some(raw_luma_w) = borrow_part(&parts, index, |p| p.luma_weights) else {
+                    let Some(raw_luma_w) = borrow_part(&parts, index, |part| part.luma_weights) else {
                         continue;
                     };
                     let luma_t = curve_targets(&target_luma);
                     let reconciled = if let Some([cb_c, cr_c]) = target_chroma
-                        && let Some(cb_tex) = borrow_part(&parts, index, |p| p.chroma[0].texture)
-                        && let Some(cr_tex) = borrow_part(&parts, index, |p| p.chroma[1].texture)
+                        && let Some(cb_tex) = borrow_part(&parts, index, |part| part.chroma[0].texture)
+                        && let Some(cr_tex) = borrow_part(&parts, index, |part| part.chroma[1].texture)
                     {
                         let cb_t = curve_targets(&cb_c);
                         let cr_t = curve_targets(&cr_c);
@@ -495,14 +495,14 @@ fn build_frozen_run_state(
             chroma_sums[slot].add(&plane.table);
             chroma_sigmas[slot].extend_from_slice(&plane.sigmas);
         }
-        if let Some(curve) = borrow_part(parts, index, |p| p.strength) {
+        if let Some(curve) = borrow_part(parts, index, |part| part.strength) {
             for (slot, &v) in max_luma.iter_mut().zip(&curve) {
                 *slot = slot.max(v);
             }
         }
         if options.chroma
-            && let Some(cb) = borrow_part(parts, index, |p| p.chroma[0].target)
-            && let Some(cr) = borrow_part(parts, index, |p| p.chroma[1].target)
+            && let Some(cb) = borrow_part(parts, index, |part| part.chroma[0].target)
+            && let Some(cr) = borrow_part(parts, index, |part| part.chroma[1].target)
         {
             has_chroma_targets = true;
             for (slot, &v) in max_cb.iter_mut().zip(&cb) {
@@ -522,7 +522,7 @@ fn build_frozen_run_state(
     });
     let luma_w = scene_luma_w
         .or_else(|| run_pooled.and_then(|rp| rp.luma))
-        .or_else(|| first_part.and_then(|first| borrow_part(parts, first, |p| p.luma_weights)));
+        .or_else(|| first_part.and_then(|first| borrow_part(parts, first, |part| part.luma_weights)));
     let Some(luma_w) = luma_w else {
         return Ok(None);
     };
@@ -530,11 +530,11 @@ fn build_frozen_run_state(
     let cb_tex = slice_median(&chroma_sigmas[0])
         .and_then(|med| chroma_texture_of(&chroma_sums[0], med, edges))
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[0]))
-        .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |p| p.chroma[0].texture)));
+        .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[0].texture)));
     let cr_tex = slice_median(&chroma_sigmas[1])
         .and_then(|med| chroma_texture_of(&chroma_sums[1], med, edges))
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[1]))
-        .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |p| p.chroma[1].texture)));
+        .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[1].texture)));
 
     let luma_t = curve_targets(&scale_curve(&max_luma, options.strength));
     let reconciled: ReconciledAr = if options.chroma
@@ -658,7 +658,7 @@ fn build_frame_flat_pixels(scenes: &[&SceneGrain], parts: &[InitPart], edges: &[
             for frame_table in tables {
                 let median = parts
                     .iter()
-                    .find(|p| p.first_frame <= frame && p.last_frame >= frame)
+                    .find(|part| part.first_frame <= frame && part.last_frame >= frame)
                     .and_then(|p| slice_median(&p.sigmas));
                 let mut px = 0.0f64;
                 let (records, _) = frame_table.as_chunks::<AUTOCOV_LEN>();

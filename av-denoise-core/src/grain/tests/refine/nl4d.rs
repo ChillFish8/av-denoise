@@ -1,11 +1,3 @@
-use super::super::super::chunk::GrainChunk;
-use super::super::super::consts::{AR_COEFFS, CURVE_KNOTS};
-use super::super::super::fit::ar_spectrum;
-use super::super::super::modes::StaticGrain;
-use super::super::super::refine::{ClosedLoopFitter, RefineOptions, UnitMeasurement};
-use super::super::super::seeds::{FGSE_SEEDS, SeedSigmas};
-use super::super::super::segment::SceneGrain;
-use super::super::super::table::FitOptions;
 use super::{
     FastMockScorer,
     entry_eff_luma,
@@ -17,6 +9,14 @@ use super::{
     uniform_histogram,
     white_lags,
 };
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{AR_COEFFS, CURVE_KNOTS};
+use crate::grain::fit::ar_spectrum;
+use crate::grain::modes::StaticGrain;
+use crate::grain::refine::{ClosedLoopFitter, RefineOptions, UnitMeasurement};
+use crate::grain::seeds::{FGSE_SEEDS, SeedSigmas};
+use crate::grain::segment::SceneGrain;
+use crate::grain::table::FitOptions;
 
 #[test]
 fn snr_window_selection_picks_highest_flat_pixels_and_avoids_scene_cuts() {

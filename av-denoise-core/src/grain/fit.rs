@@ -124,7 +124,7 @@ fn solve_unbiased_rho(record: &[f64]) -> Option<[f64; LAG_COUNT]> {
         rho = next;
     }
 
-    rho.iter().all(|v| v.is_finite()).then_some(rho)
+    rho.iter().all(|value| value.is_finite()).then_some(rho)
 }
 
 /// Undoes the bias that removing each cell's mean puts in a measured record.
@@ -168,8 +168,8 @@ pub(crate) fn unbiased_autocov(record: &[f64]) -> Option<[f64; LAG_COUNT]> {
         return None;
     }
 
-    let cov = rho.map(|r| r0_true * r);
-    cov.iter().all(|v| v.is_finite()).then_some(cov)
+    let cov = rho.map(|corr| r0_true * corr);
+    cov.iter().all(|value| value.is_finite()).then_some(cov)
 }
 
 /// Solves AV1's 24 lag-3 weights from the summed autocovariance.

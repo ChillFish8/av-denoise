@@ -42,13 +42,13 @@ const MAX_CLUMP_STD_RATIO_CHROMA: f64 = 2.00;
 const PROBE_SEEDS: usize = 8;
 /// Minimum probe seeds passing all enabled planes to accept a `grain_scale_shift` (`>= 50%`).
 const MIN_PROBE_PASSES: usize = PROBE_SEEDS / 2;
-/// Binary search iterations for radial AR damping `gamma in [0, 1]`.
+/// Binary search iterations for radial AR damping `gamma` in `0.0..=1.0`.
 const DAMPING_ITERATIONS: usize = 12;
 /// Maximum halvings of `fine_noise` share before falling back to measured weights.
 const FINE_NOISE_BACKOFF_HALVINGS: usize = 4;
 /// Diagonal ridge schedule tried when unregularized Yule-Walker is singular or unstable.
 const RIDGE_SCHEDULE: [f64; 3] = [1e-4, 1e-3, 1e-2];
-/// Number of Hermitian-folded angular wedges in `[0, pi)`.
+/// Number of Hermitian-folded angular wedges between 0 and pi.
 const ANISOTROPY_WEDGES: usize = 8;
 /// Side length of overlapping clump-detection patches.
 const CLUMP_PATCH_SIZE: usize = 8;
@@ -112,7 +112,7 @@ fn box_8x8_dft_power() -> &'static [f64] {
 
 /// Evaluates spectral pole stability, peak-to-mean resonance, L1 norm, and directional anisotropy.
 pub(crate) fn check_ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> ArGuardReport {
-    let l1_norm: f64 = coeffs.iter().map(|c| c.abs()).sum();
+    let l1_norm: f64 = coeffs.iter().map(|coeff| coeff.abs()).sum();
     if !l1_norm.is_finite() {
         return ArGuardReport {
             passed: false,
@@ -188,14 +188,14 @@ pub(crate) fn check_ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> ArGuardReport {
     let mut wedge_means = [0.0f64; ANISOTROPY_WEDGES];
     let mut max_wedge = 0.0f64;
     for j in 0..ANISOTROPY_WEDGES {
-        let m = if wedge_count[j] > 0 {
+        let wedge_mean = if wedge_count[j] > 0 {
             wedge_sum[j] / wedge_count[j] as f64
         } else {
             0.0
         };
-        wedge_means[j] = m;
-        if m > max_wedge {
-            max_wedge = m;
+        wedge_means[j] = wedge_mean;
+        if wedge_mean > max_wedge {
+            max_wedge = wedge_mean;
         }
     }
     let median_wedge = median_of(&mut wedge_means);
@@ -263,9 +263,9 @@ pub(crate) fn check_template_guard(
     let mut sq_sum = 0.0f64;
     for y in start..start + size {
         let row = &template[y * cols + start..y * cols + start + size];
-        for &x in row {
-            let d = x as f64 - mean_interior;
-            sq_sum += d * d;
+        for &sample in row {
+            let diff = sample as f64 - mean_interior;
+            sq_sum += diff * diff;
         }
     }
     let sigma = (sq_sum / total_samples).sqrt();
@@ -305,9 +305,9 @@ pub(crate) fn check_template_guard(
             let mut p_sq = 0.0f64;
             for dy in 0..CLUMP_PATCH_SIZE {
                 let row = &template[(start + py + dy) * cols + (start + px)..];
-                for &x in &row[..CLUMP_PATCH_SIZE] {
-                    let d = x as f64 - p_mean;
-                    p_sq += d * d;
+                for &sample in &row[..CLUMP_PATCH_SIZE] {
+                    let diff = sample as f64 - p_mean;
+                    p_sq += diff * diff;
                 }
             }
             let p_std = (p_sq / patch_samples).sqrt();
@@ -429,7 +429,7 @@ pub(crate) fn solve_safe_chroma_ar(corrected: &[f64]) -> Option<[f64; AR_COEFFS]
 
 fn quantized_to_f64(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> [f64; AR_COEFFS] {
     let scale = (1u32 << ar_shift) as f64;
-    coeffs.map(|c| c as f64 / scale)
+    coeffs.map(|coeff| coeff as f64 / scale)
 }
 
 /// Per-plane chroma AR weights and target curves passed into [reconcile_ar_and_shift].
@@ -556,7 +556,7 @@ fn try_reconcile_at_gamma(
 ///
 /// Prefers zero radial damping (`gamma = 1.0`) and the smallest `grain_scale_shift in 0..=3`
 /// that passes post-quantization spectral and 8-seed probe template guards while preserving AV1
-/// scaling headroom. Falls back to binary-searching radial damping `gamma in [0, 1]`.
+/// scaling headroom. Falls back to binary-searching radial damping `gamma` in `0.0..=1.0`.
 pub(crate) fn reconcile_ar_and_shift(
     luma_weights: &[f64; AR_COEFFS],
     luma_targets: &[(u8, f64)],

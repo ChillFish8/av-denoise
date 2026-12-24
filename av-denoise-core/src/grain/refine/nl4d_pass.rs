@@ -1,10 +1,5 @@
 use std::collections::HashMap;
 
-use super::super::chunk::TableSums;
-use super::super::consts::{CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
-use super::super::curve_guard::guarded_curve_median;
-use super::super::repeat::SeedScorer;
-use super::super::segment::{chunk_luma_sigmas, pooled_record, slice_median};
 use super::spectrum::{log_spectral_distance, normalized_ar_spectrum, spectrum_from_record};
 use super::update::{
     build_pass_summary,
@@ -21,6 +16,11 @@ use super::{
     REGRESSION_FACTOR,
     UnitMeasurement,
 };
+use crate::grain::chunk::TableSums;
+use crate::grain::consts::{CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
+use crate::grain::curve_guard::guarded_curve_median;
+use crate::grain::repeat::SeedScorer;
+use crate::grain::segment::{chunk_luma_sigmas, pooled_record, slice_median};
 
 pub(super) struct ParsedMeasurement {
     pub(super) luma_table: TableSums,
@@ -48,7 +48,7 @@ impl ClosedLoopFitter {
         let mut parsed_map: HashMap<usize, ParsedMeasurement> = HashMap::with_capacity(measurements.len());
         let mut measured_frozen_runs: Vec<FrozenGroupKey> = Vec::new();
 
-        // 1. Aggregate multi-chunk measurements and handle unmeasurable units on Pass 1.
+        // Aggregate multi-chunk measurements and handle unmeasurable units on Pass 1.
         for m in measurements {
             let Some(unit) = self.units.get_mut(m.unit_id) else {
                 continue;
@@ -78,7 +78,7 @@ impl ClosedLoopFitter {
             parsed_map.insert(m.unit_id, parsed);
         }
 
-        // 2. Compute actual delivered sigma_eff, rendered AR spectra S_cmd^(t), error E^(pass)(u),
+        // Compute actual delivered sigma_eff, rendered AR spectra S_cmd^(t), error E^(pass)(u),
         //    best-state updates, and regression rollback BEFORE Step 3 mutates frozen runs.
         let mut eff_luma_map: HashMap<usize, [f64; CURVE_KNOTS]> = HashMap::new();
         let mut eff_chroma_map: HashMap<usize, [[f64; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
@@ -179,7 +179,7 @@ impl ClosedLoopFitter {
             }
         }
 
-        // 3. Frozen-run pooled AR refinement, directional anomaly seed blacklisting, and reopening.
+        // Frozen-run pooled AR refinement, directional anomaly seed blacklisting, and reopening.
         let mut frozen_run_changed: HashMap<FrozenGroupKey, bool> = HashMap::new();
         for run_id in measured_frozen_runs {
             let changed = self.update_frozen_run(run_id, scorer)?;
@@ -202,7 +202,7 @@ impl ClosedLoopFitter {
             }
         }
 
-        // 4. Per-unit convergence check, fresh AR update, and scaling update.
+        // Per-unit convergence check, fresh AR update, and scaling update.
         let mut unit_ids: Vec<usize> = parsed_map.keys().copied().collect();
         unit_ids.sort_unstable();
         for unit_id in unit_ids {
@@ -299,8 +299,8 @@ impl ClosedLoopFitter {
                         &eff_c[p],
                         &meas_c[p],
                         &parsed.populated_chroma[p],
-                        unit.prev_eff_chroma.as_ref().map(|e| &e[p]),
-                        unit.prev_meas_chroma.as_ref().map(|m| &m[p]),
+                        unit.prev_eff_chroma.as_ref().map(|eff| &eff[p]),
+                        unit.prev_meas_chroma.as_ref().map(|meas| &meas[p]),
                         ar_lsd_cmd_chroma[p],
                         step_scale,
                     );
@@ -314,7 +314,7 @@ impl ClosedLoopFitter {
             unit.prev_cmd_chroma_spec = rendered_chroma_spec;
         }
 
-        // 5. Build PassSummary.
+        // Build PassSummary.
         Ok(build_pass_summary(pass, active_units, &self.units))
     }
 }
