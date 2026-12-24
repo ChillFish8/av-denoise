@@ -135,7 +135,7 @@ impl<R: Read> IvfReader<R> {
     }
 }
 
-/// Streaming IVF writer that buffers writes and patches `frame_count` on [`IvfWriter::finish`].
+/// Streaming IVF writer that buffers writes and patches `frame_count` on [IvfWriter::finish].
 pub(crate) struct IvfWriter<W: Write + Seek> {
     inner: BufWriter<W>,
     written_packets: u32,
@@ -171,7 +171,7 @@ impl<W: Write + Seek> IvfWriter<W> {
         let mut raw = self
             .inner
             .into_inner()
-            .map_err(|e| Av1FgsError::Io(e.into_error()))?;
+            .map_err(|err| Av1FgsError::Io(err.into_error()))?;
         raw.seek(SeekFrom::Start(IVF_FRAME_COUNT_OFFSET))?;
         raw.write_all(&self.written_packets.to_le_bytes())?;
         raw.flush()?;

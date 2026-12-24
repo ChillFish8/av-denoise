@@ -72,7 +72,7 @@ pub(crate) fn parse_uncompressed_header(
     spatial_id: u8,
     location: FrameLocation,
 ) -> Result<ParsedFrameHeader, Av1FgsError> {
-    let mut r = BitReader::new(payload);
+    let mut reader = BitReader::new(payload);
     let id_len = if seq.frame_id_numbers_present_flag {
         seq.additional_frame_id_length_minus_1 + seq.delta_frame_id_length_minus_2 + 3
     } else {
@@ -114,8 +114,8 @@ pub(crate) fn parse_uncompressed_header(
         primary_ref_frame = PRIMARY_REF_NONE;
         refresh_frame_flags = 0xFF;
 
-        let (fw, fh, uw) = parse_frame_size(&mut r, seq, frame_size_override_flag)?;
-        let (rw, rh) = parse_render_size(&mut r, uw, fh)?;
+        let (fw, fh, uw) = parse_frame_size(&mut reader, seq, frame_size_override_flag)?;
+        let (rw, rh) = parse_render_size(&mut reader, uw, fh)?;
         frame_width = fw;
         frame_height = fh;
         upscaled_width = uw;
@@ -123,14 +123,15 @@ pub(crate) fn parse_uncompressed_header(
         render_height = rh;
         allow_intrabc = false;
     } else {
-        let show_existing_frame = r.read_bool()?;
+        let show_existing_frame = reader.read_bool()?;
         if show_existing_frame {
-            let map_idx = r.read_bits(3)? as usize;
+            let map_idx = reader.read_bits(3)? as usize;
             if seq.decoder_model_info_present_flag && !seq.equal_picture_interval {
-                let _frame_presentation_time = r.read_bits(seq.frame_presentation_time_length_minus_1 + 1)?;
+                let _frame_presentation_time =
+                    reader.read_bits(seq.frame_presentation_time_length_minus_1 + 1)?;
             }
             if seq.frame_id_numbers_present_flag {
-                let _display_frame_id = r.read_bits(id_len)?;
+                let _display_frame_id = reader.read_bits(id_len)?;
             }
             let target = refs.slot(map_idx);
             let rf_flags = if target.frame_type == FrameType::Key {
@@ -138,7 +139,7 @@ pub(crate) fn parse_uncompressed_header(
             } else {
                 0
             };
-            let pos = r.bit_pos();
+            let pos = reader.bit_pos();
             return Ok(ParsedFrameHeader {
                 frame_type: target.frame_type,
                 show_existing_frame: true,
@@ -154,32 +155,33 @@ pub(crate) fn parse_uncompressed_header(
             });
         }
 
-        frame_type = FrameType::from_u32(r.read_bits(2)?);
+        frame_type = FrameType::from_u32(reader.read_bits(2)?);
         let frame_is_intra = frame_type.is_intra();
-        show_frame = r.read_bool()?;
+        show_frame = reader.read_bool()?;
         if show_frame && seq.decoder_model_info_present_flag && !seq.equal_picture_interval {
-            let _frame_presentation_time = r.read_bits(seq.frame_presentation_time_length_minus_1 + 1)?;
+            let _frame_presentation_time =
+                reader.read_bits(seq.frame_presentation_time_length_minus_1 + 1)?;
         }
         showable_frame = if show_frame {
             frame_type != FrameType::Key
         } else {
-            r.read_bool()?
+            reader.read_bool()?
         };
         error_resilient_mode =
             if frame_type == FrameType::Switch || (frame_type == FrameType::Key && show_frame) {
                 true
             } else {
-                r.read_bool()?
+                reader.read_bool()?
             };
-        disable_cdf_update = r.read_bool()?;
+        disable_cdf_update = reader.read_bool()?;
         let allow_screen_content_tools = if seq.seq_force_screen_content_tools == 2 {
-            r.read_bit()?
+            reader.read_bit()?
         } else {
             seq.seq_force_screen_content_tools
         };
         let mut force_integer_mv = if allow_screen_content_tools != 0 {
             if seq.seq_force_integer_mv == 2 {
-                r.read_bit()?
+                reader.read_bit()?
             } else {
                 seq.seq_force_integer_mv
             }
@@ -190,32 +192,33 @@ pub(crate) fn parse_uncompressed_header(
             force_integer_mv = 1;
         }
         if seq.frame_id_numbers_present_flag {
-            current_frame_id = r.read_bits(id_len)?;
+            current_frame_id = reader.read_bits(id_len)?;
         }
         frame_size_override_flag = if frame_type == FrameType::Switch {
             true
         } else {
-            r.read_bool()?
+            reader.read_bool()?
         };
         order_hint = if seq.order_hint_bits > 0 {
-            r.read_bits(seq.order_hint_bits)?
+            reader.read_bits(seq.order_hint_bits)?
         } else {
             0
         };
         primary_ref_frame = if frame_is_intra || error_resilient_mode {
             PRIMARY_REF_NONE
         } else {
-            r.read_bits(3)? as usize
+            reader.read_bits(3)? as usize
         };
 
-        if seq.decoder_model_info_present_flag && r.read_bool()? {
+        if seq.decoder_model_info_present_flag && reader.read_bool()? {
             for op_num in 0..=usize::from(seq.operating_points_cnt_minus_1) {
                 if seq.decoder_model_present_for_this_op[op_num] {
                     let op_pt_idc = seq.operating_point_idc[op_num];
                     let in_temporal = ((op_pt_idc >> temporal_id) & 1) != 0;
                     let in_spatial = ((op_pt_idc >> (spatial_id + 8)) & 1) != 0;
                     if op_pt_idc == 0 || (in_temporal && in_spatial) {
-                        let _buffer_removal_time = r.read_bits(seq.buffer_removal_time_length_minus_1 + 1)?;
+                        let _buffer_removal_time =
+                            reader.read_bits(seq.buffer_removal_time_length_minus_1 + 1)?;
                     }
                 }
             }
@@ -225,59 +228,60 @@ pub(crate) fn parse_uncompressed_header(
             if frame_type == FrameType::Switch || (frame_type == FrameType::Key && show_frame) {
                 0xFF
             } else {
-                r.read_bits(8)? as u8
+                reader.read_bits(8)? as u8
             };
 
         if (!frame_is_intra || refresh_frame_flags != 0xFF) && error_resilient_mode && seq.enable_order_hint {
             for oh in &mut ref_order_hint {
-                *oh = r.read_bits(seq.order_hint_bits)?;
+                *oh = reader.read_bits(seq.order_hint_bits)?;
             }
         }
 
         if frame_is_intra {
-            let (fw, fh, uw) = parse_frame_size(&mut r, seq, frame_size_override_flag)?;
-            let (rw, rh) = parse_render_size(&mut r, uw, fh)?;
+            let (fw, fh, uw) = parse_frame_size(&mut reader, seq, frame_size_override_flag)?;
+            let (rw, rh) = parse_render_size(&mut reader, uw, fh)?;
             frame_width = fw;
             frame_height = fh;
             upscaled_width = uw;
             render_width = rw;
             render_height = rh;
             allow_intrabc = if allow_screen_content_tools != 0 && upscaled_width == frame_width {
-                r.read_bool()?
+                reader.read_bool()?
             } else {
                 false
             };
         } else {
             let frame_refs_short_signaling = if seq.enable_order_hint {
-                r.read_bool()?
+                reader.read_bool()?
             } else {
                 false
             };
             if frame_refs_short_signaling {
-                let last_frame_idx = r.read_bits(3)? as usize;
-                let gold_frame_idx = r.read_bits(3)? as usize;
+                let last_frame_idx = reader.read_bits(3)? as usize;
+                let gold_frame_idx = reader.read_bits(3)? as usize;
                 ref_frame_idx =
                     set_frame_refs(seq, &ref_order_hint, order_hint, last_frame_idx, gold_frame_idx);
             }
             for slot in &mut ref_frame_idx {
                 if !frame_refs_short_signaling {
-                    *slot = r.read_bits(3)? as usize;
+                    *slot = reader.read_bits(3)? as usize;
                 }
                 if seq.frame_id_numbers_present_flag {
-                    let _delta_frame_id_minus_1 = r.read_bits(seq.delta_frame_id_length_minus_2 + 2)?;
+                    let _delta_frame_id_minus_1 = reader.read_bits(seq.delta_frame_id_length_minus_2 + 2)?;
                 }
             }
 
             if frame_size_override_flag && !error_resilient_mode {
-                let (fw, fh, uw, rw, rh) = parse_frame_size_with_refs(&mut r, seq, refs, &ref_frame_idx)?;
+                let (fw, fh, uw, rw, rh) =
+                    parse_frame_size_with_refs(&mut reader, seq, refs, &ref_frame_idx)?;
                 frame_width = fw;
                 frame_height = fh;
                 upscaled_width = uw;
                 render_width = rw;
                 render_height = rh;
             } else {
-                let (fw, fh, uw) = parse_frame_size(&mut r, seq, frame_size_override_flag)?;
-                let (rw, rh) = parse_render_size(&mut r, uw, fh)?;
+                let (fw, fh, uw) = parse_frame_size(&mut reader, seq, frame_size_override_flag)?;
+                let (rw, rh) = parse_render_size(&mut reader, uw, fh)?;
                 frame_width = fw;
                 frame_height = fh;
                 upscaled_width = uw;
@@ -288,45 +292,45 @@ pub(crate) fn parse_uncompressed_header(
             allow_high_precision_mv = if force_integer_mv != 0 {
                 false
             } else {
-                r.read_bool()?
+                reader.read_bool()?
             };
             // read_interpolation_filter()
-            if !r.read_bool()? {
-                let _interp_filter = r.read_bits(2)?;
+            if !reader.read_bool()? {
+                let _interp_filter = reader.read_bits(2)?;
             }
-            let _is_motion_mode_switchable = r.read_bool()?;
+            let _is_motion_mode_switchable = reader.read_bool()?;
             if !error_resilient_mode && seq.enable_ref_frame_mvs {
-                let _use_ref_frame_mvs = r.read_bool()?;
+                let _use_ref_frame_mvs = reader.read_bool()?;
             }
             allow_intrabc = false;
         }
     }
 
     if !seq.reduced_still_picture_header && !disable_cdf_update {
-        let _disable_frame_end_update_cdf = r.read_bool()?;
+        let _disable_frame_end_update_cdf = reader.read_bool()?;
     }
 
-    parse_tile_info(&mut r, seq, frame_width, frame_height)?;
+    parse_tile_info(&mut reader, seq, frame_width, frame_height)?;
 
     let (base_q_idx, delta_q_y_dc, delta_q_u_dc, delta_q_u_ac, delta_q_v_dc, delta_q_v_ac) =
-        parse_quantization_params(&mut r, seq)?;
+        parse_quantization_params(&mut reader, seq)?;
 
     let (segmentation_enabled, segmentation) =
-        parse_segmentation_params(&mut r, primary_ref_frame, refs, &ref_frame_idx)?;
+        parse_segmentation_params(&mut reader, primary_ref_frame, refs, &ref_frame_idx)?;
 
     let delta_q_present = if base_q_idx > 0 {
-        let present = r.read_bool()?;
+        let present = reader.read_bool()?;
         if present {
-            let _delta_q_res = r.read_bits(2)?;
+            let _delta_q_res = reader.read_bits(2)?;
         }
         present
     } else {
         false
     };
 
-    if delta_q_present && !allow_intrabc && r.read_bool()? {
-        let _delta_lf_res = r.read_bits(2)?;
-        let _delta_lf_multi = r.read_bool()?;
+    if delta_q_present && !allow_intrabc && reader.read_bool()? {
+        let _delta_lf_res = reader.read_bits(2)?;
+        let _delta_lf_multi = reader.read_bool()?;
     }
 
     let mut coded_lossless = true;
@@ -346,30 +350,34 @@ pub(crate) fn parse_uncompressed_header(
     let all_lossless = coded_lossless && (frame_width == upscaled_width);
 
     if !coded_lossless && !allow_intrabc {
-        parse_loop_filter_params(&mut r, seq)?;
+        parse_loop_filter_params(&mut reader, seq)?;
     }
     if !coded_lossless && !allow_intrabc && seq.enable_cdef {
-        parse_cdef_params(&mut r, seq)?;
+        parse_cdef_params(&mut reader, seq)?;
     }
     if !all_lossless && !allow_intrabc && seq.enable_restoration {
-        parse_lr_params(&mut r, seq)?;
+        parse_lr_params(&mut reader, seq)?;
     }
     if !coded_lossless {
-        let _tx_mode_select = r.read_bool()?;
+        let _tx_mode_select = reader.read_bool()?;
     }
 
     let frame_is_intra = frame_type.is_intra();
-    let reference_select = if frame_is_intra { false } else { r.read_bool()? };
+    let reference_select = if frame_is_intra {
+        false
+    } else {
+        reader.read_bool()?
+    };
 
     if !frame_is_intra && reference_select && seq.enable_order_hint {
-        parse_skip_mode_params(&mut r, seq, order_hint, &ref_order_hint, &ref_frame_idx)?;
+        parse_skip_mode_params(&mut reader, seq, order_hint, &ref_order_hint, &ref_frame_idx)?;
     }
 
     if !frame_is_intra && !error_resilient_mode && seq.enable_warped_motion {
-        let _allow_warped_motion = r.read_bool()?;
+        let _allow_warped_motion = reader.read_bool()?;
     }
 
-    let _reduced_tx_set = r.read_bool()?;
+    let _reduced_tx_set = reader.read_bool()?;
 
     let gm_params = if frame_is_intra {
         identity_gm_params()
@@ -379,15 +387,15 @@ pub(crate) fn parse_uncompressed_header(
         } else {
             refs.slot(ref_frame_idx[primary_ref_frame]).gm_params
         };
-        parse_global_motion_params(&mut r, allow_high_precision_mv, &prev_gm)?
+        parse_global_motion_params(&mut reader, allow_high_precision_mv, &prev_gm)?
     };
 
-    let fg_start_bit = r.bit_pos();
+    let fg_start_bit = reader.bit_pos();
     let has_film_grain_slot = show_frame || showable_frame;
     if seq.film_grain_params_present && has_film_grain_slot {
-        let _ = parse_film_grain_params(&mut r, seq, frame_type == FrameType::Inter)?;
+        let _ = parse_film_grain_params(&mut reader, seq, frame_type == FrameType::Inter)?;
     }
-    let fg_end_bit = r.bit_pos();
+    let fg_end_bit = reader.bit_pos();
 
     let next_slot_state = RefSlot {
         valid: true,
@@ -434,15 +442,15 @@ pub(crate) fn rewrite_frame_obu_payload(
         return orig_payload.to_vec();
     }
 
-    let mut w = BitWriter::with_capacity_bytes(orig_payload.len() + 96);
-    w.copy_bit_range(orig_payload, 0, parsed.fg_start_bit);
-    write_film_grain_params(&mut w, params, seq, parsed.frame_type == FrameType::Inter);
+    let mut writer = BitWriter::with_capacity_bytes(orig_payload.len() + 96);
+    writer.copy_bit_range(orig_payload, 0, parsed.fg_start_bit);
+    write_film_grain_params(&mut writer, params, seq, parsed.frame_type == FrameType::Inter);
 
     match obu_type {
         ObuType::Frame => {
             // AV1 §5.3.5: OBU_FRAME separates header and tile_group with byte_alignment().
-            w.write_byte_alignment();
-            let mut out = w.into_bytes();
+            writer.write_byte_alignment();
+            let mut out = writer.into_bytes();
             let orig_tile_start = parsed.fg_end_bit.div_ceil(8);
             if orig_tile_start <= orig_payload.len() {
                 out.extend_from_slice(&orig_payload[orig_tile_start..]);
@@ -451,41 +459,41 @@ pub(crate) fn rewrite_frame_obu_payload(
         },
         _ => {
             // AV1 §5.3.4: standalone frame headers end with trailing_bits().
-            w.write_trailing_bits();
-            w.into_bytes()
+            writer.write_trailing_bits();
+            writer.into_bytes()
         },
     }
 }
 
 fn parse_frame_size(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     seq: &SequenceHeader,
     frame_size_override_flag: bool,
 ) -> Result<(u32, u32, u32), Av1FgsError> {
     let (mut frame_width, frame_height) = if frame_size_override_flag {
-        let w = r.read_bits(seq.frame_width_bits_minus_1 + 1)? + 1;
-        let h = r.read_bits(seq.frame_height_bits_minus_1 + 1)? + 1;
-        (w, h)
+        let width = reader.read_bits(seq.frame_width_bits_minus_1 + 1)? + 1;
+        let height = reader.read_bits(seq.frame_height_bits_minus_1 + 1)? + 1;
+        (width, height)
     } else {
         (seq.max_frame_width_minus_1 + 1, seq.max_frame_height_minus_1 + 1)
     };
-    let upscaled_width = parse_superres_params(r, seq, &mut frame_width)?;
+    let upscaled_width = parse_superres_params(reader, seq, &mut frame_width)?;
     Ok((frame_width, frame_height, upscaled_width))
 }
 
 fn parse_superres_params(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     seq: &SequenceHeader,
     frame_width: &mut u32,
 ) -> Result<u32, Av1FgsError> {
     let upscaled_width = *frame_width;
     let use_superres = if seq.enable_superres {
-        r.read_bool()?
+        reader.read_bool()?
     } else {
         false
     };
     if use_superres {
-        let coded_denom = r.read_bits(SUPERRES_DENOM_BITS)?;
+        let coded_denom = reader.read_bits(SUPERRES_DENOM_BITS)?;
         let denom = coded_denom + SUPERRES_DENOM_MIN;
         *frame_width = (upscaled_width * SUPERRES_NUM + (denom / 2)) / denom;
     }
@@ -493,13 +501,13 @@ fn parse_superres_params(
 }
 
 fn parse_render_size(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     upscaled_width: u32,
     frame_height: u32,
 ) -> Result<(u32, u32), Av1FgsError> {
-    if r.read_bool()? {
-        let rw = r.read_bits(16)? + 1;
-        let rh = r.read_bits(16)? + 1;
+    if reader.read_bool()? {
+        let rw = reader.read_bits(16)? + 1;
+        let rh = reader.read_bits(16)? + 1;
         Ok((rw, rh))
     } else {
         Ok((upscaled_width, frame_height))
@@ -507,37 +515,37 @@ fn parse_render_size(
 }
 
 fn parse_frame_size_with_refs(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     seq: &SequenceHeader,
     refs: &RefSlots,
     ref_frame_idx: &[usize; REFS_PER_FRAME],
 ) -> Result<(u32, u32, u32, u32, u32), Av1FgsError> {
     for &slot_idx in ref_frame_idx {
-        if r.read_bool()? {
+        if reader.read_bool()? {
             let slot = refs.slot(slot_idx);
             let mut fw = slot.upscaled_width;
             let fh = slot.height;
             let rw = slot.render_width;
             let rh = slot.render_height;
-            let uw = parse_superres_params(r, seq, &mut fw)?;
+            let uw = parse_superres_params(reader, seq, &mut fw)?;
             return Ok((fw, fh, uw, rw, rh));
         }
     }
-    let (fw, fh, uw) = parse_frame_size(r, seq, true)?;
-    let (rw, rh) = parse_render_size(r, uw, fh)?;
+    let (fw, fh, uw) = parse_frame_size(reader, seq, true)?;
+    let (rw, rh) = parse_render_size(reader, uw, fh)?;
     Ok((fw, fh, uw, rw, rh))
 }
 
 fn tile_log2(blk_size: u32, target: u32) -> u32 {
-    let mut k = 0u32;
-    while (blk_size << k) < target {
-        k += 1;
+    let mut shift = 0u32;
+    while (blk_size << shift) < target {
+        shift += 1;
     }
-    k
+    shift
 }
 
 fn parse_tile_info(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     seq: &SequenceHeader,
     frame_width: u32,
     frame_height: u32,
@@ -563,15 +571,15 @@ fn parse_tile_info(
     let max_log2_tile_rows = tile_log2(1, sb_rows.min(MAX_TILE_ROWS));
     let min_log2_tiles = min_log2_tile_cols.max(tile_log2(max_tile_area_sb, sb_rows * sb_cols));
 
-    let uniform_tile_spacing_flag = r.read_bool()?;
+    let uniform_tile_spacing_flag = reader.read_bool()?;
     let (tile_cols_log2, tile_rows_log2) = if uniform_tile_spacing_flag {
         let mut cols_log2 = min_log2_tile_cols;
-        while cols_log2 < max_log2_tile_cols && r.read_bool()? {
+        while cols_log2 < max_log2_tile_cols && reader.read_bool()? {
             cols_log2 += 1;
         }
         let min_log2_tile_rows = min_log2_tiles.saturating_sub(cols_log2);
         let mut rows_log2 = min_log2_tile_rows;
-        while rows_log2 < max_log2_tile_rows && r.read_bool()? {
+        while rows_log2 < max_log2_tile_rows && reader.read_bool()? {
             rows_log2 += 1;
         }
         (cols_log2, rows_log2)
@@ -581,7 +589,7 @@ fn parse_tile_info(
         let mut tile_cols = 0u32;
         while start_sb < sb_cols {
             let max_width = (sb_cols - start_sb).min(max_tile_width_sb);
-            let size_sb = r.read_ns(max_width)? + 1;
+            let size_sb = reader.read_ns(max_width)? + 1;
             widest_tile_sb = widest_tile_sb.max(size_sb);
             start_sb += size_sb;
             tile_cols += 1;
@@ -597,7 +605,7 @@ fn parse_tile_info(
         let mut tile_rows = 0u32;
         while start_sb < sb_rows {
             let max_height = (sb_rows - start_sb).min(max_tile_height_sb);
-            let size_sb = r.read_ns(max_height)? + 1;
+            let size_sb = reader.read_ns(max_height)? + 1;
             start_sb += size_sb;
             tile_rows += 1;
         }
@@ -606,34 +614,38 @@ fn parse_tile_info(
     };
 
     if tile_cols_log2 > 0 || tile_rows_log2 > 0 {
-        let _context_update_tile_id = r.read_bits((tile_rows_log2 + tile_cols_log2) as u8)?;
-        let _tile_size_bytes_minus_1 = r.read_bits(2)?;
+        let _context_update_tile_id = reader.read_bits((tile_rows_log2 + tile_cols_log2) as u8)?;
+        let _tile_size_bytes_minus_1 = reader.read_bits(2)?;
     }
 
     Ok(())
 }
 
-fn read_delta_q(r: &mut BitReader<'_>) -> Result<i32, Av1FgsError> {
-    if r.read_bool()? { r.read_su(7) } else { Ok(0) }
+fn read_delta_q(reader: &mut BitReader<'_>) -> Result<i32, Av1FgsError> {
+    if reader.read_bool()? {
+        reader.read_su(7)
+    } else {
+        Ok(0)
+    }
 }
 
 fn parse_quantization_params(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     seq: &SequenceHeader,
 ) -> Result<(i32, i32, i32, i32, i32, i32), Av1FgsError> {
-    let base_q_idx = r.read_bits(8)? as i32;
-    let delta_q_y_dc = read_delta_q(r)?;
+    let base_q_idx = reader.read_bits(8)? as i32;
+    let delta_q_y_dc = read_delta_q(reader)?;
     let (delta_q_u_dc, delta_q_u_ac, delta_q_v_dc, delta_q_v_ac) = if seq.num_planes > 1 {
         let diff_uv_delta = if seq.separate_uv_delta_q {
-            r.read_bool()?
+            reader.read_bool()?
         } else {
             false
         };
-        let u_dc = read_delta_q(r)?;
-        let u_ac = read_delta_q(r)?;
+        let u_dc = read_delta_q(reader)?;
+        let u_ac = read_delta_q(reader)?;
         if diff_uv_delta {
-            let v_dc = read_delta_q(r)?;
-            let v_ac = read_delta_q(r)?;
+            let v_dc = read_delta_q(reader)?;
+            let v_ac = read_delta_q(reader)?;
             (u_dc, u_ac, v_dc, v_ac)
         } else {
             (u_dc, u_ac, u_dc, u_ac)
@@ -642,11 +654,11 @@ fn parse_quantization_params(
         (0, 0, 0, 0)
     };
 
-    if r.read_bool()? {
-        let _qm_y = r.read_bits(4)?;
-        let _qm_u = r.read_bits(4)?;
+    if reader.read_bool()? {
+        let _qm_y = reader.read_bits(4)?;
+        let _qm_u = reader.read_bits(4)?;
         if seq.separate_uv_delta_q {
-            let _qm_v = r.read_bits(4)?;
+            let _qm_v = reader.read_bits(4)?;
         }
     }
 
@@ -661,12 +673,12 @@ fn parse_quantization_params(
 }
 
 fn parse_segmentation_params(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     primary_ref_frame: usize,
     refs: &RefSlots,
     ref_frame_idx: &[usize; REFS_PER_FRAME],
 ) -> Result<(bool, SavedSegmentation), Av1FgsError> {
-    let segmentation_enabled = r.read_bool()?;
+    let segmentation_enabled = reader.read_bool()?;
     if !segmentation_enabled {
         return Ok((false, SavedSegmentation::default()));
     }
@@ -674,11 +686,11 @@ fn parse_segmentation_params(
     let segmentation_update_data = if primary_ref_frame == PRIMARY_REF_NONE {
         true
     } else {
-        let update_map = r.read_bool()?;
+        let update_map = reader.read_bool()?;
         if update_map {
-            let _temporal_update = r.read_bool()?;
+            let _temporal_update = reader.read_bool()?;
         }
-        r.read_bool()?
+        reader.read_bool()?
     };
 
     if !segmentation_update_data {
@@ -689,16 +701,16 @@ fn parse_segmentation_params(
     let mut seg = SavedSegmentation::default();
     for seg_id in 0..8 {
         for feat in 0..8 {
-            let enabled = r.read_bool()?;
+            let enabled = reader.read_bool()?;
             seg.feature_enabled[seg_id][feat] = enabled;
             if enabled {
                 let bits = SEGMENTATION_FEATURE_BITS[feat];
                 let limit = SEGMENTATION_FEATURE_MAX[feat];
                 let val = if bits > 0 {
                     if SEGMENTATION_FEATURE_SIGNED[feat] {
-                        r.read_su(bits + 1)?.clamp(-limit, limit)
+                        reader.read_su(bits + 1)?.clamp(-limit, limit)
                     } else {
-                        (r.read_bits(bits)? as i32).clamp(0, limit)
+                        (reader.read_bits(bits)? as i32).clamp(0, limit)
                     }
                 } else {
                     0
@@ -719,48 +731,48 @@ fn get_qindex(base_q_idx: i32, segmentation_enabled: bool, seg: &SavedSegmentati
     }
 }
 
-fn parse_loop_filter_params(r: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<(), Av1FgsError> {
-    let lf0 = r.read_bits(6)?;
-    let lf1 = r.read_bits(6)?;
+fn parse_loop_filter_params(reader: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<(), Av1FgsError> {
+    let lf0 = reader.read_bits(6)?;
+    let lf1 = reader.read_bits(6)?;
     if seq.num_planes > 1 && (lf0 != 0 || lf1 != 0) {
-        let _lf2 = r.read_bits(6)?;
-        let _lf3 = r.read_bits(6)?;
+        let _lf2 = reader.read_bits(6)?;
+        let _lf3 = reader.read_bits(6)?;
     }
-    let _sharpness = r.read_bits(3)?;
-    if r.read_bool()? && r.read_bool()? {
+    let _sharpness = reader.read_bits(3)?;
+    if reader.read_bool()? && reader.read_bool()? {
         for _ in 0..8 {
-            if r.read_bool()? {
-                let _delta = r.read_su(7)?;
+            if reader.read_bool()? {
+                let _delta = reader.read_su(7)?;
             }
         }
         for _ in 0..2 {
-            if r.read_bool()? {
-                let _delta = r.read_su(7)?;
+            if reader.read_bool()? {
+                let _delta = reader.read_su(7)?;
             }
         }
     }
     Ok(())
 }
 
-fn parse_cdef_params(r: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<(), Av1FgsError> {
-    let _damping_minus_3 = r.read_bits(2)?;
-    let cdef_bits = r.read_bits(2)?;
+fn parse_cdef_params(reader: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<(), Av1FgsError> {
+    let _damping_minus_3 = reader.read_bits(2)?;
+    let cdef_bits = reader.read_bits(2)?;
     for _ in 0..(1u32 << cdef_bits) {
-        let _y_pri = r.read_bits(4)?;
-        let _y_sec = r.read_bits(2)?;
+        let _y_pri = reader.read_bits(4)?;
+        let _y_sec = reader.read_bits(2)?;
         if seq.num_planes > 1 {
-            let _uv_pri = r.read_bits(4)?;
-            let _uv_sec = r.read_bits(2)?;
+            let _uv_pri = reader.read_bits(4)?;
+            let _uv_sec = reader.read_bits(2)?;
         }
     }
     Ok(())
 }
 
-fn parse_lr_params(r: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<(), Av1FgsError> {
+fn parse_lr_params(reader: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<(), Av1FgsError> {
     let mut uses_lr = false;
     let mut uses_chroma_lr = false;
     for i in 0..seq.num_planes {
-        let lr_type = r.read_bits(2)?;
+        let lr_type = reader.read_bits(2)?;
         if lr_type != 0 {
             uses_lr = true;
             if i > 0 {
@@ -770,22 +782,22 @@ fn parse_lr_params(r: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<(), Av
     }
     if uses_lr {
         if seq.use_128x128_superblock {
-            let _lr_unit_shift = r.read_bits(1)?;
+            let _lr_unit_shift = reader.read_bits(1)?;
         } else {
-            let first = r.read_bits(1)?;
+            let first = reader.read_bits(1)?;
             if first != 0 {
-                let _extra = r.read_bits(1)?;
+                let _extra = reader.read_bits(1)?;
             }
         }
         if seq.subsampling_x && seq.subsampling_y && uses_chroma_lr {
-            let _lr_uv_shift = r.read_bits(1)?;
+            let _lr_uv_shift = reader.read_bits(1)?;
         }
     }
     Ok(())
 }
 
 fn parse_skip_mode_params(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     seq: &SequenceHeader,
     order_hint: u32,
     ref_order_hint: &[u32; NUM_REF_FRAMES],
@@ -831,24 +843,24 @@ fn parse_skip_mode_params(
     };
 
     if skip_mode_allowed {
-        let _skip_mode_present = r.read_bool()?;
+        let _skip_mode_present = reader.read_bool()?;
     }
     Ok(())
 }
 
 fn parse_global_motion_params(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     allow_high_precision_mv: bool,
     prev_gm_params: &[[i32; 6]; REFS_PER_FRAME],
 ) -> Result<[[i32; 6]; REFS_PER_FRAME], Av1FgsError> {
     let mut gm_params = identity_gm_params();
 
     for ref_idx in 0..REFS_PER_FRAME {
-        let is_global = r.read_bool()?;
+        let is_global = reader.read_bool()?;
         let gm_type = if is_global {
-            if r.read_bool()? {
+            if reader.read_bool()? {
                 GM_ROTZOOM
-            } else if r.read_bool()? {
+            } else if reader.read_bool()? {
                 GM_TRANSLATION
             } else {
                 GM_AFFINE
@@ -858,25 +870,55 @@ fn parse_global_motion_params(
         };
 
         if gm_type >= GM_ROTZOOM {
-            gm_params[ref_idx][2] =
-                read_global_param(r, gm_type, 2, allow_high_precision_mv, prev_gm_params[ref_idx][2])?;
-            gm_params[ref_idx][3] =
-                read_global_param(r, gm_type, 3, allow_high_precision_mv, prev_gm_params[ref_idx][3])?;
+            gm_params[ref_idx][2] = read_global_param(
+                reader,
+                gm_type,
+                2,
+                allow_high_precision_mv,
+                prev_gm_params[ref_idx][2],
+            )?;
+            gm_params[ref_idx][3] = read_global_param(
+                reader,
+                gm_type,
+                3,
+                allow_high_precision_mv,
+                prev_gm_params[ref_idx][3],
+            )?;
             if gm_type == GM_AFFINE {
-                gm_params[ref_idx][4] =
-                    read_global_param(r, gm_type, 4, allow_high_precision_mv, prev_gm_params[ref_idx][4])?;
-                gm_params[ref_idx][5] =
-                    read_global_param(r, gm_type, 5, allow_high_precision_mv, prev_gm_params[ref_idx][5])?;
+                gm_params[ref_idx][4] = read_global_param(
+                    reader,
+                    gm_type,
+                    4,
+                    allow_high_precision_mv,
+                    prev_gm_params[ref_idx][4],
+                )?;
+                gm_params[ref_idx][5] = read_global_param(
+                    reader,
+                    gm_type,
+                    5,
+                    allow_high_precision_mv,
+                    prev_gm_params[ref_idx][5],
+                )?;
             } else {
                 gm_params[ref_idx][4] = -gm_params[ref_idx][3];
                 gm_params[ref_idx][5] = gm_params[ref_idx][2];
             }
         }
         if gm_type >= GM_TRANSLATION {
-            gm_params[ref_idx][0] =
-                read_global_param(r, gm_type, 0, allow_high_precision_mv, prev_gm_params[ref_idx][0])?;
-            gm_params[ref_idx][1] =
-                read_global_param(r, gm_type, 1, allow_high_precision_mv, prev_gm_params[ref_idx][1])?;
+            gm_params[ref_idx][0] = read_global_param(
+                reader,
+                gm_type,
+                0,
+                allow_high_precision_mv,
+                prev_gm_params[ref_idx][0],
+            )?;
+            gm_params[ref_idx][1] = read_global_param(
+                reader,
+                gm_type,
+                1,
+                allow_high_precision_mv,
+                prev_gm_params[ref_idx][1],
+            )?;
         }
     }
 
@@ -884,7 +926,7 @@ fn parse_global_motion_params(
 }
 
 fn read_global_param(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     gm_type: u8,
     idx: usize,
     allow_high_precision_mv: bool,
@@ -913,6 +955,6 @@ fn read_global_param(
     let sub = if (idx % 3) == 2 { 1 << prec_bits } else { 0 };
     let mx = 1i32 << abs_bits;
     let ref_val = (prev_val >> prec_diff) - sub;
-    let decoded = r.read_signed_subexp_with_ref(-mx, mx + 1, ref_val)?;
+    let decoded = reader.read_signed_subexp_with_ref(-mx, mx + 1, ref_val)?;
     Ok((decoded << prec_diff) + round)
 }

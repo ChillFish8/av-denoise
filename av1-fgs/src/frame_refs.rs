@@ -130,8 +130,8 @@ pub(crate) fn get_relative_dist(a: u32, b: u32, order_hint_bits: u8) -> i32 {
         return 0;
     }
     let diff = (a as i32).wrapping_sub(b as i32);
-    let m = 1i32 << (order_hint_bits - 1);
-    (diff & (m - 1)) - (diff & m)
+    let half_range = 1i32 << (order_hint_bits - 1);
+    (diff & (half_range - 1)) - (diff & half_range)
 }
 
 /// AV1 §7.8 `set_frame_refs()` short-signaling reference frame assignment.

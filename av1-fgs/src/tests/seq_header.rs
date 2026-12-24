@@ -19,78 +19,78 @@ struct SeqConfig {
 }
 
 fn build_seq_payload(cfg: SeqConfig) -> (Vec<u8>, usize) {
-    let mut w = BitWriter::new();
-    w.write_bits(u32::from(cfg.profile), 3);
-    w.write_bool(cfg.reduced_still); // still_picture
-    w.write_bool(cfg.reduced_still); // reduced_still_picture_header
+    let mut writer = BitWriter::new();
+    writer.write_bits(u32::from(cfg.profile), 3);
+    writer.write_bool(cfg.reduced_still); // still_picture
+    writer.write_bool(cfg.reduced_still); // reduced_still_picture_header
 
     if cfg.reduced_still {
-        w.write_bits(8, 5); // seq_level_idx[0]
+        writer.write_bits(8, 5); // seq_level_idx[0]
     } else {
-        w.write_bool(false); // timing_info_present_flag
-        w.write_bool(false); // initial_display_delay_present_flag
-        w.write_bits(0, 5); // operating_points_cnt_minus_1 = 0
-        w.write_bits(0, 12); // operating_point_idc[0]
-        w.write_bits(8, 5); // seq_level_idx[0] (>7 -> tier follows)
-        w.write_bool(false); // seq_tier[0]
+        writer.write_bool(false); // timing_info_present_flag
+        writer.write_bool(false); // initial_display_delay_present_flag
+        writer.write_bits(0, 5); // operating_points_cnt_minus_1 = 0
+        writer.write_bits(0, 12); // operating_point_idc[0]
+        writer.write_bits(8, 5); // seq_level_idx[0] (>7 -> tier follows)
+        writer.write_bool(false); // seq_tier[0]
     }
 
     // 12-bit max width / height
-    w.write_bits(11, 4); // frame_width_bits_minus_1
-    w.write_bits(11, 4); // frame_height_bits_minus_1
-    w.write_bits(cfg.width - 1, 12);
-    w.write_bits(cfg.height - 1, 12);
+    writer.write_bits(11, 4); // frame_width_bits_minus_1
+    writer.write_bits(11, 4); // frame_height_bits_minus_1
+    writer.write_bits(cfg.width - 1, 12);
+    writer.write_bits(cfg.height - 1, 12);
 
     if !cfg.reduced_still {
-        w.write_bool(false); // frame_id_numbers_present_flag
+        writer.write_bool(false); // frame_id_numbers_present_flag
     }
 
-    w.write_bool(true); // use_128x128_superblock
-    w.write_bool(true); // enable_filter_intra
-    w.write_bool(true); // enable_intra_edge_filter
+    writer.write_bool(true); // use_128x128_superblock
+    writer.write_bool(true); // enable_filter_intra
+    writer.write_bool(true); // enable_intra_edge_filter
 
     if !cfg.reduced_still {
-        w.write_bool(true); // enable_interintra_compound
-        w.write_bool(true); // enable_masked_compound
-        w.write_bool(true); // enable_warped_motion
-        w.write_bool(true); // enable_dual_filter
-        w.write_bool(true); // enable_order_hint
-        w.write_bool(true); // enable_jnt_comp
-        w.write_bool(true); // enable_ref_frame_mvs
-        w.write_bool(true); // seq_choose_screen_content_tools
-        w.write_bool(true); // seq_choose_integer_mv
-        w.write_bits(6, 3); // order_hint_bits_minus_1 -> 7 bits
+        writer.write_bool(true); // enable_interintra_compound
+        writer.write_bool(true); // enable_masked_compound
+        writer.write_bool(true); // enable_warped_motion
+        writer.write_bool(true); // enable_dual_filter
+        writer.write_bool(true); // enable_order_hint
+        writer.write_bool(true); // enable_jnt_comp
+        writer.write_bool(true); // enable_ref_frame_mvs
+        writer.write_bool(true); // seq_choose_screen_content_tools
+        writer.write_bool(true); // seq_choose_integer_mv
+        writer.write_bits(6, 3); // order_hint_bits_minus_1 -> 7 bits
     }
 
-    w.write_bool(false); // enable_superres
-    w.write_bool(true); // enable_cdef
-    w.write_bool(true); // enable_restoration
+    writer.write_bool(false); // enable_superres
+    writer.write_bool(true); // enable_cdef
+    writer.write_bool(true); // enable_restoration
 
     // color_config()
-    w.write_bool(cfg.high_bitdepth);
+    writer.write_bool(cfg.high_bitdepth);
     if cfg.profile == 2 && cfg.high_bitdepth {
-        w.write_bool(cfg.twelve_bit);
+        writer.write_bool(cfg.twelve_bit);
     }
     if cfg.profile != 1 {
-        w.write_bool(cfg.mono_chrome);
+        writer.write_bool(cfg.mono_chrome);
     }
     if cfg.srgb_identity {
-        w.write_bool(true); // color_description_present_flag
-        w.write_bits(1, 8); // CP_BT_709
-        w.write_bits(13, 8); // TC_SRGB
-        w.write_bits(0, 8); // MC_IDENTITY
+        writer.write_bool(true); // color_description_present_flag
+        writer.write_bits(1, 8); // CP_BT_709
+        writer.write_bits(13, 8); // TC_SRGB
+        writer.write_bits(0, 8); // MC_IDENTITY
     } else {
-        w.write_bool(false); // color_description_present_flag
+        writer.write_bool(false); // color_description_present_flag
     }
 
     if cfg.mono_chrome {
-        w.write_bool(cfg.color_range);
+        writer.write_bool(cfg.color_range);
     } else if !cfg.srgb_identity {
-        w.write_bool(cfg.color_range);
+        writer.write_bool(cfg.color_range);
         if cfg.profile == 2 && cfg.high_bitdepth && cfg.twelve_bit {
-            w.write_bool(cfg.subsampling_x);
+            writer.write_bool(cfg.subsampling_x);
             if cfg.subsampling_x {
-                w.write_bool(cfg.subsampling_y);
+                writer.write_bool(cfg.subsampling_y);
             }
         }
         let eff_sub_x = match cfg.profile {
@@ -106,18 +106,18 @@ fn build_seq_payload(cfg: SeqConfig) -> (Vec<u8>, usize) {
             _ => false,
         };
         if eff_sub_x && eff_sub_y {
-            w.write_bits(0, 2); // chroma_sample_position
+            writer.write_bits(0, 2); // chroma_sample_position
         }
-        w.write_bool(false); // separate_uv_delta_q
+        writer.write_bool(false); // separate_uv_delta_q
     } else {
         // sRGB identity still has separate_uv_delta_q
-        w.write_bool(false);
+        writer.write_bool(false);
     }
 
-    let fg_bit = w.bit_len();
-    w.write_bool(cfg.film_grain_present);
-    w.write_trailing_bits();
-    (w.into_bytes(), fg_bit)
+    let fg_bit = writer.bit_len();
+    writer.write_bool(cfg.film_grain_present);
+    writer.write_trailing_bits();
+    (writer.into_bytes(), fg_bit)
 }
 
 #[test]

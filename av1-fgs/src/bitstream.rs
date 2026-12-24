@@ -107,14 +107,14 @@ impl<'a> BitReader<'a> {
         if n == 1 {
             return Ok(0);
         }
-        let w = 32 - n.leading_zeros();
-        let m = (1u64 << w) - u64::from(n);
-        let v = u64::from(self.read_bits((w - 1) as u8)?);
-        if v < m {
-            return Ok(v as u32);
+        let width = 32 - n.leading_zeros();
+        let threshold = (1u64 << width) - u64::from(n);
+        let value = u64::from(self.read_bits((width - 1) as u8)?);
+        if value < threshold {
+            return Ok(value as u32);
         }
         let extra = u64::from(self.read_bit()?);
-        Ok(((v << 1) - m + extra) as u32)
+        Ok(((value << 1) - threshold + extra) as u32)
     }
 
     /// Reads an AV1 §4.10.6 `su(n)` signed `n`-bit two's-complement integer.
@@ -140,11 +140,11 @@ impl<'a> BitReader<'a> {
     pub(crate) fn read_subexp(&mut self, num_syms: u32) -> Result<u32, Av1FgsError> {
         let mut i = 0u32;
         let mut mk = 0u32;
-        let k = 3u32;
+        let base_k = 3u32;
         loop {
-            let b2 = if i > 0 { k + i - 1 } else { k };
-            let a = 1u32 << b2;
-            if num_syms <= mk.saturating_add(3u32.saturating_mul(a)) {
+            let b2 = if i > 0 { base_k + i - 1 } else { base_k };
+            let step = 1u32 << b2;
+            if num_syms <= mk.saturating_add(3u32.saturating_mul(step)) {
                 let rem = num_syms
                     .checked_sub(mk)
                     .ok_or_else(|| Av1FgsError::InvalidBitstream("subexp underflow".into()))?;
@@ -152,7 +152,7 @@ impl<'a> BitReader<'a> {
             }
             if self.read_bool()? {
                 i += 1;
-                mk += a;
+                mk += step;
             } else {
                 return Ok(self.read_bits(b2 as u8)? + mk);
             }
@@ -172,16 +172,16 @@ impl<'a> BitReader<'a> {
                 "invalid signed subexp range [{low}, {high})"
             )));
         }
-        let x = self.read_unsigned_subexp_with_ref(mx, r - low)?;
-        Ok(x + low)
+        let offset = self.read_unsigned_subexp_with_ref(mx, r - low)?;
+        Ok(offset + low)
     }
 
     fn read_unsigned_subexp_with_ref(&mut self, mx: i32, r: i32) -> Result<i32, Av1FgsError> {
-        let v = self.read_subexp(mx as u32)? as i32;
+        let symbol = self.read_subexp(mx as u32)? as i32;
         if (r << 1) <= mx {
-            Ok(inverse_recenter(r, v))
+            Ok(inverse_recenter(r, symbol))
         } else {
-            Ok(mx - 1 - inverse_recenter(mx - 1 - r, v))
+            Ok(mx - 1 - inverse_recenter(mx - 1 - r, symbol))
         }
     }
 }
@@ -257,7 +257,7 @@ impl BitWriter {
         }
     }
 
-    /// Copies bits `[start_bit, end_bit)` verbatim from `src` into this writer.
+    /// Copies bits `start_bit..end_bit` verbatim from `src` into this writer.
     pub(crate) fn copy_bit_range(&mut self, src: &[u8], start_bit: usize, end_bit: usize) {
         debug_assert!(start_bit <= end_bit);
         debug_assert!(end_bit <= src.len() * 8);
@@ -271,8 +271,8 @@ impl BitWriter {
             self.bit_len += full_bytes * 8;
             let rem_start = start_bit + full_bytes * 8;
             for pos in rem_start..end_bit {
-                let b = (src[pos >> 3] >> (7 - (pos & 7))) & 1;
-                self.write_bit(b);
+                let bit = (src[pos >> 3] >> (7 - (pos & 7))) & 1;
+                self.write_bit(bit);
             }
             return;
         }

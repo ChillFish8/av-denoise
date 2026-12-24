@@ -67,7 +67,7 @@ pub struct ClosedGop {
     has_frames: bool,
 }
 
-/// Header-only scan index of an AV1 IVF stream produced by [`scan_ivf`].
+/// Header-only scan index of an AV1 IVF stream produced by [scan_ivf].
 #[derive(Debug, Clone)]
 pub struct IvfIndex {
     ivf_header: IvfHeader,
@@ -86,7 +86,7 @@ impl IvfIndex {
         &self.ivf_header
     }
 
-    /// Returns the stream's active [`SequenceInfo`].
+    /// Returns the stream's active [SequenceInfo].
     pub fn sequence(&self) -> &SequenceInfo {
         &self.sequence
     }
@@ -126,13 +126,13 @@ pub struct SlicedFrameMap {
     pub total_frames: u64,
 }
 
-/// Performs a fast header-only scan of an AV1 `.ivf` file, building an [`IvfIndex`].
+/// Performs a fast header-only scan of an AV1 `.ivf` file, building an [IvfIndex].
 pub fn scan_ivf(path: &Path) -> Result<IvfIndex, Av1FgsError> {
     let file = File::open(path)?;
     scan_ivf_reader(file)
 }
 
-/// Scans an AV1 IVF stream from any [`Read`] source.
+/// Scans an AV1 IVF stream from any [Read] source.
 pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsError> {
     let mut ivf = IvfReader::new(reader)?;
     let ivf_header = *ivf.header();
@@ -277,7 +277,7 @@ pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsErro
         });
     }
 
-    closed_gops.retain(|g| g.has_frames);
+    closed_gops.retain(|gop| gop.has_frames);
 
     if display_width == 0 {
         display_width = seq.max_frame_width_minus_1 + 1;
@@ -318,7 +318,7 @@ pub fn rewrite_ivf<W: Write + Seek>(
     rewrite_ivf_io(reader, output, index, grain)
 }
 
-/// Streaming implementation of [`rewrite_ivf`] over generic [`Read`] / [`Write`] + [`Seek`].
+/// Streaming implementation of [rewrite_ivf] over generic [Read], [Write], and [Seek].
 pub(crate) fn rewrite_ivf_io<R: Read, W: Write + Seek>(
     input: R,
     output: W,
@@ -367,7 +367,7 @@ pub fn slice_and_rewrite_ivf<W: Write + Seek>(
     slice_and_rewrite_ivf_io(reader, output, index, windows, grain)
 }
 
-/// Streaming implementation of [`slice_and_rewrite_ivf`] over generic [`Read`] / [`Write`] + [`Seek`].
+/// Streaming implementation of [slice_and_rewrite_ivf] over generic [Read], [Write], and [Seek].
 pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
     input: R,
     output: W,
@@ -485,7 +485,9 @@ pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
         let inject_seq = if tu_idx == spans[span_idx].start_tu {
             // Reset reference slots at each closed-GOP span boundary.
             refs = RefSlots::new();
-            let has_seq = obus.iter().any(|o| o.header.obu_type == ObuType::SequenceHeader);
+            let has_seq = obus
+                .iter()
+                .any(|obu| obu.header.obu_type == ObuType::SequenceHeader);
             if has_seq || spans[span_idx].patched_seq_obu.is_empty() {
                 None
             } else {
@@ -592,7 +594,7 @@ fn rewrite_tu_obus(
     if let Some(seq_bytes) = seq_pending
         && !obus
             .first()
-            .is_some_and(|o| o.header.obu_type == ObuType::TemporalDelimiter)
+            .is_some_and(|obu| obu.header.obu_type == ObuType::TemporalDelimiter)
     {
         out_tu.extend_from_slice(seq_bytes);
         seq_pending = None;

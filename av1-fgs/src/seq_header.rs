@@ -96,16 +96,16 @@ pub(crate) struct SequenceHeader {
 
 impl SequenceHeader {
     pub(crate) fn parse(payload: &[u8]) -> Result<Self, Av1FgsError> {
-        let mut r = BitReader::new(payload);
+        let mut reader = BitReader::new(payload);
 
-        let seq_profile = r.read_bits(3)? as u8;
+        let seq_profile = reader.read_bits(3)? as u8;
         if seq_profile > 2 {
             return Err(Av1FgsError::InvalidBitstream(format!(
                 "unsupported seq_profile {seq_profile}"
             )));
         }
-        let still_picture = r.read_bool()?;
-        let reduced_still_picture_header = r.read_bool()?;
+        let still_picture = reader.read_bool()?;
+        let reduced_still_picture_header = reader.read_bool()?;
 
         let mut timing_info_present_flag = false;
         let mut equal_picture_interval = false;
@@ -120,46 +120,46 @@ impl SequenceHeader {
         if reduced_still_picture_header {
             operating_points_cnt_minus_1 = 0;
             operating_point_idc.push(0);
-            let _seq_level_idx_0 = r.read_bits(5)?;
+            let _seq_level_idx_0 = reader.read_bits(5)?;
             decoder_model_present_for_this_op.push(false);
         } else {
-            timing_info_present_flag = r.read_bool()?;
+            timing_info_present_flag = reader.read_bool()?;
             if timing_info_present_flag {
-                let _num_units_in_display_tick = r.read_bits(32)?;
-                let _time_scale = r.read_bits(32)?;
-                equal_picture_interval = r.read_bool()?;
+                let _num_units_in_display_tick = reader.read_bits(32)?;
+                let _time_scale = reader.read_bits(32)?;
+                equal_picture_interval = reader.read_bool()?;
                 if equal_picture_interval {
-                    let _num_ticks_per_picture_minus_1 = r.read_uvlc()?;
+                    let _num_ticks_per_picture_minus_1 = reader.read_uvlc()?;
                 }
-                decoder_model_info_present_flag = r.read_bool()?;
+                decoder_model_info_present_flag = reader.read_bool()?;
                 if decoder_model_info_present_flag {
-                    buffer_delay_length_minus_1 = r.read_bits(5)? as u8;
-                    let _num_units_in_decoding_tick = r.read_bits(32)?;
-                    buffer_removal_time_length_minus_1 = r.read_bits(5)? as u8;
-                    frame_presentation_time_length_minus_1 = r.read_bits(5)? as u8;
+                    buffer_delay_length_minus_1 = reader.read_bits(5)? as u8;
+                    let _num_units_in_decoding_tick = reader.read_bits(32)?;
+                    buffer_removal_time_length_minus_1 = reader.read_bits(5)? as u8;
+                    frame_presentation_time_length_minus_1 = reader.read_bits(5)? as u8;
                 }
             }
 
-            let initial_display_delay_present_flag = r.read_bool()?;
-            operating_points_cnt_minus_1 = r.read_bits(5)? as u8;
+            let initial_display_delay_present_flag = reader.read_bool()?;
+            operating_points_cnt_minus_1 = reader.read_bits(5)? as u8;
             let op_count = usize::from(operating_points_cnt_minus_1) + 1;
             operating_point_idc.reserve(op_count);
             decoder_model_present_for_this_op.reserve(op_count);
 
             for _ in 0..op_count {
-                let idc = r.read_bits(12)? as u16;
+                let idc = reader.read_bits(12)? as u16;
                 operating_point_idc.push(idc);
-                let seq_level_idx = r.read_bits(5)?;
+                let seq_level_idx = reader.read_bits(5)?;
                 if seq_level_idx > 7 {
-                    let _seq_tier = r.read_bool()?;
+                    let _seq_tier = reader.read_bool()?;
                 }
                 let dm_present = if decoder_model_info_present_flag {
-                    let present = r.read_bool()?;
+                    let present = reader.read_bool()?;
                     if present {
-                        let n = buffer_delay_length_minus_1 + 1;
-                        let _decoder_buffer_delay = r.read_bits(n)?;
-                        let _encoder_buffer_delay = r.read_bits(n)?;
-                        let _low_delay_mode_flag = r.read_bool()?;
+                        let delay_bits = buffer_delay_length_minus_1 + 1;
+                        let _decoder_buffer_delay = reader.read_bits(delay_bits)?;
+                        let _encoder_buffer_delay = reader.read_bits(delay_bits)?;
+                        let _low_delay_mode_flag = reader.read_bool()?;
                     }
                     present
                 } else {
@@ -167,31 +167,31 @@ impl SequenceHeader {
                 };
                 decoder_model_present_for_this_op.push(dm_present);
 
-                if initial_display_delay_present_flag && r.read_bool()? {
-                    let _initial_display_delay_minus_1 = r.read_bits(4)?;
+                if initial_display_delay_present_flag && reader.read_bool()? {
+                    let _initial_display_delay_minus_1 = reader.read_bits(4)?;
                 }
             }
         }
 
-        let frame_width_bits_minus_1 = r.read_bits(4)? as u8;
-        let frame_height_bits_minus_1 = r.read_bits(4)? as u8;
-        let max_frame_width_minus_1 = r.read_bits(frame_width_bits_minus_1 + 1)?;
-        let max_frame_height_minus_1 = r.read_bits(frame_height_bits_minus_1 + 1)?;
+        let frame_width_bits_minus_1 = reader.read_bits(4)? as u8;
+        let frame_height_bits_minus_1 = reader.read_bits(4)? as u8;
+        let max_frame_width_minus_1 = reader.read_bits(frame_width_bits_minus_1 + 1)?;
+        let max_frame_height_minus_1 = reader.read_bits(frame_height_bits_minus_1 + 1)?;
 
         let mut frame_id_numbers_present_flag = false;
         let mut delta_frame_id_length_minus_2 = 0u8;
         let mut additional_frame_id_length_minus_1 = 0u8;
         if !reduced_still_picture_header {
-            frame_id_numbers_present_flag = r.read_bool()?;
+            frame_id_numbers_present_flag = reader.read_bool()?;
             if frame_id_numbers_present_flag {
-                delta_frame_id_length_minus_2 = r.read_bits(4)? as u8;
-                additional_frame_id_length_minus_1 = r.read_bits(3)? as u8;
+                delta_frame_id_length_minus_2 = reader.read_bits(4)? as u8;
+                additional_frame_id_length_minus_1 = reader.read_bits(3)? as u8;
             }
         }
 
-        let use_128x128_superblock = r.read_bool()?;
-        let enable_filter_intra = r.read_bool()?;
-        let enable_intra_edge_filter = r.read_bool()?;
+        let use_128x128_superblock = reader.read_bool()?;
+        let enable_filter_intra = reader.read_bool()?;
+        let enable_intra_edge_filter = reader.read_bool()?;
 
         let (
             enable_interintra_compound,
@@ -218,34 +218,34 @@ impl SequenceHeader {
                 0,
             )
         } else {
-            let enable_interintra_compound = r.read_bool()?;
-            let enable_masked_compound = r.read_bool()?;
-            let enable_warped_motion = r.read_bool()?;
-            let enable_dual_filter = r.read_bool()?;
-            let enable_order_hint = r.read_bool()?;
+            let enable_interintra_compound = reader.read_bool()?;
+            let enable_masked_compound = reader.read_bool()?;
+            let enable_warped_motion = reader.read_bool()?;
+            let enable_dual_filter = reader.read_bool()?;
+            let enable_order_hint = reader.read_bool()?;
             let (enable_jnt_comp, enable_ref_frame_mvs) = if enable_order_hint {
-                (r.read_bool()?, r.read_bool()?)
+                (reader.read_bool()?, reader.read_bool()?)
             } else {
                 (false, false)
             };
-            let seq_choose_screen_content_tools = r.read_bool()?;
+            let seq_choose_screen_content_tools = reader.read_bool()?;
             let seq_force_screen_content_tools = if seq_choose_screen_content_tools {
                 SELECT_SCREEN_CONTENT_TOOLS
             } else {
-                r.read_bit()?
+                reader.read_bit()?
             };
             let seq_force_integer_mv = if seq_force_screen_content_tools > 0 {
-                let seq_choose_integer_mv = r.read_bool()?;
+                let seq_choose_integer_mv = reader.read_bool()?;
                 if seq_choose_integer_mv {
                     SELECT_INTEGER_MV
                 } else {
-                    r.read_bit()?
+                    reader.read_bit()?
                 }
             } else {
                 SELECT_INTEGER_MV
             };
             let order_hint_bits = if enable_order_hint {
-                r.read_bits(3)? as u8 + 1
+                reader.read_bits(3)? as u8 + 1
             } else {
                 0
             };
@@ -263,47 +263,51 @@ impl SequenceHeader {
             )
         };
 
-        let enable_superres = r.read_bool()?;
-        let enable_cdef = r.read_bool()?;
-        let enable_restoration = r.read_bool()?;
+        let enable_superres = reader.read_bool()?;
+        let enable_cdef = reader.read_bool()?;
+        let enable_restoration = reader.read_bool()?;
 
         // AV1 §5.5.2 color_config()
-        let high_bitdepth = r.read_bool()?;
+        let high_bitdepth = reader.read_bool()?;
         let bit_depth = if seq_profile == 2 && high_bitdepth {
-            if r.read_bool()? { 12 } else { 10 }
+            if reader.read_bool()? { 12 } else { 10 }
         } else if high_bitdepth {
             10
         } else {
             8
         };
 
-        let mono_chrome = if seq_profile == 1 { false } else { r.read_bool()? };
+        let mono_chrome = if seq_profile == 1 {
+            false
+        } else {
+            reader.read_bool()?
+        };
         let num_planes = if mono_chrome { 1 } else { 3 };
 
-        let (color_primaries, transfer_characteristics, matrix_coefficients) = if r.read_bool()? {
-            (r.read_bits(8)?, r.read_bits(8)?, r.read_bits(8)?)
+        let (color_primaries, transfer_characteristics, matrix_coefficients) = if reader.read_bool()? {
+            (reader.read_bits(8)?, reader.read_bits(8)?, reader.read_bits(8)?)
         } else {
             (CP_UNSPECIFIED, TC_UNSPECIFIED, MC_UNSPECIFIED)
         };
 
         let (color_range, subsampling_x, subsampling_y, separate_uv_delta_q) = if mono_chrome {
-            let color_range = r.read_bool()?;
+            let color_range = reader.read_bool()?;
             (color_range, true, true, false)
         } else if color_primaries == CP_BT_709
             && transfer_characteristics == TC_SRGB
             && matrix_coefficients == MC_IDENTITY
         {
-            let separate_uv_delta_q = r.read_bool()?;
+            let separate_uv_delta_q = reader.read_bool()?;
             (true, false, false, separate_uv_delta_q)
         } else {
-            let color_range = r.read_bool()?;
+            let color_range = reader.read_bool()?;
             let (sub_x, sub_y) = match seq_profile {
                 0 => (true, true),
                 1 => (false, false),
                 _ => {
                     if bit_depth == 12 {
-                        let sx = r.read_bool()?;
-                        let sy = if sx { r.read_bool()? } else { false };
+                        let sx = reader.read_bool()?;
+                        let sy = if sx { reader.read_bool()? } else { false };
                         (sx, sy)
                     } else {
                         (true, false)
@@ -311,14 +315,14 @@ impl SequenceHeader {
                 },
             };
             if sub_x && sub_y {
-                let _chroma_sample_position = r.read_bits(2)?;
+                let _chroma_sample_position = reader.read_bits(2)?;
             }
-            let separate_uv_delta_q = r.read_bool()?;
+            let separate_uv_delta_q = reader.read_bool()?;
             (color_range, sub_x, sub_y, separate_uv_delta_q)
         };
 
-        let fg_flag_bit = r.bit_pos();
-        let film_grain_params_present = r.read_bool()?;
+        let fg_flag_bit = reader.bit_pos();
+        let film_grain_params_present = reader.read_bool()?;
 
         Ok(Self {
             seq_profile,

@@ -4,18 +4,18 @@ use crate::error::Av1FgsError;
 use crate::ivf::{IvfHeader, IvfReader, IvfWriter};
 
 fn valid_header_bytes() -> [u8; 32] {
-    let mut h = [0u8; 32];
-    h[0..4].copy_from_slice(b"DKIF");
-    h[4..6].copy_from_slice(&0u16.to_le_bytes());
-    h[6..8].copy_from_slice(&32u16.to_le_bytes());
-    h[8..12].copy_from_slice(b"AV01");
-    h[12..14].copy_from_slice(&1920u16.to_le_bytes());
-    h[14..16].copy_from_slice(&1080u16.to_le_bytes());
-    h[16..20].copy_from_slice(&24000u32.to_le_bytes());
-    h[20..24].copy_from_slice(&1001u32.to_le_bytes());
-    h[24..28].copy_from_slice(&1u32.to_le_bytes());
-    h[28..32].copy_from_slice(&0u32.to_le_bytes());
-    h
+    let mut header = [0u8; 32];
+    header[0..4].copy_from_slice(b"DKIF");
+    header[4..6].copy_from_slice(&0u16.to_le_bytes());
+    header[6..8].copy_from_slice(&32u16.to_le_bytes());
+    header[8..12].copy_from_slice(b"AV01");
+    header[12..14].copy_from_slice(&1920u16.to_le_bytes());
+    header[14..16].copy_from_slice(&1080u16.to_le_bytes());
+    header[16..20].copy_from_slice(&24000u32.to_le_bytes());
+    header[20..24].copy_from_slice(&1001u32.to_le_bytes());
+    header[24..28].copy_from_slice(&1u32.to_le_bytes());
+    header[28..32].copy_from_slice(&0u32.to_le_bytes());
+    header
 }
 
 #[test]

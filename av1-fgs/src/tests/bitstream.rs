@@ -68,17 +68,17 @@ fn leb128_roundtrip_and_overflow_rejection() {
 #[test]
 fn uvlc_ns_su_subexp_match_av1_spec() {
     // AV1 §4.10.3 uvlc: 0 -> 1, 1 -> 010, 2 -> 011, 3 -> 00100, 6 -> 00111
-    let mut w = BitWriter::new();
-    w.write_bits(0b1, 1); // 0
-    w.write_bits(0b010, 3); // 1
-    w.write_bits(0b011, 3); // 2
-    w.write_bits(0b00100, 5); // 3
-    w.write_bits(0b00111, 5); // 6
-    let bytes = w.into_bytes();
-    let mut r = BitReader::new(&bytes);
+    let mut writer = BitWriter::new();
+    writer.write_bits(0b1, 1); // 0
+    writer.write_bits(0b010, 3); // 1
+    writer.write_bits(0b011, 3); // 2
+    writer.write_bits(0b00100, 5); // 3
+    writer.write_bits(0b00111, 5); // 6
+    let bytes = writer.into_bytes();
+    let mut reader = BitReader::new(&bytes);
     for &expected in &[0u32, 1, 2, 3, 6] {
         assert_eq!(
-            r.read_uvlc().expect("uvlc read"),
+            reader.read_uvlc().expect("uvlc read"),
             expected,
             "uvlc mismatch for {expected}"
         );
@@ -86,55 +86,58 @@ fn uvlc_ns_su_subexp_match_av1_spec() {
 
     // AV1 §4.10.3 ns(n) with n = 5: w = 3, m = 3.
     // v < 3 -> 2 bits (00 -> 0, 01 -> 1, 10 -> 2); v >= 3 -> 3 bits (110 -> 3, 111 -> 4).
-    let mut w = BitWriter::new();
-    w.write_bits(0b00, 2); // 0
-    w.write_bits(0b01, 2); // 1
-    w.write_bits(0b10, 2); // 2
-    w.write_bits(0b110, 3); // 3
-    w.write_bits(0b111, 3); // 4
-    let bytes = w.into_bytes();
-    let mut r = BitReader::new(&bytes);
+    let mut writer = BitWriter::new();
+    writer.write_bits(0b00, 2); // 0
+    writer.write_bits(0b01, 2); // 1
+    writer.write_bits(0b10, 2); // 2
+    writer.write_bits(0b110, 3); // 3
+    writer.write_bits(0b111, 3); // 4
+    let bytes = writer.into_bytes();
+    let mut reader = BitReader::new(&bytes);
     for expected in 0..5u32 {
         assert_eq!(
-            r.read_ns(5).expect("ns(5) read"),
+            reader.read_ns(5).expect("ns(5) read"),
             expected,
             "ns(5) mismatch for {expected}"
         );
     }
 
     // AV1 §4.10.6 su(n): signed n-bit two's complement.
-    let mut w = BitWriter::new();
-    w.write_bits(0b0_111, 4); // +7
-    w.write_bits(0b1_000, 4); // -8
-    w.write_bits(0b1_111, 4); // -1
-    let bytes = w.into_bytes();
-    let mut r = BitReader::new(&bytes);
-    assert_eq!(r.read_su(4).expect("su(4) +7"), 7);
-    assert_eq!(r.read_su(4).expect("su(4) -8"), -8);
-    assert_eq!(r.read_su(4).expect("su(4) -1"), -1);
+    let mut writer = BitWriter::new();
+    writer.write_bits(0b0_111, 4); // +7
+    writer.write_bits(0b1_000, 4); // -8
+    writer.write_bits(0b1_111, 4); // -1
+    let bytes = writer.into_bytes();
+    let mut reader = BitReader::new(&bytes);
+    assert_eq!(reader.read_su(4).expect("su(4) +7"), 7);
+    assert_eq!(reader.read_su(4).expect("su(4) -8"), -8);
+    assert_eq!(reader.read_su(4).expect("su(4) -1"), -1);
 
     // AV1 §5.9.25 decode_signed_subexp_with_ref:
     // low = -10, high = 10, k = 3, r = 0 -> num_syms = 20.
     // subexp(20, 3): 0-bit followed by 3 bits (0..8) -> v = 0 -> inverse_recenter(10, 0) = 10 -> +low = 0.
     // v = 1 -> inverse_recenter(10, 1) = 11 -> +low = 1; v = 2 -> 9 -> -1.
-    let mut w = BitWriter::new();
-    w.write_bits(0b0_000, 4); // subexp = 0 -> ref + 0 = 0
-    w.write_bits(0b0_001, 4); // subexp = 1 -> ref + 1 = 1
-    w.write_bits(0b0_010, 4); // subexp = 2 -> ref - 1 = -1
-    let bytes = w.into_bytes();
-    let mut r = BitReader::new(&bytes);
+    let mut writer = BitWriter::new();
+    writer.write_bits(0b0_000, 4); // subexp = 0 -> ref + 0 = 0
+    writer.write_bits(0b0_001, 4); // subexp = 1 -> ref + 1 = 1
+    writer.write_bits(0b0_010, 4); // subexp = 2 -> ref - 1 = -1
+    let bytes = writer.into_bytes();
+    let mut reader = BitReader::new(&bytes);
     assert_eq!(
-        r.read_signed_subexp_with_ref(-10, 10, 0)
+        reader
+            .read_signed_subexp_with_ref(-10, 10, 0)
             .expect("signed_subexp 0"),
         0
     );
     assert_eq!(
-        r.read_signed_subexp_with_ref(-10, 10, 0)
+        reader
+            .read_signed_subexp_with_ref(-10, 10, 0)
             .expect("signed_subexp +1"),
         1
     );
     assert_eq!(
-        r.read_signed_subexp_with_ref(-10, 10, 0)
+        reader
+            .read_signed_subexp_with_ref(-10, 10, 0)
             .expect("signed_subexp -1"),
         -1
     );

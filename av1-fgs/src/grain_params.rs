@@ -22,7 +22,8 @@ pub struct ChromaGrainParams {
 impl ChromaGrainParams {
     /// Returns `true` when both Cb and Cr scaling points are all zero.
     pub fn is_zero(&self) -> bool {
-        self.cb_points.iter().all(|&(_, s)| s == 0) && self.cr_points.iter().all(|&(_, s)| s == 0)
+        self.cb_points.iter().all(|&(_, scaling)| scaling == 0)
+            && self.cr_points.iter().all(|&(_, scaling)| scaling == 0)
     }
 }
 
@@ -48,13 +49,13 @@ pub struct FilmGrainParams {
 impl FilmGrainParams {
     /// Returns `true` when all luma and chroma scaling points are zero.
     pub fn is_zero(&self) -> bool {
-        let luma_zero = self.luma_points.iter().all(|&(_, s)| s == 0);
+        let luma_zero = self.luma_points.iter().all(|&(_, scaling)| scaling == 0);
         let chroma_zero = self.chroma.as_ref().is_none_or(ChromaGrainParams::is_zero);
         luma_zero && chroma_zero
     }
 
     fn is_zero_for_seq(&self, seq: &SequenceHeader) -> bool {
-        let luma_zero = self.luma_points.iter().all(|&(_, s)| s == 0);
+        let luma_zero = self.luma_points.iter().all(|&(_, scaling)| scaling == 0);
         if seq.mono_chrome {
             return luma_zero;
         }
@@ -215,105 +216,105 @@ pub(crate) fn parse_film_grain_params(
     }))
 }
 
-/// Serializes an AV1 §5.9.30 `film_grain_params()` syntax structure into `w`.
+/// Serializes an AV1 §5.9.30 `film_grain_params()` syntax structure into `writer`.
 ///
 /// Emits `apply_grain = 0` when `params` is `None` or all enabled planes are zero. When active,
 /// always emits `update_grain = 1` (for inter frames) and `num_y_points = 5` (even if luma
 /// scalings are all zero on 4:2:0 streams with active chroma, per AV1 §5.9.30).
 pub(crate) fn write_film_grain_params(
-    w: &mut BitWriter,
+    writer: &mut BitWriter,
     params: Option<&FilmGrainParams>,
     seq: &SequenceHeader,
     is_inter: bool,
 ) {
-    let Some(p) = params.filter(|p| !p.is_zero_for_seq(seq)) else {
-        w.write_bool(false);
+    let Some(grain) = params.filter(|grain| !grain.is_zero_for_seq(seq)) else {
+        writer.write_bool(false);
         return;
     };
 
-    w.write_bool(true); // apply_grain = 1
-    w.write_bits(u32::from(p.seed), 16);
+    writer.write_bool(true); // apply_grain = 1
+    writer.write_bits(u32::from(grain.seed), 16);
     if is_inter {
-        w.write_bool(true); // update_grain = 1
+        writer.write_bool(true); // update_grain = 1
     }
 
     // Always emit 5 luma points when apply_grain == 1 so 4:2:0 chroma syntax is never omitted.
-    w.write_bits(5, 4);
-    for &(val, scaling) in &p.luma_points {
-        w.write_bits(u32::from(val), 8);
-        w.write_bits(u32::from(scaling), 8);
+    writer.write_bits(5, 4);
+    for &(val, scaling) in &grain.luma_points {
+        writer.write_bits(u32::from(val), 8);
+        writer.write_bits(u32::from(scaling), 8);
     }
 
     let active_chroma = if seq.mono_chrome {
         None
     } else {
-        p.chroma.as_ref().filter(|c| !c.is_zero())
+        grain.chroma.as_ref().filter(|chroma| !chroma.is_zero())
     };
 
     if !seq.mono_chrome {
-        w.write_bool(false); // chroma_scaling_from_luma = 0
+        writer.write_bool(false); // chroma_scaling_from_luma = 0
         if let Some(chroma) = active_chroma {
-            w.write_bits(5, 4);
+            writer.write_bits(5, 4);
             for &(val, scaling) in &chroma.cb_points {
-                w.write_bits(u32::from(val), 8);
-                w.write_bits(u32::from(scaling), 8);
+                writer.write_bits(u32::from(val), 8);
+                writer.write_bits(u32::from(scaling), 8);
             }
-            w.write_bits(5, 4);
+            writer.write_bits(5, 4);
             for &(val, scaling) in &chroma.cr_points {
-                w.write_bits(u32::from(val), 8);
-                w.write_bits(u32::from(scaling), 8);
+                writer.write_bits(u32::from(val), 8);
+                writer.write_bits(u32::from(scaling), 8);
             }
         } else {
-            w.write_bits(0, 4); // num_cb_points = 0
-            w.write_bits(0, 4); // num_cr_points = 0
+            writer.write_bits(0, 4); // num_cb_points = 0
+            writer.write_bits(0, 4); // num_cr_points = 0
         }
     }
 
     debug_assert!(
-        (8..=11).contains(&p.scaling_shift),
+        (8..=11).contains(&grain.scaling_shift),
         "scaling_shift {} out of range 8..=11",
-        p.scaling_shift
+        grain.scaling_shift
     );
-    w.write_bits(u32::from(p.scaling_shift.clamp(8, 11) - 8), 2);
-    w.write_bits(3, 2); // ar_coeff_lag = 3
+    writer.write_bits(u32::from(grain.scaling_shift.clamp(8, 11) - 8), 2);
+    writer.write_bits(3, 2); // ar_coeff_lag = 3
 
-    for &c in &p.luma_ar_coeffs {
-        w.write_bits(u32::from((i16::from(c) + 128) as u8), 8);
+    for &coeff in &grain.luma_ar_coeffs {
+        writer.write_bits(u32::from((i16::from(coeff) + 128) as u8), 8);
     }
 
     if let Some(chroma) = active_chroma {
-        for &c in &chroma.cb_ar_coeffs {
-            w.write_bits(u32::from((i16::from(c) + 128) as u8), 8);
+        for &coeff in &chroma.cb_ar_coeffs {
+            writer.write_bits(u32::from((i16::from(coeff) + 128) as u8), 8);
         }
-        w.write_bits(128, 8); // Cb luma cross-coeff = 0
-        for &c in &chroma.cr_ar_coeffs {
-            w.write_bits(u32::from((i16::from(c) + 128) as u8), 8);
+        writer.write_bits(128, 8); // Cb luma cross-coeff = 0
+        for &coeff in &chroma.cr_ar_coeffs {
+            writer.write_bits(u32::from((i16::from(coeff) + 128) as u8), 8);
         }
-        w.write_bits(128, 8); // Cr luma cross-coeff = 0
+        writer.write_bits(128, 8); // Cr luma cross-coeff = 0
     }
 
     debug_assert!(
-        (6..=9).contains(&p.ar_shift),
+        (6..=9).contains(&grain.ar_shift),
         "ar_shift {} out of range 6..=9",
-        p.ar_shift
+        grain.ar_shift
     );
     debug_assert!(
-        p.grain_scale_shift <= 3,
+        grain.grain_scale_shift <= 3,
         "grain_scale_shift {} out of range 0..=3",
-        p.grain_scale_shift
+        grain.grain_scale_shift
     );
-    w.write_bits(u32::from(p.ar_shift.clamp(6, 9) - 6), 2);
-    w.write_bits(u32::from(p.grain_scale_shift.min(3)), 2);
+    writer.write_bits(u32::from(grain.ar_shift.clamp(6, 9) - 6), 2);
+    writer.write_bits(u32::from(grain.grain_scale_shift.min(3)), 2);
 
     if active_chroma.is_some() {
-        w.write_bits(CHROMA_MULT, 8);
-        w.write_bits(CHROMA_LUMA_MULT, 8);
-        w.write_bits(CHROMA_OFFSET, 9);
-        w.write_bits(CHROMA_MULT, 8);
-        w.write_bits(CHROMA_LUMA_MULT, 8);
-        w.write_bits(CHROMA_OFFSET, 9);
+        writer.write_bits(CHROMA_MULT, 8);
+        writer.write_bits(CHROMA_LUMA_MULT, 8);
+        writer.write_bits(CHROMA_OFFSET, 9);
+        writer.write_bits(CHROMA_MULT, 8);
+        writer.write_bits(CHROMA_LUMA_MULT, 8);
+        writer.write_bits(CHROMA_OFFSET, 9);
     }
 
-    w.write_bool(true); // overlap_flag = 1
-    w.write_bool(!seq.color_range); // clip_to_restricted_range
+    writer.write_bool(true); // overlap_flag = 1
+    writer.write_bool(!seq.color_range); // clip_to_restricted_range
 }

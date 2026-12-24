@@ -31,135 +31,135 @@ impl Default for SeqOpts {
 }
 
 fn build_seq(opts: SeqOpts) -> SequenceHeader {
-    let mut w = BitWriter::new();
-    w.write_bits(0, 3); // profile 0
-    w.write_bool(opts.reduced_still);
-    w.write_bool(opts.reduced_still);
+    let mut writer = BitWriter::new();
+    writer.write_bits(0, 3); // profile 0
+    writer.write_bool(opts.reduced_still);
+    writer.write_bool(opts.reduced_still);
 
     if opts.reduced_still {
-        w.write_bits(8, 5);
+        writer.write_bits(8, 5);
     } else if opts.decoder_model {
-        w.write_bool(true); // timing_info_present_flag
-        w.write_bits(1, 32); // num_units_in_display_tick
-        w.write_bits(24, 32); // time_scale
-        w.write_bool(true); // equal_picture_interval
-        w.write_bits(1, 1); // uvlc(0)
-        w.write_bool(true); // decoder_model_info_present_flag
-        w.write_bits(9, 5); // buffer_delay_length_minus_1 (10 bits)
-        w.write_bits(1, 32); // num_units_in_decoding_tick
-        w.write_bits(7, 5); // buffer_removal_time_length_minus_1 (8 bits)
-        w.write_bits(7, 5); // frame_presentation_time_length_minus_1 (8 bits)
-        w.write_bool(false); // initial_display_delay_present_flag
-        w.write_bits(1, 5); // operating_points_cnt_minus_1 = 1 (2 ops)
+        writer.write_bool(true); // timing_info_present_flag
+        writer.write_bits(1, 32); // num_units_in_display_tick
+        writer.write_bits(24, 32); // time_scale
+        writer.write_bool(true); // equal_picture_interval
+        writer.write_bits(1, 1); // uvlc(0)
+        writer.write_bool(true); // decoder_model_info_present_flag
+        writer.write_bits(9, 5); // buffer_delay_length_minus_1 (10 bits)
+        writer.write_bits(1, 32); // num_units_in_decoding_tick
+        writer.write_bits(7, 5); // buffer_removal_time_length_minus_1 (8 bits)
+        writer.write_bits(7, 5); // frame_presentation_time_length_minus_1 (8 bits)
+        writer.write_bool(false); // initial_display_delay_present_flag
+        writer.write_bits(1, 5); // operating_points_cnt_minus_1 = 1 (2 ops)
 
         // op 0: idc = 0x0101 (temporal 0, spatial 0 only)
-        w.write_bits(0x0101, 12);
-        w.write_bits(8, 5);
-        w.write_bool(false);
-        w.write_bool(true); // decoder_model_present_for_this_op[0]
-        w.write_bits(0, 10);
-        w.write_bits(0, 10);
-        w.write_bool(false);
+        writer.write_bits(0x0101, 12);
+        writer.write_bits(8, 5);
+        writer.write_bool(false);
+        writer.write_bool(true); // decoder_model_present_for_this_op[0]
+        writer.write_bits(0, 10);
+        writer.write_bits(0, 10);
+        writer.write_bool(false);
 
         // op 1: idc = 0x0103 (temporal 0 & 1, spatial 0)
-        w.write_bits(0x0103, 12);
-        w.write_bits(8, 5);
-        w.write_bool(false);
-        w.write_bool(true); // decoder_model_present_for_this_op[1]
-        w.write_bits(0, 10);
-        w.write_bits(0, 10);
-        w.write_bool(false);
+        writer.write_bits(0x0103, 12);
+        writer.write_bits(8, 5);
+        writer.write_bool(false);
+        writer.write_bool(true); // decoder_model_present_for_this_op[1]
+        writer.write_bits(0, 10);
+        writer.write_bits(0, 10);
+        writer.write_bool(false);
     } else {
-        w.write_bool(false); // timing_info_present_flag
-        w.write_bool(false); // initial_display_delay_present_flag
-        w.write_bits(0, 5);
-        w.write_bits(0, 12);
-        w.write_bits(8, 5);
-        w.write_bool(false);
+        writer.write_bool(false); // timing_info_present_flag
+        writer.write_bool(false); // initial_display_delay_present_flag
+        writer.write_bits(0, 5);
+        writer.write_bits(0, 12);
+        writer.write_bits(8, 5);
+        writer.write_bool(false);
     }
 
-    w.write_bits(7, 4); // 8-bit width
-    w.write_bits(7, 4); // 8-bit height
-    w.write_bits(63, 8); // max 64
-    w.write_bits(63, 8); // max 64
+    writer.write_bits(7, 4); // 8-bit width
+    writer.write_bits(7, 4); // 8-bit height
+    writer.write_bits(63, 8); // max 64
+    writer.write_bits(63, 8); // max 64
 
     if !opts.reduced_still {
-        w.write_bool(false); // frame_id_numbers_present_flag
+        writer.write_bool(false); // frame_id_numbers_present_flag
     }
-    w.write_bool(false); // use_128x128_superblock (64x64)
-    w.write_bool(false); // enable_filter_intra
-    w.write_bool(false); // enable_intra_edge_filter
+    writer.write_bool(false); // use_128x128_superblock (64x64)
+    writer.write_bool(false); // enable_filter_intra
+    writer.write_bool(false); // enable_intra_edge_filter
     if !opts.reduced_still {
-        w.write_bool(false); // enable_interintra_compound
-        w.write_bool(false); // enable_masked_compound
-        w.write_bool(false); // enable_warped_motion
-        w.write_bool(false); // enable_dual_filter
-        w.write_bool(opts.enable_order_hint);
+        writer.write_bool(false); // enable_interintra_compound
+        writer.write_bool(false); // enable_masked_compound
+        writer.write_bool(false); // enable_warped_motion
+        writer.write_bool(false); // enable_dual_filter
+        writer.write_bool(opts.enable_order_hint);
         if opts.enable_order_hint {
-            w.write_bool(false); // enable_jnt_comp
-            w.write_bool(false); // enable_ref_frame_mvs
+            writer.write_bool(false); // enable_jnt_comp
+            writer.write_bool(false); // enable_ref_frame_mvs
         }
-        w.write_bool(true); // seq_choose_screen_content_tools
-        w.write_bool(true); // seq_choose_integer_mv
+        writer.write_bool(true); // seq_choose_screen_content_tools
+        writer.write_bool(true); // seq_choose_integer_mv
         if opts.enable_order_hint {
-            w.write_bits(6, 3); // 7-bit order_hint
+            writer.write_bits(6, 3); // 7-bit order_hint
         }
     }
-    w.write_bool(opts.enable_superres);
-    w.write_bool(opts.enable_cdef);
-    w.write_bool(opts.enable_restoration);
+    writer.write_bool(opts.enable_superres);
+    writer.write_bool(opts.enable_cdef);
+    writer.write_bool(opts.enable_restoration);
 
     // color_config: 8-bit 4:2:0 limited range
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bits(0, 2);
-    w.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bits(0, 2);
+    writer.write_bool(false);
 
-    w.write_bool(opts.film_grain_present);
-    w.write_trailing_bits();
-    SequenceHeader::parse(&w.into_bytes()).expect("valid test sequence header")
+    writer.write_bool(opts.film_grain_present);
+    writer.write_trailing_bits();
+    SequenceHeader::parse(&writer.into_bytes()).expect("valid test sequence header")
 }
 
 /// Writes minimal tile_info (64x64 frame, 1x1 tile) + quantization + segmentation + delta_q/lf +
 /// loop_filter + cdef + lr + tx_mode + reduced_tx_set.
 fn write_minimal_intra_body(
-    w: &mut BitWriter,
+    writer: &mut BitWriter,
     seq: &SequenceHeader,
     base_q_idx: u32,
     seg_alt_q: Option<i32>,
 ) {
     // tile_info: 64x64 -> 1x1 64x64 SB -> uniform=1, no increments, 0 context bits
-    w.write_bool(true);
+    writer.write_bool(true);
 
     // quantization_params
-    w.write_bits(base_q_idx, 8);
-    w.write_bool(false); // delta_q_y_dc
-    w.write_bool(false); // delta_q_u_dc
-    w.write_bool(false); // delta_q_u_ac
-    w.write_bool(false); // using_qmatrix
+    writer.write_bits(base_q_idx, 8);
+    writer.write_bool(false); // delta_q_y_dc
+    writer.write_bool(false); // delta_q_u_dc
+    writer.write_bool(false); // delta_q_u_ac
+    writer.write_bool(false); // using_qmatrix
 
     // segmentation_params
     if let Some(alt_q) = seg_alt_q {
-        w.write_bool(true); // segmentation_enabled
+        writer.write_bool(true); // segmentation_enabled
         // primary_ref_frame == 7 on intra -> update_map/update_data implicit
         for _seg_id in 0..8 {
             // feature 0 (SEG_LVL_ALT_Q) enabled with signed 9-bit value
-            w.write_bool(true);
+            writer.write_bool(true);
             let encoded = (alt_q & 0x1FF) as u32;
-            w.write_bits(encoded, 9);
+            writer.write_bits(encoded, 9);
             for _feat in 1..8 {
-                w.write_bool(false);
+                writer.write_bool(false);
             }
         }
     } else {
-        w.write_bool(false);
+        writer.write_bool(false);
     }
 
     // delta_q_params
     if base_q_idx > 0 {
-        w.write_bool(false); // delta_q_present
+        writer.write_bool(false); // delta_q_present
     }
 
     let coded_lossless = if let Some(alt_q) = seg_alt_q {
@@ -170,34 +170,34 @@ fn write_minimal_intra_body(
 
     if !coded_lossless {
         // loop_filter_params
-        w.write_bits(0, 6);
-        w.write_bits(0, 6);
-        w.write_bits(0, 3);
-        w.write_bool(false);
+        writer.write_bits(0, 6);
+        writer.write_bits(0, 6);
+        writer.write_bits(0, 3);
+        writer.write_bool(false);
 
         // cdef_params
         if seq.enable_cdef {
-            w.write_bits(0, 2);
-            w.write_bits(0, 2); // cdef_bits = 0 -> 1 entry
-            w.write_bits(0, 4);
-            w.write_bits(0, 2);
-            w.write_bits(0, 4);
-            w.write_bits(0, 2);
+            writer.write_bits(0, 2);
+            writer.write_bits(0, 2); // cdef_bits = 0 -> 1 entry
+            writer.write_bits(0, 4);
+            writer.write_bits(0, 2);
+            writer.write_bits(0, 4);
+            writer.write_bits(0, 2);
         }
 
         // lr_params
         if seq.enable_restoration {
-            w.write_bits(0, 2); // Y none
-            w.write_bits(0, 2); // U none
-            w.write_bits(0, 2); // V none
+            writer.write_bits(0, 2); // Y none
+            writer.write_bits(0, 2); // U none
+            writer.write_bits(0, 2); // V none
         }
 
         // tx_mode
-        w.write_bool(false);
+        writer.write_bool(false);
     }
 
     // reduced_tx_set
-    w.write_bool(false);
+    writer.write_bool(false);
 }
 
 #[test]
@@ -207,13 +207,13 @@ fn reduced_still_picture_header_parses_directly_to_film_grain() {
         film_grain_present: false,
         ..Default::default()
     });
-    let mut w = BitWriter::new();
+    let mut writer = BitWriter::new();
     // frame_size (no override -> uses max 64x64), render_size (render_and_frame_size_different = 0)
-    w.write_bool(false);
-    write_minimal_intra_body(&mut w, &seq, 100, None);
-    let expected_fg_bit = w.bit_len();
-    w.write_trailing_bits();
-    let payload = w.into_bytes();
+    writer.write_bool(false);
+    write_minimal_intra_body(&mut writer, &seq, 100, None);
+    let expected_fg_bit = writer.bit_len();
+    writer.write_trailing_bits();
+    let payload = writer.into_bytes();
 
     let refs = RefSlots::new();
     let parsed = parse_uncompressed_header(
@@ -538,24 +538,24 @@ fn buffer_removal_time_op_point_gating() {
     // Frame at temporal_id = 1, spatial_id = 0:
     // op 0 (idc = 0x0101) excludes temporal_id 1; op 1 (idc = 0x0103) includes temporal_id 1.
     // So ONLY 1 buffer_removal_time (8 bits) should be read!
-    let mut w = BitWriter::new();
-    w.write_bool(false); // show_existing_frame
-    w.write_bits(0, 2); // KEY
-    w.write_bool(true); // show_frame
-    w.write_bool(false); // disable_cdf_update
-    w.write_bool(false); // allow_screen_content_tools
-    w.write_bool(false); // frame_size_override_flag
-    w.write_bits(0, 7); // order_hint
-    w.write_bool(true); // buffer_removal_time_present_flag = 1
-    w.write_bits(0x55, 8); // buffer_removal_time[1] ONLY
-    w.write_bool(false); // render_and_frame_size_different
-    w.write_bool(false); // disable_frame_end_update_cdf
-    write_minimal_intra_body(&mut w, &seq, 100, None);
-    let expected_fg_bit = w.bit_len();
-    w.write_trailing_bits();
+    let mut writer = BitWriter::new();
+    writer.write_bool(false); // show_existing_frame
+    writer.write_bits(0, 2); // KEY
+    writer.write_bool(true); // show_frame
+    writer.write_bool(false); // disable_cdf_update
+    writer.write_bool(false); // allow_screen_content_tools
+    writer.write_bool(false); // frame_size_override_flag
+    writer.write_bits(0, 7); // order_hint
+    writer.write_bool(true); // buffer_removal_time_present_flag = 1
+    writer.write_bits(0x55, 8); // buffer_removal_time[1] ONLY
+    writer.write_bool(false); // render_and_frame_size_different
+    writer.write_bool(false); // disable_frame_end_update_cdf
+    write_minimal_intra_body(&mut writer, &seq, 100, None);
+    let expected_fg_bit = writer.bit_len();
+    writer.write_trailing_bits();
 
     let parsed = parse_uncompressed_header(
-        &w.into_bytes(),
+        &writer.into_bytes(),
         &seq,
         &refs,
         1,
@@ -589,20 +589,20 @@ fn obu_frame_rewrite_preserves_tile_bytes_verbatim_across_bit_shifts() {
     };
 
     // Build an OBU_FRAME with apply_grain = 0 (1 bit), followed by byte_alignment + tile_bytes.
-    let mut w = BitWriter::new();
-    w.write_bool(false); // show_existing_frame
-    w.write_bits(0, 2); // KEY
-    w.write_bool(true); // show_frame
-    w.write_bool(false); // disable_cdf_update
-    w.write_bool(false); // allow_screen_content_tools
-    w.write_bool(false); // frame_size_override_flag
-    w.write_bits(0, 7); // order_hint
-    w.write_bool(false); // render_and_frame_size_different
-    w.write_bool(false); // disable_frame_end_update_cdf
-    write_minimal_intra_body(&mut w, &seq, 100, None);
-    write_film_grain_params(&mut w, None, &seq, false); // 1 bit (apply_grain=0)
-    w.write_byte_alignment();
-    let mut orig_payload = w.into_bytes();
+    let mut writer = BitWriter::new();
+    writer.write_bool(false); // show_existing_frame
+    writer.write_bits(0, 2); // KEY
+    writer.write_bool(true); // show_frame
+    writer.write_bool(false); // disable_cdf_update
+    writer.write_bool(false); // allow_screen_content_tools
+    writer.write_bool(false); // frame_size_override_flag
+    writer.write_bits(0, 7); // order_hint
+    writer.write_bool(false); // render_and_frame_size_different
+    writer.write_bool(false); // disable_frame_end_update_cdf
+    write_minimal_intra_body(&mut writer, &seq, 100, None);
+    write_film_grain_params(&mut writer, None, &seq, false); // 1 bit (apply_grain=0)
+    writer.write_byte_alignment();
+    let mut orig_payload = writer.into_bytes();
     orig_payload.extend_from_slice(&tile_bytes);
 
     let parsed = parse_uncompressed_header(
@@ -651,19 +651,19 @@ fn obu_frame_header_rewrite_uses_trailing_bits_and_unshown_nonshowable_copies_ve
     let refs = RefSlots::new();
 
     // Case 1: OBU_FRAME_HEADER with show_frame = 1 -> rewritten with apply_grain = 0 + trailing_bits.
-    let mut w = BitWriter::new();
-    w.write_bool(false);
-    w.write_bits(0, 2); // KEY
-    w.write_bool(true); // show_frame
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bits(0, 7);
-    w.write_bool(false);
-    w.write_bool(false);
-    write_minimal_intra_body(&mut w, &seq, 100, None);
-    w.write_trailing_bits();
-    let orig = w.into_bytes();
+    let mut writer = BitWriter::new();
+    writer.write_bool(false);
+    writer.write_bits(0, 2); // KEY
+    writer.write_bool(true); // show_frame
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bits(0, 7);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    write_minimal_intra_body(&mut writer, &seq, 100, None);
+    writer.write_trailing_bits();
+    let orig = writer.into_bytes();
 
     let parsed = parse_uncompressed_header(
         &orig,
@@ -775,15 +775,15 @@ fn non_uniform_tiles_with_min_log2_tiles_positive_uses_av1_max_tile_area_sb() {
     sw.write_trailing_bits();
     let seq = SequenceHeader::parse(&sw.into_bytes()).expect("4K+ seq header");
 
-    let mut w = BitWriter::new();
-    w.write_bool(false); // show_existing_frame
-    w.write_bits(0, 2); // KEY_FRAME
-    w.write_bool(true); // show_frame
-    w.write_bool(false); // disable_cdf_update
-    w.write_bool(false); // allow_screen_content_tools
-    w.write_bool(false); // frame_size_override_flag
-    w.write_bool(false); // render_and_frame_size_different
-    w.write_bool(false); // disable_frame_end_update_cdf
+    let mut writer = BitWriter::new();
+    writer.write_bool(false); // show_existing_frame
+    writer.write_bits(0, 2); // KEY_FRAME
+    writer.write_bool(true); // show_frame
+    writer.write_bool(false); // disable_cdf_update
+    writer.write_bool(false); // allow_screen_content_tools
+    writer.write_bool(false); // frame_size_override_flag
+    writer.write_bool(false); // render_and_frame_size_different
+    writer.write_bool(false); // disable_frame_end_update_cdf
 
     // Non-uniform tile_info:
     // Col 0: max_width = min(64, 64) = 64, size_sb = 32 -> ns(64) value 31 (6 bits: 011111)
@@ -794,34 +794,34 @@ fn non_uniform_tiles_with_min_log2_tiles_positive_uses_av1_max_tile_area_sb() {
     //   w = 5, m = 32 - 20 = 12; v = 19 >= 12 -> encode (19 + 12) = 31 in 5 bits (11111).
     // Row 1: max_height = min(20, 20) = 20 -> ns(20) for value 19 (size_sb = 20): 5 bits (11111).
     // tile_rows = 2, tile_rows_log2 = 1.
-    w.write_bool(false); // uniform_tile_spacing_flag = 0
-    w.write_bits(31, 6); // col 0: ns(64) = 31 -> 32 SBs
-    w.write_bits(31, 5); // col 1: ns(32) = 31 -> 32 SBs
-    w.write_bits(31, 5); // row 0: ns(20) = 19 -> 20 SBs
-    w.write_bits(31, 5); // row 1: ns(20) = 19 -> 20 SBs
-    w.write_bits(0, 2); // context_update_tile_id (tile_rows_log2 + tile_cols_log2 = 2 bits)
-    w.write_bits(0, 2); // tile_size_bytes_minus_1
+    writer.write_bool(false); // uniform_tile_spacing_flag = 0
+    writer.write_bits(31, 6); // col 0: ns(64) = 31 -> 32 SBs
+    writer.write_bits(31, 5); // col 1: ns(32) = 31 -> 32 SBs
+    writer.write_bits(31, 5); // row 0: ns(20) = 19 -> 20 SBs
+    writer.write_bits(31, 5); // row 1: ns(20) = 19 -> 20 SBs
+    writer.write_bits(0, 2); // context_update_tile_id (tile_rows_log2 + tile_cols_log2 = 2 bits)
+    writer.write_bits(0, 2); // tile_size_bytes_minus_1
 
     // quantization + seg + delta_q + lf + tx_mode + reduced_tx_set
-    w.write_bits(100, 8);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false); // seg
-    w.write_bool(false); // delta_q
-    w.write_bits(0, 6);
-    w.write_bits(0, 6);
-    w.write_bits(0, 3);
-    w.write_bool(false);
-    w.write_bool(false); // tx_mode
-    w.write_bool(false); // reduced_tx_set
-    let expected_fg_bit = w.bit_len();
-    w.write_trailing_bits();
+    writer.write_bits(100, 8);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false); // seg
+    writer.write_bool(false); // delta_q
+    writer.write_bits(0, 6);
+    writer.write_bits(0, 6);
+    writer.write_bits(0, 3);
+    writer.write_bool(false);
+    writer.write_bool(false); // tx_mode
+    writer.write_bool(false); // reduced_tx_set
+    let expected_fg_bit = writer.bit_len();
+    writer.write_trailing_bits();
 
     let refs = RefSlots::new();
     let parsed = parse_uncompressed_header(
-        &w.into_bytes(),
+        &writer.into_bytes(),
         &seq,
         &refs,
         0,

@@ -10,96 +10,96 @@ use crate::rewrite::{FrameGrainMap, rewrite_ivf_io, scan_ivf_reader, slice_and_r
 use crate::seq_header::SequenceHeader;
 
 fn make_seq_payload(film_grain_present: bool) -> Vec<u8> {
-    let mut w = BitWriter::new();
-    w.write_bits(0, 3); // profile 0
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false); // timing_info_present_flag
-    w.write_bool(false); // initial_display_delay_present_flag
-    w.write_bits(0, 5);
-    w.write_bits(0, 12);
-    w.write_bits(8, 5);
-    w.write_bool(false);
-    w.write_bits(7, 4); // 8-bit width
-    w.write_bits(7, 4); // 8-bit height
-    w.write_bits(63, 8); // 64
-    w.write_bits(63, 8); // 64
-    w.write_bool(false); // frame_id_numbers_present_flag
-    w.write_bool(false); // use_128x128_superblock
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(true); // enable_order_hint
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(true);
-    w.write_bool(true);
-    w.write_bits(6, 3); // 7-bit order_hint
-    w.write_bool(false); // enable_superres
-    w.write_bool(false); // enable_cdef
-    w.write_bool(false); // enable_restoration
+    let mut writer = BitWriter::new();
+    writer.write_bits(0, 3); // profile 0
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false); // timing_info_present_flag
+    writer.write_bool(false); // initial_display_delay_present_flag
+    writer.write_bits(0, 5);
+    writer.write_bits(0, 12);
+    writer.write_bits(8, 5);
+    writer.write_bool(false);
+    writer.write_bits(7, 4); // 8-bit width
+    writer.write_bits(7, 4); // 8-bit height
+    writer.write_bits(63, 8); // 64
+    writer.write_bits(63, 8); // 64
+    writer.write_bool(false); // frame_id_numbers_present_flag
+    writer.write_bool(false); // use_128x128_superblock
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(true); // enable_order_hint
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(true);
+    writer.write_bool(true);
+    writer.write_bits(6, 3); // 7-bit order_hint
+    writer.write_bool(false); // enable_superres
+    writer.write_bool(false); // enable_cdef
+    writer.write_bool(false); // enable_restoration
     // color_config: 8-bit 4:2:0 limited
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bool(false);
-    w.write_bits(0, 2);
-    w.write_bool(false);
-    w.write_bool(film_grain_present);
-    w.write_trailing_bits();
-    w.into_bytes()
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bool(false);
+    writer.write_bits(0, 2);
+    writer.write_bool(false);
+    writer.write_bool(film_grain_present);
+    writer.write_trailing_bits();
+    writer.into_bytes()
 }
 
-fn write_minimal_body(w: &mut BitWriter, is_intra: bool) {
-    w.write_bool(true); // uniform tile (1x1)
-    w.write_bits(100, 8); // base_q_idx
-    w.write_bool(false); // y_dc
-    w.write_bool(false); // u_dc
-    w.write_bool(false); // u_ac
-    w.write_bool(false); // qmatrix
-    w.write_bool(false); // segmentation_enabled
-    w.write_bool(false); // delta_q_present
+fn write_minimal_body(writer: &mut BitWriter, is_intra: bool) {
+    writer.write_bool(true); // uniform tile (1x1)
+    writer.write_bits(100, 8); // base_q_idx
+    writer.write_bool(false); // y_dc
+    writer.write_bool(false); // u_dc
+    writer.write_bool(false); // u_ac
+    writer.write_bool(false); // qmatrix
+    writer.write_bool(false); // segmentation_enabled
+    writer.write_bool(false); // delta_q_present
     // loop_filter_params
-    w.write_bits(0, 6);
-    w.write_bits(0, 6);
-    w.write_bits(0, 3);
-    w.write_bool(false);
+    writer.write_bits(0, 6);
+    writer.write_bits(0, 6);
+    writer.write_bits(0, 3);
+    writer.write_bool(false);
     // tx_mode
-    w.write_bool(false);
+    writer.write_bool(false);
     if !is_intra {
-        w.write_bool(false); // reference_select
+        writer.write_bool(false); // reference_select
     }
-    w.write_bool(false); // reduced_tx_set
+    writer.write_bool(false); // reduced_tx_set
     if !is_intra {
         for _ in 0..7 {
-            w.write_bool(false); // global_motion_params
+            writer.write_bool(false); // global_motion_params
         }
     }
 }
 
 fn make_key_frame_payload(order_hint: u32, is_obu_frame: bool, tile_bytes: &[u8]) -> Vec<u8> {
-    let mut w = BitWriter::new();
-    w.write_bool(false); // show_existing_frame
-    w.write_bits(0, 2); // KEY_FRAME
-    w.write_bool(true); // show_frame
-    w.write_bool(false); // disable_cdf_update
-    w.write_bool(false); // allow_screen_content_tools
-    w.write_bool(false); // frame_size_override_flag
-    w.write_bits(order_hint, 7);
-    w.write_bool(false); // render_and_frame_size_different
-    w.write_bool(false); // disable_frame_end_update_cdf
-    write_minimal_body(&mut w, true);
+    let mut writer = BitWriter::new();
+    writer.write_bool(false); // show_existing_frame
+    writer.write_bits(0, 2); // KEY_FRAME
+    writer.write_bool(true); // show_frame
+    writer.write_bool(false); // disable_cdf_update
+    writer.write_bool(false); // allow_screen_content_tools
+    writer.write_bool(false); // frame_size_override_flag
+    writer.write_bits(order_hint, 7);
+    writer.write_bool(false); // render_and_frame_size_different
+    writer.write_bool(false); // disable_frame_end_update_cdf
+    write_minimal_body(&mut writer, true);
     if is_obu_frame {
-        w.write_byte_alignment();
-        let mut out = w.into_bytes();
+        writer.write_byte_alignment();
+        let mut out = writer.into_bytes();
         out.extend_from_slice(tile_bytes);
         out
     } else {
-        w.write_trailing_bits();
-        w.into_bytes()
+        writer.write_trailing_bits();
+        writer.into_bytes()
     }
 }
 
@@ -110,42 +110,42 @@ fn make_inter_frame_payload(
     refresh_flags: u8,
     tile_bytes: &[u8],
 ) -> Vec<u8> {
-    let mut w = BitWriter::new();
-    w.write_bool(false); // show_existing_frame
-    w.write_bits(1, 2); // INTER_FRAME
-    w.write_bool(show_frame);
+    let mut writer = BitWriter::new();
+    writer.write_bool(false); // show_existing_frame
+    writer.write_bits(1, 2); // INTER_FRAME
+    writer.write_bool(show_frame);
     if !show_frame {
-        w.write_bool(showable_frame);
+        writer.write_bool(showable_frame);
     }
-    w.write_bool(false); // error_resilient_mode
-    w.write_bool(false); // disable_cdf_update
-    w.write_bool(false); // allow_screen_content_tools
-    w.write_bool(false); // frame_size_override_flag
-    w.write_bits(order_hint, 7);
-    w.write_bits(7, 3); // primary_ref_frame = NONE
-    w.write_bits(u32::from(refresh_flags), 8);
-    w.write_bool(false); // frame_refs_short_signaling
+    writer.write_bool(false); // error_resilient_mode
+    writer.write_bool(false); // disable_cdf_update
+    writer.write_bool(false); // allow_screen_content_tools
+    writer.write_bool(false); // frame_size_override_flag
+    writer.write_bits(order_hint, 7);
+    writer.write_bits(7, 3); // primary_ref_frame = NONE
+    writer.write_bits(u32::from(refresh_flags), 8);
+    writer.write_bool(false); // frame_refs_short_signaling
     for _ in 0..7 {
-        w.write_bits(0, 3); // ref_frame_idx
+        writer.write_bits(0, 3); // ref_frame_idx
     }
-    w.write_bool(false); // render_and_frame_size_different
-    w.write_bool(false); // allow_high_precision_mv
-    w.write_bool(true); // is_filter_switchable
-    w.write_bool(false); // is_motion_mode_switchable
-    w.write_bool(false); // disable_frame_end_update_cdf
-    write_minimal_body(&mut w, false);
-    w.write_byte_alignment();
-    let mut out = w.into_bytes();
+    writer.write_bool(false); // render_and_frame_size_different
+    writer.write_bool(false); // allow_high_precision_mv
+    writer.write_bool(true); // is_filter_switchable
+    writer.write_bool(false); // is_motion_mode_switchable
+    writer.write_bool(false); // disable_frame_end_update_cdf
+    write_minimal_body(&mut writer, false);
+    writer.write_byte_alignment();
+    let mut out = writer.into_bytes();
     out.extend_from_slice(tile_bytes);
     out
 }
 
 fn make_show_existing_payload(slot: u32) -> Vec<u8> {
-    let mut w = BitWriter::new();
-    w.write_bool(true); // show_existing_frame = 1
-    w.write_bits(slot, 3);
-    w.write_trailing_bits();
-    w.into_bytes()
+    let mut writer = BitWriter::new();
+    writer.write_bool(true); // show_existing_frame = 1
+    writer.write_bits(slot, 3);
+    writer.write_trailing_bits();
+    writer.into_bytes()
 }
 
 fn obu_bytes(obu_type: ObuType, payload: &[u8]) -> Vec<u8> {
