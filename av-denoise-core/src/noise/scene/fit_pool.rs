@@ -358,6 +358,7 @@ impl FitPool {
         coordinator.cells = Some(recovered);
 
         let mut best: Option<(f64, ColourGroups, GroupFit)> = None;
+        let mut luma_best: Option<(f64, bool, [f64; 5])> = None;
         let active_subsets = &ColourGroups::SUBSETS[..=subset_count];
         let worker_iter = worker_fits
             .iter_mut()
@@ -365,10 +366,21 @@ impl FitPool {
             .map(|result| result.take().expect("every scene fit worker produced a result"));
         let all_fits = std::iter::once(first_fit).chain(worker_iter);
 
-        for (&groups, fitted) in active_subsets.iter().zip(all_fits) {
+        for (subset_idx, (&groups, fitted)) in active_subsets.iter().zip(all_fits).enumerate() {
             let parameters = groups.columns() as f64;
             let score = fitted.rss + RSS_FLOOR;
             let bic = count * score.ln() + parameters * count.ln();
+
+            if subset_idx <= 1 && luma_best.as_ref().is_none_or(|(best_bic, ..)| bic < *best_bic) {
+                let luma_beta = [
+                    fitted.beta[0],
+                    fitted.beta[1],
+                    fitted.beta[2],
+                    fitted.beta[3],
+                    fitted.beta[4],
+                ];
+                luma_best = Some((bic, groups.luma, luma_beta));
+            }
 
             let better = best.as_ref().is_none_or(|(best_bic, ..)| bic < *best_bic);
             if better {
@@ -386,6 +398,13 @@ impl FitPool {
         let base_level = corrected_flat_level.max(0.01);
         let capped_ratio = (base_level * MAX_CURVE_LEVEL_RATIO) as f32;
         let max_level = capped_ratio.min(MAX_LEVEL);
+
+        let (_, luma_is_curve, luma_beta) = luma_best.expect("flat and luma-only subsets are always fitted");
+        let luma_curve_levels = if luma_is_curve {
+            std::array::from_fn(|k| (f64::from(luma_beta[k] as f32).exp() as f32).min(max_level))
+        } else {
+            [(f64::from(luma_beta[0] as f32).exp() as f32).min(max_level); 5]
+        };
 
         tracing::debug!(
             usable,
@@ -406,6 +425,7 @@ impl FitPool {
             gamma,
             flat_level: None,
             max_level: Some(max_level),
+            luma_curve_levels: Some(luma_curve_levels),
         }
     }
 }

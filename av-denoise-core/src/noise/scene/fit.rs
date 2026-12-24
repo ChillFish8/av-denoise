@@ -354,6 +354,9 @@ pub struct SceneFit {
     pub(crate) flat_level: Option<f32>,
     /// Upper bound on predicted level, or `None` when uncapped.
     pub(crate) max_level: Option<f32>,
+    /// Marginal luma-only grain levels at [LUMA_KNOTS] (codes squared), capped by `max_level`,
+    /// for `.avds` curve export. `None` falls back to `predict(luma, 0.0, 0.0, 0.0)`.
+    pub(crate) luma_curve_levels: Option<[f32; 5]>,
 }
 
 impl SceneFit {
@@ -366,6 +369,7 @@ impl SceneFit {
             gamma: [0.0; LEAK_FEATURES],
             flat_level: None,
             max_level: None,
+            luma_curve_levels: None,
         }
     }
 
@@ -376,7 +380,17 @@ impl SceneFit {
             gamma: [0.0; LEAK_FEATURES],
             flat_level: Some(level),
             max_level: None,
+            luma_curve_levels: None,
         }
+    }
+
+    /// Marginal luma-only grain standard deviations at [LUMA_KNOTS], normalised so 1 is 255 codes.
+    pub(crate) fn luma_curve_sigmas(&self) -> [f32; 5] {
+        if let Some(levels) = self.luma_curve_levels {
+            return levels.map(|level| level.max(0.0).sqrt() / 255.0);
+        }
+
+        LUMA_KNOTS.map(|luma| self.predict(luma as f32, 0.0, 0.0, 0.0).max(0.0).sqrt() / 255.0)
     }
 
     /// The grain level of a cell of this colour with no leak, in 8-bit codes squared.

@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::cells::{cell_readings_len, chroma_clip_limits, clip_limits, stack_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::fit::{LUMA_KNOTS, SceneFit};
+use super::fit::SceneFit;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::kernels::{
     CellSampling,
@@ -113,10 +113,7 @@ struct FittedCentre {
 fn fit_curves(fits: &[SceneFit]) -> [[f32; 5]; 2] {
     let mut curves = [[0.0_f32; 5]; 2];
     for (channel, fit) in fits.iter().enumerate().take(2) {
-        for (knot_index, &luma) in LUMA_KNOTS.iter().enumerate() {
-            let level = fit.predict(luma as f32, 0.0, 0.0, 0.0);
-            curves[channel][knot_index] = level.max(0.0).sqrt() / 255.0;
-        }
+        curves[channel] = fit.luma_curve_sigmas();
     }
 
     curves
