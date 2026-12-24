@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-use super::chroma::{ChromaParts, chroma_parts, chroma_texture_of};
+use super::chroma::{ChromaParts, ChromaTexture, chroma_parts, chroma_texture_of};
 use super::chunk::{GrainChunk, TableSums};
 use super::consts::{
     AR_COEFFS,
@@ -186,6 +186,9 @@ impl FrozenRunState {
     }
 }
 
+/// Key identifying one frozen `(run_id, scene)` group sharing a single AR filter and held seed.
+type FrozenGroupKey = (usize, usize);
+
 #[derive(Debug, Clone)]
 struct TargetUnit {
     unit_id: usize,
@@ -193,7 +196,7 @@ struct TargetUnit {
     last_frame: u64,
     window_first: u64,
     window_last: u64,
-    frozen_run_id: Option<usize>,
+    frozen_run_id: Option<FrozenGroupKey>,
     target_luma: [f64; CURVE_KNOTS],
     target_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
     target_luma_spec: Vec<f64>,
@@ -275,7 +278,7 @@ struct InitPart {
 pub struct ClosedLoopFitter {
     runs: Vec<GrainRun>,
     units: Vec<TargetUnit>,
-    frozen_runs: HashMap<usize, FrozenRunState>,
+    frozen_runs: HashMap<FrozenGroupKey, FrozenRunState>,
     refine: RefineOptions,
     edges: [f32; 65],
     scores: SeedScores,
@@ -316,7 +319,19 @@ impl ClosedLoopFitter {
         // Precompute per-frame flat-pixel counts for SNR-guided window selection.
         let frame_flat_pixels = build_frame_flat_pixels(&sorted, &parts, &edges);
 
-        let frozen_runs_count = runs.iter().filter(|run| run.mode == GrainMode::Frozen).count();
+        // Collect ordered, deduplicated frozen `(run_id, scene)` groups in part/frame order.
+        let mut frozen_groups: Vec<FrozenGroupKey> = Vec::new();
+        for part in &parts {
+            for (_, _, frozen_run_id) in split_by_runs(part.first_frame, part.last_frame, &runs) {
+                if let Some(run_id) = frozen_run_id {
+                    let key = (run_id, part.scene);
+                    if !frozen_groups.contains(&key) {
+                        frozen_groups.push(key);
+                    }
+                }
+            }
+        }
+
         let fresh_pieces_count: usize = (0..parts.len())
             .filter(|&index| {
                 borrow_part(&parts, index, |p| p.strength).is_some()
@@ -330,31 +345,41 @@ impl ClosedLoopFitter {
                     .count()
             })
             .sum();
-        let total = frozen_runs_count + fresh_pieces_count;
+        let total = frozen_groups.len() + fresh_pieces_count;
         let mut done = 0usize;
         on_progress(0, total);
 
         let mut scores = SeedScores::new();
         let mut chroma_cache = ChromaTemplateCache::new();
-        let mut frozen_runs: HashMap<usize, FrozenRunState> = HashMap::new();
+        let mut frozen_runs: HashMap<FrozenGroupKey, FrozenRunState> = HashMap::new();
         let mut taken_frozen_seeds: Vec<u16> = Vec::new();
+        let mut last_frozen_seed: Option<u16> = None;
 
-        // Build pooled reconciled AR & seed for every frozen run that overlaps any valid part.
+        // Precompute run-wide pooled fallback weights once per frozen run.
+        let mut run_pooled: HashMap<usize, RunPooledWeights> = HashMap::new();
         for (run_id, run) in runs.iter().enumerate() {
-            if run.mode != GrainMode::Frozen {
-                continue;
+            if run.mode == GrainMode::Frozen {
+                run_pooled.insert(run_id, pool_run_weights(&parts, run, &clamped, &edges));
             }
+        }
+
+        // Build per-`(run_id, scene)` reconciled AR & seed for every frozen scene group.
+        for &(run_id, scene) in &frozen_groups {
+            let run = &runs[run_id];
             if let Some(state) = build_frozen_run_state(
                 &parts,
                 run,
+                scene,
+                run_pooled.get(&run_id),
                 &clamped,
                 &edges,
                 &mut taken_frozen_seeds,
+                &mut last_frozen_seed,
                 &mut scores,
                 &mut chroma_cache,
                 scorer,
             )? {
-                frozen_runs.insert(run_id, state);
+                frozen_runs.insert((run_id, scene), state);
             }
             done += 1;
             on_progress(done, total);
@@ -366,9 +391,10 @@ impl ClosedLoopFitter {
                 continue;
             };
             let part = &parts[index];
-            for (piece_first, piece_last, frozen_run_id) in
+            for (piece_first, piece_last, piece_frozen_run) in
                 split_by_runs(part.first_frame, part.last_frame, &runs)
             {
+                let frozen_run_id = piece_frozen_run.map(|run_id| (run_id, part.scene));
                 let target_luma = scale_curve(&strength, clamped.strength);
                 let target_chroma = if clamped.chroma {
                     match (
@@ -719,7 +745,7 @@ impl ClosedLoopFitter {
 
         let active_units = measurements.len();
         let mut eval_map: HashMap<usize, DiffEval> = HashMap::with_capacity(measurements.len());
-        let mut measured_frozen_runs: Vec<usize> = Vec::new();
+        let mut measured_frozen_runs: Vec<FrozenGroupKey> = Vec::new();
 
         // 1. Combine base + FGS via variance/autocovariance additivity; handle Pass-1 unmeasurable.
         for m in measurements {
@@ -907,7 +933,7 @@ impl ClosedLoopFitter {
         }
 
         // 3. Frozen-run pooled unbiased AR refinement, anomaly blacklisting, and reopening.
-        let mut frozen_run_changed: HashMap<usize, bool> = HashMap::new();
+        let mut frozen_run_changed: HashMap<FrozenGroupKey, bool> = HashMap::new();
         for run_id in measured_frozen_runs {
             let changed = self.update_frozen_run_diff(run_id, scorer)?;
             frozen_run_changed.insert(run_id, changed);
@@ -1120,7 +1146,7 @@ impl ClosedLoopFitter {
     ) -> Result<PassSummary, anyhow::Error> {
         let active_units = measurements.len();
         let mut parsed_map: HashMap<usize, ParsedMeasurement> = HashMap::with_capacity(measurements.len());
-        let mut measured_frozen_runs: Vec<usize> = Vec::new();
+        let mut measured_frozen_runs: Vec<FrozenGroupKey> = Vec::new();
 
         // 1. Aggregate multi-chunk measurements and handle unmeasurable units on Pass 1.
         for m in measurements {
@@ -1254,7 +1280,7 @@ impl ClosedLoopFitter {
         }
 
         // 3. Frozen-run pooled AR refinement, directional anomaly seed blacklisting, and reopening.
-        let mut frozen_run_changed: HashMap<usize, bool> = HashMap::new();
+        let mut frozen_run_changed: HashMap<FrozenGroupKey, bool> = HashMap::new();
         for run_id in measured_frozen_runs {
             let changed = self.update_frozen_run(run_id, scorer)?;
             frozen_run_changed.insert(run_id, changed);
@@ -1496,7 +1522,7 @@ impl ClosedLoopFitter {
 
     fn update_frozen_run(
         &mut self,
-        run_id: usize,
+        run_id: FrozenGroupKey,
         scorer: &mut dyn SeedScorer,
     ) -> Result<bool, anyhow::Error> {
         // Pool latest measurements across ALL segments of `run_id`.
@@ -1685,7 +1711,7 @@ impl ClosedLoopFitter {
 
     fn update_frozen_run_diff(
         &mut self,
-        run_id: usize,
+        run_id: FrozenGroupKey,
         scorer: &mut dyn SeedScorer,
     ) -> Result<bool, anyhow::Error> {
         let mut luma_cov_sum = [0.0f64; LAG_COUNT];
@@ -2038,7 +2064,7 @@ fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> ParsedMeasureme
 )]
 fn compute_delivered_eff(
     unit: &TargetUnit,
-    frozen_runs: &HashMap<usize, FrozenRunState>,
+    frozen_runs: &HashMap<FrozenGroupKey, FrozenRunState>,
     sigmas: &mut SeedSigmas,
 ) -> (
     [f64; CURVE_KNOTS],
@@ -2930,21 +2956,65 @@ fn split_by_runs(first_frame: u64, last_frame: u64, runs: &[GrainRun]) -> Vec<(u
         .collect()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "initializes one frozen run's pooled AR weights, reconciled shift, and initial calmest seed"
-)]
-fn build_frozen_run_state(
+struct RunPooledWeights {
+    luma: Option<[f64; AR_COEFFS]>,
+    chroma: [Option<ChromaTexture>; CHROMA_PLANES],
+}
+
+fn pool_run_weights(
     parts: &[InitPart],
     run: &GrainRun,
     options: &FitOptions,
     edges: &[f32],
+) -> RunPooledWeights {
+    let in_run = |p: &InitPart| p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
+    let mut luma = TableSums::zeroed();
+    let mut luma_sigmas = Vec::new();
+    let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_sigmas: [Vec<f64>; CHROMA_PLANES] = [Vec::new(), Vec::new()];
+
+    for part in parts.iter().filter(|p| in_run(p)) {
+        luma.add(&part.table);
+        luma_sigmas.extend_from_slice(&part.sigmas);
+        for (slot, plane) in part.chroma.iter().enumerate() {
+            chroma_sums[slot].add(&plane.table);
+            chroma_sigmas[slot].extend_from_slice(&plane.sigmas);
+        }
+    }
+
+    let pooled_luma_w = slice_median(&luma_sigmas).and_then(|med| {
+        let rec = pooled_record(&luma, med, edges)?;
+        let corrected = undo_mean_removal(&rec);
+        solve_safe_luma_ar(&corrected, options.fine_noise)
+    });
+    let cb = slice_median(&chroma_sigmas[0]).and_then(|med| chroma_texture_of(&chroma_sums[0], med, edges));
+    let cr = slice_median(&chroma_sigmas[1]).and_then(|med| chroma_texture_of(&chroma_sums[1], med, edges));
+
+    RunPooledWeights {
+        luma: pooled_luma_w,
+        chroma: [cb, cr],
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "initializes one frozen (run, scene) group's AR weights, reconciled shift, and initial calmest seed"
+)]
+fn build_frozen_run_state(
+    parts: &[InitPart],
+    run: &GrainRun,
+    scene: usize,
+    run_pooled: Option<&RunPooledWeights>,
+    options: &FitOptions,
+    edges: &[f32],
     taken: &mut Vec<u16>,
+    last_seed: &mut Option<u16>,
     scores: &mut SeedScores,
     chroma_cache: &mut ChromaTemplateCache,
     scorer: &mut dyn SeedScorer,
 ) -> Result<Option<FrozenRunState>, anyhow::Error> {
-    let in_run = |p: &InitPart| p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
+    let in_group =
+        |p: &InitPart| p.scene == scene && p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
     let mut luma_sigmas = Vec::new();
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
@@ -2955,7 +3025,7 @@ fn build_frozen_run_state(
     let mut has_chroma_targets = false;
 
     for (index, part) in parts.iter().enumerate() {
-        if !in_run(part) {
+        if !in_group(part) {
             continue;
         }
         luma.add(&part.table);
@@ -2983,26 +3053,26 @@ fn build_frozen_run_state(
         }
     }
 
-    let first_part = parts.iter().position(in_run);
-    let pooled_luma_w = slice_median(&luma_sigmas).and_then(|med| {
+    let first_part = parts.iter().position(in_group);
+    let scene_luma_w = slice_median(&luma_sigmas).and_then(|med| {
         let rec = pooled_record(&luma, med, edges)?;
         let corrected = undo_mean_removal(&rec);
         solve_safe_luma_ar(&corrected, options.fine_noise)
     });
-    let luma_w = match (pooled_luma_w, first_part) {
-        (Some(w), _) => Some(w),
-        (None, Some(first)) => borrow_part(parts, first, |p| p.luma_weights),
-        (None, None) => None,
-    };
+    let luma_w = scene_luma_w
+        .or_else(|| run_pooled.and_then(|rp| rp.luma))
+        .or_else(|| first_part.and_then(|first| borrow_part(parts, first, |p| p.luma_weights)));
     let Some(luma_w) = luma_w else {
         return Ok(None);
     };
 
     let cb_tex = slice_median(&chroma_sigmas[0])
         .and_then(|med| chroma_texture_of(&chroma_sums[0], med, edges))
+        .or_else(|| run_pooled.and_then(|rp| rp.chroma[0]))
         .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |p| p.chroma[0].texture)));
     let cr_tex = slice_median(&chroma_sigmas[1])
         .and_then(|med| chroma_texture_of(&chroma_sums[1], med, edges))
+        .or_else(|| run_pooled.and_then(|rp| rp.chroma[1]))
         .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |p| p.chroma[1].texture)));
 
     let luma_t = curve_targets(&scale_curve(&max_luma, options.strength));
@@ -3036,7 +3106,7 @@ fn build_frozen_run_state(
         reconciled.grain_scale_shift,
         chroma_cache,
     );
-    let seed = match scores.calmest(
+    let seed = if let Some(seed) = scores.calmest(
         &reconciled.luma_coeffs,
         reconciled.ar_shift,
         reconciled.grain_scale_shift,
@@ -3044,19 +3114,35 @@ fn build_frozen_run_state(
         mask.as_ref().map(|m| m.as_slice()),
         scorer,
     )? {
-        Some(seed) => seed,
-        None => scores
-            .calmest(
-                &reconciled.luma_coeffs,
-                reconciled.ar_shift,
-                reconciled.grain_scale_shift,
-                &[],
-                mask.as_ref().map(|m| m.as_slice()),
-                scorer,
-            )?
-            .expect("FGSE_SEEDS is non-empty"),
+        seed
+    } else {
+        taken.clear();
+        if let Some(prev) = *last_seed {
+            taken.push(prev);
+        }
+        match scores.calmest(
+            &reconciled.luma_coeffs,
+            reconciled.ar_shift,
+            reconciled.grain_scale_shift,
+            taken,
+            mask.as_ref().map(|m| m.as_slice()),
+            scorer,
+        )? {
+            Some(seed) => seed,
+            None => scores
+                .calmest(
+                    &reconciled.luma_coeffs,
+                    reconciled.ar_shift,
+                    reconciled.grain_scale_shift,
+                    &[],
+                    mask.as_ref().map(|m| m.as_slice()),
+                    scorer,
+                )?
+                .expect("FGSE_SEEDS is non-empty"),
+        }
     };
     taken.push(seed);
+    *last_seed = Some(seed);
 
     let target_luma_spec = normalized_ar_spectrum(&reconciled.luma_weights);
     let target_luma_hv_ratio = hv_ratio_from_spectrum(&target_luma_spec);

@@ -1869,3 +1869,46 @@ fn pass0_base_measurement_guards_leveraged_shadow_spike() {
         );
     }
 }
+
+#[test]
+fn closed_loop_multi_scene_frozen_run_fits_distinct_per_scene_ar_and_seed() {
+    let target = [4.0 / 255.0; CURVE_KNOTS];
+    let fine_scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![
+            synthetic_luma_chunk(24, target, &[5_000.0; 24], &white_lags()),
+            synthetic_luma_chunk(24, target, &[5_000.0; 24], &white_lags()),
+        ],
+        chroma_chunks: Vec::new(),
+    };
+    let mut coarse_w = [0.0f64; AR_COEFFS];
+    coarse_w[AR_COEFFS - 1] = 0.35;
+    coarse_w[AR_COEFFS - 7] = 0.35;
+    let coarse_lags = lags_from_spectrum(&ar_spectrum(&coarse_w));
+    let coarse_scene = SceneGrain {
+        first_frame: 48,
+        chunks: vec![synthetic_luma_chunk(24, target, &[5_000.0; 24], &coarse_lags)],
+        chroma_chunks: Vec::new(),
+    };
+
+    let options = FitOptions::default().with_static_grain(StaticGrain::All);
+    let mut scorer = FastMockScorer;
+    let fitter = ClosedLoopFitter::new(
+        &[fine_scene, coarse_scene],
+        &options,
+        &RefineOptions::default(),
+        &mut scorer,
+    )
+    .expect("fitter builds");
+
+    let entries = fitter.current_entries();
+    assert_eq!(entries.len(), 2);
+    assert_ne!(
+        entries[0].ar_coeffs, entries[1].ar_coeffs,
+        "closed-loop frozen run must fit distinct AR filters per scene"
+    );
+    assert_ne!(
+        entries[0].seed, entries[1].seed,
+        "closed-loop frozen run must avoid immediate seed repeat across scenes"
+    );
+}

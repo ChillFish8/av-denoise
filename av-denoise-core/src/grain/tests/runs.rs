@@ -335,21 +335,22 @@ fn one_frame_entries_do_not_overlap_in_the_table() {
 }
 
 #[test]
-fn a_frozen_run_holds_one_seed_across_scenes_and_segments() {
+fn a_frozen_run_holds_one_seed_per_scene_across_segments() {
     let scenes = two_strength_scenes();
 
     let entries = fit_detected(&scenes);
 
     assert_eq!(frames_of(&entries), [(0, 47), (48, 71), (72, 119)]);
-    let seed = entries[0].seed;
-    assert!(FGSE_SEEDS.contains(&seed), "{seed}");
-    for entry in &entries {
-        assert_eq!(entry.seed, seed);
-    }
+    let first_scene_seed = entries[0].seed;
+    let second_scene_seed = entries[2].seed;
+    assert!(FGSE_SEEDS.contains(&first_scene_seed), "{first_scene_seed}");
+    assert!(FGSE_SEEDS.contains(&second_scene_seed), "{second_scene_seed}");
+    assert_eq!(entries[1].seed, first_scene_seed);
+    assert_ne!(second_scene_seed, first_scene_seed);
 }
 
 #[test]
-fn a_frozen_run_holds_one_texture() {
+fn a_frozen_run_fits_per_scene_textures() {
     let first = persisting(steady_chunks(2), FROZEN_GRAIN);
     let upward = vec![upward_chunk(), upward_chunk()];
     let second = persisting(upward, FROZEN_GRAIN);
@@ -364,10 +365,10 @@ fn a_frozen_run_holds_one_texture() {
     assert_ne!(fresh_first.ar_coeffs, fresh_last.ar_coeffs);
 
     assert_eq!(entries.len(), 2);
-    for entry in &entries {
-        assert_eq!(entry.ar_coeffs, entries[0].ar_coeffs);
-        assert_eq!(entry.ar_shift, entries[0].ar_shift);
-    }
+    assert_eq!(entries[0].ar_coeffs, fresh_first.ar_coeffs);
+    assert_eq!(entries[0].ar_shift, fresh_first.ar_shift);
+    assert_eq!(entries[1].ar_coeffs, fresh_last.ar_coeffs);
+    assert_eq!(entries[1].ar_shift, fresh_last.ar_shift);
 }
 
 #[test]
@@ -515,7 +516,7 @@ fn reruns_with_frozen_grain_are_byte_identical() {
 }
 
 #[test]
-fn a_frozen_run_without_textures_borrows_one_for_all_its_entries() {
+fn a_frozen_run_without_textures_borrows_per_scene_from_nearest_neighbour() {
     let mut cleared = steady_chunks(2);
     cleared.iter_mut().for_each(clear_pixels);
     let [first_cleared, second_cleared] = <[GrainChunk; 2]>::try_from(cleared).expect("two chunks");
@@ -541,14 +542,14 @@ fn a_frozen_run_without_textures_borrows_one_for_all_its_entries() {
     assert_ne!(left_neighbour.ar_coeffs, right_neighbour.ar_coeffs);
     assert_eq!((frozen[0].first_frame, frozen[0].last_frame), (24, 47));
     assert_eq!((frozen[1].first_frame, frozen[1].last_frame), (48, 71));
-    for entry in frozen {
-        assert_eq!(entry.ar_coeffs, left_neighbour.ar_coeffs);
-        assert_eq!(entry.ar_shift, left_neighbour.ar_shift);
-    }
+    assert_eq!(frozen[0].ar_coeffs, left_neighbour.ar_coeffs);
+    assert_eq!(frozen[0].ar_shift, left_neighbour.ar_shift);
+    assert_eq!(frozen[1].ar_coeffs, right_neighbour.ar_coeffs);
+    assert_eq!(frozen[1].ar_shift, right_neighbour.ar_shift);
 }
 
 #[test]
-fn a_frozen_run_holds_one_chroma_texture() {
+fn a_frozen_run_fits_per_scene_chroma_textures() {
     let (first_luma, first_chroma) = frozen_with_chroma(steady_chunks(1));
     let (second_luma, second_chroma) = frozen_with_chroma(vec![upward_chunk()]);
     let mut scenes = back_to_back(vec![first_luma, second_luma]);
@@ -569,8 +570,10 @@ fn a_frozen_run_holds_one_chroma_texture() {
     assert_eq!(entries.len(), 2);
     let first_planes = planes_of(&entries[0]);
     let second_planes = planes_of(&entries[1]);
-    assert_eq!(first_planes[0].ar_coeffs, second_planes[0].ar_coeffs);
-    assert_eq!(first_planes[1].ar_coeffs, second_planes[1].ar_coeffs);
+    assert_eq!(first_planes[0].ar_coeffs, fresh_first[0].ar_coeffs);
+    assert_eq!(first_planes[1].ar_coeffs, fresh_first[1].ar_coeffs);
+    assert_eq!(second_planes[0].ar_coeffs, fresh_last[0].ar_coeffs);
+    assert_eq!(second_planes[1].ar_coeffs, fresh_last[1].ar_coeffs);
 }
 
 #[test]
@@ -607,4 +610,126 @@ fn declared_frames_without_persistence_reach_the_last_chunk_frame() {
     let expected = [run(0, 39, GrainMode::Fresh), run(40, 47, GrainMode::Frozen)];
     assert_eq!(table.runs, expected);
     assert_eq!(entry_count(&table.text), 41);
+}
+
+/// A chunk of grain at 2 codes whose texture is white (zero AR weights).
+fn fine_chunk() -> GrainChunk {
+    let weights = [0.0f64; AR_COEFFS];
+    let field = ar_field(&weights, 300, 300, 11);
+    let record = autocov_of(&field, 300, 300);
+
+    chunk_with_record(2.0, 300, None, &record)
+}
+
+/// A chunk of grain at 2 codes whose texture is strongly coarse on both lag-1 axes.
+fn coarse_chunk() -> GrainChunk {
+    let mut weights = [0.0f64; AR_COEFFS];
+    let left = AR_OFFSETS
+        .iter()
+        .position(|&offset| offset == (0, -1))
+        .expect("left offset");
+    let up = AR_OFFSETS
+        .iter()
+        .position(|&offset| offset == (-1, 0))
+        .expect("up offset");
+    weights[left] = 0.35;
+    weights[up] = 0.35;
+
+    let field = ar_field(&weights, 300, 300, 13);
+    let record = autocov_of(&field, 300, 300);
+
+    chunk_with_record(2.0, 300, None, &record)
+}
+
+#[test]
+fn a_multi_scene_frozen_run_fits_distinct_fine_and_coarse_ar_per_scene() {
+    let fine = persisting(
+        vec![fine_chunk(), fine_chunk(), fine_chunk(), fine_chunk()],
+        FROZEN_GRAIN,
+    );
+    let coarse = persisting(vec![coarse_chunk()], FROZEN_GRAIN);
+    let scenes = back_to_back(vec![fine, coarse]);
+
+    let entries = fit_detected(&scenes);
+
+    assert_eq!(entries.len(), 2);
+    assert_ne!(
+        entries[0].ar_coeffs, entries[1].ar_coeffs,
+        "fine and coarse scenes in one frozen run must fit distinct AR filters"
+    );
+    assert_ne!(
+        entries[0].seed, entries[1].seed,
+        "adjacent scenes in one frozen run must avoid immediate seed repeat"
+    );
+
+    let left = AR_OFFSETS
+        .iter()
+        .position(|&offset| offset == (0, -1))
+        .expect("left offset");
+    let up = AR_OFFSETS
+        .iter()
+        .position(|&offset| offset == (-1, 0))
+        .expect("up offset");
+    let lag1_weight = |entry: &FittedEntry| {
+        let scale = f64::from(1u32 << entry.ar_shift);
+        (f64::from(entry.ar_coeffs[left]) + f64::from(entry.ar_coeffs[up])) / scale
+    };
+    assert!(
+        lag1_weight(&entries[1]) > lag1_weight(&entries[0]) + 0.3,
+        "coarse scene AR must not be crushed by the fine scene: fine={:.3}, coarse={:.3}",
+        lag1_weight(&entries[0]),
+        lag1_weight(&entries[1])
+    );
+}
+
+#[test]
+fn a_drift_split_single_scene_in_a_frozen_run_shares_ar_and_seed() {
+    let mut chunks = chunks_at(2.0, 2);
+    let mut loud_upward = upward_chunk();
+    // Bump sigma to 3.5 codes so segment_scene splits this chunk into a second segment.
+    let (frames, _) = loud_upward.frame_sigma.as_chunks_mut::<6>();
+    for frame in frames {
+        for slot in frame.iter_mut() {
+            *slot = 3.5 / 255.0;
+        }
+    }
+    chunks.push(loud_upward);
+    let scene = persisting(chunks, FROZEN_GRAIN);
+    let scenes = back_to_back(vec![scene]);
+
+    let entries = fit_detected(&scenes);
+
+    assert_eq!(frames_of(&entries), [(0, 47), (48, 71)]);
+    assert_eq!(entries[0].seed, entries[1].seed);
+    assert_eq!(entries[0].ar_coeffs, entries[1].ar_coeffs);
+    assert_eq!(entries[0].ar_shift, entries[1].ar_shift);
+    assert_eq!(entries[0].grain_scale_shift, entries[1].grain_scale_shift);
+    assert_ne!(entries[0].points, entries[1].points);
+}
+
+#[test]
+fn a_short_scene_in_a_frozen_run_falls_back_to_run_pooled_table() {
+    let fresh_left = vec![upward_chunk()];
+    let mut short_frozen = steady_chunks(1);
+    short_frozen.iter_mut().for_each(clear_pixels);
+    let measured_frozen = steady_chunks(2);
+    let scenes = back_to_back(vec![fresh_left, short_frozen, measured_frozen]);
+    let range = 1..=2;
+    let options = FitOptions::default()
+        .with_static_grain(StaticGrain::Off)
+        .with_static_scenes(vec![range]);
+
+    let entries = fit_with_runs(&scenes, &options);
+    let fresh_entry = &entries[0];
+    let short_entry = &entries[CHUNK_FRAMES as usize];
+    let measured_entry = &entries[CHUNK_FRAMES as usize + 1];
+
+    assert_eq!((short_entry.first_frame, short_entry.last_frame), (24, 47));
+    assert_eq!((measured_entry.first_frame, measured_entry.last_frame), (48, 95));
+    assert_ne!(fresh_entry.ar_coeffs, measured_entry.ar_coeffs);
+    assert_eq!(
+        short_entry.ar_coeffs, measured_entry.ar_coeffs,
+        "short scene in a frozen run must fall back to the run's pooled TableSums"
+    );
+    assert_eq!(short_entry.ar_shift, measured_entry.ar_shift);
 }

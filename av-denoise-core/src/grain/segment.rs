@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ops::Range;
 
 use super::chroma::{
@@ -118,17 +119,24 @@ struct Parts {
     chroma: [ChromaParts; CHROMA_PLANES],
 }
 
-/// A frozen run's textures, pooled over every segment with a frame in the run.
+/// A frozen `(run_id, scene)` group's textures, pooled over every segment of that scene in the run.
 ///
-/// A plane is `None` only when no segment has a texture for it. `reconciled` holds the single
-/// shared `(ar_coeffs, ar_shift, grain_scale_shift)` reconciled against the elementwise max
-/// target curve across all segments in the run.
+/// A plane is `None` only when neither the scene, the enclosing run, nor any donor has a texture
+/// for it. `reconciled` holds the single shared `(ar_coeffs, ar_shift, grain_scale_shift)`
+/// reconciled against the elementwise max target curve across all segments of that scene in the
+/// run.
 struct RunTexture {
     luma: Option<Texture>,
     /// The Cb and then the Cr plane's pooled texture.
     chroma: [Option<ChromaTexture>; CHROMA_PLANES],
-    /// Reconciled AR weights and `grain_scale_shift` shared by every segment in this frozen run.
+    /// Reconciled AR weights and `grain_scale_shift` shared by every segment in this frozen scene.
     reconciled: Option<ReconciledAr>,
+}
+
+/// Run-wide pooled textures used only as fallback when a scene inside a frozen run lacks pixels.
+struct RunPooledTextures {
+    luma: Option<Texture>,
+    chroma: [Option<ChromaTexture>; CHROMA_PLANES],
 }
 
 /// The frames of one part that lie in one run.
@@ -357,12 +365,13 @@ pub(crate) fn fit_scenes_with_scorer(
 ) -> Result<Vec<FittedEntry>, anyhow::Error> {
     let edges = bucket_edges();
     let parts = parts_of(scenes, options, &edges);
-    let run_textures = run_textures(&parts, runs, options, &edges);
+    let frozen_textures = frozen_group_textures(&parts, runs, options, &edges);
 
     let mut scores = SeedScores::new();
     let mut chroma_cache = ChromaTemplateCache::new();
-    let mut run_seeds = vec![None; runs.len()];
+    let mut frozen_seeds: HashMap<(usize, usize), u16> = HashMap::new();
     let mut taken = Vec::new();
+    let mut last_frozen_seed = None;
     let mut entries = Vec::new();
     for index in 0..parts.len() {
         let Some(strength) = borrow(&parts, index, |part| part.strength) else {
@@ -372,7 +381,8 @@ pub(crate) fn fit_scenes_with_scorer(
         let part = &parts[index];
         let pieces = pieces_of(part.first_frame, part.last_frame, runs);
         for piece in pieces {
-            let run_texture = piece.frozen_run.and_then(|run| run_textures[run].as_ref());
+            let group_key = piece.frozen_run.map(|run| (run, part.scene));
+            let run_texture = group_key.and_then(|key| frozen_textures.get(&key));
             let plan = piece_plan(&parts, index, &strength, run_texture, options);
             let Some(plan) = plan else {
                 continue;
@@ -380,12 +390,14 @@ pub(crate) fn fit_scenes_with_scorer(
 
             let chroma_mask = plan_chroma_pass_mask(&plan, &mut chroma_cache);
             let chroma_slice = chroma_mask.as_ref().map(|mask| mask.as_slice());
-            match piece.frozen_run {
-                Some(run) => {
-                    let seed = run_seed(
-                        &mut run_seeds[run],
+            match group_key {
+                Some(key) => {
+                    let seed = frozen_group_seed(
+                        &mut frozen_seeds,
+                        key,
                         &plan,
                         &mut taken,
+                        &mut last_frozen_seed,
                         chroma_slice,
                         &mut scores,
                         scorer,
@@ -469,34 +481,49 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
     parts
 }
 
-/// Each run's pooled textures, `None` for fresh runs.
-fn run_textures(
+/// Each frozen `(run_id, scene)` group's pooled textures and reconciled AR.
+fn frozen_group_textures(
     parts: &[Parts],
     runs: &[GrainRun],
     options: &FitOptions,
     edges: &[f32],
-) -> Vec<Option<RunTexture>> {
-    runs.iter()
-        .map(|run| {
-            let frozen = run.mode == GrainMode::Frozen;
-            frozen.then(|| run_texture(parts, run, options, edges))
-        })
-        .collect()
+) -> HashMap<(usize, usize), RunTexture> {
+    let mut groups = HashMap::new();
+    for (run_id, run) in runs.iter().enumerate() {
+        if run.mode != GrainMode::Frozen {
+            continue;
+        }
+        let run_pooled = pool_run_textures(parts, run, options, edges);
+        let mut scenes = Vec::new();
+        for part in parts {
+            if part.first_frame <= run.last_frame
+                && part.last_frame >= run.first_frame
+                && !scenes.contains(&part.scene)
+            {
+                scenes.push(part.scene);
+            }
+        }
+        for scene in scenes {
+            let texture = frozen_scene_texture(parts, run, scene, &run_pooled, options, edges);
+            groups.insert((run_id, scene), texture);
+        }
+    }
+    groups
 }
 
-/// The textures of every frame in `run`, solved from the summed tables of every part with a frame
-/// in it.
-///
-/// A plane whose pooled solve gives nothing borrows once for the whole run, as the run's first part
-/// would. It is `None` only when no part has a texture to give.
-fn run_texture(parts: &[Parts], run: &GrainRun, options: &FitOptions, edges: &[f32]) -> RunTexture {
+/// Pooled textures across all parts overlapping `run`, used as fallback for short scenes.
+fn pool_run_textures(
+    parts: &[Parts],
+    run: &GrainRun,
+    options: &FitOptions,
+    edges: &[f32],
+) -> RunPooledTextures {
     let in_run = |part: &Parts| part.first_frame <= run.last_frame && part.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
     let mut luma_sigmas = Vec::new();
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_sigmas: [Vec<f64>; CHROMA_PLANES] = [Vec::new(), Vec::new()];
-    let covered = parts.iter().filter(|part| in_run(part));
-    for part in covered {
+    for part in parts.iter().filter(|part| in_run(part)) {
         luma.add(&part.table);
         luma_sigmas.extend_from_slice(&part.sigmas);
         for (slot, plane) in part.chroma.iter().enumerate() {
@@ -505,22 +532,75 @@ fn run_texture(parts: &[Parts], run: &GrainRun, options: &FitOptions, edges: &[f
         }
     }
 
-    let first_part = parts.iter().position(in_run);
-    let luma_median = slice_median(&luma_sigmas);
-    let pooled_luma = luma_median.and_then(|median| texture_of(&luma, median, edges, options.fine_noise));
-    let luma_texture = match (pooled_luma, first_part) {
-        (Some(pooled), _) => Some(pooled),
-        (None, Some(first)) => borrow(parts, first, |part| part.texture),
-        (None, None) => None,
+    let luma_texture =
+        slice_median(&luma_sigmas).and_then(|median| texture_of(&luma, median, edges, options.fine_noise));
+    let cb = slice_median(&chroma_sigmas[0]).and_then(|median| chroma_texture_of(&chroma[0], median, edges));
+    let cr = slice_median(&chroma_sigmas[1]).and_then(|median| chroma_texture_of(&chroma[1], median, edges));
+
+    RunPooledTextures {
+        luma: luma_texture,
+        chroma: [cb, cr],
+    }
+}
+
+/// The textures of `scene` inside frozen `run`, solved from that scene's parts overlapping `run`.
+///
+/// Falls back to `run_pooled` when the scene has fewer than [MIN_AR_PIXELS] pixels or no valid AR
+/// solution, and then borrows as the scene's first part in the run would.
+fn frozen_scene_texture(
+    parts: &[Parts],
+    run: &GrainRun,
+    scene: usize,
+    run_pooled: &RunPooledTextures,
+    options: &FitOptions,
+    edges: &[f32],
+) -> RunTexture {
+    let in_group = |part: &Parts| {
+        part.scene == scene && part.first_frame <= run.last_frame && part.last_frame >= run.first_frame
     };
+    let mut luma = TableSums::zeroed();
+    let mut luma_sigmas = Vec::new();
+    let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_sigmas: [Vec<f64>; CHROMA_PLANES] = [Vec::new(), Vec::new()];
+    for part in parts.iter().filter(|part| in_group(part)) {
+        luma.add(&part.table);
+        luma_sigmas.extend_from_slice(&part.sigmas);
+        for (slot, plane) in part.chroma.iter().enumerate() {
+            chroma[slot].add(&plane.table);
+            chroma_sigmas[slot].extend_from_slice(&plane.sigmas);
+        }
+    }
+
+    let first_part = parts.iter().position(in_group);
+    let scene_luma =
+        slice_median(&luma_sigmas).and_then(|median| texture_of(&luma, median, edges, options.fine_noise));
+    let luma_texture = scene_luma
+        .or(run_pooled.luma)
+        .or_else(|| first_part.and_then(|first| borrow(parts, first, |part| part.texture)));
 
     let [cb_sums, cr_sums] = &chroma;
     let [cb_sigmas, cr_sigmas] = &chroma_sigmas;
-    let cb = run_plane_texture(parts, first_part, ChromaPlane::Cb, cb_sums, cb_sigmas, edges);
-    let cr = run_plane_texture(parts, first_part, ChromaPlane::Cr, cr_sums, cr_sigmas, edges);
+    let cb = frozen_scene_plane_texture(
+        parts,
+        first_part,
+        ChromaPlane::Cb,
+        cb_sums,
+        cb_sigmas,
+        run_pooled.chroma[0],
+        edges,
+    );
+    let cr = frozen_scene_plane_texture(
+        parts,
+        first_part,
+        ChromaPlane::Cr,
+        cr_sums,
+        cr_sigmas,
+        run_pooled.chroma[1],
+        edges,
+    );
 
-    // Reconcile `(ar_coeffs, ar_shift, grain_scale_shift)` once for the entire frozen run using
-    // the elementwise maximum target curve across all segments overlapping this run.
+    // Reconcile `(ar_coeffs, ar_shift, grain_scale_shift)` once for this `(run, scene)` using
+    // the elementwise maximum target curve across all segments of this scene in the run.
     let reconciled = luma_texture.map(|luma_tex| {
         let mut max_luma = [0.0f64; CURVE_KNOTS];
         let mut max_cb = [0.0f64; CURVE_KNOTS];
@@ -528,7 +608,7 @@ fn run_texture(parts: &[Parts], run: &GrainRun, options: &FitOptions, edges: &[f
         let mut has_chroma_targets = false;
 
         for (index, part) in parts.iter().enumerate() {
-            if !in_run(part) {
+            if !in_group(part) {
                 continue;
             }
             if let Some(curve) = borrow(parts, index, |p| p.strength) {
@@ -574,25 +654,24 @@ fn run_texture(parts: &[Parts], run: &GrainRun, options: &FitOptions, edges: &[f
     }
 }
 
-/// One chroma plane's texture for a run, pooled from `sums` or borrowed as the run's first part
-/// would.
-fn run_plane_texture(
+/// One chroma plane's texture for a frozen scene, pooled from `sums`, else `run_fallback`, else
+/// borrowed as the scene's first part would.
+fn frozen_scene_plane_texture(
     parts: &[Parts],
     first_part: Option<usize>,
     plane: ChromaPlane,
     sums: &TableSums,
     sigmas: &[f64],
+    run_fallback: Option<ChromaTexture>,
     edges: &[f32],
 ) -> Option<ChromaTexture> {
     let slot = plane.index();
     let median = slice_median(sigmas);
     let pooled = median.and_then(|value| chroma_texture_of(sums, value, edges));
 
-    match (pooled, first_part) {
-        (Some(pooled), _) => Some(pooled),
-        (None, Some(first)) => borrow(parts, first, |part| part.chroma[slot].texture),
-        (None, None) => None,
-    }
+    pooled
+        .or(run_fallback)
+        .or_else(|| first_part.and_then(|first| borrow(parts, first, |part| part.chroma[slot].texture)))
 }
 
 /// The frames `first_frame..=last_frame` cut at every run edge, in frame order.
@@ -692,46 +771,68 @@ fn piece_plan(
     Some(plan)
 }
 
-/// The seed a frozen run holds, picked on its first entry.
+/// The seed a frozen `(run_id, scene)` group holds, picked on its first entry.
 ///
-/// The run takes the calmest seed for the plan's weights that no earlier run holds. Once every
-/// listed seed is held, it takes the calmest of all of them.
-fn run_seed(
-    held: &mut Option<u16>,
+/// The group takes the calmest seed for the plan's weights that no earlier frozen scene holds.
+/// Once every listed seed is held, the taken set resets while keeping `last_seed` excluded so
+/// consecutive scenes never immediately repeat the same seed.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "selects and caches one calm frozen seed per (run, scene) group"
+)]
+fn frozen_group_seed(
+    held: &mut HashMap<(usize, usize), u16>,
+    key: (usize, usize),
     plan: &EntryPlan,
     taken: &mut Vec<u16>,
+    last_seed: &mut Option<u16>,
     chroma_pass_mask: Option<&[bool]>,
     scores: &mut SeedScores,
     scorer: &mut dyn SeedScorer,
 ) -> Result<u16, anyhow::Error> {
-    if let Some(seed) = *held {
+    if let Some(&seed) = held.get(&key) {
         return Ok(seed);
     }
 
-    let untaken = scores.calmest(
+    let seed = if let Some(seed) = scores.calmest(
         &plan.ar_coeffs,
         plan.ar_shift,
         plan.grain_scale_shift,
         taken,
         chroma_pass_mask,
         scorer,
-    )?;
-    let seed = match untaken {
-        Some(seed) => seed,
-        None => scores
-            .calmest(
-                &plan.ar_coeffs,
-                plan.ar_shift,
-                plan.grain_scale_shift,
-                &[],
-                chroma_pass_mask,
-                scorer,
-            )?
-            .expect("the seed list has seeds"),
+    )? {
+        seed
+    } else {
+        taken.clear();
+        if let Some(prev) = *last_seed {
+            taken.push(prev);
+        }
+        match scores.calmest(
+            &plan.ar_coeffs,
+            plan.ar_shift,
+            plan.grain_scale_shift,
+            taken,
+            chroma_pass_mask,
+            scorer,
+        )? {
+            Some(seed) => seed,
+            None => scores
+                .calmest(
+                    &plan.ar_coeffs,
+                    plan.ar_shift,
+                    plan.grain_scale_shift,
+                    &[],
+                    chroma_pass_mask,
+                    scorer,
+                )?
+                .expect("the seed list has seeds"),
+        }
     };
 
     taken.push(seed);
-    *held = Some(seed);
+    *last_seed = Some(seed);
+    held.insert(key, seed);
 
     Ok(seed)
 }
