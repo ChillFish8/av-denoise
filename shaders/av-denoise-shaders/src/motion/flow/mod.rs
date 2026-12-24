@@ -1,9 +1,11 @@
 #![expect(dead_code, reason = "shared flow helpers used across FlowPass stages")]
 
+pub mod consistency;
 pub mod guide;
 pub mod pm_init;
 pub mod pm_step;
 pub mod repeat;
+pub mod smooth;
 pub mod subpixel;
 
 pub use super::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};

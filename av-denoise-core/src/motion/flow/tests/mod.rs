@@ -1,6 +1,8 @@
+mod consistency;
 mod guide;
 mod patchmatch;
 mod repeat;
+mod smooth;
 mod subpixel;
 
 pub(super) fn active_trit_count(descriptor: u32) -> u32 {
