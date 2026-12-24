@@ -1713,25 +1713,22 @@ fn synthetic_luma_chunk_with_sigma(
 
 fn synthetic_chroma_chunk_with_sigma(
     frames: u32,
-    cb_sigma: f64,
-    cr_sigma: f64,
-    cb_curve: [f64; CURVE_KNOTS],
-    cr_curve: [f64; CURVE_KNOTS],
+    plane_sigmas: [f64; 2],
+    curves: [[f64; CURVE_KNOTS]; 2],
     pixels_per_frame: f64,
-    cb_lags: &[f64; LAG_COUNT],
-    cr_lags: &[f64; LAG_COUNT],
+    lags: &[f64; LAG_COUNT],
 ) -> GrainChunk {
     let mut frame_tables = Vec::with_capacity(frames as usize * 2 * FRAME_TABLE_LEN);
     let mut frame_sigma = Vec::with_capacity(frames as usize * CHROMA_SIGMA_LEN);
     for _ in 0..frames {
-        frame_tables.extend(luma_frame_table(cb_sigma, pixels_per_frame, cb_lags));
-        frame_tables.extend(luma_frame_table(cr_sigma, pixels_per_frame, cr_lags));
-        frame_sigma.push(cb_sigma as f32);
-        frame_sigma.push(cr_sigma as f32);
-        for &k in &cb_curve {
+        frame_tables.extend(luma_frame_table(plane_sigmas[0], pixels_per_frame, lags));
+        frame_tables.extend(luma_frame_table(plane_sigmas[1], pixels_per_frame, lags));
+        frame_sigma.push(plane_sigmas[0] as f32);
+        frame_sigma.push(plane_sigmas[1] as f32);
+        for &k in &curves[0] {
             frame_sigma.push(k as f32);
         }
-        for &k in &cr_curve {
+        for &k in &curves[1] {
             frame_sigma.push(k as f32);
         }
     }
@@ -1758,12 +1755,9 @@ fn open_loop_and_closed_loop_apply_identical_lever_arm_guard_to_luma_and_chroma(
         )],
         chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
             24,
-            0.80 / 255.0,
-            0.80 / 255.0,
-            chroma_curve,
-            chroma_curve,
+            [0.80 / 255.0; 2],
+            [chroma_curve; 2],
             10_000.0,
-            &white_lags(),
             &white_lags(),
         )],
     };
@@ -1772,8 +1766,9 @@ fn open_loop_and_closed_loop_apply_identical_lever_arm_guard_to_luma_and_chroma(
         .with_chroma(true)
         .with_static_grain(StaticGrain::All);
     let mut open_scorer = FastMockScorer;
-    let open_loop = build_table_with_scorer(&[scene.clone()], (24, 1), &options, &mut open_scorer)
-        .expect("open-loop table builds");
+    let open_loop =
+        build_table_with_scorer(std::slice::from_ref(&scene), (24, 1), &options, &mut open_scorer)
+            .expect("open-loop table builds");
 
     let mut closed_scorer = FastMockScorer;
     let fitter = ClosedLoopFitter::new(&[scene], &options, &RefineOptions::default(), &mut closed_scorer)
@@ -1818,12 +1813,9 @@ fn pass0_base_measurement_guards_leveraged_shadow_spike() {
         )],
         chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
             24,
-            1.2 / 255.0,
-            1.2 / 255.0,
-            target,
-            target,
+            [1.2 / 255.0; 2],
+            [target; 2],
             10_000.0,
-            &white_lags(),
             &white_lags(),
         )],
     };
@@ -1847,12 +1839,9 @@ fn pass0_base_measurement_guards_leveraged_shadow_spike() {
         )],
         chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
             24,
-            0.81 / 255.0,
-            0.81 / 255.0,
-            spiked_base,
-            spiked_base,
+            [0.81 / 255.0; 2],
+            [spiked_base; 2],
             10_000.0,
-            &white_lags(),
             &white_lags(),
         )],
         luma_histogram: uniform_histogram(),
