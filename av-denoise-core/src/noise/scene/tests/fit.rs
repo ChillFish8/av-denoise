@@ -549,14 +549,14 @@ fn benchmark_window_parity_and_determinism() {
     );
 
     let probes: [(f32, f32, f32, f32, f64); 8] = [
-        (32.0, 0.0, 0.0, 0.0, 12.771_427_15),
-        (64.0, 0.25, 0.25, 0.0, 16.491_632_46),
-        (128.0, 0.0, 0.0, 0.0, 16.383_569_72),
-        (128.0, 0.5, 0.3, 0.4, 22.202_800_75),
-        (192.0, 0.4, -0.4, 0.0, 17.942_943_57),
-        (224.0, 0.1, 0.0, -0.1, 13.692_367_55),
-        (0.0, 0.0, 0.0, 0.0, 11.513_698_58),
-        (255.0, 1.0, 0.0, 1.0, 12.347_195_63),
+        (32.0, 0.0, 0.0, 0.0, 12.373_705_86),
+        (64.0, 0.25, 0.25, 0.0, 16.434_495_93),
+        (128.0, 0.0, 0.0, 0.0, 16.062_223_43),
+        (128.0, 0.5, 0.3, 0.4, 22.423_788_07),
+        (192.0, 0.4, -0.4, 0.0, 18.073_513_03),
+        (224.0, 0.1, 0.0, -0.1, 13.258_546_83),
+        (0.0, 0.0, 0.0, 0.0, 11.007_656_10),
+        (255.0, 1.0, 0.0, 1.0, 11.614_002_23),
     ];
 
     for (luma, sat, hc, hs, expected) in probes {
@@ -1294,4 +1294,100 @@ fn leaking_textured_region_suppresses_luma_and_chroma_overshoot() {
     let chroma_mid = fit.predict(64.0, 0.5, 0.0, 0.5);
     assert_near(luma_mid, base_level, 0.20, "leaking textured luma knot");
     assert_near(chroma_mid, base_level, 0.20, "leaking textured saturated chroma");
+}
+
+#[test]
+fn tv_range_shadow_cells_do_not_lever_k64_upward() {
+    let tv_limits = (17.0_f32, 234.0_f32);
+    let mut noise = Noise::new(101);
+    let mut samples = Vec::with_capacity(CELLS);
+
+    for index in 0..CELLS {
+        let (luma, sigma) = if index % 50 == 0 {
+            // 2% shadow cells near TV black (no support at k0 = 0), true sigma = 1.0.
+            (noise.uniform(28.0, 44.0), 1.00_f64)
+        } else if index % 50 <= 5 {
+            // 10% dark-mid cells near k1 = 64, true sigma = 1.0.
+            (noise.uniform(52.0, 76.0), 1.00_f64)
+        } else {
+            // 88% midtone cells at sigma = 0.45, anchoring flat_eta far below shadow grain.
+            (noise.uniform(112.0, 210.0), 0.45_f64)
+        };
+
+        let mut sample = plain_sample(1.0, luma);
+        sample.luma_min = (luma - 0.5) as f32;
+        sample.luma_max = (luma + 0.5) as f32;
+        let wobble = (LOG_NOISE * noise.gaussian()).exp();
+        sample.level = (sigma * sigma * wobble) as f32;
+        sample.lag1 = sample.level;
+        sample.lag2 = sample.level;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, tv_limits);
+    let k0_sigma = fit.predict(0.0, 0.0, 0.0, 0.0).sqrt();
+    let k64_sigma = fit.predict(64.0, 0.0, 0.0, 0.0).sqrt();
+    assert!(
+        (f64::from(k64_sigma) - 1.00).abs() / 1.00 < 0.12,
+        "k64 sigma should stay within 12% of 1.00, got {k64_sigma:.4} (k0={k0_sigma:.4})"
+    );
+    assert!(
+        k0_sigma >= 0.85,
+        "k0 sigma should extrapolate smoothly near 1.00 instead of collapsing to flat_eta, got {k0_sigma:.4} (k64={k64_sigma:.4})"
+    );
+}
+
+#[test]
+fn full_range_boundary_slope_is_preserved() {
+    let full_limits = (1.16_f32, 253.84_f32);
+    let mut noise = Noise::new(102);
+    let samples: Vec<CellSample> = (0..CELLS)
+        .map(|_| {
+            let luma = noise.uniform(4.0, 251.0);
+            let mut sample = plain_sample(1.0, luma);
+            sample.luma_min = (luma - 1.5) as f32;
+            sample.luma_max = (luma + 1.5) as f32;
+            let wobble = (LOG_NOISE * noise.gaussian()).exp();
+            sample.level = (curve_log_level(luma).exp() * wobble) as f32;
+            sample.lag1 = sample.level;
+            sample.lag2 = sample.level;
+            sample
+        })
+        .collect();
+
+    let fit = fit_scene(&samples, full_limits);
+    for luma in [16.0, 64.0, 128.0, 192.0, 240.0] {
+        let predicted = fit.predict(luma as f32, 0.0, 0.0, 0.0);
+        let expected = curve_log_level(luma).exp();
+        let context = format!("full-range luma {luma}");
+        assert_near(predicted, expected, 0.05, &context);
+    }
+}
+
+#[test]
+fn all_dark_window_smoothly_pulls_unsupported_bright_knots_to_flat() {
+    let mut noise = Noise::new(103);
+    let samples: Vec<CellSample> = (0..CELLS)
+        .map(|_| {
+            let luma = noise.uniform(22.0, 96.0);
+            let mut sample = plain_sample(1.0, luma);
+            let wobble = (LOG_NOISE * noise.gaussian()).exp();
+            sample.level = (FLAT_LEVEL * wobble) as f32;
+            sample.lag1 = sample.level;
+            sample.lag2 = sample.level;
+            sample
+        })
+        .collect();
+
+    let fit = fit_scene(&samples, LIMITS);
+    for luma in [192.0_f32, 255.0_f32] {
+        let predicted = fit.predict(luma, 0.0, 0.0, 0.0);
+        assert!(predicted.is_finite(), "luma {luma} prediction must be finite");
+        assert_near(
+            predicted,
+            FLAT_LEVEL,
+            FALLBACK_TOLERANCE,
+            "unsupported bright knot",
+        );
+    }
 }

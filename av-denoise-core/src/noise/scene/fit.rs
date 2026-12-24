@@ -30,6 +30,20 @@ pub(crate) const MAX_LEVEL: f32 = MAX_SIGMA_CODES * MAX_SIGMA_CODES;
 /// The luma knots of the hat functions, in 8-bit codes.
 pub(super) const LUMA_KNOTS: [f64; 5] = [0.0, 64.0, 128.0, 192.0, 255.0];
 
+/// Luma prior design rows (`[k0..k4]`) and whether each targets `flat_eta` (`true`) or `0.0` (`false`).
+///
+/// Interior knots (`64`, `128`, `192`) pull towards the scene's flat log level, while boundary
+/// knots (`0`, `255`) use zero-slope smoothness rows (`beta[0] - beta[1] -> 0`,
+/// `beta[4] - beta[3] -> 0`) so unsupported TV-range shadows and highlights extrapolate flat
+/// instead of levering `beta[1]` or `beta[3]`.
+pub(super) const LUMA_PRIOR_ROWS: [([f64; 5], bool); 5] = [
+    ([1.0, -1.0, 0.0, 0.0, 0.0], false),
+    ([0.0, 1.0, 0.0, 0.0, 0.0], true),
+    ([0.0, 0.0, 1.0, 0.0, 0.0], true),
+    ([0.0, 0.0, 0.0, 1.0, 0.0], true),
+    ([0.0, 0.0, 0.0, -1.0, 1.0], false),
+];
+
 /// The design columns of the largest colour group set, 5 luma hats, 2 saturation and 2 hue terms.
 const MAX_COLUMNS: usize = MAX_EQUATION_COLUMNS;
 
@@ -263,19 +277,13 @@ impl ColourGroups {
         let mut rows = Vec::with_capacity(LUMA_KNOTS.len() + ANCHOR_HUES.len() * 2);
 
         if self.luma {
-            for luma in LUMA_KNOTS {
-                let grey = Colour {
-                    luma,
-                    saturation: 0.0,
-                    hue_cos: 0.0,
-                    hue_sin: 0.0,
-                };
+            for (luma_row, reads_flat) in LUMA_PRIOR_ROWS {
                 let mut row = [0.0; MAX_COLUMNS];
-                self.design_row(&grey, &mut row);
+                row[..5].copy_from_slice(&luma_row);
 
                 let pseudo = PriorRow {
                     row,
-                    reads_flat: true,
+                    reads_flat,
                     weight: prior_luma,
                 };
                 rows.push(pseudo);

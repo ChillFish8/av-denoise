@@ -9,6 +9,7 @@ use super::fit::{
     LEAK_FEATURES,
     LEAK_IRLS_ROUNDS,
     LEVEL_FLOOR,
+    LUMA_PRIOR_ROWS,
     LUMA_REFINE_ROUNDS,
     MAD_SCALE,
     PRIOR_CELLS,
@@ -342,10 +343,9 @@ fn fit_luma_baseline_impl(
             &mut equations,
         );
 
-        for knot in 0..5 {
-            let mut row = [0.0; 5];
-            row[knot] = 1.0;
-            equations.add_row(&row, flat_eta, prior_luma);
+        for (row, reads_flat) in LUMA_PRIOR_ROWS {
+            let target = if reads_flat { flat_eta } else { 0.0 };
+            equations.add_row(&row, target, prior_luma);
         }
 
         equations.solve_ridge_into(RIDGE, &mut beta);
