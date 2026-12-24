@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use crate::index::{EntryInfo, render, subgroup_sizes};
+use crate::pack::GroupDictionaries;
 use crate::spirv::Layout;
 
-fn entry(name: &str, spec_ids: Vec<u32>) -> EntryInfo {
+fn entry(group: &str, name: &str, spec_ids: Vec<u32>) -> EntryInfo {
     let layout = Layout {
         spec_ids,
         bindings: vec![0, 2, 3],
@@ -13,21 +16,38 @@ fn entry(name: &str, spec_ids: Vec<u32>) -> EntryInfo {
 
     EntryInfo {
         name: name.to_string(),
-        entry: format!("engine::{name}"),
-        msl_entry: format!("engine_{name}"),
+        group: group.to_string(),
+        entry: format!("{group}::{name}"),
+        msl_entry: format!("{group}_{name}"),
         layout,
         subgroup_size: None,
         needs_f16: false,
     }
 }
 
+fn dicts(items: &[(&str, bool, bool)]) -> BTreeMap<String, GroupDictionaries> {
+    items
+        .iter()
+        .map(|(group, spirv, msl)| {
+            (
+                (*group).to_string(),
+                GroupDictionaries {
+                    spirv: *spirv,
+                    msl: *msl,
+                },
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn index_writes_each_f16_requirement() {
-    let mut half = entry("half_pass", vec![]);
+    let mut half = entry("engine", "half_pass", vec![]);
     half.needs_f16 = true;
-    let single = entry("single_pass", vec![]);
+    let single = entry("engine", "single_pass", vec![]);
+    let dictionaries = dicts(&[("engine", true, true)]);
 
-    let rendered = render(&[half, single]);
+    let rendered = render(&[half, single], &dictionaries).expect("render index");
 
     let half_at = rendered.find("needs_f16: true,");
     let single_at = rendered.find("needs_f16: false,");
@@ -38,11 +58,12 @@ fn index_writes_each_f16_requirement() {
 
 #[test]
 fn index_writes_each_subgroup_size_for_vulkan() {
-    let mut pinned = entry("pinned_pass", vec![]);
+    let mut pinned = entry("engine", "pinned_pass", vec![]);
     pinned.subgroup_size = Some(32);
-    let free = entry("free_pass", vec![]);
+    let free = entry("engine", "free_pass", vec![]);
+    let dictionaries = dicts(&[("engine", true, true)]);
 
-    let rendered = render(&[pinned, free]);
+    let rendered = render(&[pinned, free], &dictionaries).expect("render index");
 
     let pinned_line = "#[cfg(feature = \"vulkan\")]\n    subgroup_size: Some(32),";
     let free_line = "#[cfg(feature = \"vulkan\")]\n    subgroup_size: None,";
@@ -72,10 +93,11 @@ fn a_subgroup_size_for_no_entry_is_refused() {
 
 #[test]
 fn index_lists_entries_in_name_order() {
-    let zeta = entry("zeta_pass", vec![2, 0, 1]);
-    let alpha = entry("alpha_pass", vec![]);
+    let zeta = entry("engine", "zeta_pass", vec![2, 0, 1]);
+    let alpha = entry("engine", "alpha_pass", vec![]);
+    let dictionaries = dicts(&[("engine", true, true)]);
 
-    let rendered = render(&[zeta, alpha]);
+    let rendered = render(&[zeta, alpha], &dictionaries).expect("render index");
 
     let alpha_at = rendered.find("pub(crate) const ALPHA_PASS: KernelEntry");
     let zeta_at = rendered.find("pub(crate) const ZETA_PASS: KernelEntry");
@@ -90,11 +112,11 @@ fn index_lists_entries_in_name_order() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("include_bytes!(\"../../shaders/zeta_pass.spv.zst\")"),
+        rendered.contains("include_bytes!(\"../../shaders/engine/zeta_pass.spv.zst\")"),
         "{rendered}"
     );
     assert!(
-        rendered.contains("include_bytes!(\"../../shaders/zeta_pass.msl.zst\")"),
+        rendered.contains("include_bytes!(\"../../shaders/engine/zeta_pass.msl.zst\")"),
         "{rendered}"
     );
     assert!(rendered.contains("bindings: &[0, 2, 3],"), "{rendered}");
@@ -116,27 +138,34 @@ fn index_lists_entries_in_name_order() {
 
 #[test]
 fn index_is_stable_across_runs() {
-    let entries = [entry("copy_words", vec![1, 0]), entry("blend", vec![])];
+    let entries = [
+        entry("engine", "copy_words", vec![1, 0]),
+        entry("engine", "blend", vec![]),
+    ];
+    let dictionaries = dicts(&[("engine", true, true)]);
 
-    let first = render(&entries);
-    let second = render(&entries);
+    let first = render(&entries, &dictionaries).expect("first render");
+    let second = render(&entries, &dictionaries).expect("second render");
 
     assert_eq!(first, second);
 }
 
 #[test]
 fn index_gates_each_format_on_its_feature() {
-    let rendered = render(&[entry("copy_words", vec![])]);
+    let dictionaries = dicts(&[("engine", true, true)]);
+    let rendered = render(&[entry("engine", "copy_words", vec![])], &dictionaries).expect("render index");
 
     let gated_lines = [
         "#[cfg(feature = \"vulkan\")]\n    entry: \"engine::copy_words\",",
-        "#[cfg(feature = \"vulkan\")]\n    spirv: include_bytes!(\"../../shaders/copy_words.spv.zst\"),",
+        "#[cfg(feature = \"vulkan\")]\n    spirv: include_bytes!(\"../../shaders/engine/copy_words.spv.zst\"),",
+        "#[cfg(feature = \"vulkan\")]\n    spirv_dict: Some(ENGINE_SPIRV_DICTIONARY),",
         "#[cfg(feature = \"metal\")]\n    msl_entry: \"engine_copy_words\",",
-        "#[cfg(feature = \"metal\")]\n    msl: include_bytes!(\"../../shaders/copy_words.msl.zst\"),",
-        "#[cfg(feature = \"vulkan\")]\npub(crate) const SPIRV_DICTIONARY: &[u8] = \
-         include_bytes!(\"../../shaders/spirv.dict\");",
-        "#[cfg(feature = \"metal\")]\npub(crate) const MSL_DICTIONARY: &[u8] = \
-         include_bytes!(\"../../shaders/msl.dict\");",
+        "#[cfg(feature = \"metal\")]\n    msl: include_bytes!(\"../../shaders/engine/copy_words.msl.zst\"),",
+        "#[cfg(feature = \"metal\")]\n    msl_dict: Some(ENGINE_MSL_DICTIONARY),",
+        "#[cfg(feature = \"vulkan\")]\npub(crate) const ENGINE_SPIRV_DICTIONARY: &[u8] = \
+         include_bytes!(\"../../shaders/engine/spirv.dict\");",
+        "#[cfg(feature = \"metal\")]\npub(crate) const ENGINE_MSL_DICTIONARY: &[u8] = \
+         include_bytes!(\"../../shaders/engine/msl.dict\");",
     ];
     for line in gated_lines {
         assert!(rendered.contains(line), "missing {line:?} in {rendered}");
@@ -144,4 +173,136 @@ fn index_gates_each_format_on_its_feature() {
 
     assert!(!rendered.contains("not("), "{rendered}");
     assert!(!rendered.contains("target_os"), "{rendered}");
+}
+
+#[test]
+fn index_emits_per_group_dictionaries_and_dictless_entries() {
+    let entries = [
+        entry("motion", "mc_search", vec![]),
+        entry("grain", "grain_synth", vec![]),
+    ];
+    let dictionaries = dicts(&[("motion", true, true), ("grain", false, false)]);
+
+    let rendered = render(&entries, &dictionaries).expect("render index");
+
+    assert!(
+        rendered.contains(
+            "pub(crate) const MOTION_SPIRV_DICTIONARY: &[u8] = include_bytes!(\"../../shaders/motion/spirv.dict\");"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "pub(crate) const MOTION_MSL_DICTIONARY: &[u8] = include_bytes!(\"../../shaders/motion/msl.dict\");"
+        ),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("GRAIN_SPIRV_DICTIONARY"), "{rendered}");
+    assert!(!rendered.contains("GRAIN_MSL_DICTIONARY"), "{rendered}");
+
+    assert!(
+        rendered.contains("spirv_dict: Some(MOTION_SPIRV_DICTIONARY),"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("msl_dict: Some(MOTION_MSL_DICTIONARY),"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("include_bytes!(\"../../shaders/grain/grain_synth.spv.zst\")"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("include_bytes!(\"../../shaders/grain/grain_synth.msl.zst\")"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("spirv_dict: Some(&[]),"), "{rendered}");
+    assert!(rendered.contains("msl_dict: Some(&[]),"), "{rendered}");
+}
+
+#[test]
+fn index_handles_asymmetric_spirv_and_msl_dictionaries() {
+    let entries = [entry("asym", "asym_kernel", vec![])];
+    let dictionaries = dicts(&[("asym", false, true)]);
+
+    let rendered = render(&entries, &dictionaries).expect("render index");
+
+    assert!(!rendered.contains("ASYM_SPIRV_DICTIONARY"), "{rendered}");
+    assert!(
+        rendered.contains(
+            "pub(crate) const ASYM_MSL_DICTIONARY: &[u8] = include_bytes!(\"../../shaders/asym/msl.dict\");"
+        ),
+        "{rendered}"
+    );
+    assert!(rendered.contains("spirv_dict: Some(&[]),"), "{rendered}");
+    assert!(
+        rendered.contains("msl_dict: Some(ASYM_MSL_DICTIONARY),"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn index_gates_probe_only_group_dictionaries_on_test() {
+    let entries = [
+        entry("tests", "foo_probe", vec![]),
+        entry("tests", "bar_probe_2", vec![]),
+        entry("collab", "collab_probe", vec![]),
+        entry("collab", "collab_filter", vec![]),
+    ];
+    let dictionaries = dicts(&[("tests", true, true), ("collab", true, true)]);
+
+    let rendered = render(&entries, &dictionaries).expect("render index");
+
+    assert!(
+        rendered.contains(
+            "#[cfg(all(test, feature = \"vulkan\"))]\npub(crate) const TESTS_SPIRV_DICTIONARY: &[u8]"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered
+            .contains("#[cfg(all(test, feature = \"metal\"))]\npub(crate) const TESTS_MSL_DICTIONARY: &[u8]"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("#[cfg(feature = \"vulkan\")]\npub(crate) const COLLAB_SPIRV_DICTIONARY: &[u8]"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("#[cfg(feature = \"metal\")]\npub(crate) const COLLAB_MSL_DICTIONARY: &[u8]"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn index_omits_dictionary_consts_for_groups_without_entries() {
+    let entries = [entry("engine", "copy_words", vec![])];
+    let dictionaries = dicts(&[("empty_group", true, true), ("engine", false, false)]);
+
+    let rendered = render(&entries, &dictionaries).expect("render index");
+
+    assert!(!rendered.contains("EMPTY_GROUP_SPIRV_DICTIONARY"), "{rendered}");
+    assert!(!rendered.contains("EMPTY_GROUP_MSL_DICTIONARY"), "{rendered}");
+}
+
+#[test]
+fn index_rejects_missing_group_dictionary_metadata() {
+    let entries = [entry("orphan", "orphan_kernel", vec![])];
+    let dictionaries = dicts(&[("engine", false, false)]);
+
+    let error = render(&entries, &dictionaries)
+        .expect_err("missing group dictionary metadata must fail")
+        .to_string();
+    assert!(error.contains("orphan"), "{error}");
+}
+
+#[test]
+fn index_rejects_entry_colliding_with_dictionary_const() {
+    let entries = [entry("motion", "motion_spirv_dictionary", vec![])];
+    let dictionaries = dicts(&[("motion", true, false)]);
+
+    let error = render(&entries, &dictionaries)
+        .expect_err("entry colliding with dictionary const must fail")
+        .to_string();
+    assert!(error.contains("MOTION_SPIRV_DICTIONARY"), "{error}");
 }
