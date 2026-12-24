@@ -5,13 +5,14 @@ mod spirv;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 
 use crate::index::EntryInfo;
-use crate::pack::{FormatOutputs, Output};
+use crate::pack::{GroupOutputs, Output};
 
 const USAGE: &str = "usage: av-denoise-shader-builder [--dump-msl <dir>]";
 
@@ -35,19 +36,19 @@ fn build(repository: &Path, packed: &Path) -> anyhow::Result<()> {
     let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
     let subgroup_sizes = index::subgroup_sizes(&names, av_denoise_shaders::ENTRY_SUBGROUP_SIZES)?;
 
-    let mut spirv_outputs = Vec::with_capacity(entries.len());
-    let mut msl_outputs = Vec::with_capacity(entries.len());
+    let mut groups: BTreeMap<String, GroupOutputs> = BTreeMap::new();
     let mut infos = Vec::with_capacity(entries.len());
     for (entry, subgroup_size) in entries.into_iter().zip(subgroup_sizes) {
         let name = &entry.name;
         let translation = msl::translate(&entry.words, &entry.entry)?;
         let spirv_bytes = spirv::words_to_bytes(&entry.words);
 
-        spirv_outputs.push(Output {
+        let group_outputs = groups.entry(entry.group).or_default();
+        group_outputs.spirv.push(Output {
             file_name: format!("{name}.spv"),
             bytes: spirv_bytes,
         });
-        msl_outputs.push(Output {
+        group_outputs.msl.push(Output {
             file_name: format!("{name}.msl"),
             bytes: translation.source.into_bytes(),
         });
@@ -61,17 +62,7 @@ fn build(repository: &Path, packed: &Path) -> anyhow::Result<()> {
         });
     }
 
-    let formats = [
-        FormatOutputs {
-            dictionary_file: pack::SPIRV_DICTIONARY_FILE,
-            outputs: spirv_outputs,
-        },
-        FormatOutputs {
-            dictionary_file: pack::MSL_DICTIONARY_FILE,
-            outputs: msl_outputs,
-        },
-    ];
-    pack::write(packed, &formats)?;
+    let _dictionaries = pack::write(packed, &groups)?;
 
     let index = index::render(&infos);
     let index_path = repository.join("av-denoise-core/src/gpu/shader_index.rs");
