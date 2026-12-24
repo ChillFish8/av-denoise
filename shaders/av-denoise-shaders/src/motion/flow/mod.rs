@@ -4,6 +4,7 @@ pub mod guide;
 pub mod pm_init;
 pub mod pm_step;
 pub mod repeat;
+pub mod subpixel;
 
 pub use super::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
 use crate::helpers::bit_count;

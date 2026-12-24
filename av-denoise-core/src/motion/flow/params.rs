@@ -28,7 +28,7 @@ impl Default for FlowParams {
             weight_smooth: 0.004,
             smooth_cap: 4.0,
             ic_iters: 4,
-            ic_min_active_trits: 12,
+            ic_min_active_trits: 20,
             ic_beta: 0.02,
             fb_tau0: 1.0,
             fb_alpha: 0.05,

@@ -1,6 +1,7 @@
 mod guide;
 mod patchmatch;
 mod repeat;
+mod subpixel;
 
 pub(super) fn active_trit_count(descriptor: u32) -> u32 {
     let active_mask = (descriptor | (descriptor >> 1)) & 0x5555_5555;
