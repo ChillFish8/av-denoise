@@ -40,7 +40,12 @@ pub struct SeedFftParams {
 /// The caller must synchronize shared memory before calling. On return, shared memory is
 /// synchronized and holds the transformed sequence (divided by 512 when `inverse` is true).
 #[inline(always)]
-fn fft_512(re: &mut [f32; FIELD_SIZE as usize], im: &mut [f32; FIELD_SIZE as usize], tid: u32, inverse: bool) {
+fn fft_512(
+    re: &mut [f32; FIELD_SIZE as usize],
+    im: &mut [f32; FIELD_SIZE as usize],
+    tid: u32,
+    inverse: bool,
+) {
     // Bit-reversal permutation: each pair `(i, j)` with `i < j` is swapped by exactly one thread.
     let mut pass = 0u32;
     while pass < 2 {
@@ -138,7 +143,10 @@ pub fn grain_seed_fft_row(
         let packed = read_unchecked(block_offsets, off_base + (x >> 5));
         let ox = packed & 0xFFFF;
         let oy = packed >> 16;
-        let sample = read_unchecked(templates, tmpl_base + (oy + local_y) * TEMPLATE_COLS + (ox + (x & 31)));
+        let sample = read_unchecked(
+            templates,
+            tmpl_base + (oy + local_y) * TEMPLATE_COLS + (ox + (x & 31)),
+        );
         write_unchecked(re, x, (sample as f32) * SAMPLE_SCALE);
         write_unchecked(im, x, 0.0_f32);
         pass += 1;

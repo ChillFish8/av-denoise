@@ -16,6 +16,8 @@ mod sized;
 pub mod collab;
 #[cfg(feature = "core-misc")]
 pub mod engine;
+#[cfg(feature = "core-misc")]
+pub mod grain;
 #[cfg(any(feature = "core-motion", feature = "core-misc"))]
 pub mod motion;
 #[cfg(feature = "core-misc")]
