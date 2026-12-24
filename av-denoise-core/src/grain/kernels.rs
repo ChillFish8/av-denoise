@@ -10,6 +10,12 @@ const SAVE_THREADS: u32 = 256;
 /// The sample std's divisor, one less than the pixels of a cell.
 const STD_DIVISOR: f32 = 63.0;
 
+/// The odd horizontal period of the unitary periodic-sinc phase shift.
+const SHIFT_W_DIVISOR: f32 = 25.0;
+
+/// The odd vertical period of the unitary periodic-sinc phase shift.
+const SHIFT_H_DIVISOR: f32 = 15.0;
+
 /// The std bucket edges, one more than the bucket count.
 const EDGES_LEN: u64 = STD_BUCKETS as u64 + 1;
 
@@ -68,7 +74,7 @@ fn check_at_least(kernel: &KernelEntry, what: &'static str, value: u32, least: u
 
 /// One pass's motion fields, each neighbour's slice `mv_stride` and `conf_stride` words apart.
 pub(crate) struct PassFields<'a> {
-    /// Every neighbour's vectors, two `i32` words per block.
+    /// Every neighbour's vectors, two `f32` words per block.
     pub mv_field: &'a GpuBuffer,
     /// Every neighbour's confidence, one word per block.
     pub confidence: &'a GpuBuffer,
@@ -82,7 +88,7 @@ pub(crate) struct PassFields<'a> {
 
 /// The saved vectors ring, one entry per ring frame.
 pub(crate) struct SavedVectors<'a> {
-    /// Each entry's vectors, two `i32` words per block.
+    /// Each entry's vectors, two `f32` words per block.
     pub saved_mv: &'a GpuBuffer,
     /// Each entry's confidence, one word per block.
     pub saved_conf: &'a GpuBuffer,
@@ -260,6 +266,8 @@ pub(crate) fn run_grain_measure(
         plan.channel,
         u32::from(plan.luma_band),
         STD_DIVISOR.to_bits(),
+        SHIFT_W_DIVISOR.to_bits(),
+        SHIFT_H_DIVISOR.to_bits(),
     ];
     let push = [
         frame.frame_slot,

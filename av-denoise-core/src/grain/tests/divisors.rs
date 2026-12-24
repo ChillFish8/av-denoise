@@ -69,9 +69,11 @@ fn spec_divisors(words: &[u32]) -> Vec<u32> {
 fn grain_divisors_stay_spec_constants() {
     let words = spirv_words(&GRAIN_MEASURE).expect("decompress grain_measure");
     let std_divisor_id = GRAIN_MEASURE.spec_ids[8];
+    let shift_w_id = GRAIN_MEASURE.spec_ids[9];
+    let shift_h_id = GRAIN_MEASURE.spec_ids[10];
 
     let mut found = spec_divisors(&words);
     found.sort_unstable();
 
-    assert_eq!(found, [std_divisor_id]);
+    assert_eq!(found, [std_divisor_id, shift_w_id, shift_h_id]);
 }

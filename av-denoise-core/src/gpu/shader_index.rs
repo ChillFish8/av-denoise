@@ -2420,7 +2420,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x034815fd132a78eb,
+    source_hash: 0xb709d042d56702ab,
 };
 
 #[cfg(test)]
@@ -2564,7 +2564,7 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/grain_measure.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
     push_bytes: 16,
@@ -2572,7 +2572,7 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf25f5ba274e6ab7a,
+    source_hash: 0x2014de3d8b7e291d,
 };
 
 pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {
@@ -2672,7 +2672,7 @@ pub(crate) const GRAIN_REDUCE_PARTIALS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfb709cb17ae3aa03,
+    source_hash: 0x8eda514b45a1b500,
 };
 
 pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
@@ -2697,7 +2697,7 @@ pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfc136bc77136cfe0,
+    source_hash: 0x033ab9dfb40f0425,
 };
 
 pub(crate) const GRAIN_SEED_FFT_COL_PSD: KernelEntry = KernelEntry {
@@ -2798,7 +2798,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0xdad872314090eb2c,
+    source_hash: 0x17e2e086ab8bd7b1,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -2924,7 +2924,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x09b7ec9546c17107,
+    source_hash: 0x8148a2188fe43887,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
@@ -3025,7 +3025,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xcd0086a7b72d0641,
+    source_hash: 0xac7e58a39a081c16,
 };
 
 pub(crate) const MC_BLOCK_MEANS: KernelEntry = KernelEntry {
