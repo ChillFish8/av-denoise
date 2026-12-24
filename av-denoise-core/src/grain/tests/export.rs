@@ -444,13 +444,16 @@ fn upload(client: &GpuClient, values: &[f32]) -> GpuBuffer {
 /// Zero vectors at full confidence for every block, as one neighbour.
 fn still_fields(client: &GpuClient, blocks: u32) -> LastFields {
     let vectors = vec![0i32; 2 * blocks as usize];
+    let subpixel_vectors = vec![0.0_f32; 2 * blocks as usize];
     let confidence = vec![1.0f32; blocks as usize];
     let mv_field = client.upload(&vectors).expect("upload vectors");
+    let subpixel_mv = client.upload(&subpixel_vectors).expect("upload subpixel vectors");
     let confidence = client.upload(&confidence).expect("upload confidence");
 
     LastFields {
         centre_slot: 0,
         mv_field,
+        subpixel_mv: Some(subpixel_mv),
         confidence,
         mv_stride: 2 * blocks,
         conf_stride: blocks,

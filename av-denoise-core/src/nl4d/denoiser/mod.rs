@@ -153,15 +153,17 @@ pub(crate) fn buffer_sizes(
     let front = front_buffer_sizes(client, &front_params, width, height, reads_luma_motion);
     let mut buffers = front.buffers;
 
+    if (params.stabilize.is_some() || params.grain_data) && !reads_luma_motion && params.temporal_radius > 0 {
+        let align = StorageAlign::from_gpu_client(client);
+        let grid = fine_motion_ctx(width, height, 0, align);
+        let neighbours = 2 * u64::from(params.temporal_radius);
+        let subpixel = neighbours.checked_mul(u64::from(grid.mv_stride()));
+        buffers.push(("gathered subpixel motion field", subpixel));
+    }
+
     if params.stabilize.is_some() {
         let align = StorageAlign::from_gpu_client(client);
         let grid = fine_motion_ctx(width, height, 0, align);
-        if !reads_luma_motion && params.temporal_radius > 0 {
-            let neighbours = 2 * u64::from(params.temporal_radius);
-            let subpixel = neighbours.checked_mul(u64::from(grid.mv_stride()));
-            buffers.push(("gathered subpixel motion field", subpixel));
-        }
-
         let stabiliser_buffers =
             stabilise_buffer_sizes(width, height, channels.count(), params.temporal_radius, &grid);
         buffers.extend(stabiliser_buffers);
@@ -344,9 +346,12 @@ impl Nl4dDenoiser {
             None
         };
 
+        if !guides_only && (params.stabilize.is_some() || params.grain_data) {
+            front.set_subpixel_fields(true)?;
+        }
+
         let (stabiliser, guides_stabilise_delay) = match params.stabilize {
             Some(strength) if !guides_only => {
-                front.set_subpixel_fields(true)?;
                 let motion_ctx = front.grouping_ctx();
                 let state = Stabiliser::new(
                     client,

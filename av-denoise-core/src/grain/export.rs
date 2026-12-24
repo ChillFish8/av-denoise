@@ -44,7 +44,9 @@ pub(crate) struct LastFields {
     /// Ring slot of the pass's centre frame.
     #[cfg(test)]
     pub centre_slot: u32,
+    #[cfg(any(test, feature = "bench-api"))]
     pub mv_field: GpuBuffer,
+    pub subpixel_mv: Option<GpuBuffer>,
     pub confidence: GpuBuffer,
     pub mv_stride: u32,
     pub conf_stride: u32,
@@ -207,8 +209,12 @@ impl GpuTableMeasure {
             return Ok(());
         };
 
+        let mv_field = fields
+            .subpixel_mv
+            .as_ref()
+            .expect("grain export enables subpixel motion fields");
         let pass_fields = PassFields {
-            mv_field: &fields.mv_field,
+            mv_field,
             confidence: &fields.confidence,
             mv_stride: fields.mv_stride,
             conf_stride: fields.conf_stride,

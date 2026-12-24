@@ -114,7 +114,9 @@ impl Nl4dDenoiser {
         self.last_fields = Some(LastFields {
             #[cfg(test)]
             centre_slot,
+            #[cfg(any(test, feature = "bench-api"))]
             mv_field: mv_field.clone(),
+            subpixel_mv: view.subpixel_mv.clone(),
             confidence: confidence.clone(),
             mv_stride: view.mv_stride,
             conf_stride: view.conf_stride,

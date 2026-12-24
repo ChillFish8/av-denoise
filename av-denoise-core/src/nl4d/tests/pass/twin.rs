@@ -460,10 +460,12 @@ impl CollabPass {
 
         self.passes_run += 1;
         if let Some(grain) = self.grain.as_mut() {
+            let subpixel_mv: Vec<f32> = inputs.mv_field.iter().map(|&value| value as f32).collect();
+            let subpixel_mv_buf = self.client.upload_read_only(&subpixel_mv)?;
             let grain_inputs = PassGrainInputs {
                 centre_slot: inputs.centre_slot,
                 centre_frame: inputs.centre_frame,
-                mv_buf: &mv_buf,
+                mv_buf: &subpixel_mv_buf,
                 conf_buf: &conf_buf,
                 history: &history,
                 next_neighbour,

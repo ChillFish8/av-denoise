@@ -44,7 +44,7 @@ impl GrainBenchPlane {
 
 /// Tightly packed motion fields, one slice per neighbour.
 pub struct GrainBenchFields<'a> {
-    /// Every neighbour's vectors, two `i32` words per block.
+    /// Every neighbour's vectors, two `f32` words per block.
     pub mv_field: &'a GpuBuffer,
     /// Every neighbour's confidence, one word per block.
     pub confidence: &'a GpuBuffer,
@@ -54,7 +54,7 @@ pub struct GrainBenchFields<'a> {
 
 /// The saved vectors ring, one entry per ring frame.
 pub struct GrainBenchSaved<'a> {
-    /// Each entry's vectors, two `i32` words per block.
+    /// Each entry's vectors, two `f32` words per block.
     pub saved_mv: &'a GpuBuffer,
     /// Each entry's confidence, one word per block.
     pub saved_conf: &'a GpuBuffer,

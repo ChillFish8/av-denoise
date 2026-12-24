@@ -43,7 +43,7 @@ pub(super) struct PassReadback {
     /// Normalised output plane when a region completed on this push.
     pub output: Option<Vec<f32>>,
     /// Saved motion vectors across the ring.
-    pub saved_mv: Vec<i32>,
+    pub saved_mv: Vec<f32>,
     /// Saved motion confidences across the ring.
     pub saved_conf: Vec<f32>,
     /// Grain grouped autocovariance for the completed frame, across every measured plane.
@@ -111,7 +111,7 @@ impl GrainState {
         let ring_frames = geometry.ring_frames as usize;
         let planes = config.measured_plane_count();
 
-        let saved_mv_zeros = vec![0i32; ring_frames * blocks * 2];
+        let saved_mv_zeros = vec![0.0_f32; ring_frames * blocks * 2];
         let saved_conf_zeros = vec![0.0f32; ring_frames * blocks];
         let saved_mv = client.upload(&saved_mv_zeros)?;
         let saved_conf = client.upload(&saved_conf_zeros)?;
@@ -399,7 +399,7 @@ pub(super) fn pack_readback(config: &PassConfig, readback: &PassReadback) -> Vec
         return words;
     }
 
-    let mv_bits = readback.saved_mv.iter().map(|&value| value as u32);
+    let mv_bits = readback.saved_mv.iter().copied().map(f32::to_bits);
     words.extend(mv_bits);
     let conf_bits = readback.saved_conf.iter().copied().map(f32::to_bits);
     words.extend(conf_bits);
