@@ -182,17 +182,35 @@ fn finalize_prep_impl(
     let g2 = gamma[2] as f32;
     let g3 = gamma[3] as f32;
 
+    let mut total_stage1_weight = 0.0f64;
+    let mut over_subtracted_weight = 0.0f64;
     for (i, key_slot) in keys.iter_mut().enumerate().take(usable) {
         let leak = cells.leak0[i] * g0 + cells.leak1[i] * g1 + cells.leak2[i] * g2 + cells.leak3[i] * g3;
-        let corrected = (cells.values[i] - leak).max(min_level);
+        let residual = cells.values[i] - leak;
+        let corrected = residual.max(min_level);
         *key_slot = f32_total_key(corrected);
 
         let share = leak * inv_start_f32;
-        scratch.solve_weights[i] = cells.calm[i] / (1.0 + share * share);
+        let weight = cells.calm[i] / (1.0 + share * share);
+        scratch.solve_weights[i] = weight;
+        total_stage1_weight += f64::from(weight);
+        if residual <= min_level {
+            over_subtracted_weight += f64::from(weight);
+        }
     }
 
-    let stage1_flat =
+    let raw_stage1_flat =
         weighted_median_keys(&keys[..usable], &scratch.solve_weights[..usable], pairs).max(LEVEL_FLOOR);
+    // When Stage 1 gamma over-subtracts a large share of calm cells down to `LEVEL_FLOOR`,
+    // fall back to the still-weighted scene `level` so neither `floor_stage1` nor
+    // `inv_stage1_f32` collapses.
+    let stage1_collapsed =
+        raw_stage1_flat <= 10.0 * LEVEL_FLOOR || over_subtracted_weight >= 0.25 * total_stage1_weight;
+    let stage1_flat = if stage1_collapsed {
+        f64::from(level).max(LEVEL_FLOOR)
+    } else {
+        raw_stage1_flat
+    };
     let floor_stage1 = (CORRECTED_FLOOR * stage1_flat) as f32;
     let inv_stage1_f32 = (1.0 / stage1_flat) as f32;
     let calm_scale = (stage1_flat as f32).min(level).max(CALM_SCALE_FLOOR);
@@ -260,7 +278,12 @@ fn finalize_prep_impl(
         let calm = scores[i] * flatness;
         cells.calm[i] = calm;
 
-        let share = leak * scratch.inv_grain[i];
+        let inv_grain = if stage1_collapsed {
+            scratch.inv_grain[i].min(inv_stage1_f32)
+        } else {
+            scratch.inv_grain[i]
+        };
+        let share = leak * inv_grain;
         let weight = calm / (1.0 + share * share);
         solve_weights_0[i] = weight;
         total_base_weight += f64::from(weight);
