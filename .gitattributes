@@ -1,2 +1,2 @@
-av-denoise-core/shaders/* binary linguist-generated=true
+av-denoise-core/shaders/** binary linguist-generated=true
 av-denoise-core/src/gpu/shader_index.rs linguist-generated=true

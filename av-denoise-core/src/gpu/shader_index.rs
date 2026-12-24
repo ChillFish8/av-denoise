@@ -3,10 +3,28 @@
 use av_gpu_client::KernelEntry;
 
 #[cfg(feature = "vulkan")]
-pub(crate) const SPIRV_DICTIONARY: &[u8] = include_bytes!("../../shaders/spirv.dict");
+pub(crate) const COLLAB_SPIRV_DICTIONARY: &[u8] = include_bytes!("../../shaders/collab/spirv.dict");
 
 #[cfg(feature = "metal")]
-pub(crate) const MSL_DICTIONARY: &[u8] = include_bytes!("../../shaders/msl.dict");
+pub(crate) const COLLAB_MSL_DICTIONARY: &[u8] = include_bytes!("../../shaders/collab/msl.dict");
+
+#[cfg(feature = "vulkan")]
+pub(crate) const MOTION_SPIRV_DICTIONARY: &[u8] = include_bytes!("../../shaders/motion/spirv.dict");
+
+#[cfg(feature = "metal")]
+pub(crate) const MOTION_MSL_DICTIONARY: &[u8] = include_bytes!("../../shaders/motion/msl.dict");
+
+#[cfg(feature = "vulkan")]
+pub(crate) const NLMEANS_SPIRV_DICTIONARY: &[u8] = include_bytes!("../../shaders/nlmeans/spirv.dict");
+
+#[cfg(feature = "metal")]
+pub(crate) const NLMEANS_MSL_DICTIONARY: &[u8] = include_bytes!("../../shaders/nlmeans/msl.dict");
+
+#[cfg(feature = "vulkan")]
+pub(crate) const NOISE_SPIRV_DICTIONARY: &[u8] = include_bytes!("../../shaders/noise/spirv.dict");
+
+#[cfg(feature = "metal")]
+pub(crate) const NOISE_MSL_DICTIONARY: &[u8] = include_bytes!("../../shaders/noise/msl.dict");
 
 #[cfg(test)]
 pub(crate) const COLLAB_CELL_MAP_PROBE: KernelEntry = KernelEntry {
@@ -14,15 +32,15 @@ pub(crate) const COLLAB_CELL_MAP_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_cell_map_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_cell_map_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_cell_map_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_cell_map_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_cell_map_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_cell_map_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000006,
@@ -40,15 +58,15 @@ pub(crate) const COLLAB_DIVERGENT_SHUFFLE_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_divergent_shuffle_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_divergent_shuffle_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_divergent_shuffle_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_divergent_shuffle_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_divergent_shuffle_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_divergent_shuffle_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -65,15 +83,15 @@ pub(crate) const COLLAB_FILTER_G16_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_g16_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_g16_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_g16_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_g16_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_g16_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_g16_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -90,15 +108,15 @@ pub(crate) const COLLAB_FILTER_G16_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_g16_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_g16_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_g16_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_g16_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_g16_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_g16_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -115,15 +133,15 @@ pub(crate) const COLLAB_FILTER_G4_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_g4_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_g4_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_g4_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_g4_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_g4_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_g4_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -140,15 +158,15 @@ pub(crate) const COLLAB_FILTER_G4_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_g4_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_g4_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_g4_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_g4_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_g4_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_g4_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -165,15 +183,15 @@ pub(crate) const COLLAB_FILTER_G8_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_g8_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_g8_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_g8_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_g8_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_g8_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_g8_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -190,15 +208,15 @@ pub(crate) const COLLAB_FILTER_G8_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_g8_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_g8_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_g8_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_g8_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_g8_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_g8_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -215,15 +233,15 @@ pub(crate) const COLLAB_FILTER_LDS_G16_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_lds_g16_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_lds_g16_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_lds_g16_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_lds_g16_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_lds_g16_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_lds_g16_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -240,15 +258,15 @@ pub(crate) const COLLAB_FILTER_LDS_G16_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_lds_g16_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_lds_g16_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_lds_g16_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_lds_g16_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_lds_g16_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_lds_g16_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -265,15 +283,15 @@ pub(crate) const COLLAB_FILTER_LDS_G4_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_lds_g4_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_lds_g4_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_lds_g4_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_lds_g4_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_lds_g4_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_lds_g4_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -290,15 +308,15 @@ pub(crate) const COLLAB_FILTER_LDS_G4_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_lds_g4_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_lds_g4_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_lds_g4_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_lds_g4_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_lds_g4_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_lds_g4_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -315,15 +333,15 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_lds_g8_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_lds_g8_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_lds_g8_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_lds_g8_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_lds_g8_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_lds_g8_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -340,15 +358,15 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_filter::collab_filter_lds_g8_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_filter_lds_g8_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_filter_lds_g8_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_filter_collab_filter_lds_g8_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_filter_lds_g8_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_filter_lds_g8_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
@@ -366,15 +384,15 @@ pub(crate) const COLLAB_FMA_F16_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_fma_f16_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fma_f16_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fma_f16_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_fma_f16_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fma_f16_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fma_f16_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000008,
@@ -391,15 +409,15 @@ pub(crate) const COLLAB_FUSED_G16_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g16_c1_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g16_c1_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g16_c1_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g16_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -416,15 +434,15 @@ pub(crate) const COLLAB_FUSED_G16_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g16_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g16_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g16_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g16_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g16_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -441,15 +459,15 @@ pub(crate) const COLLAB_FUSED_G16_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g16_c1_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g16_c1_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g16_c1_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g16_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -466,15 +484,15 @@ pub(crate) const COLLAB_FUSED_G16_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g16_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g16_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g16_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g16_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g16_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -491,15 +509,15 @@ pub(crate) const COLLAB_FUSED_G16_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g16_c2_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g16_c2_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g16_c2_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g16_c2_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g16_c2_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g16_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -516,15 +534,15 @@ pub(crate) const COLLAB_FUSED_G16_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g16_c2_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g16_c2_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g16_c2_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g16_c2_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g16_c2_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g16_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -541,15 +559,15 @@ pub(crate) const COLLAB_FUSED_G4_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g4_c1_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g4_c1_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g4_c1_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g4_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -566,15 +584,15 @@ pub(crate) const COLLAB_FUSED_G4_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g4_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g4_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g4_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g4_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g4_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -591,15 +609,15 @@ pub(crate) const COLLAB_FUSED_G4_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g4_c1_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g4_c1_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g4_c1_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g4_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -616,15 +634,15 @@ pub(crate) const COLLAB_FUSED_G4_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g4_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g4_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g4_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g4_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g4_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -641,15 +659,15 @@ pub(crate) const COLLAB_FUSED_G4_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g4_c2_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g4_c2_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g4_c2_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g4_c2_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g4_c2_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g4_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -666,15 +684,15 @@ pub(crate) const COLLAB_FUSED_G4_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g4_c2_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g4_c2_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g4_c2_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g4_c2_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g4_c2_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g4_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -691,15 +709,15 @@ pub(crate) const COLLAB_FUSED_G8_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g8_c1_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g8_c1_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g8_c1_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g8_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -716,15 +734,15 @@ pub(crate) const COLLAB_FUSED_G8_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g8_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g8_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g8_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g8_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g8_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -741,15 +759,15 @@ pub(crate) const COLLAB_FUSED_G8_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g8_c1_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g8_c1_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g8_c1_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g8_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -766,15 +784,15 @@ pub(crate) const COLLAB_FUSED_G8_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g8_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g8_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g8_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g8_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g8_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -791,15 +809,15 @@ pub(crate) const COLLAB_FUSED_G8_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g8_c2_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g8_c2_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g8_c2_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g8_c2_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g8_c2_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g8_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -816,15 +834,15 @@ pub(crate) const COLLAB_FUSED_G8_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_g8_c2_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_g8_c2_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_g8_c2_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_g8_c2_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_g8_c2_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_g8_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -841,15 +859,15 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g16_c1_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c1_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g16_c1_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -866,15 +884,15 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g16_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g16_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -891,15 +909,15 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g16_c1_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c1_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g16_c1_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -916,15 +934,15 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g16_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g16_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -941,15 +959,15 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g16_c2_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c2_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g16_c2_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c2_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -966,15 +984,15 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g16_c2_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c2_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g16_c2_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c2_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -991,15 +1009,15 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g16_c2_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c2_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g16_c2_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g16_c2_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g16_c2_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1016,15 +1034,15 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g4_c1_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c1_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g4_c1_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -1041,15 +1059,15 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g4_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g4_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -1066,15 +1084,15 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g4_c1_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c1_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g4_c1_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1091,15 +1109,15 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g4_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g4_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1116,15 +1134,15 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g4_c2_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c2_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g4_c2_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c2_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -1141,15 +1159,15 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g4_c2_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c2_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g4_c2_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c2_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -1166,15 +1184,15 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g4_c2_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c2_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g4_c2_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c2_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1191,15 +1209,15 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g4_c2_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c2_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g4_c2_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g4_c2_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g4_c2_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1216,15 +1234,15 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g8_c1_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c1_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g8_c1_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -1241,15 +1259,15 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g8_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g8_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -1266,15 +1284,15 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g8_c1_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c1_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g8_c1_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1291,15 +1309,15 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g8_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g8_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1316,15 +1334,15 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g8_c2_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c2_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g8_c2_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c2_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -1341,15 +1359,15 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g8_c2_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c2_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g8_c2_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c2_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
@@ -1366,15 +1384,15 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g8_c2_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c2_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g8_c2_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c2_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1391,15 +1409,15 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::fused::collab_fused_tiled_g8_c2_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c2_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_fused_collab_fused_tiled_g8_c2_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_fused_tiled_g8_c2_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_fused_tiled_g8_c2_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
@@ -1417,15 +1435,15 @@ pub(crate) const COLLAB_GRAIN_DISTANCE_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_grain_distance_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_grain_distance_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_grain_distance_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_grain_distance_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_grain_distance_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_grain_distance_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -1443,15 +1461,15 @@ pub(crate) const COLLAB_GRID_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_grid_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_grid_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_grid_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_grid_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_grid_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_grid_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -1469,15 +1487,15 @@ pub(crate) const COLLAB_GROUP_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_group_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_group_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_group_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_group_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_group_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_group_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x000000e0,
@@ -1495,15 +1513,15 @@ pub(crate) const COLLAB_INSERT_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_insert_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_insert_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_insert_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_insert_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_insert_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_insert_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000003c,
@@ -1520,15 +1538,15 @@ pub(crate) const COLLAB_NORMALISE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::aggregate::collab_normalise",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_normalise.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_normalise.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_aggregate_collab_normalise",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_normalise.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_normalise.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000009,
@@ -1546,15 +1564,15 @@ pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_pooled_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_pooled_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_pooled_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_pooled_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_pooled_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_pooled_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000030,
@@ -1572,15 +1590,15 @@ pub(crate) const COLLAB_REDUCE_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_reduce_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_reduce_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_reduce_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_reduce_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_reduce_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_reduce_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000006,
@@ -1598,15 +1616,15 @@ pub(crate) const COLLAB_SCATTER_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::aggregate::collab_scatter_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_scatter_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_scatter_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_aggregate_collab_scatter_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_scatter_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_scatter_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000018,
@@ -1623,15 +1641,15 @@ pub(crate) const COLLAB_SEARCH_BOX_C1_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_box_c1_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_c1_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_box_c1_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_box_c1_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_c1_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_box_c1_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
     bindings: &[1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000040,
@@ -1648,15 +1666,15 @@ pub(crate) const COLLAB_SEARCH_BOX_C1_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_box_c1_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_c1_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_box_c1_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_box_c1_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_c1_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_box_c1_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
@@ -1673,15 +1691,15 @@ pub(crate) const COLLAB_SEARCH_BOX_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_box_c2_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_c2_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_box_c2_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_box_c2_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_c2_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_box_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16],
     bindings: &[1, 2, 3, 4, 6],
     writable_bindings: 0x00000040,
@@ -1698,15 +1716,15 @@ pub(crate) const COLLAB_SEARCH_BOX_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_box_c2_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_c2_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_box_c2_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_box_c2_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_c2_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_box_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16],
     bindings: &[0, 1, 2, 3, 5],
     writable_bindings: 0x00000020,
@@ -1723,15 +1741,15 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::sliding_box_wide::collab_search_box_wide_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_wide_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_box_wide_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_sliding_box_wide_collab_search_box_wide_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_wide_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_box_wide_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
     bindings: &[1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000040,
@@ -1748,15 +1766,15 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::sliding_box_wide::collab_search_box_wide_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_wide_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_box_wide_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_sliding_box_wide_collab_search_box_wide_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_wide_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_box_wide_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
@@ -1773,15 +1791,15 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::sliding_box_wide::collab_search_box_wide_c2_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_box_wide_c2_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_box_wide_c2_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_sliding_box_wide_collab_search_box_wide_c2_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_box_wide_c2_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_box_wide_c2_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16],
     bindings: &[1, 2, 3, 4, 6],
     writable_bindings: 0x00000040,
@@ -1798,15 +1816,15 @@ pub(crate) const COLLAB_SEARCH_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_c1_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_c1_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_c1_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_c1_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_c1_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000040,
@@ -1823,15 +1841,15 @@ pub(crate) const COLLAB_SEARCH_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000040,
@@ -1848,15 +1866,15 @@ pub(crate) const COLLAB_SEARCH_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_c1_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_c1_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_c1_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_c1_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_c1_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
@@ -1873,15 +1891,15 @@ pub(crate) const COLLAB_SEARCH_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
@@ -1898,15 +1916,15 @@ pub(crate) const COLLAB_SEARCH_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_c2_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_c2_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_c2_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_c2_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_c2_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     bindings: &[0, 1, 2, 3, 4, 6],
     writable_bindings: 0x00000040,
@@ -1923,15 +1941,15 @@ pub(crate) const COLLAB_SEARCH_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_c2_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_c2_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_c2_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_c2_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_c2_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     bindings: &[0, 1, 2, 3, 5],
     writable_bindings: 0x00000020,
@@ -1948,15 +1966,15 @@ pub(crate) const COLLAB_SEARCH_STRIP_C1_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_strip_c1_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_strip_c1_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_strip_c1_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_strip_c1_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_strip_c1_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_strip_c1_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000040,
@@ -1973,15 +1991,15 @@ pub(crate) const COLLAB_SEARCH_STRIP_C1_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_strip_c1_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_strip_c1_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_strip_c1_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_strip_c1_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_strip_c1_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_strip_c1_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
@@ -1998,15 +2016,15 @@ pub(crate) const COLLAB_SEARCH_STRIP_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_strip_c2_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_strip_c2_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_strip_c2_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_strip_c2_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_strip_c2_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_strip_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     bindings: &[0, 1, 2, 3, 4, 6],
     writable_bindings: 0x00000040,
@@ -2023,15 +2041,15 @@ pub(crate) const COLLAB_SEARCH_STRIP_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_strip_c2_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_strip_c2_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_strip_c2_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_strip_c2_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_strip_c2_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_strip_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     bindings: &[0, 1, 2, 3, 5],
     writable_bindings: 0x00000020,
@@ -2048,15 +2066,15 @@ pub(crate) const COLLAB_SEARCH_TILED_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_tiled_c1_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_tiled_c1_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_tiled_c1_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_tiled_c1_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_tiled_c1_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_tiled_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000040,
@@ -2073,15 +2091,15 @@ pub(crate) const COLLAB_SEARCH_TILED_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_tiled_c1_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_tiled_c1_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_tiled_c1_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_tiled_c1_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_tiled_c1_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_tiled_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000040,
@@ -2098,15 +2116,15 @@ pub(crate) const COLLAB_SEARCH_TILED_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_tiled_c1_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_tiled_c1_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_tiled_c1_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_tiled_c1_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_tiled_c1_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_tiled_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
@@ -2123,15 +2141,15 @@ pub(crate) const COLLAB_SEARCH_TILED_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_tiled_c1_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_tiled_c1_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_tiled_c1_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_tiled_c1_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_tiled_c1_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_tiled_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
@@ -2148,15 +2166,15 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_tiled_c2_f16_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_tiled_c2_f16_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_tiled_c2_f16_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_tiled_c2_f16_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_tiled_c2_f16_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_tiled_c2_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
     bindings: &[0, 1, 2, 3, 4, 6],
     writable_bindings: 0x00000040,
@@ -2173,15 +2191,15 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_tiled_c2_f16_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_tiled_c2_f16_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_tiled_c2_f16_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_tiled_c2_f16_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_tiled_c2_f16_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_tiled_c2_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
     bindings: &[0, 1, 2, 3, 4, 6],
     writable_bindings: 0x00000040,
@@ -2198,15 +2216,15 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_tiled_c2_f32_r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_tiled_c2_f32_r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_tiled_c2_f32_r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_tiled_c2_f32_r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_tiled_c2_f32_r16.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_tiled_c2_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
     bindings: &[0, 1, 2, 3, 5],
     writable_bindings: 0x00000020,
@@ -2223,15 +2241,15 @@ pub(crate) const COLLAB_SEARCH_TILED_C2_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::split_search::collab_search_tiled_c2_f32_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_search_tiled_c2_f32_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_search_tiled_c2_f32_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_split_search_collab_search_tiled_c2_f32_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_search_tiled_c2_f32_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_search_tiled_c2_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14],
     bindings: &[0, 1, 2, 3, 5],
     writable_bindings: 0x00000020,
@@ -2249,15 +2267,15 @@ pub(crate) const COLLAB_TRANSFORM_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_transform_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_transform_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_transform_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_transform_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_transform_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_transform_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -2275,15 +2293,15 @@ pub(crate) const COLLAB_TRANSPOSE_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_transpose_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_transpose_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_transpose_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_transpose_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_transpose_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_transpose_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2301,15 +2319,15 @@ pub(crate) const COLLAB_VOTE_PROBE_32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_vote_probe_32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_vote_probe_32.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_vote_probe_32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_vote_probe_32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_vote_probe_32.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_vote_probe_32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2327,15 +2345,15 @@ pub(crate) const COLLAB_VOTE_PROBE_64: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::probe::collab_vote_probe_64",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_vote_probe_64.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_vote_probe_64.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_probe_collab_vote_probe_64",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_vote_probe_64.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_vote_probe_64.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2352,15 +2370,15 @@ pub(crate) const COLLAB_ZERO_ACCUM: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "collab::aggregate::collab_zero_accum",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/collab_zero_accum.spv.zst"),
+    spirv: include_bytes!("../../shaders/collab/collab_zero_accum.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(COLLAB_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "collab_aggregate_collab_zero_accum",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/collab_zero_accum.msl.zst"),
+    msl: include_bytes!("../../shaders/collab/collab_zero_accum.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(COLLAB_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000003,
@@ -2377,15 +2395,15 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "engine::io::copy_words",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/copy_words.spv.zst"),
+    spirv: include_bytes!("../../shaders/engine/copy_words.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "engine_io_copy_words",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/copy_words.msl.zst"),
+    msl: include_bytes!("../../shaders/engine/copy_words.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2403,15 +2421,15 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::dct8_basis_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/dct8_basis_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/dct8_basis_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_dct8_basis_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/dct8_basis_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/dct8_basis_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0],
     writable_bindings: 0x00000001,
@@ -2429,15 +2447,15 @@ pub(crate) const DCT8_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::dct8_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/dct8_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/dct8_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_dct8_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/dct8_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/dct8_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0],
     writable_bindings: 0x00000001,
@@ -2454,15 +2472,15 @@ pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "engine::io::egress_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/egress_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/engine/egress_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "engine_io_egress_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/egress_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/engine/egress_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000006,
@@ -2479,15 +2497,15 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "engine::io::egress_words",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/egress_words.spv.zst"),
+    spirv: include_bytes!("../../shaders/engine/egress_words.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "engine_io_egress_words",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/egress_words.msl.zst"),
+    msl: include_bytes!("../../shaders/engine/egress_words.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000006,
@@ -2505,15 +2523,15 @@ pub(crate) const GAP_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::gap_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/gap_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/gap_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_gap_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/gap_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/gap_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 2],
     writable_bindings: 0x00000004,
@@ -2530,15 +2548,15 @@ pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::grain_autocov::grain_autocov",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_autocov.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/grain_autocov.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_grain_autocov_grain_autocov",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_autocov.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/grain_autocov.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000008,
@@ -2555,15 +2573,15 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::measure::grain_measure",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_measure.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_measure.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_measure_grain_measure",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_measure.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_measure.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
@@ -2580,15 +2598,15 @@ pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::persistence::grain_persist",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_persist.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_persist.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_persistence_grain_persist",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_persist.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_persist.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2605,15 +2623,15 @@ pub(crate) const GRAIN_PERSIST_REDUCE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::persistence::grain_persist_reduce",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_persist_reduce.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_persist_reduce.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_persistence_grain_persist_reduce",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_persist_reduce.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_persist_reduce.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2630,15 +2648,15 @@ pub(crate) const GRAIN_PROJECT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::persistence::grain_project",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_project.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_project.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_persistence_grain_project",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_project.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_project.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000008,
@@ -2655,15 +2673,15 @@ pub(crate) const GRAIN_REDUCE_PARTIALS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::measure::grain_reduce_partials",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_reduce_partials.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_reduce_partials.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_measure_grain_reduce_partials",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_reduce_partials.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_reduce_partials.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2680,15 +2698,15 @@ pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::measure::grain_save_vectors",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_save_vectors.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_save_vectors.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_measure_grain_save_vectors",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_save_vectors.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_save_vectors.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000c,
@@ -2705,15 +2723,15 @@ pub(crate) const GRAIN_SEED_FFT_COL_PSD: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::seed_score::grain_seed_fft_col_psd",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_seed_fft_col_psd.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_seed_fft_col_psd.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_seed_score_grain_seed_fft_col_psd",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_seed_fft_col_psd.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_seed_fft_col_psd.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2730,15 +2748,15 @@ pub(crate) const GRAIN_SEED_FFT_ROW: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::seed_score::grain_seed_fft_row",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_seed_fft_row.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_seed_fft_row.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_seed_score_grain_seed_fft_row",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_seed_fft_row.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_seed_fft_row.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -2755,15 +2773,15 @@ pub(crate) const GRAIN_SEED_IFFT_ROW: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "grain::seed_score::grain_seed_ifft_row",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/grain_seed_ifft_row.spv.zst"),
+    spirv: include_bytes!("../../shaders/grain/grain_seed_ifft_row.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "grain_seed_score_grain_seed_ifft_row",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/grain_seed_ifft_row.msl.zst"),
+    msl: include_bytes!("../../shaders/grain/grain_seed_ifft_row.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2781,15 +2799,15 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::helper_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/helper_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/helper_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_helper_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/helper_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/helper_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -2806,15 +2824,15 @@ pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "engine::io::ingest_f32",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/ingest_f32.spv.zst"),
+    spirv: include_bytes!("../../shaders/engine/ingest_f32.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "engine_io_ingest_f32",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/ingest_f32.msl.zst"),
+    msl: include_bytes!("../../shaders/engine/ingest_f32.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -2831,15 +2849,15 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "engine::io::ingest_words",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/ingest_words.spv.zst"),
+    spirv: include_bytes!("../../shaders/engine/ingest_words.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "engine_io_ingest_words",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/ingest_words.msl.zst"),
+    msl: include_bytes!("../../shaders/engine/ingest_words.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -2856,15 +2874,15 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_DEEP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::block_match_coarse::mc_block_match_coarse_deep",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_block_match_coarse_deep.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_block_match_coarse_deep.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_block_match_coarse_mc_block_match_coarse_deep",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_block_match_coarse_deep.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_block_match_coarse_deep.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -2881,15 +2899,15 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_REFIT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::block_match_coarse::mc_block_match_coarse_refit",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_block_match_coarse_refit.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_block_match_coarse_refit.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_block_match_coarse_mc_block_match_coarse_refit",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_block_match_coarse_refit.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_block_match_coarse_refit.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000004,
@@ -2907,15 +2925,15 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::mc_block_match_coarse_serial_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_block_match_coarse_serial_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/mc_block_match_coarse_serial_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_mc_block_match_coarse_serial_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_block_match_coarse_serial_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/mc_block_match_coarse_serial_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000004,
@@ -2932,15 +2950,15 @@ pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::block_match::mc_block_match_fine_refine",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_block_match_fine_refine.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_block_match_fine_refine.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_block_match_mc_block_match_fine_refine",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_block_match_fine_refine.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_block_match_fine_refine.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -2957,15 +2975,15 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SAD: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::block_match_fine::mc_block_match_fine_sad",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_block_match_fine_sad.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_block_match_fine_sad.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_block_match_fine_mc_block_match_fine_sad",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_block_match_fine_sad.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_block_match_fine_sad.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000c,
@@ -2982,15 +3000,15 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SAD_MODEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::block_match_fine::mc_block_match_fine_sad_model",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_block_match_fine_sad_model.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_block_match_fine_sad_model.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_block_match_fine_mc_block_match_fine_sad_model",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_block_match_fine_sad_model.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_block_match_fine_sad_model.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x0000000c,
@@ -3008,15 +3026,15 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::mc_block_match_fine_serial_probe",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_block_match_fine_serial_probe.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/mc_block_match_fine_serial_probe.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_mc_block_match_fine_serial_probe",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_block_match_fine_serial_probe.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/mc_block_match_fine_serial_probe.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000c,
@@ -3033,15 +3051,15 @@ pub(crate) const MC_BLOCK_MEANS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::means::mc_block_means",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_block_means.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_block_means.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_means_mc_block_means",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_block_means.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_block_means.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3058,15 +3076,15 @@ pub(crate) const MC_BOX_ROWS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pyramid::mc_box_rows",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_box_rows.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_box_rows.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pyramid_mc_box_rows",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_box_rows.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_box_rows.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3083,15 +3101,15 @@ pub(crate) const MC_COMPOSE_MODELS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::compose::mc_compose_models",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_compose_models.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_compose_models.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_compose_mc_compose_models",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_compose_models.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_compose_models.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -3108,15 +3126,15 @@ pub(crate) const MC_DOWNSCALE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pyramid::mc_downscale",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_downscale.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_downscale.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pyramid_mc_downscale",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_downscale.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_downscale.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3133,15 +3151,15 @@ pub(crate) const MC_EXTRACT_LUMA: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pyramid::mc_extract_luma",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_extract_luma.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_extract_luma.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pyramid_mc_extract_luma",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_extract_luma.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_extract_luma.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3158,15 +3176,15 @@ pub(crate) const MC_FIT_BANDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::bands::mc_fit_bands",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_bands.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_bands.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_bands_mc_fit_bands",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_bands.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_bands.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000c,
@@ -3183,15 +3201,15 @@ pub(crate) const MC_FIT_CHAIN: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit_chain::mc_fit_chain",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_chain.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_chain.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_chain_mc_fit_chain",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_chain.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_chain.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000018,
@@ -3208,15 +3226,15 @@ pub(crate) const MC_FIT_FINISH_GATE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_finish_gate",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_finish_gate.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_finish_gate.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_finish_gate",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_finish_gate.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_finish_gate.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000006,
@@ -3233,15 +3251,15 @@ pub(crate) const MC_FIT_FINISH_POLISH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_finish_polish",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_finish_polish.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_finish_polish.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_finish_polish",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_finish_polish.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_finish_polish.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3258,15 +3276,15 @@ pub(crate) const MC_FIT_FINISH_SCORE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_finish_score",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_finish_score.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_finish_score.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_finish_score",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_finish_score.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_finish_score.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000006,
@@ -3283,15 +3301,15 @@ pub(crate) const MC_FIT_FINISH_SOLVE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_finish_solve",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_finish_solve.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_finish_solve.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_finish_solve",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_finish_solve.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_finish_solve.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3308,15 +3326,15 @@ pub(crate) const MC_FIT_FINISH_WEIGH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_finish_weigh",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_finish_weigh.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_finish_weigh.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_finish_weigh",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_finish_weigh.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_finish_weigh.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3333,15 +3351,15 @@ pub(crate) const MC_FIT_SUMS_GATE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_sums_gate",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_sums_gate.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_sums_gate.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_sums_gate",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_sums_gate.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_sums_gate.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[2, 3, 4, 5],
     bindings: &[0, 1, 3, 4, 5, 6],
     writable_bindings: 0x00000048,
@@ -3358,15 +3376,15 @@ pub(crate) const MC_FIT_SUMS_POLISH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_sums_polish",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_sums_polish.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_sums_polish.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_sums_polish",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_sums_polish.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_sums_polish.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 3, 4, 6],
     writable_bindings: 0x00000048,
@@ -3383,15 +3401,15 @@ pub(crate) const MC_FIT_SUMS_SCORE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_sums_score",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_sums_score.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_sums_score.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_sums_score",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_sums_score.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_sums_score.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 3, 4, 6],
     writable_bindings: 0x00000048,
@@ -3408,15 +3426,15 @@ pub(crate) const MC_FIT_SUMS_SOLVE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_sums_solve",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_sums_solve.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_sums_solve.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_sums_solve",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_sums_solve.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_sums_solve.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 3, 4, 6],
     writable_bindings: 0x00000048,
@@ -3433,15 +3451,15 @@ pub(crate) const MC_FIT_SUMS_WEIGH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::fit::mc_fit_sums_weigh",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_fit_sums_weigh.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_fit_sums_weigh.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_fit_mc_fit_sums_weigh",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_fit_sums_weigh.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_fit_sums_weigh.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 6],
     writable_bindings: 0x00000048,
@@ -3458,15 +3476,15 @@ pub(crate) const MC_HIGH_PASS_COLS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pyramid::mc_high_pass_cols",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_high_pass_cols.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_high_pass_cols.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pyramid_mc_high_pass_cols",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_high_pass_cols.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_high_pass_cols.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -3483,15 +3501,15 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV420: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_confidence_yuv420",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_confidence_yuv420.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_confidence_yuv420.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_confidence_yuv420",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv420.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_confidence_yuv420.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3508,15 +3526,15 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV422: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_confidence_yuv422",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_confidence_yuv422.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_confidence_yuv422.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_confidence_yuv422",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv422.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_confidence_yuv422.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3533,15 +3551,15 @@ pub(crate) const MC_MAP_LUMA_CONFIDENCE_YUV444: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_confidence_yuv444",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_confidence_yuv444.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_confidence_yuv444.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_confidence_yuv444",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_confidence_yuv444.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_confidence_yuv444.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3558,15 +3576,15 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV420: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_fields_yuv420",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_fields_yuv420.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_fields_yuv420.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_fields_yuv420",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv420.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_fields_yuv420.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3583,15 +3601,15 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV422: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_fields_yuv422",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_fields_yuv422.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_fields_yuv422.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_fields_yuv422",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv422.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_fields_yuv422.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3608,15 +3626,15 @@ pub(crate) const MC_MAP_LUMA_FIELDS_YUV444: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_fields_yuv444",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_fields_yuv444.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_fields_yuv444.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_fields_yuv444",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_fields_yuv444.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_fields_yuv444.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3633,15 +3651,15 @@ pub(crate) const MC_MAP_LUMA_SUBPIXEL_YUV420: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_subpixel_yuv420",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv420.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_subpixel_yuv420.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_subpixel_yuv420",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv420.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_subpixel_yuv420.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3658,15 +3676,15 @@ pub(crate) const MC_MAP_LUMA_SUBPIXEL_YUV422: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_subpixel_yuv422",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv422.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_subpixel_yuv422.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_subpixel_yuv422",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv422.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_subpixel_yuv422.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3683,15 +3701,15 @@ pub(crate) const MC_MAP_LUMA_SUBPIXEL_YUV444: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::chroma_map::mc_map_luma_subpixel_yuv444",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv444.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_map_luma_subpixel_yuv444.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_chroma_map_mc_map_luma_subpixel_yuv444",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_map_luma_subpixel_yuv444.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_map_luma_subpixel_yuv444.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3708,15 +3726,15 @@ pub(crate) const MC_MODEL_IDENTITY: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::global::model::mc_model_identity",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_model_identity.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_model_identity.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_global_model_mc_model_identity",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_model_identity.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_model_identity.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0],
     writable_bindings: 0x00000001,
@@ -3733,15 +3751,15 @@ pub(crate) const MC_WARP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::compensate::mc_warp",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/mc_warp.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/mc_warp.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_compensate_mc_warp",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/mc_warp.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/mc_warp.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000002,
@@ -3758,15 +3776,15 @@ pub(crate) const NL4D_STABILISE_BLEND: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nl4d::stabilise::nl4d_stabilise_blend",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nl4d_stabilise_blend.spv.zst"),
+    spirv: include_bytes!("../../shaders/nl4d/nl4d_stabilise_blend.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "nl4d_stabilise_nl4d_stabilise_blend",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nl4d_stabilise_blend.msl.zst"),
+    msl: include_bytes!("../../shaders/nl4d/nl4d_stabilise_blend.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000010,
@@ -3783,15 +3801,15 @@ pub(crate) const NL4D_STABILISE_WEIGHTS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nl4d::stabilise::nl4d_stabilise_weights",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nl4d_stabilise_weights.spv.zst"),
+    spirv: include_bytes!("../../shaders/nl4d/nl4d_stabilise_weights.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "nl4d_stabilise_nl4d_stabilise_weights",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nl4d_stabilise_weights.msl.zst"),
+    msl: include_bytes!("../../shaders/nl4d/nl4d_stabilise_weights.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000010,
@@ -3808,15 +3826,15 @@ pub(crate) const NLM_ACCUMULATE_C1_32X16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::pixel::nlm_accumulate_c1_32x16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_accumulate_c1_32x16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_accumulate_c1_32x16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_pixel_nlm_accumulate_c1_32x16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_accumulate_c1_32x16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_accumulate_c1_32x16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000016,
@@ -3833,15 +3851,15 @@ pub(crate) const NLM_ACCUMULATE_C1_32X8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::pixel::nlm_accumulate_c1_32x8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_accumulate_c1_32x8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_accumulate_c1_32x8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_pixel_nlm_accumulate_c1_32x8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_accumulate_c1_32x8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_accumulate_c1_32x8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000016,
@@ -3858,15 +3876,15 @@ pub(crate) const NLM_ACCUMULATE_C2_32X16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::pixel::nlm_accumulate_c2_32x16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_accumulate_c2_32x16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_accumulate_c2_32x16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_pixel_nlm_accumulate_c2_32x16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_accumulate_c2_32x16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_accumulate_c2_32x16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000016,
@@ -3883,15 +3901,15 @@ pub(crate) const NLM_ACCUMULATE_C2_32X8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::pixel::nlm_accumulate_c2_32x8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_accumulate_c2_32x8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_accumulate_c2_32x8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_pixel_nlm_accumulate_c2_32x8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_accumulate_c2_32x8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_accumulate_c2_32x8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000016,
@@ -3908,15 +3926,15 @@ pub(crate) const NLM_BILATERAL_C1_R13: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c1_r13",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r13.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r13.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r13",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r13.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r13.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3933,15 +3951,15 @@ pub(crate) const NLM_BILATERAL_C1_R17: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c1_r17",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r17.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r17.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r17",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r17.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r17.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3958,15 +3976,15 @@ pub(crate) const NLM_BILATERAL_C1_R2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c1_r2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r2.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r2.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -3983,15 +4001,15 @@ pub(crate) const NLM_BILATERAL_C1_R22: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c1_r22",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r22.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r22.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r22",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r22.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r22.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4008,15 +4026,15 @@ pub(crate) const NLM_BILATERAL_C1_R4: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c1_r4",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r4.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r4.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r4",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r4.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r4.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4033,15 +4051,15 @@ pub(crate) const NLM_BILATERAL_C1_R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c1_r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4058,15 +4076,15 @@ pub(crate) const NLM_BILATERAL_C1_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c1_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c1_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c1_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c1_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c1_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4083,15 +4101,15 @@ pub(crate) const NLM_BILATERAL_C2_R13: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c2_r13",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r13.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r13.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r13",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r13.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r13.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4108,15 +4126,15 @@ pub(crate) const NLM_BILATERAL_C2_R17: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c2_r17",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r17.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r17.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r17",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r17.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r17.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4133,15 +4151,15 @@ pub(crate) const NLM_BILATERAL_C2_R2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c2_r2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r2.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r2.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4158,15 +4176,15 @@ pub(crate) const NLM_BILATERAL_C2_R22: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c2_r22",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r22.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r22.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r22",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r22.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r22.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4183,15 +4201,15 @@ pub(crate) const NLM_BILATERAL_C2_R4: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c2_r4",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r4.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r4.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r4",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r4.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r4.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4208,15 +4226,15 @@ pub(crate) const NLM_BILATERAL_C2_R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c2_r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4233,15 +4251,15 @@ pub(crate) const NLM_BILATERAL_C2_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::bilateral::nlm_bilateral_c2_r9",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_bilateral_c2_r9.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r9.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_bilateral_nlm_bilateral_c2_r9",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_bilateral_c2_r9.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_bilateral_c2_r9.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4258,15 +4276,15 @@ pub(crate) const NLM_CAST_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::cast::nlm_cast_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_cast_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_cast_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_cast_nlm_cast_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_cast_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_cast_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4283,15 +4301,15 @@ pub(crate) const NLM_DISTANCE_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::distance::nlm_distance_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_distance_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_distance_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_distance_nlm_distance_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_distance_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_distance_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4308,15 +4326,15 @@ pub(crate) const NLM_DISTANCE_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::distance::nlm_distance_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_distance_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_distance_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_distance_nlm_distance_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_distance_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_distance_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4333,15 +4351,15 @@ pub(crate) const NLM_DISTANCE_PAIR_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::distance::nlm_distance_pair_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_distance_pair_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_distance_pair_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_distance_nlm_distance_pair_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_distance_pair_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_distance_pair_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000006,
@@ -4358,15 +4376,15 @@ pub(crate) const NLM_DISTANCE_PAIR_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::distance::nlm_distance_pair_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_distance_pair_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_distance_pair_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_distance_nlm_distance_pair_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_distance_pair_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_distance_pair_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000006,
@@ -4383,15 +4401,15 @@ pub(crate) const NLM_FINISH_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::pixel::nlm_finish_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_finish_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_finish_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_pixel_nlm_finish_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_finish_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_finish_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000002,
@@ -4408,15 +4426,15 @@ pub(crate) const NLM_FINISH_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::pixel::nlm_finish_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_finish_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_finish_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_pixel_nlm_finish_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_finish_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_finish_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000002,
@@ -4433,15 +4451,15 @@ pub(crate) const NLM_HSUM_P12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_hsum_p12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_hsum_p12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_hsum_p12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_hsum_p12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_hsum_p12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_hsum_p12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4458,15 +4476,15 @@ pub(crate) const NLM_HSUM_P16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_hsum_p16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_hsum_p16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_hsum_p16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_hsum_p16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_hsum_p16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_hsum_p16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4483,15 +4501,15 @@ pub(crate) const NLM_HSUM_PAIR_P12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_hsum_pair_p12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_hsum_pair_p12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_hsum_pair_p12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_hsum_pair_p12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_hsum_pair_p12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_hsum_pair_p12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000c,
@@ -4508,15 +4526,15 @@ pub(crate) const NLM_HSUM_PAIR_P16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_hsum_pair_p16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_hsum_pair_p16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_hsum_pair_p16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_hsum_pair_p16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_hsum_pair_p16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_hsum_pair_p16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000c,
@@ -4533,15 +4551,15 @@ pub(crate) const NLM_NOISE_PARTIAL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::stats::nlm_noise_partial",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_noise_partial.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/nlm_noise_partial.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_stats_nlm_noise_partial",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_noise_partial.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/nlm_noise_partial.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4558,15 +4576,15 @@ pub(crate) const NLM_NOISE_REDUCE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::stats::nlm_noise_reduce",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_noise_reduce.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/nlm_noise_reduce.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_stats_nlm_noise_reduce",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_noise_reduce.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/nlm_noise_reduce.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -4583,15 +4601,15 @@ pub(crate) const NLM_TEMPORAL_NOISE_STATS_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::stats::nlm_temporal_noise_stats_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_temporal_noise_stats_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/nlm_temporal_noise_stats_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_stats_nlm_temporal_noise_stats_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_temporal_noise_stats_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/nlm_temporal_noise_stats_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000002,
@@ -4608,15 +4626,15 @@ pub(crate) const NLM_TEMPORAL_NOISE_STATS_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::stats::nlm_temporal_noise_stats_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_temporal_noise_stats_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/nlm_temporal_noise_stats_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_stats_nlm_temporal_noise_stats_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_temporal_noise_stats_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/nlm_temporal_noise_stats_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000002,
@@ -4633,15 +4651,15 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::ring::nlm_temporal_stats_zero",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_temporal_stats_zero.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/nlm_temporal_stats_zero.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_ring_nlm_temporal_stats_zero",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_temporal_stats_zero.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/nlm_temporal_stats_zero.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0],
     writable_bindings: 0x00000001,
@@ -4658,15 +4676,15 @@ pub(crate) const NLM_TEMPORAL_STATS_ZERO_ON_CUT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::ring::nlm_temporal_stats_zero_on_cut",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_temporal_stats_zero_on_cut.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/nlm_temporal_stats_zero_on_cut.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_ring_nlm_temporal_stats_zero_on_cut",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_temporal_stats_zero_on_cut.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/nlm_temporal_stats_zero_on_cut.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1],
     writable_bindings: 0x00000001,
@@ -4683,15 +4701,15 @@ pub(crate) const NLM_VWEIGHT_P12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_vweight_p12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_vweight_p12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_vweight_p12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_vweight_p12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_vweight_p12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_vweight_p12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000002,
@@ -4708,15 +4726,15 @@ pub(crate) const NLM_VWEIGHT_P16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_vweight_p16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_vweight_p16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_vweight_p16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_vweight_p16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_vweight_p16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_vweight_p16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000002,
@@ -4733,15 +4751,15 @@ pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_vweight_pair_accumulate_c1_p12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_vweight_pair_accumulate_c1_p12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_vweight_pair_accumulate_c1_p12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_vweight_pair_accumulate_c1_p12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     writable_bindings: 0x00000038,
@@ -4758,15 +4776,15 @@ pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C1_P16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_vweight_pair_accumulate_c1_p16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_vweight_pair_accumulate_c1_p16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_vweight_pair_accumulate_c1_p16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c1_p16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_vweight_pair_accumulate_c1_p16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     writable_bindings: 0x00000038,
@@ -4783,15 +4801,15 @@ pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C2_P12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_vweight_pair_accumulate_c2_p12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_vweight_pair_accumulate_c2_p12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_vweight_pair_accumulate_c2_p12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_vweight_pair_accumulate_c2_p12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     writable_bindings: 0x00000038,
@@ -4808,15 +4826,15 @@ pub(crate) const NLM_VWEIGHT_PAIR_ACCUMULATE_C2_P16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::separable::nlm_vweight_pair_accumulate_c2_p16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_vweight_pair_accumulate_c2_p16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_separable_nlm_vweight_pair_accumulate_c2_p16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_vweight_pair_accumulate_c2_p16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_vweight_pair_accumulate_c2_p16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     writable_bindings: 0x00000038,
@@ -4833,15 +4851,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -4858,15 +4876,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -4883,15 +4901,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -4908,15 +4926,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -4933,15 +4951,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -4958,15 +4976,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -4983,15 +5001,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5008,15 +5026,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5033,15 +5051,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5058,15 +5076,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_b32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_b32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_b32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_b32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5083,15 +5101,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s16x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s16x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5108,15 +5126,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s16x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s16x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5133,15 +5151,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s16x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s16x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5158,15 +5176,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s16x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s16x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5183,15 +5201,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S16X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s16x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s16x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s16x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s16x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5208,15 +5226,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5233,15 +5251,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5258,15 +5276,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5283,15 +5301,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5308,15 +5326,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5333,15 +5351,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5358,15 +5376,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5383,15 +5401,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5408,15 +5426,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5433,15 +5451,15 @@ pub(crate) const NLM_WINDOW_PAIR_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c1_s32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c1_s32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c1_s32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c1_s32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5458,15 +5476,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5483,15 +5501,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5508,15 +5526,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5533,15 +5551,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5558,15 +5576,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5583,15 +5601,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5608,15 +5626,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5633,15 +5651,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5658,15 +5676,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5683,15 +5701,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_b32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_b32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_b32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_b32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5708,15 +5726,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s16x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s16x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5733,15 +5751,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s16x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s16x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5758,15 +5776,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s16x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s16x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5783,15 +5801,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s16x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s16x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5808,15 +5826,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S16X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s16x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s16x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s16x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s16x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5833,15 +5851,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5858,15 +5876,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5883,15 +5901,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5908,15 +5926,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5933,15 +5951,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5958,15 +5976,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -5983,15 +6001,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -6008,15 +6026,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -6033,15 +6051,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -6058,15 +6076,15 @@ pub(crate) const NLM_WINDOW_PAIR_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_c2_s32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_c2_s32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_c2_s32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_c2_s32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000000e,
@@ -6083,15 +6101,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6108,15 +6126,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6133,15 +6151,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6158,15 +6176,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6183,15 +6201,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6208,15 +6226,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6233,15 +6251,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6258,15 +6276,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6283,15 +6301,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6308,15 +6326,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_b32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_b32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_b32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_b32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6333,15 +6351,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s16x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s16x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6358,15 +6376,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s16x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s16x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6383,15 +6401,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s16x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s16x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6408,15 +6426,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s16x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s16x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6433,15 +6451,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S16X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s16x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s16x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s16x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s16x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6458,15 +6476,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6483,15 +6501,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6508,15 +6526,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6533,15 +6551,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6558,15 +6576,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6583,15 +6601,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6608,15 +6626,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6633,15 +6651,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6658,15 +6676,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6683,15 +6701,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c1_s32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c1_s32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c1_s32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c1_s32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6708,15 +6726,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6733,15 +6751,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6758,15 +6776,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6783,15 +6801,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6808,15 +6826,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6833,15 +6851,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6858,15 +6876,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6883,15 +6901,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6908,15 +6926,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6933,15 +6951,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_b32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_b32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_b32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_b32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6958,15 +6976,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s16x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s16x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -6983,15 +7001,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s16x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s16x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7008,15 +7026,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s16x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s16x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7033,15 +7051,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s16x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s16x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7058,15 +7076,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S16X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s16x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s16x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s16x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s16x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7083,15 +7101,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7108,15 +7126,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7133,15 +7151,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P6R10: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7158,15 +7176,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R12: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7183,15 +7201,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X16_P8R16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7208,15 +7226,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7233,15 +7251,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7258,15 +7276,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7283,15 +7301,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7308,15 +7326,15 @@ pub(crate) const NLM_WINDOW_PAIR_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::pair::nlm_window_pair_ref_c2_s32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_pair_nlm_window_pair_ref_c2_s32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_pair_ref_c2_s32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_pair_ref_c2_s32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x0000001c,
@@ -7333,15 +7351,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7358,15 +7376,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7383,15 +7401,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7408,15 +7426,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7433,15 +7451,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7458,15 +7476,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7483,15 +7501,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7508,15 +7526,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7533,15 +7551,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7558,15 +7576,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_b32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_b32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_b32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_b32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7583,15 +7601,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7608,15 +7626,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7633,15 +7651,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7658,15 +7676,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7683,15 +7701,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S16X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s16x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s16x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s16x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s16x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7708,15 +7726,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7733,15 +7751,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7758,15 +7776,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7783,15 +7801,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7808,15 +7826,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7833,15 +7851,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7858,15 +7876,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7883,15 +7901,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7908,15 +7926,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7933,15 +7951,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C1_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c1_s32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c1_s32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c1_s32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c1_s32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7958,15 +7976,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -7983,15 +8001,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8008,15 +8026,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8033,15 +8051,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8058,15 +8076,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8083,15 +8101,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8108,15 +8126,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8133,15 +8151,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8158,15 +8176,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8183,15 +8201,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_B32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_b32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_b32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_b32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_b32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8208,15 +8226,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8233,15 +8251,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8258,15 +8276,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8283,15 +8301,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8308,15 +8326,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S16X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s16x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s16x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s16x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s16x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8333,15 +8351,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8358,15 +8376,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8383,15 +8401,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8408,15 +8426,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8433,15 +8451,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X16_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8458,15 +8476,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8483,15 +8501,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P4R8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8508,15 +8526,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P6R10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8533,15 +8551,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8558,15 +8576,15 @@ pub(crate) const NLM_WINDOW_SINGLE_C2_S32X8_P8R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_c2_s32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_c2_s32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_c2_s32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_c2_s32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000000e,
@@ -8583,15 +8601,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8608,15 +8626,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8633,15 +8651,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8658,15 +8676,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8683,15 +8701,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8708,15 +8726,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8733,15 +8751,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P4R8: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8758,15 +8776,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8783,15 +8801,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R12: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8808,15 +8826,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_B32X8_P8R16: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_b32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_b32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_b32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_b32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8833,15 +8851,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8858,15 +8876,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8883,15 +8901,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8908,15 +8926,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8933,15 +8951,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S16X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s16x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s16x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s16x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s16x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8958,15 +8976,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -8983,15 +9001,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9008,15 +9026,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9033,15 +9051,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9058,15 +9076,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9083,15 +9101,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9108,15 +9126,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P4R8: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9133,15 +9151,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9158,15 +9176,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R12: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9183,15 +9201,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C1_S32X8_P8R16: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c1_s32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c1_s32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c1_s32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c1_s32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9208,15 +9226,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9233,15 +9251,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9258,15 +9276,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9283,15 +9301,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9308,15 +9326,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9333,15 +9351,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9358,15 +9376,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P4R8: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9383,15 +9401,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9408,15 +9426,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R12: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9433,15 +9451,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_B32X8_P8R16: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_b32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_b32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_b32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_b32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9458,15 +9476,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9483,15 +9501,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9508,15 +9526,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9533,15 +9551,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9558,15 +9576,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S16X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s16x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s16x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s16x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s16x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9583,15 +9601,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R6: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9608,15 +9626,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P4R8: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9633,15 +9651,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P6R10: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9658,15 +9676,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R12: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9683,15 +9701,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X16_P8R16: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x16_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x16_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x16_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x16_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9708,15 +9726,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R6: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p4r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p4r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p4r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r6.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p4r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9733,15 +9751,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P4R8: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p4r8",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r8.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p4r8.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p4r8",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p4r8.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p4r8.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9758,15 +9776,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P6R10: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p6r10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p6r10.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p6r10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p6r10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p6r10.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p6r10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9783,15 +9801,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R12: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p8r12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r12.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p8r12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p8r12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r12.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p8r12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9808,15 +9826,15 @@ pub(crate) const NLM_WINDOW_SINGLE_REF_C2_S32X8_P8R16: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::window::single::nlm_window_single_ref_c2_s32x8_p8r16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r16.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p8r16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_window_single_nlm_window_single_ref_c2_s32x8_p8r16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_window_single_ref_c2_s32x8_p8r16.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_window_single_ref_c2_s32x8_p8r16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x0000001c,
@@ -9833,15 +9851,15 @@ pub(crate) const NLM_ZERO_ACCUMULATORS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::zero::nlm_zero_accumulators",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nlm_zero_accumulators.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/nlm_zero_accumulators.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_zero_nlm_zero_accumulators",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nlm_zero_accumulators.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/nlm_zero_accumulators.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000007,
@@ -9858,15 +9876,15 @@ pub(crate) const NOISE_BLOCK_ACCEPT_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_block_accept_c1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_block_accept_c1.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_block_accept_c1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_block_accept_c1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_block_accept_c1.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_block_accept_c1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000064,
@@ -9883,15 +9901,15 @@ pub(crate) const NOISE_BLOCK_ACCEPT_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_block_accept_c2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_block_accept_c2.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_block_accept_c2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_block_accept_c2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_block_accept_c2.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_block_accept_c2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000064,
@@ -9908,15 +9926,15 @@ pub(crate) const NOISE_BLOCK_DERIVE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_block_derive",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_block_derive.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_block_derive.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_block_derive",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_block_derive.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_block_derive.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x000003fc,
@@ -9933,15 +9951,15 @@ pub(crate) const NOISE_COLOUR_MEANS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::colour::noise_colour_means",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_colour_means.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_colour_means.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_colour_noise_colour_means",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_colour_means.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_colour_means.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000018,
@@ -9958,15 +9976,15 @@ pub(crate) const NOISE_RECORD: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::history::noise_record",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_record.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_record.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_history_noise_record",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_record.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_record.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000c,
@@ -9983,15 +10001,15 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_sample_finish_c1_t0_1024",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_sample_finish_c1_t0_1024.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_sample_finish_c1_t0_1024.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_sample_finish_c1_t0_1024",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_sample_finish_c1_t0_1024.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_sample_finish_c1_t0_1024.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10008,15 +10026,15 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T0_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_sample_finish_c1_t0_256",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_sample_finish_c1_t0_256.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_sample_finish_c1_t0_256.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_sample_finish_c1_t0_256",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_sample_finish_c1_t0_256.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_sample_finish_c1_t0_256.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10033,15 +10051,15 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_sample_finish_c1_t1_1024",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_sample_finish_c1_t1_1024.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_sample_finish_c1_t1_1024.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_sample_finish_c1_t1_1024",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_sample_finish_c1_t1_1024.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_sample_finish_c1_t1_1024.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000004,
@@ -10058,15 +10076,15 @@ pub(crate) const NOISE_SAMPLE_FINISH_C1_T1_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_sample_finish_c1_t1_256",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_sample_finish_c1_t1_256.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_sample_finish_c1_t1_256.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_sample_finish_c1_t1_256",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_sample_finish_c1_t1_256.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_sample_finish_c1_t1_256.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000004,
@@ -10083,15 +10101,15 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_sample_finish_c2_t0_1024",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_sample_finish_c2_t0_1024.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_sample_finish_c2_t0_1024.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_sample_finish_c2_t0_1024",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_sample_finish_c2_t0_1024.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_sample_finish_c2_t0_1024.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10108,15 +10126,15 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T0_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_sample_finish_c2_t0_256",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_sample_finish_c2_t0_256.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_sample_finish_c2_t0_256.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_sample_finish_c2_t0_256",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_sample_finish_c2_t0_256.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_sample_finish_c2_t0_256.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10133,15 +10151,15 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_sample_finish_c2_t1_1024",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_sample_finish_c2_t1_1024.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_sample_finish_c2_t1_1024.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_sample_finish_c2_t1_1024",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_sample_finish_c2_t1_1024.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_sample_finish_c2_t1_1024.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000004,
@@ -10158,15 +10176,15 @@ pub(crate) const NOISE_SAMPLE_FINISH_C2_T1_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::sample::noise_sample_finish_c2_t1_256",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_sample_finish_c2_t1_256.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_sample_finish_c2_t1_256.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_sample_noise_sample_finish_c2_t1_256",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_sample_finish_c2_t1_256.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_sample_finish_c2_t1_256.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000004,
@@ -10183,15 +10201,15 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T1_Q1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::select::noise_select_histogram_t1_q1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_select_histogram_t1_q1.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_select_histogram_t1_q1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_select_noise_select_histogram_t1_q1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_select_histogram_t1_q1.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_select_histogram_t1_q1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000060,
@@ -10208,15 +10226,15 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T2_Q4: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::select::noise_select_histogram_t2_q4",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_select_histogram_t2_q4.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_select_histogram_t2_q4.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_select_noise_select_histogram_t2_q4",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_select_histogram_t2_q4.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_select_histogram_t2_q4.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000060,
@@ -10233,15 +10251,15 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T4_Q11: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::select::noise_select_histogram_t4_q11",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_select_histogram_t4_q11.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_select_histogram_t4_q11.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_select_noise_select_histogram_t4_q11",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_select_histogram_t4_q11.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_select_histogram_t4_q11.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000060,
@@ -10258,15 +10276,15 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q10: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::select::noise_select_histogram_t5_q10",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_select_histogram_t5_q10.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_select_histogram_t5_q10.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_select_noise_select_histogram_t5_q10",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_select_histogram_t5_q10.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_select_histogram_t5_q10.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000060,
@@ -10283,15 +10301,15 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T5_Q12: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::select::noise_select_histogram_t5_q12",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_select_histogram_t5_q12.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_select_histogram_t5_q12.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_select_noise_select_histogram_t5_q12",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_select_histogram_t5_q12.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_select_histogram_t5_q12.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000060,
@@ -10308,15 +10326,15 @@ pub(crate) const NOISE_SELECT_HISTOGRAM_T8_Q16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::select::noise_select_histogram_t8_q16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_select_histogram_t8_q16.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_select_histogram_t8_q16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_select_noise_select_histogram_t8_q16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_select_histogram_t8_q16.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_select_histogram_t8_q16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000060,
@@ -10333,15 +10351,15 @@ pub(crate) const NOISE_SPECTRUM_CELLS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::spectrum::noise_spectrum_cells",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_spectrum_cells.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_spectrum_cells.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_spectrum_noise_spectrum_cells",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_spectrum_cells.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_spectrum_cells.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x0000003e,
@@ -10358,15 +10376,15 @@ pub(crate) const NOISE_SPECTRUM_FINISH_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::spectrum::noise_spectrum_finish_1024",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_spectrum_finish_1024.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_spectrum_finish_1024.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_spectrum_noise_spectrum_finish_1024",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_spectrum_finish_1024.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_spectrum_finish_1024.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000008,
@@ -10383,15 +10401,15 @@ pub(crate) const NOISE_SPECTRUM_FINISH_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::spectrum::noise_spectrum_finish_256",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_spectrum_finish_256.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_spectrum_finish_256.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_spectrum_noise_spectrum_finish_256",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_spectrum_finish_256.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_spectrum_finish_256.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000008,
@@ -10408,15 +10426,15 @@ pub(crate) const NOISE_WINDOW_FOLD: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::window::noise_window_fold",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/noise_window_fold.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/noise_window_fold.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_window_noise_window_fold",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/noise_window_fold.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/noise_window_fold.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000078,
@@ -10433,15 +10451,15 @@ pub(crate) const PASS_CLEAR_LAG: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::clear::pass_clear_lag",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_clear_lag.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_clear_lag.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_clear_pass_clear_lag",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_clear_lag.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_clear_lag.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000f,
@@ -10458,15 +10476,15 @@ pub(crate) const PASS_CUT_FLAGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::cut::pass_cut_flags",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_cut_flags.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_cut_flags.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_cut_pass_cut_flags",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_cut_flags.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_cut_flags.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000030,
@@ -10483,15 +10501,15 @@ pub(crate) const PASS_DOWNSAMPLE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_downsample",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_downsample.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_downsample.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_downsample",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_downsample.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_downsample.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -10508,15 +10526,15 @@ pub(crate) const PASS_EXTRAPOLATE_SEEDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::seed::pass_extrapolate_seeds",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_extrapolate_seeds.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_extrapolate_seeds.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_seed_pass_extrapolate_seeds",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_extrapolate_seeds.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_extrapolate_seeds.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2, 3],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10533,15 +10551,15 @@ pub(crate) const PASS_FRAME_PLANE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::plane::pass_frame_plane",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_frame_plane.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_frame_plane.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_plane_pass_frame_plane",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_frame_plane.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_frame_plane.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -10558,15 +10576,15 @@ pub(crate) const PASS_GATHER_LAGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::gather::pass_gather_lags",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_gather_lags.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_gather_lags.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_gather_pass_gather_lags",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_gather_lags.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_gather_lags.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1, 2],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000030,
@@ -10583,15 +10601,15 @@ pub(crate) const PASS_GATHER_SUBPIXEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::gather::pass_gather_subpixel",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_gather_subpixel.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_gather_subpixel.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_gather_pass_gather_subpixel",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_gather_subpixel.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_gather_subpixel.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x00000008,
@@ -10608,15 +10626,15 @@ pub(crate) const PASS_GUIDE_COLS_ALL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_guide_cols_all",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_guide_cols_all.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_guide_cols_all.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_guide_cols_all",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_guide_cols_all.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_guide_cols_all.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000070,
@@ -10633,15 +10651,15 @@ pub(crate) const PASS_GUIDE_COLS_R3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_guide_cols_r3",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_guide_cols_r3.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_guide_cols_r3.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_guide_cols_r3",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_guide_cols_r3.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_guide_cols_r3.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10658,15 +10676,15 @@ pub(crate) const PASS_GUIDE_COLS_R5: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_guide_cols_r5",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_guide_cols_r5.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_guide_cols_r5.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_guide_cols_r5",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_guide_cols_r5.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_guide_cols_r5.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10683,15 +10701,15 @@ pub(crate) const PASS_GUIDE_COLS_R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_guide_cols_r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_guide_cols_r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_guide_cols_r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_guide_cols_r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_guide_cols_r6.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_guide_cols_r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10708,15 +10726,15 @@ pub(crate) const PASS_GUIDE_ROWS_ALL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_guide_rows_all",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_guide_rows_all.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_guide_rows_all.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_guide_rows_all",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_guide_rows_all.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_guide_rows_all.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x0000001c,
@@ -10733,15 +10751,15 @@ pub(crate) const PASS_GUIDE_ROWS_R3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_guide_rows_r3",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_guide_rows_r3.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_guide_rows_r3.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_guide_rows_r3",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_guide_rows_r3.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_guide_rows_r3.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10758,15 +10776,15 @@ pub(crate) const PASS_GUIDE_ROWS_R5: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_guide_rows_r5",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_guide_rows_r5.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_guide_rows_r5.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_guide_rows_r5",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_guide_rows_r5.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_guide_rows_r5.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10783,15 +10801,15 @@ pub(crate) const PASS_GUIDE_ROWS_R6: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::guide::pass_guide_rows_r6",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_guide_rows_r6.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_guide_rows_r6.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_guide_pass_guide_rows_r6",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_guide_rows_r6.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_guide_rows_r6.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -10808,15 +10826,15 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search::pass_level_search_coarse",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_coarse.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_pass_level_search_coarse",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_coarse.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -10833,15 +10851,15 @@ pub(crate) const PASS_LEVEL_SEARCH_COARSE_STEP: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search::pass_level_search_coarse_step",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_coarse_step.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_coarse_step.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_pass_level_search_coarse_step",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_coarse_step.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_coarse_step.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -10858,15 +10876,15 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search::pass_level_search_level1",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_level1.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_pass_level_search_level1",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_level1.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -10883,15 +10901,15 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search::pass_level_search_level1_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_level1_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_pass_level_search_level1_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_level1_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -10908,15 +10926,15 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search::pass_level_search_level1_seeded",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_seeded.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_level1_seeded.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_pass_level_search_level1_seeded",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_seeded.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_level1_seeded.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -10933,15 +10951,15 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL1_SEEDED_F16: KernelEntry = KernelEntry 
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search::pass_level_search_level1_seeded_f16",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level1_seeded_f16.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_level1_seeded_f16.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_pass_level_search_level1_seeded_f16",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level1_seeded_f16.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_level1_seeded_f16.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -10958,15 +10976,15 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search::pass_level_search_level2",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level2.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_level2.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_pass_level_search_level2",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level2.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_level2.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -10983,15 +11001,15 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search::pass_level_search_level3",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level3.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_level3.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_pass_level_search_level3",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level3.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_level3.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -11008,15 +11026,15 @@ pub(crate) const PASS_LEVEL_SEARCH_LEVEL3_W32_4BLK_5WIDE: KernelEntry = KernelEn
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::search_level3_warp32::pass_level_search_level3_w32_4blk_5wide",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_level_search_level3_w32_4blk_5wide.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_level_search_level3_w32_4blk_5wide.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_search_level3_warp32_pass_level_search_level3_w32_4blk_5wide",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_level_search_level3_w32_4blk_5wide.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_level_search_level3_w32_4blk_5wide.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
     writable_bindings: 0x000000c0,
@@ -11033,15 +11051,15 @@ pub(crate) const PASS_POOL_QUICK: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::cut::pass_pool_quick",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_pool_quick.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_pool_quick.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_cut_pass_pool_quick",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_pool_quick.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_pool_quick.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -11058,15 +11076,15 @@ pub(crate) const PASS_QUICK_SEARCH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_quick_search",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_quick_search.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_quick_search.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_quick_search",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_quick_search.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_quick_search.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000008,
@@ -11083,15 +11101,15 @@ pub(crate) const PASS_QUICK_SEARCH_W32_4BLK_T128_7WIDE: KernelEntry = KernelEntr
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::quick_search_warp32::pass_quick_search_w32_4blk_t128_7wide",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_quick_search_w32_4blk_t128_7wide.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_quick_search_w32_4blk_t128_7wide.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_quick_search_warp32_pass_quick_search_w32_4blk_t128_7wide",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_quick_search_w32_4blk_t128_7wide.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_quick_search_w32_4blk_t128_7wide.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000008,
@@ -11108,15 +11126,15 @@ pub(crate) const PASS_RECALCULATE_GATE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::recalc::pass_recalculate_gate",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_recalculate_gate.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_recalculate_gate.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_recalc_pass_recalculate_gate",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_recalculate_gate.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_recalculate_gate.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x000000f0,
@@ -11133,15 +11151,15 @@ pub(crate) const PASS_RECALCULATE_SEARCH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::recalc::pass_recalculate_search",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_recalculate_search.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_recalculate_search.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_recalc_pass_recalculate_search",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_recalculate_search.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_recalculate_search.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000060,
@@ -11158,15 +11176,15 @@ pub(crate) const PASS_RESIDUAL_STATS_AREA: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_residual_stats_area",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_residual_stats_area.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_residual_stats_area.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_residual_stats_area",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_residual_stats_area.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_residual_stats_area.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 2, 4, 5, 6, 7],
     writable_bindings: 0x00000070,
@@ -11183,15 +11201,15 @@ pub(crate) const PASS_RESIDUAL_STATS_LEVEL3: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_residual_stats_level3",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_residual_stats_level3.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_residual_stats_level3.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_residual_stats_level3",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_residual_stats_level3.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_residual_stats_level3.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[0],
     bindings: &[0, 1, 3, 4, 5, 6, 7],
     writable_bindings: 0x00000070,
@@ -11208,15 +11226,15 @@ pub(crate) const PASS_STATS_FINISH_LEVEL3_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_stats_finish_level3_1024",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_stats_finish_level3_1024.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_stats_finish_level3_1024.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_stats_finish_level3_1024",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_stats_finish_level3_1024.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_stats_finish_level3_1024.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x0000000e,
@@ -11233,15 +11251,15 @@ pub(crate) const PASS_STATS_FINISH_LEVEL3_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_stats_finish_level3_256",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_stats_finish_level3_256.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_stats_finish_level3_256.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_stats_finish_level3_256",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_stats_finish_level3_256.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_stats_finish_level3_256.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x0000000e,
@@ -11258,15 +11276,15 @@ pub(crate) const PASS_STATS_FINISH_QUICK_1024: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_stats_finish_quick_1024",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_stats_finish_quick_1024.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_stats_finish_quick_1024.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_stats_finish_quick_1024",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_stats_finish_quick_1024.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_stats_finish_quick_1024.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x0000000e,
@@ -11283,15 +11301,15 @@ pub(crate) const PASS_STATS_FINISH_QUICK_256: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_stats_finish_quick_256",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_stats_finish_quick_256.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_stats_finish_quick_256.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_stats_finish_quick_256",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_stats_finish_quick_256.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_stats_finish_quick_256.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x0000000e,
@@ -11308,15 +11326,15 @@ pub(crate) const PASS_STATS_HIST: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_stats_hist",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_stats_hist.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_stats_hist.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_stats_hist",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_stats_hist.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_stats_hist.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000010,
@@ -11333,15 +11351,15 @@ pub(crate) const PASS_STATS_RADIX_HIST: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::stats::pass_stats_radix_hist",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_stats_radix_hist.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_stats_radix_hist.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_stats_pass_stats_radix_hist",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_stats_radix_hist.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_stats_radix_hist.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6],
     writable_bindings: 0x00000040,
@@ -11358,15 +11376,15 @@ pub(crate) const PASS_SUBPIXEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::subpixel::pass_subpixel",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_subpixel.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_subpixel.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_subpixel_pass_subpixel",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_subpixel.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_subpixel.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000010,
@@ -11383,15 +11401,15 @@ pub(crate) const PASS_SUBPIXEL_T64: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::subpixel_warp32::pass_subpixel_t64",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_subpixel_t64.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_subpixel_t64.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_subpixel_warp32_pass_subpixel_t64",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_subpixel_t64.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_subpixel_t64.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000010,
@@ -11408,15 +11426,15 @@ pub(crate) const PASS_UNRELATED_ENERGY: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "motion::pass::unrelated::pass_unrelated_energy",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/pass_unrelated_energy.spv.zst"),
+    spirv: include_bytes!("../../shaders/motion/pass_unrelated_energy.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "motion_pass_unrelated_pass_unrelated_energy",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/pass_unrelated_energy.msl.zst"),
+    msl: include_bytes!("../../shaders/motion/pass_unrelated_energy.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000018,
@@ -11433,15 +11451,15 @@ pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::scene::colour::scene_cell_colour",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/scene_cell_colour.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/scene_cell_colour.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_scene_colour_scene_cell_colour",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/scene_cell_colour.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/scene_cell_colour.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[],
     bindings: &[0, 1],
     writable_bindings: 0x00000002,
@@ -11458,15 +11476,15 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::scene::cells::scene_cell_readings",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/scene_cell_readings.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/scene_cell_readings.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_scene_cells_scene_cell_readings",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/scene_cell_readings.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/scene_cell_readings.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     writable_bindings: 0x00000100,
@@ -11483,15 +11501,15 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "noise::scene::predict::scene_map_predict",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/scene_map_predict.spv.zst"),
+    spirv: include_bytes!("../../shaders/noise/scene_map_predict.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "noise_scene_predict_scene_map_predict",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/scene_map_predict.msl.zst"),
+    msl: include_bytes!("../../shaders/noise/scene_map_predict.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0, 1, 2],
     writable_bindings: 0x00000004,
@@ -11509,15 +11527,15 @@ pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::sized_probe_narrow",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/sized_probe_narrow.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/sized_probe_narrow.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_sized_probe_narrow",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/sized_probe_narrow.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/sized_probe_narrow.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0],
     writable_bindings: 0x00000001,
@@ -11535,15 +11553,15 @@ pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::sized_probe_tile",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/sized_probe_tile.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/sized_probe_tile.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_sized_probe_tile",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/sized_probe_tile.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/sized_probe_tile.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0],
     writable_bindings: 0x00000001,
@@ -11561,15 +11579,15 @@ pub(crate) const SUBGROUP_PROBE_FULL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::subgroup_probe_full",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/subgroup_probe_full.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/subgroup_probe_full.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_subgroup_probe_full",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/subgroup_probe_full.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/subgroup_probe_full.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0],
     writable_bindings: 0x00000001,
@@ -11587,15 +11605,15 @@ pub(crate) const SUBGROUP_PROBE_PARTIAL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "tests::probe::subgroup_probe_partial",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/subgroup_probe_partial.spv.zst"),
+    spirv: include_bytes!("../../shaders/tests/subgroup_probe_partial.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
     msl_entry: "tests_probe_subgroup_probe_partial",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/subgroup_probe_partial.msl.zst"),
+    msl: include_bytes!("../../shaders/tests/subgroup_probe_partial.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(&[]),
     spec_ids: &[],
     bindings: &[0],
     writable_bindings: 0x00000001,
@@ -11612,15 +11630,15 @@ pub(crate) const ZERO_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     entry: "nlmeans::zero::zero_words",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/zero_words.spv.zst"),
+    spirv: include_bytes!("../../shaders/nlmeans/zero_words.spv.zst"),
     #[cfg(feature = "vulkan")]
-    spirv_dict: Some(SPIRV_DICTIONARY),
+    spirv_dict: Some(NLMEANS_SPIRV_DICTIONARY),
     #[cfg(feature = "metal")]
     msl_entry: "nlmeans_zero_zero_words",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/zero_words.msl.zst"),
+    msl: include_bytes!("../../shaders/nlmeans/zero_words.msl.zst"),
     #[cfg(feature = "metal")]
-    msl_dict: Some(MSL_DICTIONARY),
+    msl_dict: Some(NLMEANS_MSL_DICTIONARY),
     spec_ids: &[0, 1],
     bindings: &[0],
     writable_bindings: 0x00000001,
