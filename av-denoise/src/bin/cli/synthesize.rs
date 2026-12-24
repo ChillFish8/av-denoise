@@ -79,9 +79,9 @@ pub struct GrainFitArgs {
     /// How much of the fine, fresh scan noise floor is left out of the grain's texture, between 0
     /// and 1.
     ///
-    /// The floor is the white, uncorrelated part of the measured grain. A higher value keeps more of
-    /// it out of the modelled texture. The grain keeps its measured strength. 0 leaves the texture
-    /// as measured.
+    /// The floor is the white, uncorrelated part of the measured grain. `0` (default) preserves
+    /// the measured texture faithfully; values like `0.3` to `0.5` strip white scanner noise on
+    /// coarse film scans while keeping the measured strength.
     #[arg(
         long,
         value_name = "AMOUNT",

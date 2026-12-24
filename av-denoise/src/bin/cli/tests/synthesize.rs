@@ -215,7 +215,7 @@ fn planes_default_to_luma_and_chroma() {
     assert_eq!(av1_fgs.input, PathBuf::from("run.avds"));
     assert_eq!(av1_fgs.output, PathBuf::from("grain.tbl"));
     assert_eq!(av1_fgs.fit.planes, [GrainPlane::Luma, GrainPlane::Chroma]);
-    assert_eq!(av1_fgs.fit.fine_noise_floor, 0.5);
+    assert_eq!(av1_fgs.fit.fine_noise_floor, 0.0);
 }
 
 #[test]
@@ -809,7 +809,7 @@ fn av1_apply_parses_defaults_and_required_paths() {
     assert_eq!(apply.window_frames, 24);
     assert_eq!(apply.tolerance, 0.05);
     assert_eq!(apply.fit.planes, [GrainPlane::Luma, GrainPlane::Chroma]);
-    assert_eq!(apply.fit.fine_noise_floor, 0.5);
+    assert_eq!(apply.fit.fine_noise_floor, 0.0);
     assert_eq!(apply.fit.strength, 1.0);
     assert!(!apply.skip_base_scan);
 }

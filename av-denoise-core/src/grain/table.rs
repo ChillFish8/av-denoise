@@ -110,8 +110,11 @@ pub fn format_table(entries: &[FittedEntry], frame_rate: (u64, u64)) -> String {
     text
 }
 
-/// The recommended share of the fine, fresh scan noise moved out of a grain table's texture.
-pub const DEFAULT_FINE_NOISE: f64 = 0.5;
+/// The default share of the fine, fresh scan noise moved out of a grain table's texture.
+///
+/// `0.0` preserves the measured grain texture faithfully by default. Values such as `0.3` to `0.5`
+/// strip white scanner noise from coarse film scans while keeping the measured RMS strength.
+pub const DEFAULT_FINE_NOISE: f64 = 0.0;
 
 /// The strength that matches the source's grain.
 pub const DEFAULT_STRENGTH: f64 = 1.0;
@@ -126,8 +129,8 @@ pub struct FitOptions {
     /// The share of the fine, fresh scan noise moved out of the grain's texture, between 0 and 1.
     ///
     /// The grain keeps its measured strength and only the texture shifts towards the textured
-    /// grain. The default of 0 leaves the texture as measured. [DEFAULT_FINE_NOISE] is the
-    /// recommended share.
+    /// grain. [DEFAULT_FINE_NOISE] (`0.0`) preserves the measured texture faithfully; values such
+    /// as `0.3` to `0.5` strip white scanner noise from coarse film scans.
     pub fine_noise: f64,
     /// Whether entries carry Cb and Cr grain as well as luma, off by default.
     ///
