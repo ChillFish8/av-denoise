@@ -1,5 +1,3 @@
-//! The `av-denoise` command line tool.
-
 mod cli;
 mod pipeline;
 mod progress;

@@ -113,7 +113,7 @@ fn points_to_array(points: &[(u8, u8)]) -> Option<[(u8, u8); 5]> {
 }
 
 fn coeffs_to_i8(coeffs: &[i32; 24]) -> [i8; 24] {
-    coeffs.map(|c| c.clamp(-128, 127) as i8)
+    coeffs.map(|coeff| coeff.clamp(-128, 127) as i8)
 }
 
 fn build_frame_grain_map(entries: &[FittedEntry], frame_count: u64, zero_strength: bool) -> FrameGrainMap {
@@ -459,7 +459,7 @@ impl MeasureRunner {
                         frames.push(planes);
                         progress.inc_frame();
                     }
-                    let m = measure_window_on_denoiser(denoiser, &frames, window.unit_id, hist)?;
+                    let measurement = measure_window_on_denoiser(denoiser, &frames, window.unit_id, hist)?;
                     let window_bytes = len.saturating_mul(frame_bytes);
                     if base_cache.can_fit(window_bytes) {
                         let cached: Vec<CachedBaseFrame> = frames
@@ -468,7 +468,7 @@ impl MeasureRunner {
                             .collect();
                         base_cache.insert_if_fits(window.unit_id, cached);
                     }
-                    measurements.push(m);
+                    measurements.push(measurement);
                 }
                 Ok(measurements)
             },
@@ -581,11 +581,11 @@ pub(crate) fn run_av1_apply_with_cache_budget(
     let visibility = ProgressVisibility::resolve(globals.progress, std::io::stderr().is_terminal());
     let progress = ApplyProgressBar::new(visibility.synthesizing);
 
-    // 1. Scan input IVF first so invalid bitstreams fail before opening `.avds` or GPU.
+    // Scan input IVF first so invalid bitstreams fail before opening `.avds` or GPU.
     progress.set_spinner("scanning input IVF");
     let index = scan_ivf(&args.input)?;
 
-    // 2. Stage output files immediately so unwritable paths fail fast.
+    // Stage output files immediately so unwritable paths fail fast.
     let staged_output = StagedFile::create(&args.output, "AV1 IVF")?;
     let staged_table = args
         .export_table
@@ -593,7 +593,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
         .map(|path| StagedFile::create(path, "grain table"))
         .transpose()?;
 
-    // 3. Validate 4:0:0 grayscale constraint when closed-loop measurement is requested.
+    // Validate 4:0:0 grayscale constraint when closed-loop measurement is requested.
     if index.sequence().subsampling == Av1Subsampling::Yuv400 && args.passes > 0 {
         anyhow::bail!(
             "closed-loop av1-apply (--passes > 0) does not support 4:0:0 grayscale streams; \
@@ -601,7 +601,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
         );
     }
 
-    // 4. Read and validate `.avds` against the scanned IVF.
+    // Read and validate `.avds` against the scanned IVF.
     let groups: &[AvdsGroup] = if fit_options.chroma {
         &AV1_CHROMA_TABLE_GROUPS
     } else {
@@ -665,7 +665,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
     let refine_opts = args.refine_options();
     let run_closed_loop = args.passes > 0 && depth_options.strength > 0.0;
 
-    // 5. Build initial safeguarded open-loop candidate parameters and SNR windows.
+    // Build initial safeguarded open-loop candidate parameters and SNR windows.
     progress.set_spinner("preparing initial grain");
     let mut scorer = seed_scorer(globals);
     let mut fitter = ClosedLoopFitter::new_with_progress(
@@ -683,9 +683,9 @@ pub(crate) fn run_av1_apply_with_cache_budget(
     }
 
     let mut initial_windows = fitter.active_windows();
-    initial_windows.sort_by_key(|w| w.window_first);
+    initial_windows.sort_by_key(|window| window.window_first);
 
-    // 6. Optional Pass 0 base scan (nl4d once) + fast direct-diff Passes 1..=N (zero nl4d).
+    // Optional Pass 0 base scan (nl4d once) + fast direct-diff Passes 1..=N (zero nl4d).
     let mut last_summary = None;
     if run_closed_loop && !initial_windows.is_empty() {
         let mut temp_builder = tempfile::Builder::new();
@@ -706,7 +706,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
                 .with_context(|| format!("unable to create temp base IVF at {}", base_ivf.display()))?;
             let window_ranges: Vec<RangeInclusive<u64>> = initial_windows
                 .iter()
-                .map(|w| w.window_first..=w.window_last)
+                .map(|window| window.window_first..=window.window_last)
                 .collect();
             let zero_map = FrameGrainMap::new(index.display_frame_count() as usize);
             let (_, sliced_map) =
@@ -787,7 +787,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
 
             let mut pass0_ordered: Vec<(TargetUnitWindow, RangeInclusive<u64>)> = initial_windows
                 .iter()
-                .map(|w| (*w, base_ranges[&w.unit_id].clone()))
+                .map(|window| (*window, base_ranges[&window.unit_id].clone()))
                 .collect();
             pass0_ordered.sort_by_key(|(_, range)| *range.start());
 
@@ -811,7 +811,11 @@ pub(crate) fn run_av1_apply_with_cache_budget(
             let base_summary = fitter.apply_base_measurements(&base_measurements);
             progress.finish_base_scan();
 
-            let still_active: Vec<usize> = fitter.active_windows().iter().map(|w| w.unit_id).collect();
+            let still_active: Vec<usize> = fitter
+                .active_windows()
+                .iter()
+                .map(|window| window.unit_id)
+                .collect();
             base_cache.retain_active(&still_active);
 
             tracing::info!(
@@ -842,8 +846,10 @@ pub(crate) fn run_av1_apply_with_cache_budget(
 
             let entries = fitter.current_entries();
             let grain_map = build_frame_grain_map(&entries, index.display_frame_count(), false);
-            let window_ranges: Vec<RangeInclusive<u64>> =
-                active.iter().map(|w| w.window_first..=w.window_last).collect();
+            let window_ranges: Vec<RangeInclusive<u64>> = active
+                .iter()
+                .map(|window| window.window_first..=window.window_last)
+                .collect();
 
             let temp_file = File::create(&pass_ivf)
                 .with_context(|| format!("unable to create temp IVF at {}", pass_ivf.display()))?;
@@ -911,7 +917,11 @@ pub(crate) fn run_av1_apply_with_cache_budget(
             drop(fgs_reader);
 
             let summary = fitter.apply_diff_pass_measurements(pass, &diff_measurements, scorer.as_mut())?;
-            let still_active: Vec<usize> = fitter.active_windows().iter().map(|w| w.unit_id).collect();
+            let still_active: Vec<usize> = fitter
+                .active_windows()
+                .iter()
+                .map(|window| window.unit_id)
+                .collect();
             base_cache.retain_active(&still_active);
             progress.finish_pass(u64::from(pass));
 
@@ -930,7 +940,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
         }
     }
 
-    // 7. Finalize and rewrite full output IVF (and optional filmgrn1 table).
+    // Finalize and rewrite full output IVF (and optional filmgrn1 table).
     let (final_entries, runs) = fitter.finalize();
     progress.set_spinner("writing output IVF");
 

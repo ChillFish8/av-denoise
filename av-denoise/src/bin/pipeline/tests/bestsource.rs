@@ -466,16 +466,16 @@ fn ffmpeg_flat_av1_ivf(directory: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn plane_std_u8(samples: &[u8]) -> f64 {
-    let n = samples.len() as f64;
-    let mean = samples.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let count = samples.len() as f64;
+    let mean = samples.iter().map(|&sample| f64::from(sample)).sum::<f64>() / count;
     let var = samples
         .iter()
-        .map(|&v| {
-            let d = f64::from(v) - mean;
-            d * d
+        .map(|&sample| {
+            let diff = f64::from(sample) - mean;
+            diff * diff
         })
         .sum::<f64>()
-        / n;
+        / count;
     var.sqrt()
 }
 
@@ -493,15 +493,15 @@ fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
     let (mut clean_reader, clean_info) =
         open_bestsource(&clean_ivf, IndexCache::Disabled, false).expect("clean IVF opens");
     let clean_frames: Vec<_> = (0..16)
-        .map(|f| {
+        .map(|frame_idx| {
             clean_reader
-                .read_planes_at(f, clean_info.layout)
+                .read_planes_at(frame_idx, clean_info.layout)
                 .expect("clean frame decodes")
         })
         .collect();
     assert!(plane_std_u8(&clean_frames[0].y) < 0.5, "source should be flat");
 
-    // 1. Inject non-zero luma + chroma FGS with grain_scale_shift = 1.
+    // Inject non-zero luma + chroma FGS with grain_scale_shift = 1.
     let active_params = FilmGrainParams {
         seed: 7391,
         ar_shift: 8,
@@ -524,9 +524,9 @@ fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
     let (mut grainy_reader, grainy_info) =
         open_bestsource(&grainy_ivf, IndexCache::Disabled, false).expect("grainy IVF opens");
     let grainy_frames: Vec<_> = (0..16)
-        .map(|f| {
+        .map(|frame_idx| {
             grainy_reader
-                .read_planes_at(f, grainy_info.layout)
+                .read_planes_at(frame_idx, grainy_info.layout)
                 .expect("grainy frame decodes")
         })
         .collect();
@@ -540,7 +540,7 @@ fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
         );
     }
 
-    // 2. 4:2:0 zero-luma + active-chroma must keep num_y_points = 5 and render chroma only.
+    // 4:2:0 zero-luma + active-chroma must keep num_y_points = 5 and render chroma only.
     let chroma_only_params = FilmGrainParams {
         seed: 7391,
         ar_shift: 8,
@@ -572,7 +572,7 @@ fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
     assert!(plane_std_u8(&co_frame.u) > 1.0, "Cb grain must be rendered");
     assert!(plane_std_u8(&co_frame.v) > 1.0, "Cr grain must be rendered");
 
-    // 3. Re-stripping with apply_grain = 0 restores bit-identical pixels to original clean IVF.
+    // Re-stripping with apply_grain = 0 restores bit-identical pixels to original clean IVF.
     let grainy_index = scan_ivf(&grainy_ivf).expect("grainy IVF scans");
     assert!(grainy_index.sequence().film_grain_params_present);
     let stripped_ivf = directory.path().join("stripped.ivf");
@@ -591,7 +591,7 @@ fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
         assert_eq!(stripped.v, clean.v, "frame {idx} V mismatch after strip");
     }
 
-    // 4. Closed-GOP slice_and_rewrite_ivf decodes bit-identically to the full rewritten IVF.
+    // Closed-GOP slice_and_rewrite_ivf decodes bit-identically to the full rewritten IVF.
     let sliced_ivf = directory.path().join("sliced.ivf");
     let out = File::create(&sliced_ivf).expect("sliced IVF creates");
     let (_, sliced_map) = slice_and_rewrite_ivf(

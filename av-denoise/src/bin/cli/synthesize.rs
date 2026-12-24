@@ -80,7 +80,7 @@ pub struct GrainFitArgs {
     /// and 1.
     ///
     /// The floor is the white, uncorrelated part of the measured grain. `0` (default) preserves
-    /// the measured texture faithfully; values like `0.3` to `0.5` strip white scanner noise on
+    /// the measured texture faithfully. Values like `0.3` to `0.5` strip white scanner noise on
     /// coarse film scans while keeping the measured strength.
     #[arg(
         long,
@@ -227,8 +227,8 @@ pub struct Av1ApplyArgs {
     #[arg(long)]
     pub shared_device: bool,
 
-    /// Skip the Pass-0 nl4d base scan of the input IVF (assumes the encode is already grain-free;
-    /// runs Passes 1..=N with zero nl4d denoising).
+    /// Skip the Pass-0 nl4d base scan of the input IVF. Assumes the encode is already grain-free
+    /// and runs Passes 1..=N with zero nl4d denoising.
     #[arg(long)]
     pub skip_base_scan: bool,
 

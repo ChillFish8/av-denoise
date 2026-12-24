@@ -138,16 +138,16 @@ fn write_minimal_avds(path: &Path, width: u32, height: u32, frames: u64) {
 }
 
 fn plane_std_u8(samples: &[u8]) -> f64 {
-    let n = samples.len() as f64;
-    let mean = samples.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let count = samples.len() as f64;
+    let mean = samples.iter().map(|&sample| f64::from(sample)).sum::<f64>() / count;
     let var = samples
         .iter()
-        .map(|&v| {
-            let d = f64::from(v) - mean;
-            d * d
+        .map(|&sample| {
+            let diff = f64::from(sample) - mean;
+            diff * diff
         })
         .sum::<f64>()
-        / n;
+        / count;
     var.sqrt()
 }
 
@@ -219,23 +219,26 @@ fn strength_zero_writes_apply_grain_zero_ivf_and_zero_table_without_gpu_loop() {
         open_bestsource(&clean_ivf, IndexCache::Disabled, false).expect("orig opens");
     let (mut out_reader, out_info) =
         open_bestsource(&out_ivf, IndexCache::Disabled, false).expect("out opens");
-    for f in 0..16 {
-        let a = orig_reader
-            .read_planes_at(f, orig_info.layout)
+    for frame_idx in 0..16 {
+        let orig_planes = orig_reader
+            .read_planes_at(frame_idx, orig_info.layout)
             .expect("orig decodes");
-        let b = out_reader
-            .read_planes_at(f, out_info.layout)
+        let out_planes = out_reader
+            .read_planes_at(frame_idx, out_info.layout)
             .expect("out decodes");
-        assert_eq!(a.y, b.y);
-        assert_eq!(a.u, b.u);
-        assert_eq!(a.v, b.v);
+        assert_eq!(orig_planes.y, out_planes.y);
+        assert_eq!(orig_planes.u, out_planes.u);
+        assert_eq!(orig_planes.v, out_planes.v);
     }
 
     let table = std::fs::read_to_string(&out_tbl).expect("table reads");
     assert!(table.starts_with("filmgrn1\n"));
-    for line in table.lines().filter(|l| l.starts_with("\tsY ")) {
+    for line in table.lines().filter(|line| line.starts_with("\tsY ")) {
         let vals: Vec<&str> = line.split_whitespace().skip(2).collect();
-        assert!(vals.iter().skip(1).step_by(2).all(|&v| v == "0"), "got {line}");
+        assert!(
+            vals.iter().skip(1).step_by(2).all(|&val| val == "0"),
+            "got {line}"
+        );
     }
 }
 
