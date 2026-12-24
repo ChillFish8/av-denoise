@@ -1,4 +1,8 @@
-use super::super::fit::{
+use super::gram::accumulate_gram_impl;
+#[cfg(target_arch = "x86_64")]
+use super::has_avx2_fma;
+use super::{ACCUM_BLOCK, hsum8_f64};
+use crate::noise::scene::fit::{
     CALM_SCALE_FLOOR,
     CORRECTED_FLOOR,
     GroupScratch,
@@ -17,18 +21,14 @@ use super::super::fit::{
     STACK_FRAMES,
     SceneCells,
 };
-use super::super::fit_math::{
+use crate::noise::scene::fit_math::{
     f32_total_key,
     fast_exp_f32,
     fast_ln_f32,
     quantile_u32_in_place,
     weighted_median_keys,
 };
-use super::super::nnls::{MAX_EQUATION_COLUMNS, NormalEquations};
-use super::gram::accumulate_gram_impl;
-#[cfg(target_arch = "x86_64")]
-use super::has_avx2_fma;
-use super::{ACCUM_BLOCK, hsum8_f64};
+use crate::noise::scene::nnls::{MAX_EQUATION_COLUMNS, NormalEquations};
 
 /// Scalar quantile summaries shared across scene preparation.
 #[derive(Clone, Copy)]
@@ -356,7 +356,7 @@ fn fit_luma_baseline_impl(
 
         equations.solve_ridge_into(RIDGE, &mut beta);
 
-        let b = [
+        let beta_f32 = [
             beta[0] as f32,
             beta[1] as f32,
             beta[2] as f32,
@@ -367,8 +367,8 @@ fn fit_luma_baseline_impl(
         for seg in 0..4 {
             let start = cells.seg_offsets[seg];
             let end = cells.seg_offsets[seg + 1];
-            let b0 = b[seg];
-            let b1 = b[seg + 1];
+            let b0 = beta_f32[seg];
+            let b1 = beta_f32[seg + 1];
             for (i, key_slot) in keys.iter_mut().enumerate().take(end).skip(start) {
                 let eta = cells.luma_w0[i] * b0 + cells.luma_w1[i] * b1;
                 if iter == 0 {

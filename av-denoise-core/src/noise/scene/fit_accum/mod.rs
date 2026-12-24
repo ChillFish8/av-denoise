@@ -16,7 +16,7 @@ pub(super) fn has_avx2_fma() -> bool {
 
 #[inline(always)]
 fn hsum8_f64(lanes: [f32; 8]) -> f64 {
-    let a = (f64::from(lanes[0]) + f64::from(lanes[1])) + (f64::from(lanes[2]) + f64::from(lanes[3]));
-    let b = (f64::from(lanes[4]) + f64::from(lanes[5])) + (f64::from(lanes[6]) + f64::from(lanes[7]));
-    a + b
+    let low_sum = (f64::from(lanes[0]) + f64::from(lanes[1])) + (f64::from(lanes[2]) + f64::from(lanes[3]));
+    let high_sum = (f64::from(lanes[4]) + f64::from(lanes[5])) + (f64::from(lanes[6]) + f64::from(lanes[7]));
+    low_sum + high_sum
 }

@@ -1,4 +1,8 @@
-use super::super::fit::{
+use super::gram::accumulate_gram_impl;
+#[cfg(target_arch = "x86_64")]
+use super::has_avx2_fma;
+use super::{ACCUM_BLOCK, hsum8_f64};
+use crate::noise::scene::fit::{
     GroupFit,
     GroupScratch,
     HUBER,
@@ -9,12 +13,8 @@ use super::super::fit::{
     SPREAD_FLOOR,
     SceneCells,
 };
-use super::super::fit_math::{f32_total_key, quantile_u32_in_place, sat_hat_pair_f32};
-use super::super::nnls::{MAX_EQUATION_COLUMNS, NormalEquations};
-use super::gram::accumulate_gram_impl;
-#[cfg(target_arch = "x86_64")]
-use super::has_avx2_fma;
-use super::{ACCUM_BLOCK, hsum8_f64};
+use crate::noise::scene::fit_math::{f32_total_key, quantile_u32_in_place, sat_hat_pair_f32};
+use crate::noise::scene::nnls::{MAX_EQUATION_COLUMNS, NormalEquations};
 
 /// Runs the Huber-weighted colour curve fit for one colour group subset over frozen targets.
 pub(in crate::noise::scene) fn run_fit_groups<const LUMA: bool, const SAT: bool, const HUE: bool>(
@@ -142,21 +142,21 @@ fn eval_eta_impl<const LUMA: bool, const SAT: bool, const HUE: bool, const SAVE_
         return;
     }
 
-    let b = beta.map(|value| value as f32);
+    let beta_f32 = beta.map(|value| value as f32);
     let sat_col = if LUMA { 5 } else { 1 };
     let hue_col = sat_col + if SAT { 2 } else { 0 };
-    let b_s0 = if SAT { b[sat_col] } else { 0.0 };
-    let b_s1 = if SAT { b[sat_col + 1] } else { 0.0 };
-    let b_h0 = if HUE { b[hue_col] } else { 0.0 };
-    let b_h1 = if HUE { b[hue_col + 1] } else { 0.0 };
+    let b_s0 = if SAT { beta_f32[sat_col] } else { 0.0 };
+    let b_s1 = if SAT { beta_f32[sat_col + 1] } else { 0.0 };
+    let b_h0 = if HUE { beta_f32[hue_col] } else { 0.0 };
+    let b_h1 = if HUE { beta_f32[hue_col + 1] } else { 0.0 };
 
     if LUMA {
         for seg in 0..4 {
             let start = cells.seg_offsets[seg];
             let end = cells.seg_offsets[seg + 1];
             let count = end - start;
-            let b0 = b[seg];
-            let b1 = b[seg + 1];
+            let b0 = beta_f32[seg];
+            let b1 = beta_f32[seg + 1];
 
             let w0_s = &cells.luma_w0[start..end];
             let w1_s = &cells.luma_w1[start..end];
@@ -188,7 +188,7 @@ fn eval_eta_impl<const LUMA: bool, const SAT: bool, const HUE: bool, const SAVE_
             }
         }
     } else {
-        let b0 = b[0];
+        let b0 = beta_f32[0];
         let sat_s = &cells.sat[..usable];
         let hc_s = &cells.hue_cos[..usable];
         let hs_s = &cells.hue_sin[..usable];

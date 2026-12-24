@@ -1,4 +1,3 @@
-use super::super::samples::{LIMITS, Noise, plain_sample};
 use super::{
     CELLS,
     EDGE_TOLERANCE,
@@ -13,6 +12,7 @@ use super::{
     curve_log_level,
 };
 use crate::noise::scene::fit::{CellSample, ColourGroups, SCENE_MIN_CELLS, fit_scene};
+use crate::noise::scene::tests::samples::{LIMITS, Noise, plain_sample};
 
 #[test]
 fn recovers_a_luma_curve() {

@@ -1,7 +1,7 @@
-use super::super::fit::SceneCells;
-use super::super::fit_math::{sat_hat_pair, sat_hat_pair_f32};
-use super::super::nnls::NormalEquations;
 use super::{ACCUM_BLOCK, hsum8_f64};
+use crate::noise::scene::fit::SceneCells;
+use crate::noise::scene::fit_math::{sat_hat_pair, sat_hat_pair_f32};
+use crate::noise::scene::nnls::NormalEquations;
 
 #[inline(always)]
 pub(super) fn accumulate_gram_impl<const LUMA: bool, const SAT: bool, const HUE: bool>(

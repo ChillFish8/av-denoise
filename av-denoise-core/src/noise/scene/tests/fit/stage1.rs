@@ -1,6 +1,6 @@
-use super::super::samples::{LIMITS, Noise, plain_sample};
 use super::{CELLS, FLAT_LEVEL, LOG_NOISE, LUMA_RANGE, assert_near};
 use crate::noise::scene::fit::fit_scene;
+use crate::noise::scene::tests::samples::{LIMITS, Noise, plain_sample};
 
 #[test]
 fn stage1_over_subtraction_does_not_explode_corrected_level_from_zero_leak_jump_cells() {

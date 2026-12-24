@@ -1,4 +1,3 @@
-use super::super::samples::{LIMITS, plain_sample};
 use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LEVEL, LUMA, LUMA_MAX, LUMA_MIN};
 use crate::noise::scene::fit::{CellSample, ColourGroups, fit_scene};
 use crate::noise::scene::fit_math::{
@@ -12,6 +11,7 @@ use crate::noise::scene::fit_math::{
     quantile_u64_in_place,
 };
 use crate::noise::scene::map::{frame_sigma, predicted_deviation};
+use crate::noise::scene::tests::samples::{LIMITS, plain_sample};
 
 #[test]
 fn set_chroma_matches_trig_reference() {

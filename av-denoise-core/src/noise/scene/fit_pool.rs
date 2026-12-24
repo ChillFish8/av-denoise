@@ -401,7 +401,7 @@ impl FitPool {
 
         let (_, luma_is_curve, luma_beta) = luma_best.expect("flat and luma-only subsets are always fitted");
         let luma_curve_levels = if luma_is_curve {
-            std::array::from_fn(|k| (f64::from(luma_beta[k] as f32).exp() as f32).min(max_level))
+            std::array::from_fn(|knot| (f64::from(luma_beta[knot] as f32).exp() as f32).min(max_level))
         } else {
             [(f64::from(luma_beta[0] as f32).exp() as f32).min(max_level); 5]
         };

@@ -1,4 +1,3 @@
-use super::super::samples::{LIMITS, Noise, plain_sample};
 use super::{
     CELLS,
     FALLBACK_TOLERANCE,
@@ -15,6 +14,7 @@ use super::{
     curve_log_level,
 };
 use crate::noise::scene::fit::{CellSample, ColourGroups, fit_scene};
+use crate::noise::scene::tests::samples::{LIMITS, Noise, plain_sample};
 
 #[test]
 fn an_unsupported_saturation_takes_the_level_of_its_luma() {
@@ -216,7 +216,7 @@ fn luma_curve_sigmas_decouples_from_neutral_slice_when_saturation_is_selected() 
         "denoiser neutral-grey prediction must remain near 1.0, got {neutral_sigma:.4}"
     );
 
-    let marginal_sigmas = fit.luma_curve_sigmas().map(|s| f64::from(s) * 255.0);
+    let marginal_sigmas = fit.luma_curve_sigmas().map(|sigma| f64::from(sigma) * 255.0);
     for (knot, sigma) in marginal_sigmas.iter().enumerate() {
         assert!(
             *sigma > 1.35 && *sigma <= 2.20,
@@ -227,7 +227,7 @@ fn luma_curve_sigmas_decouples_from_neutral_slice_when_saturation_is_selected() 
 
 #[test]
 fn luma_curve_sigmas_matches_predict_bit_for_bit_without_chroma_terms() {
-    // 1. Luma-only curve fit (luma = true, saturation = false, hue = false).
+    // Luma-only curve fit (luma = true, saturation = false, hue = false).
     let mut noise = Noise::new(11);
     let luma_samples: Vec<CellSample> = (0..CELLS)
         .map(|_| coloured_sample(&mut noise, |luma, _| curve_log_level(luma).exp()))
@@ -249,7 +249,7 @@ fn luma_curve_sigmas_matches_predict_bit_for_bit_without_chroma_terms() {
         "luma-only fit must match predict(luma, 0, 0, 0) bit-for-bit"
     );
 
-    // 2. Flat fit (luma = false, saturation = false, hue = false).
+    // Flat fit (luma = false, saturation = false, hue = false).
     let mut flat_noise = Noise::new(105);
     let flat_samples: Vec<CellSample> = (0..CELLS)
         .map(|_| coloured_sample(&mut flat_noise, |_, _| FLAT_LEVEL))

@@ -1,4 +1,3 @@
-use super::super::samples::{LIMITS, Noise, plain_sample};
 use super::{
     CELLS,
     FLAT_LEVEL,
@@ -10,6 +9,7 @@ use super::{
     curve_log_level,
 };
 use crate::noise::scene::fit::{CellSample, MAX_LEVEL, MAX_SIGMA_CODES, SCENE_MIN_CELLS, fit_scene};
+use crate::noise::scene::tests::samples::{LIMITS, Noise, plain_sample};
 
 #[test]
 fn texture_leak_is_absorbed_not_predicted() {
