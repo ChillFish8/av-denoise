@@ -14,7 +14,9 @@ pub struct KernelEntry {
     pub spirv: &'static [u8],
     /// Optional zstd dictionary for decompressing `spirv`.
     ///
-    /// When `None`, `spirv` holds raw uncompressed SPIR-V bytes.
+    /// - `None`: `spirv` holds raw uncompressed SPIR-V bytes.
+    /// - `Some(&[])`: `spirv` is zstd-compressed without a dictionary.
+    /// - `Some(dict)` (non-empty): `spirv` is zstd-compressed with `dict`.
     #[cfg(feature = "vulkan")]
     pub spirv_dict: Option<&'static [u8]>,
     #[cfg(feature = "metal")]
@@ -23,7 +25,9 @@ pub struct KernelEntry {
     pub msl: &'static [u8],
     /// Optional zstd dictionary for decompressing `msl`.
     ///
-    /// When `None`, `msl` holds raw uncompressed UTF-8 MSL source bytes.
+    /// - `None`: `msl` holds raw uncompressed UTF-8 MSL source bytes.
+    /// - `Some(&[])`: `msl` is zstd-compressed without a dictionary.
+    /// - `Some(dict)` (non-empty): `msl` is zstd-compressed with `dict`.
     #[cfg(feature = "metal")]
     pub msl_dict: Option<&'static [u8]>,
     pub spec_ids: &'static [u32],
@@ -84,11 +88,11 @@ fn prepared_dictionary(dict: &'static [u8]) -> Arc<DecoderDictionary<'static>> {
     prepared
 }
 
-/// Decompresses one packed kernel with its format's dictionary.
+/// Decompresses one packed kernel, optionally using a prepared zstd dictionary.
 fn decompress(
     name: &'static str,
     packed: &[u8],
-    dictionary: &DecoderDictionary<'static>,
+    dictionary: Option<&DecoderDictionary<'static>>,
 ) -> Result<Vec<u8>, GpuError> {
     let shader_error = |reason: String| GpuError::Shader { name, reason };
 
@@ -106,7 +110,10 @@ fn decompress(
         shader_error(reason)
     })?;
 
-    let decompressor = Decompressor::with_prepared_dictionary(dictionary);
+    let decompressor = match dictionary {
+        Some(dictionary) => Decompressor::with_prepared_dictionary(dictionary),
+        None => Decompressor::new(),
+    };
     let mut decompressor = decompressor.map_err(|error| {
         let reason = error.to_string();
         shader_error(reason)
@@ -120,9 +127,13 @@ fn decompress(
 #[cfg(feature = "vulkan")]
 pub fn spirv_words(entry: &KernelEntry) -> Result<Vec<u32>, GpuError> {
     match entry.spirv_dict {
+        Some([]) => {
+            let bytes = decompress(entry.name, entry.spirv, None)?;
+            words_from_bytes(entry.name, &bytes)
+        },
         Some(dict) => {
             let dictionary = prepared_dictionary(dict);
-            let bytes = decompress(entry.name, entry.spirv, &dictionary)?;
+            let bytes = decompress(entry.name, entry.spirv, Some(&dictionary))?;
             words_from_bytes(entry.name, &bytes)
         },
         None => words_from_bytes(entry.name, entry.spirv),
@@ -148,9 +159,17 @@ pub fn words_from_bytes(name: &'static str, bytes: &[u8]) -> Result<Vec<u32>, Gp
 pub fn msl_source(entry: &KernelEntry, spec: &[u32]) -> Result<String, GpuError> {
     let owned: String;
     let source = match entry.msl_dict {
+        Some([]) => {
+            let bytes = decompress(entry.name, entry.msl, None)?;
+            owned = String::from_utf8(bytes).map_err(|error| GpuError::Shader {
+                name: entry.name,
+                reason: error.to_string(),
+            })?;
+            owned.as_str()
+        },
         Some(dict) => {
             let dictionary = prepared_dictionary(dict);
-            let bytes = decompress(entry.name, entry.msl, &dictionary)?;
+            let bytes = decompress(entry.name, entry.msl, Some(&dictionary))?;
             owned = String::from_utf8(bytes).map_err(|error| GpuError::Shader {
                 name: entry.name,
                 reason: error.to_string(),
@@ -331,5 +350,127 @@ mod tests {
 
         let decoded_dict = msl_source(&dict_entry, &[42]).unwrap();
         assert_eq!(decoded_dict, decoded_raw);
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn spirv_words_decompresses_dictionaryless_zstd() {
+        let expected: [u32; 8] = [
+            0x0723_0203,
+            0x0001_0500,
+            0x0000_0000,
+            0x0000_0010,
+            0x0002_0011,
+            0x0000_0001,
+            0x0003_000e,
+            0x0000_0000,
+        ];
+        let raw_bytes: &[u8] = bytemuck::cast_slice(&expected);
+        let mut compressor = zstd::bulk::Compressor::new(3).expect("create compressor");
+        let compressed = compressor.compress(raw_bytes).expect("compress spirv");
+        let packed: &'static [u8] = Box::leak(compressed.into_boxed_slice());
+
+        let entry = KernelEntry {
+            name: "dictless_spirv_test",
+            entry: "main",
+            spirv: packed,
+            spirv_dict: Some(&[]),
+            #[cfg(feature = "metal")]
+            msl_entry: "",
+            #[cfg(feature = "metal")]
+            msl: &[],
+            #[cfg(feature = "metal")]
+            msl_dict: None,
+            spec_ids: &[],
+            bindings: &[],
+            writable_bindings: 0,
+            push_bytes: 0,
+            workgroup: [1, 1, 1],
+            subgroup_size: None,
+            needs_f16: false,
+            source_hash: 0,
+        };
+
+        let decoded = spirv_words(&entry).expect("decompress dictionary-less spirv");
+        assert_eq!(decoded, expected);
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn spirv_words_rejects_dictionary_compressed_frame_without_dict() {
+        let raw: Vec<u32> = (0_u32..32).map(|i| i.wrapping_mul(0x9e37_79b9)).collect();
+        let raw_bytes: &[u8] = bytemuck::cast_slice(&raw);
+        let dict_bytes: &'static [u8] = Box::leak(raw_bytes.to_vec().into_boxed_slice());
+        let mut compressor =
+            zstd::bulk::Compressor::with_dictionary(3, dict_bytes).expect("create dict compressor");
+        let compressed = compressor.compress(raw_bytes).expect("compress with dict");
+        let packed: &'static [u8] = Box::leak(compressed.into_boxed_slice());
+
+        let entry = KernelEntry {
+            name: "missing_dict_test",
+            entry: "main",
+            spirv: packed,
+            spirv_dict: Some(&[]),
+            #[cfg(feature = "metal")]
+            msl_entry: "",
+            #[cfg(feature = "metal")]
+            msl: &[],
+            #[cfg(feature = "metal")]
+            msl_dict: None,
+            spec_ids: &[],
+            bindings: &[],
+            writable_bindings: 0,
+            push_bytes: 0,
+            workgroup: [1, 1, 1],
+            subgroup_size: None,
+            needs_f16: false,
+            source_hash: 0,
+        };
+
+        let error = spirv_words(&entry).expect_err("dict-compressed frame must fail without dict");
+        assert!(matches!(
+            error,
+            GpuError::Shader {
+                name: "missing_dict_test",
+                ..
+            }
+        ));
+    }
+
+    #[cfg(feature = "metal")]
+    #[test]
+    fn msl_source_decompresses_dictionaryless_zstd() {
+        let raw = b"#include <metal_stdlib>\nkernel void noop() {}\n";
+        let mut compressor = zstd::bulk::Compressor::new(3).expect("create compressor");
+        let compressed = compressor.compress(raw).expect("compress msl");
+        let packed: &'static [u8] = Box::leak(compressed.into_boxed_slice());
+
+        let entry = KernelEntry {
+            name: "dictless_msl_test",
+            #[cfg(feature = "vulkan")]
+            entry: "",
+            #[cfg(feature = "vulkan")]
+            spirv: &[],
+            #[cfg(feature = "vulkan")]
+            spirv_dict: None,
+            msl_entry: "noop",
+            msl: packed,
+            msl_dict: Some(&[]),
+            spec_ids: &[1],
+            bindings: &[],
+            writable_bindings: 0,
+            push_bytes: 0,
+            workgroup: [1, 1, 1],
+            #[cfg(feature = "vulkan")]
+            subgroup_size: None,
+            needs_f16: false,
+            source_hash: 0,
+        };
+
+        let decoded = msl_source(&entry, &[42]).expect("decompress dictionary-less msl");
+        assert_eq!(
+            decoded,
+            "#define AVD_SPEC_1 42u\n#include <metal_stdlib>\nkernel void noop() {}\n"
+        );
     }
 }
