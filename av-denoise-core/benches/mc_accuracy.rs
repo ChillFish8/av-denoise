@@ -9,13 +9,13 @@
 
 use std::path::PathBuf;
 
-use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
+use av_denoise_core::bench_api::harness::{score, synthesise, Clip, KindScore, MotionClass, Score, Still};
 use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
 use clap::Parser;
 
 /// Grain levels on the 8-bit scale.
-const GRAIN: [f32; 3] = [2.0, 6.0, 12.0];
+const GRAIN: [f32; 4] = [2.0, 6.0, 12.0, 20.0];
 
 struct NamedStill {
     name: String,
@@ -100,6 +100,12 @@ fn run_all(client: &GpuClient, stills: &[NamedStill]) {
                     let class_label = class.label();
 
                     println!("  {:<10} {:<9} grain {grain:>4.0}", still.name, class_label);
+                    if clip_score.cut_hits > 0 || clip_score.cut_misses > 0 || clip_score.false_cuts > 0 {
+                        println!(
+                            "    cuts      hits {}  misses {}  false {}",
+                            clip_score.cut_hits, clip_score.cut_misses, clip_score.false_cuts,
+                        );
+                    }
                     print_kind("plain", &clip_score.plain);
                     print_kind("boundary", &clip_score.boundary);
                     print_kind("occluded", &clip_score.occluded);

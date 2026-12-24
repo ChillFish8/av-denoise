@@ -95,6 +95,29 @@ impl Still {
         Still { width, height, luma }
     }
 
+    /// A procedural layered cel plane with flat regions and crisp 1-px dark ink outlines.
+    pub fn anime_cel(width: u32, height: u32) -> Still {
+        let mut luma = vec![0.35f32; (width * height) as usize];
+        let tile = 24u32;
+        for y in 0..height {
+            for x in 0..width {
+                let idx = (y * width + x) as usize;
+                let cell_x = x % tile;
+                let cell_y = y % tile;
+                let block_id = (x / tile) + (y / tile);
+                if cell_x == 0 || cell_y == 0 {
+                    luma[idx] = 0.08;
+                } else if block_id % 3 == 0 {
+                    luma[idx] = 0.55;
+                } else if block_id % 3 == 1 {
+                    luma[idx] = 0.25;
+                }
+            }
+        }
+
+        Still { width, height, luma }
+    }
+
     /// Samples the still at a fractional position with a Lanczos-3 kernel, clamping to the edge.
     fn sample(&self, sample_x: f32, sample_y: f32) -> f32 {
         const A: i32 = 3;
@@ -137,17 +160,34 @@ pub enum MotionClass {
     HalfPelPan,
     Zoom,
     CutOut,
+    DarkLowContrast,
+    AnimeOn2s,
+    AnimeOn3s,
+    AnimeParallax,
+    DarkSceneCut,
+    DarkFade,
+    HighGrainFlat,
 }
 
 /// Scale per frame of the zoom class.
 const ZOOM_PER_FRAME: f32 = 1.01;
 
+/// Brightness factor per frame for the dark fade class.
+const DARK_FADE_PER_FRAME: f32 = 0.85;
+
 impl MotionClass {
-    pub const ALL: [MotionClass; 4] = [
+    pub const ALL: [MotionClass; 11] = [
         MotionClass::IntegerPan,
         MotionClass::HalfPelPan,
         MotionClass::Zoom,
         MotionClass::CutOut,
+        MotionClass::DarkLowContrast,
+        MotionClass::AnimeOn2s,
+        MotionClass::AnimeOn3s,
+        MotionClass::AnimeParallax,
+        MotionClass::DarkSceneCut,
+        MotionClass::DarkFade,
+        MotionClass::HighGrainFlat,
     ];
 
     pub fn label(self) -> &'static str {
@@ -156,16 +196,28 @@ impl MotionClass {
             MotionClass::HalfPelPan => "pan_half",
             MotionClass::Zoom => "zoom",
             MotionClass::CutOut => "cutout",
+            MotionClass::DarkLowContrast => "dark_low",
+            MotionClass::AnimeOn2s => "anime_2s",
+            MotionClass::AnimeOn3s => "anime_3s",
+            MotionClass::AnimeParallax => "parallax",
+            MotionClass::DarkSceneCut => "dark_cut",
+            MotionClass::DarkFade => "dark_fade",
+            MotionClass::HighGrainFlat => "hi_grain",
         }
     }
 
     /// Per-frame velocity of the moving content, in pixels.
     pub fn velocity(self) -> [f32; 2] {
         match self {
-            MotionClass::IntegerPan => [3.0, 1.0],
+            MotionClass::IntegerPan | MotionClass::DarkLowContrast => [3.0, 1.0],
             MotionClass::HalfPelPan => [2.5, 0.5],
-            MotionClass::Zoom => [0.0, 0.0],
+            MotionClass::Zoom | MotionClass::HighGrainFlat => [0.0, 0.0],
             MotionClass::CutOut => [4.0, 2.0],
+            MotionClass::AnimeOn2s => [24.0, -8.0],
+            MotionClass::AnimeOn3s => [40.0, 0.0],
+            MotionClass::AnimeParallax => [24.0, -6.0],
+            MotionClass::DarkSceneCut => [2.0, 0.0],
+            MotionClass::DarkFade => [2.0, 1.0],
         }
     }
 
@@ -195,15 +247,70 @@ pub struct Clip {
     pub truth: Vec<Vec<[f32; 2]>>,
     /// `occluded[t][pixel]` is true when that pixel has no true match in neighbour `t`.
     pub occluded: Vec<Vec<bool>>,
+    /// `expected_cuts[t]` is true when neighbour `t` lies across a scene cut from the centre.
+    pub expected_cuts: Vec<bool>,
+}
+
+/// Quantizes a normalized luma sample into the 8-bit dark band `18..=35 / 255`.
+fn dark_low_contrast_quantize(sample: f32) -> f32 {
+    let scaled = 18.0 + sample.clamp(0.0, 1.0) * 17.0;
+    scaled.round().clamp(18.0, 35.0) / 255.0
+}
+
+/// Independent dark still for the post-cut side of `DarkSceneCut`.
+fn dark_cut_partner(width: u32, height: u32) -> Still {
+    let mut luma = vec![0.0f32; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let phase_x = (width - 1 - x) as f32 * 0.47 + 1.3;
+            let phase_y = (height - 1 - y) as f32 * 0.39 + 0.7;
+            let value = 0.5 + 0.35 * (phase_x.cos() * phase_y.sin()) + 0.15 * ((phase_x + phase_y).sin());
+            luma[(y * width + x) as usize] = value.clamp(0.0, 1.0);
+        }
+    }
+
+    Still { width, height, luma }
+}
+
+/// Returns the stepped cel jump index relative to the centre frame for held-frame cadences.
+fn cadence_step_delta(radius: u32, k: i32, cadence: i32) -> i32 {
+    let frame_index = k + radius as i32;
+    let centre_slot = radius as i32 / cadence;
+    let frame_slot = frame_index / cadence;
+
+    frame_slot - centre_slot
 }
 
 /// Where the centre frame's background pixel `(x, y)` sits in the frame at offset `k`.
-fn background_displacement(class: MotionClass, k: i32, x: u32, y: u32, width: u32, height: u32) -> [f32; 2] {
+fn background_displacement(
+    class: MotionClass,
+    radius: u32,
+    k: i32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> [f32; 2] {
     match class {
-        MotionClass::IntegerPan | MotionClass::HalfPelPan => {
+        MotionClass::IntegerPan
+        | MotionClass::HalfPelPan
+        | MotionClass::DarkLowContrast
+        | MotionClass::DarkSceneCut
+        | MotionClass::DarkFade => {
             let velocity = class.velocity();
             [velocity[0] * k as f32, velocity[1] * k as f32]
         },
+        MotionClass::AnimeOn2s => {
+            let velocity = class.velocity();
+            let steps = cadence_step_delta(radius, k, 2) as f32;
+            [velocity[0] * steps, velocity[1] * steps]
+        },
+        MotionClass::AnimeOn3s => {
+            let velocity = class.velocity();
+            let steps = cadence_step_delta(radius, k, 3) as f32;
+            [velocity[0] * steps, velocity[1] * steps]
+        },
+        MotionClass::AnimeParallax => [4.0 * k as f32, 0.0],
         MotionClass::Zoom => {
             let scale = ZOOM_PER_FRAME.powi(k);
             let centre_x = width as f32 / 2.0;
@@ -213,7 +320,7 @@ fn background_displacement(class: MotionClass, k: i32, x: u32, y: u32, width: u3
                 (y as f32 - centre_y) * (scale - 1.0),
             ]
         },
-        MotionClass::CutOut => [0.0, 0.0],
+        MotionClass::CutOut | MotionClass::HighGrainFlat => [0.0, 0.0],
     }
 }
 
@@ -244,6 +351,8 @@ pub fn synthesise(still: &Still, class: MotionClass, radius: u32, sigma: f32, se
     let pixels = (width * height) as usize;
     let (rect_x, rect_y, side) = MotionClass::cut_out_rect(width, height);
     let velocity = class.velocity();
+    let has_foreground_rect = matches!(class, MotionClass::CutOut | MotionClass::AnimeParallax);
+    let cut_partner = (class == MotionClass::DarkSceneCut).then(|| dark_cut_partner(width, height));
 
     let in_rect_at = |x: f32, y: f32, k: i32| -> bool {
         let origin_x = rect_x as f32 + velocity[0] * k as f32;
@@ -258,17 +367,38 @@ pub fn synthesise(still: &Still, class: MotionClass, radius: u32, sigma: f32, se
         for y in 0..height {
             for x in 0..width {
                 let idx = (y * width + x) as usize;
-                let value = if class == MotionClass::CutOut && in_rect_at(x as f32, y as f32, k) {
-                    // The rectangle's content, read from where it sat in the centre.
-                    still.sample(
-                        x as f32 - velocity[0] * k as f32,
-                        y as f32 - velocity[1] * k as f32,
-                    )
+                let value = if class == MotionClass::HighGrainFlat {
+                    0.5
+                } else if class == MotionClass::DarkSceneCut && k > 0 {
+                    let partner = cut_partner
+                        .as_ref()
+                        .expect("dark cut partner exists for DarkSceneCut");
+                    let sampled = partner.sample(x as f32, y as f32);
+                    dark_low_contrast_quantize(sampled)
+                } else if has_foreground_rect && in_rect_at(x as f32, y as f32, k) {
+                    if class == MotionClass::AnimeParallax {
+                        let local_x = (x as f32 - (rect_x as f32 + velocity[0] * k as f32)).floor() as i32;
+                        let local_y = (y as f32 - (rect_y as f32 + velocity[1] * k as f32)).floor() as i32;
+                        let on_border = local_x == 0
+                            || local_y == 0
+                            || local_x == side as i32 - 1
+                            || local_y == side as i32 - 1;
+                        if on_border {
+                            0.08
+                        } else {
+                            0.75
+                        }
+                    } else {
+                        still.sample(
+                            x as f32 - velocity[0] * k as f32,
+                            y as f32 - velocity[1] * k as f32,
+                        )
+                    }
                 } else {
-                    let displacement = background_displacement(class, k, x, y, width, height);
+                    let displacement = background_displacement(class, radius, k, x, y, width, height);
                     // The frame at k shows the centre's pixel p at p + d, so pixel (x, y) here
                     // comes from the centre's (x, y) - d. For a pan and a zoom the inverse is exact.
-                    match class {
+                    let base = match class {
                         MotionClass::Zoom => {
                             let scale = ZOOM_PER_FRAME.powi(k);
                             let source_x = width as f32 / 2.0 + (x as f32 - width as f32 / 2.0) / scale;
@@ -276,6 +406,16 @@ pub fn synthesise(still: &Still, class: MotionClass, radius: u32, sigma: f32, se
                             still.sample(source_x, source_y)
                         },
                         _ => still.sample(x as f32 - displacement[0], y as f32 - displacement[1]),
+                    };
+                    match class {
+                        MotionClass::DarkLowContrast | MotionClass::DarkSceneCut => {
+                            dark_low_contrast_quantize(base)
+                        },
+                        MotionClass::DarkFade => {
+                            let dark_base = 0.08 + base * 0.14;
+                            (dark_base * DARK_FADE_PER_FRAME.powi(k)).clamp(0.0, 1.0)
+                        },
+                        _ => base,
                     }
                 };
                 let noise = if sigma > 0.0 {
@@ -294,24 +434,30 @@ pub fn synthesise(still: &Still, class: MotionClass, radius: u32, sigma: f32, se
     let neighbours = (2 * radius) as usize;
     let mut truth = vec![vec![[0.0f32; 2]; pixels]; neighbours];
     let mut occluded = vec![vec![false; pixels]; neighbours];
+    let mut expected_cuts = vec![false; neighbours];
     for k in -(radius as i32)..=(radius as i32) {
         if k == 0 {
             continue;
         }
 
         let t = neighbour_idx_for_k(radius, k) as usize;
+        if class == MotionClass::DarkSceneCut && k > 0 {
+            expected_cuts[t] = true;
+            continue;
+        }
+
         for y in 0..height {
             for x in 0..width {
                 let idx = (y * width + x) as usize;
-                let foreground = class == MotionClass::CutOut && in_rect_at(x as f32, y as f32, 0);
+                let foreground = has_foreground_rect && in_rect_at(x as f32, y as f32, 0);
                 let displacement = if foreground {
                     [velocity[0] * k as f32, velocity[1] * k as f32]
                 } else {
-                    background_displacement(class, k, x, y, width, height)
+                    background_displacement(class, radius, k, x, y, width, height)
                 };
                 truth[t][idx] = displacement;
 
-                if class == MotionClass::CutOut && !foreground {
+                if has_foreground_rect && !foreground {
                     let moved_x = x as f32 + displacement[0];
                     let moved_y = y as f32 + displacement[1];
                     occluded[t][idx] = in_rect_at(moved_x, moved_y, k);
@@ -327,6 +473,7 @@ pub fn synthesise(still: &Still, class: MotionClass, radius: u32, sigma: f32, se
         frames,
         truth,
         occluded,
+        expected_cuts,
     }
 }
 
@@ -476,5 +623,132 @@ mod tests {
         let pgm = b"P5\n70000 70000\n255\n".to_vec();
         let error = Still::from_pgm(&pgm).expect_err("an overflowing header must be rejected");
         assert!(error.contains("truncated"), "got {error}");
+    }
+
+    #[test]
+    fn dark_low_contrast_stays_in_8bit_luma_18_to_35_band() {
+        let still = Still::synthetic(64, 48);
+        let clip = synthesise(&still, MotionClass::DarkLowContrast, 1, 0.0, 1);
+        let low = 18.0 / 255.0;
+        let high = 35.0 / 255.0;
+        for frame in &clip.frames {
+            for &sample in frame {
+                assert!(
+                    sample >= low - 1e-6 && sample <= high + 1e-6,
+                    "dark low-contrast sample {sample} outside 18..=35 / 255"
+                );
+                let code = (sample * 255.0).round();
+                assert!(
+                    (sample - code / 255.0).abs() < 1e-6,
+                    "sample {sample} must be 8-bit quantized"
+                );
+            }
+        }
+
+        assert_eq!(clip.truth[1][0], [3.0, 1.0]);
+        assert_eq!(clip.expected_cuts, vec![false, false]);
+    }
+
+    #[test]
+    fn anime_on_2s_and_3s_hold_identical_frames_with_large_cel_jumps() {
+        let cel = Still::anime_cel(128, 96);
+        let clip_2s = synthesise(&cel, MotionClass::AnimeOn2s, 2, 0.0, 1);
+        assert_eq!(clip_2s.frames.len(), 5);
+        assert_eq!(clip_2s.expected_cuts, vec![false; 4]);
+        // At radius 2, frame indices 0..5 correspond to offsets -2, -1, 0, +1, +2.
+        // Cadence on 2s holds pairs: indices (0, 1) and (2, 3) are identical, jump occurs at 1->2 and 3->4.
+        assert_eq!(clip_2s.frames[0], clip_2s.frames[1]);
+        assert_eq!(clip_2s.frames[2], clip_2s.frames[3]);
+        assert_ne!(clip_2s.frames[1], clip_2s.frames[2]);
+        assert_ne!(clip_2s.frames[3], clip_2s.frames[4]);
+        // Centre (idx 2) -> +1 (idx 3) is held (0 shift), centre -> +2 (idx 4) is one [24, -8] jump.
+        let idx_pos1 = neighbour_idx_for_k(2, 1) as usize;
+        let idx_pos2 = neighbour_idx_for_k(2, 2) as usize;
+        assert_eq!(clip_2s.truth[idx_pos1][0], [0.0, 0.0]);
+        assert_eq!(clip_2s.truth[idx_pos2][0], [24.0, -8.0]);
+
+        let clip_3s = synthesise(&cel, MotionClass::AnimeOn3s, 2, 0.0, 1);
+        assert_eq!(clip_3s.expected_cuts, vec![false; 4]);
+        // Cadence on 3s holds triples: indices (0, 1, 2) are identical, jump at 2->3, then (3, 4) identical.
+        assert_eq!(clip_3s.frames[0], clip_3s.frames[1]);
+        assert_eq!(clip_3s.frames[1], clip_3s.frames[2]);
+        assert_ne!(clip_3s.frames[2], clip_3s.frames[3]);
+        assert_eq!(clip_3s.frames[3], clip_3s.frames[4]);
+        assert_eq!(clip_3s.truth[idx_pos1][0], [40.0, 0.0]);
+        assert_eq!(clip_3s.truth[idx_pos2][0], [40.0, 0.0]);
+    }
+
+    #[test]
+    fn anime_parallax_has_distinct_foreground_and_background_velocities_and_1px_ink() {
+        let cel = Still::anime_cel(160, 120);
+        let clip = synthesise(&cel, MotionClass::AnimeParallax, 1, 0.0, 1);
+        let width = clip.width;
+        let (rect_x, rect_y, side) = MotionClass::cut_out_rect(clip.width, clip.height);
+
+        // Foreground interior moves at [24, -6] and has flat cel value 0.75.
+        let inside = ((rect_y + side / 2) * width + rect_x + side / 2) as usize;
+        assert_eq!(clip.truth[1][inside], [24.0, -6.0]);
+        assert!((clip.frames[1][inside] - 0.75).abs() < 1e-5);
+
+        // 1-px ink border on the foreground rectangle perimeter is 0.08.
+        let border = (rect_y * width + rect_x + side / 2) as usize;
+        assert!((clip.frames[1][border] - 0.08).abs() < 1e-5);
+
+        // Background moves at [4, 0].
+        let bg_pixel = (4 * width + 4) as usize;
+        assert_eq!(clip.truth[1][bg_pixel], [4.0, 0.0]);
+
+        // Background pixel covered by the moving foreground at k = +1 is occluded.
+        let covered_x = rect_x + side + 4;
+        let covered_y = rect_y + side / 2;
+        let covered = (covered_y * width + covered_x) as usize;
+        assert!(clip.occluded[1][covered]);
+    }
+
+    #[test]
+    fn dark_scene_cut_flags_cut_across_boundary_and_dark_fade_scales_brightness() {
+        let still = Still::synthetic(64, 48);
+        let cut_clip = synthesise(&still, MotionClass::DarkSceneCut, 2, 0.0, 1);
+        let neg2 = neighbour_idx_for_k(2, -2) as usize;
+        let neg1 = neighbour_idx_for_k(2, -1) as usize;
+        let pos1 = neighbour_idx_for_k(2, 1) as usize;
+        let pos2 = neighbour_idx_for_k(2, 2) as usize;
+        assert!(!cut_clip.expected_cuts[neg2]);
+        assert!(!cut_clip.expected_cuts[neg1]);
+        assert!(cut_clip.expected_cuts[pos1]);
+        assert!(cut_clip.expected_cuts[pos2]);
+        for frame in &cut_clip.frames {
+            for &sample in frame {
+                assert!(sample >= 18.0 / 255.0 - 1e-6 && sample <= 35.0 / 255.0 + 1e-6);
+            }
+        }
+
+        let fade_clip = synthesise(&still, MotionClass::DarkFade, 1, 0.0, 1);
+        assert_eq!(fade_clip.expected_cuts, vec![false, false]);
+        let centre_mean: f32 = fade_clip.frames[1].iter().sum::<f32>() / fade_clip.frames[1].len() as f32;
+        let next_mean: f32 = fade_clip.frames[2].iter().sum::<f32>() / fade_clip.frames[2].len() as f32;
+        let ratio = next_mean / centre_mean;
+        assert!(
+            (ratio - 0.85).abs() < 0.05,
+            "expected ~0.85 fade ratio, got {ratio}"
+        );
+    }
+
+    #[test]
+    fn high_grain_flat_has_zero_truth_and_supports_heavy_shot_noise() {
+        let still = Still::synthetic(64, 48);
+        let clean = synthesise(&still, MotionClass::HighGrainFlat, 1, 0.0, 1);
+        assert!(clean.frames[1].iter().all(|&sample| (sample - 0.5).abs() < 1e-6));
+        assert!(clean.truth[0].iter().all(|&mv| mv == [0.0, 0.0]));
+        assert!(clean.truth[1].iter().all(|&mv| mv == [0.0, 0.0]));
+        assert_eq!(clean.expected_cuts, vec![false, false]);
+
+        let noisy = synthesise(&still, MotionClass::HighGrainFlat, 1, 20.0 / 255.0, 1);
+        let variance: f32 = noisy.frames[1]
+            .iter()
+            .map(|&sample| (sample - 0.5) * (sample - 0.5))
+            .sum::<f32>()
+            / noisy.frames[1].len() as f32;
+        assert!((variance.sqrt() - 20.0 / 255.0).abs() < 3.0 / 255.0);
     }
 }

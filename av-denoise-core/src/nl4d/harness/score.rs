@@ -1,6 +1,6 @@
 use super::synth::Clip;
-use crate::collab::PATCH_SIZE;
 use crate::collab::geometry::{ref_pos, refs_along};
+use crate::collab::PATCH_SIZE;
 use crate::nl4d::MotionSnapshot;
 
 /// The inclusive range of blocks whose span contains the patch starting at `patch_start`.
@@ -89,6 +89,9 @@ pub struct Score {
     pub plain: KindScore,
     pub boundary: KindScore,
     pub occluded: KindScore,
+    pub cut_hits: usize,
+    pub cut_misses: usize,
+    pub false_cuts: usize,
 }
 
 impl Score {
@@ -131,6 +134,21 @@ pub fn score(clip: &Clip, snapshot: &MotionSnapshot, refine: u32) -> Score {
     );
 
     for (t, truth) in clip.truth.iter().enumerate() {
+        let detected_cut = percentile(&snapshot.confidence[t], 0.5) <= 0.0;
+        let expected_cut = clip.expected_cuts.get(t).copied().unwrap_or(false);
+        if expected_cut {
+            if detected_cut {
+                result.cut_hits += 1;
+            } else {
+                result.cut_misses += 1;
+            }
+            continue;
+        }
+
+        if detected_cut {
+            result.false_cuts += 1;
+        }
+
         let occluded = &clip.occluded[t];
         for ref_y in 0..refs_along(height) {
             for ref_x in 0..refs_along(width) {
@@ -222,6 +240,7 @@ mod tests {
             frames: vec![vec![0.5; pixels]; 3],
             truth: vec![vec![[-3.0, -1.0]; pixels], vec![[3.0, 1.0]; pixels]],
             occluded: vec![vec![false; pixels]; 2],
+            expected_cuts: vec![false; 2],
         }
     }
 
@@ -367,5 +386,32 @@ mod tests {
             "patches touching column 20 are occluded"
         );
         assert!(scores.plain.patches > 0);
+    }
+
+    #[test]
+    fn cut_lags_track_hits_misses_false_cuts_and_skip_epe() {
+        let mut clip = uniform_clip();
+        clip.expected_cuts = vec![false, true];
+
+        let mut snapshot = uniform_snapshot(3, 1);
+        // Neighbour 0 is non-cut with high confidence; neighbour 1 is cut with negative confidence.
+        snapshot.confidence[0].fill(0.9);
+        snapshot.confidence[1].fill(-1.0);
+        snapshot.vectors[1].fill([99, 99]);
+
+        let hit_score = score(&clip, &snapshot, 2);
+        assert_eq!(hit_score.cut_hits, 1);
+        assert_eq!(hit_score.cut_misses, 0);
+        assert_eq!(hit_score.false_cuts, 0);
+        // EPE must only come from neighbour 0 (zero error), skipping the cut lag's [99, 99].
+        assert_eq!(hit_score.plain.epe_mean(), 0.0);
+
+        // Now flip confidences: neighbour 0 falsely flagged cut, neighbour 1 missed cut.
+        snapshot.confidence[0].fill(-1.0);
+        snapshot.confidence[1].fill(0.8);
+        let miss_score = score(&clip, &snapshot, 2);
+        assert_eq!(miss_score.cut_hits, 0);
+        assert_eq!(miss_score.cut_misses, 1);
+        assert_eq!(miss_score.false_cuts, 1);
     }
 }
