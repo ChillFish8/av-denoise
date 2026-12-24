@@ -3,6 +3,8 @@ pub(crate) mod chroma_map;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod compensate;
 mod context;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod flow;
 pub(crate) mod global;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod luma_ring;

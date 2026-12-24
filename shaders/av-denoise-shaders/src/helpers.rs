@@ -683,6 +683,31 @@ pub(crate) fn plane_ballot_count(mask: UVec4) -> u32 {
     subgroup_ballot_bit_count(mask)
 }
 
+/// Counts the set bits in `value`, as SPIR-V `OpBitCount`.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn bit_count(value: u32) -> u32 {
+    let mut result = 0_u32;
+    // SAFETY: `OpBitCount` is a pure scalar SPIR-V instruction on `u32` with valid stack pointers.
+    unsafe {
+        core::arch::asm!(
+            "%value = OpLoad _ {value}",
+            "%result = OpBitCount typeof*{result} %value",
+            "OpStore {result} %result",
+            value = in(reg) &value,
+            result = in(reg) &mut result,
+        );
+    }
+    result
+}
+
+/// Counts the set bits in `value`.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn bit_count(value: u32) -> u32 {
+    value.count_ones()
+}
+
 /// Reads `slice[index]` from a slice or an array without a bounds check.
 ///
 /// The caller guarantees `index` is in range.
