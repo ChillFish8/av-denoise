@@ -25,7 +25,7 @@ impl Default for FlowParams {
             census_tau_scale: CENSUS_TAU_SCALE,
             weight_census: 0.65,
             weight_mrsad: 0.35,
-            weight_smooth: 0.02,
+            weight_smooth: 0.004,
             smooth_cap: 4.0,
             ic_iters: 4,
             ic_min_active_trits: 12,

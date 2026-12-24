@@ -98,19 +98,45 @@ impl Still {
     /// A procedural layered cel plane with flat regions and crisp 1-px dark ink outlines.
     pub fn anime_cel(width: u32, height: u32) -> Still {
         let mut luma = vec![0.35f32; (width * height) as usize];
-        let tile = 24u32;
+        // Non-periodic architectural cel panels with crisp 1-px dark ink outlines (`0.08`).
+        let v_lines = [19u32, 47, 83, 127, 163, 211, 241];
+        let h_lines = [17u32, 43, 79, 113, 151, 181, 223];
         for y in 0..height {
+            let mut row_id = 0u32;
+            let mut on_h = false;
+            for &line in &h_lines {
+                if y == line {
+                    on_h = true;
+                }
+                if y > line {
+                    row_id += 1;
+                }
+            }
+
             for x in 0..width {
+                let mut col_id = 0u32;
+                let mut on_v = false;
+                for &line in &v_lines {
+                    if x == line {
+                        on_v = true;
+                    }
+                    if x > line {
+                        col_id += 1;
+                    }
+                }
+
                 let idx = (y * width + x) as usize;
-                let cell_x = x % tile;
-                let cell_y = y % tile;
-                let block_id = (x / tile) + (y / tile);
-                if cell_x == 0 || cell_y == 0 {
+                if on_h || on_v {
                     luma[idx] = 0.08;
-                } else if block_id % 3 == 0 {
-                    luma[idx] = 0.55;
-                } else if block_id % 3 == 1 {
-                    luma[idx] = 0.25;
+                } else {
+                    let hash = (col_id.wrapping_mul(7) ^ row_id.wrapping_mul(13)) % 5;
+                    luma[idx] = match hash {
+                        0 => 0.22,
+                        1 => 0.35,
+                        2 => 0.48,
+                        3 => 0.62,
+                        _ => 0.29,
+                    };
                 }
             }
         }

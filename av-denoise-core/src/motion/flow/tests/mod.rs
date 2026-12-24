@@ -1,4 +1,5 @@
 mod guide;
+mod patchmatch;
 mod repeat;
 
 pub(super) fn active_trit_count(descriptor: u32) -> u32 {
