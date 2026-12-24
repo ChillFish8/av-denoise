@@ -1,5 +1,5 @@
 use super::msl::{GAP_PROBE, assemble};
-use crate::spirv::{merge_batches, reflect, short_names, strip_unused_f16};
+use crate::spirv::{group_of, merge_batches, reflect, short_names, strip_unused_f16};
 
 /// The capability and extension lines a module built with f16 support starts with.
 const F16_DECLARATIONS: &str = "OpCapability Shader
@@ -191,4 +191,45 @@ fn merge_batches_rejects_empty_slice() {
 
     let error = result.unwrap_err().to_string();
     assert!(error.contains("empty-slice"), "{error}");
+}
+
+#[test]
+fn group_of_returns_top_level_module_for_nested_and_two_segment_paths() {
+    assert_eq!(
+        group_of("motion::pass::search::pass_quick_search_w32").expect("nested path"),
+        "motion"
+    );
+    assert_eq!(
+        group_of("engine::copy_words").expect("two-segment path"),
+        "engine"
+    );
+    assert_eq!(group_of("nl4d::filter").expect("alphanumeric group"), "nl4d");
+    assert_eq!(
+        group_of("my_group_2::kernel").expect("underscore group"),
+        "my_group_2"
+    );
+}
+
+#[test]
+fn group_of_rejects_root_level_entry_without_module_prefix() {
+    let error = group_of("copy_words")
+        .expect_err("root-level entry must be rejected")
+        .to_string();
+    assert!(error.contains("copy_words"), "{error}");
+    assert!(error.contains("no top-level module prefix"), "{error}");
+}
+
+#[test]
+fn group_of_rejects_invalid_group_identifiers_and_path_segments() {
+    for invalid in [
+        "::copy_words",
+        "Motion::pyramid",
+        "1motion::pyramid",
+        "_hidden::kernel",
+        "../escape::kernel",
+        "a/b::kernel",
+        "my-group::kernel",
+    ] {
+        group_of(invalid).expect_err(&format!("must reject `{invalid}`"));
+    }
 }
