@@ -1,5 +1,6 @@
 mod cases;
 mod chroma;
+mod curve_guard;
 mod diff_measure;
 #[cfg(feature = "vulkan")]
 mod divisors;

@@ -22,6 +22,7 @@ use super::consts::{
     MIN_AR_PIXELS,
     STRENGTH_GROUPS,
 };
+use super::curve_guard::guarded_curve_median;
 use super::fit::{
     bucket_edges,
     finest_scaling_shift,
@@ -442,7 +443,7 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
     let mut parts = Vec::new();
     for (scene_index, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
-            let strength = curve_median(&segment.curves);
+            let strength = guarded_curve_median(&segment.curves, &segment.sigmas);
             let median = slice_median(&segment.sigmas);
             let texture =
                 median.and_then(|value| texture_of(&segment.table, value, edges, options.fine_noise));

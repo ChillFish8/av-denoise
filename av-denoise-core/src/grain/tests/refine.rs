@@ -17,7 +17,7 @@ use super::super::refine::{ClosedLoopFitter, RefineOptions, UnitMeasurement};
 use super::super::repeat::{SeedScore, SeedScorer};
 use super::super::seeds::{FGSE_SEEDS, SeedSigmas};
 use super::super::segment::{FittedEntry, SceneGrain};
-use super::super::table::FitOptions;
+use super::super::table::{FitOptions, build_table_with_scorer, format_table};
 use super::super::template::{ChromaPlane, TemplatePlane};
 use super::synthetic::{ar_field, cell_mean_removed_record};
 
@@ -1685,4 +1685,198 @@ fn new_with_progress_reports_monotonic_bounded_updates() {
         })
         .expect("empty fitter builds");
     assert_eq!(empty_events, vec![(0, 0)]);
+}
+
+fn synthetic_luma_chunk_with_sigma(
+    frames: u32,
+    frame_sigma_val: f64,
+    curve: [f64; CURVE_KNOTS],
+    pixels_per_frame: f64,
+    lags: &[f64; LAG_COUNT],
+) -> GrainChunk {
+    let mut frame_tables = Vec::with_capacity(frames as usize * FRAME_TABLE_LEN);
+    let mut frame_sigma = Vec::with_capacity(frames as usize * LUMA_SIGMA_LEN);
+    for _ in 0..frames {
+        frame_tables.extend(luma_frame_table(frame_sigma_val, pixels_per_frame, lags));
+        frame_sigma.push(frame_sigma_val as f32);
+        for &k in &curve {
+            frame_sigma.push(k as f32);
+        }
+    }
+    GrainChunk {
+        frames,
+        frame_tables,
+        frame_records: Vec::new(),
+        frame_sigma,
+    }
+}
+
+fn synthetic_chroma_chunk_with_sigma(
+    frames: u32,
+    cb_sigma: f64,
+    cr_sigma: f64,
+    cb_curve: [f64; CURVE_KNOTS],
+    cr_curve: [f64; CURVE_KNOTS],
+    pixels_per_frame: f64,
+    cb_lags: &[f64; LAG_COUNT],
+    cr_lags: &[f64; LAG_COUNT],
+) -> GrainChunk {
+    let mut frame_tables = Vec::with_capacity(frames as usize * 2 * FRAME_TABLE_LEN);
+    let mut frame_sigma = Vec::with_capacity(frames as usize * CHROMA_SIGMA_LEN);
+    for _ in 0..frames {
+        frame_tables.extend(luma_frame_table(cb_sigma, pixels_per_frame, cb_lags));
+        frame_tables.extend(luma_frame_table(cr_sigma, pixels_per_frame, cr_lags));
+        frame_sigma.push(cb_sigma as f32);
+        frame_sigma.push(cr_sigma as f32);
+        for &k in &cb_curve {
+            frame_sigma.push(k as f32);
+        }
+        for &k in &cr_curve {
+            frame_sigma.push(k as f32);
+        }
+    }
+    GrainChunk {
+        frames,
+        frame_tables,
+        frame_records: Vec::new(),
+        frame_sigma,
+    }
+}
+
+#[test]
+fn open_loop_and_closed_loop_apply_identical_lever_arm_guard_to_luma_and_chroma() {
+    let luma_curve = [0.42, 1.58, 0.77, 0.86, 0.74].map(|v| v / 255.0);
+    let chroma_curve = [0.40, 1.60, 0.80, 0.80, 0.75].map(|v| v / 255.0);
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![synthetic_luma_chunk_with_sigma(
+            24,
+            0.81 / 255.0,
+            luma_curve,
+            10_000.0,
+            &white_lags(),
+        )],
+        chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
+            24,
+            0.80 / 255.0,
+            0.80 / 255.0,
+            chroma_curve,
+            chroma_curve,
+            10_000.0,
+            &white_lags(),
+            &white_lags(),
+        )],
+    };
+
+    let options = FitOptions::default()
+        .with_chroma(true)
+        .with_static_grain(StaticGrain::All);
+    let mut open_scorer = FastMockScorer;
+    let open_loop = build_table_with_scorer(&[scene.clone()], (24, 1), &options, &mut open_scorer)
+        .expect("open-loop table builds");
+
+    let mut closed_scorer = FastMockScorer;
+    let fitter = ClosedLoopFitter::new(&[scene], &options, &RefineOptions::default(), &mut closed_scorer)
+        .expect("closed-loop fitter builds");
+    let closed_entries = fitter.current_entries();
+    let closed_text = format_table(&closed_entries, (24, 1));
+
+    assert_eq!(
+        closed_text, open_loop.text,
+        "open-loop and Pass-0 closed-loop tables must match identically"
+    );
+
+    let mut sigmas = SeedSigmas::new();
+    let eff_luma = entry_eff_luma(&closed_entries[0], &mut sigmas);
+    let k64_8bit = eff_luma[1] * 255.0;
+    assert!(
+        (k64_8bit - 0.81).abs() < 0.15,
+        "luma k64 must reflect guarded ~0.81 level, not unguarded 1.58 spike (got {k64_8bit:.3})"
+    );
+
+    for plane in 0..2 {
+        let eff_chroma = entry_eff_chroma(&closed_entries[0], plane, &mut sigmas);
+        let ck64_8bit = eff_chroma[1] * 255.0;
+        assert!(
+            (ck64_8bit - 0.80).abs() < 0.15,
+            "chroma plane {plane} k64 must reflect guarded ~0.80 level, not 1.60 spike (got {ck64_8bit:.3})"
+        );
+    }
+}
+
+#[test]
+fn pass0_base_measurement_guards_leveraged_shadow_spike() {
+    let target = [1.2 / 255.0; CURVE_KNOTS];
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![synthetic_luma_chunk_with_sigma(
+            24,
+            1.2 / 255.0,
+            target,
+            10_000.0,
+            &white_lags(),
+        )],
+        chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
+            24,
+            1.2 / 255.0,
+            1.2 / 255.0,
+            target,
+            target,
+            10_000.0,
+            &white_lags(),
+            &white_lags(),
+        )],
+    };
+
+    let options = FitOptions::default()
+        .with_chroma(true)
+        .with_static_grain(StaticGrain::All);
+    let mut scorer = FastMockScorer;
+    let mut fitter = ClosedLoopFitter::new(&[scene], &options, &RefineOptions::default(), &mut scorer)
+        .expect("fitter builds");
+
+    let spiked_base = [0.42, 1.58, 0.77, 0.86, 0.74].map(|v| v / 255.0);
+    let base_meas = UnitMeasurement {
+        unit_id: 0,
+        luma_chunks: vec![synthetic_luma_chunk_with_sigma(
+            24,
+            0.81 / 255.0,
+            spiked_base,
+            10_000.0,
+            &white_lags(),
+        )],
+        chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
+            24,
+            0.81 / 255.0,
+            0.81 / 255.0,
+            spiked_base,
+            spiked_base,
+            10_000.0,
+            &white_lags(),
+            &white_lags(),
+        )],
+        luma_histogram: uniform_histogram(),
+    };
+
+    let summary = fitter.apply_base_measurements(&[base_meas]);
+    assert_eq!(
+        summary.converged_units, 0,
+        "leveraged base spike must not prematurely floor-saturate the unit"
+    );
+
+    let entries = fitter.current_entries();
+    let mut sigmas = SeedSigmas::new();
+    let expected_k64 = (1.2_f64.powi(2) - 0.81_f64.powi(2)).sqrt(); // ≈ 0.885
+    let luma_k64 = entry_eff_luma(&entries[0], &mut sigmas)[1] * 255.0;
+    assert!(
+        (luma_k64 - expected_k64).abs() < 0.15,
+        "luma k64 after Pass-0 base subtraction should be ~{expected_k64:.3}, not 0.0 (got {luma_k64:.3})"
+    );
+    for plane in 0..2 {
+        let chroma_k64 = entry_eff_chroma(&entries[0], plane, &mut sigmas)[1] * 255.0;
+        assert!(
+            (chroma_k64 - expected_k64).abs() < 0.15,
+            "chroma plane {plane} k64 should be ~{expected_k64:.3}, not 0.0 (got {chroma_k64:.3})"
+        );
+    }
 }

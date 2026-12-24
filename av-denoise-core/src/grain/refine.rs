@@ -17,6 +17,7 @@ use super::consts::{
     MIN_AR_PIXELS,
     STRENGTH_GROUPS,
 };
+use super::curve_guard::guarded_curve_median;
 use super::diff_measure::{DiffClipMargins, DiffUnitMeasurement};
 use super::fit::{
     SPECTRUM_STEPS,
@@ -42,7 +43,6 @@ use super::segment::{
     PlaneEntry,
     SceneGrain,
     chunk_luma_sigmas,
-    curve_median,
     pooled_record,
     segment_scene,
     slice_median,
@@ -1938,7 +1938,7 @@ fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> ParsedMeasureme
         luma_curves.extend(c);
     }
 
-    let meas_luma = curve_median(&luma_curves);
+    let meas_luma = guarded_curve_median(&luma_curves, &luma_sigmas);
     let luma_meas_spec = slice_median(&luma_sigmas)
         .and_then(|med| pooled_record(&luma_table, med, edges))
         .and_then(|rec| spectrum_from_record(&rec));
@@ -1990,8 +1990,8 @@ fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> ParsedMeasureme
                     }
                 }
             }
-            let cb_med = curve_median(&curves[0]);
-            let cr_med = curve_median(&curves[1]);
+            let cb_med = guarded_curve_median(&curves[0], &sigmas[0]);
+            let cr_med = guarded_curve_median(&curves[1], &sigmas[1]);
             let meas_c = cb_med.zip(cr_med).map(|(cb, cr)| [cb, cr]);
             let mut pop_c = [[false; CURVE_KNOTS]; CHROMA_PLANES];
             if let Some(mc) = meas_c {
@@ -2858,7 +2858,7 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
     let mut parts = Vec::new();
     for (scene_idx, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
-            let strength = curve_median(&segment.curves);
+            let strength = guarded_curve_median(&segment.curves, &segment.sigmas);
             let median = slice_median(&segment.sigmas);
             let luma_weights = median.and_then(|med| {
                 let rec = pooled_record(&segment.table, med, edges)?;

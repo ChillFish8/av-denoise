@@ -1,11 +1,12 @@
 use super::chunk::{GrainChunk, TableSums};
 use super::consts::{AR_COEFFS, CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
+use super::curve_guard::guarded_curve_median;
 #[cfg(test)]
 use super::fit::quantise_at;
 use super::fit::{scaling_peak, scaling_points_at, undo_mean_removal};
 use super::guard::solve_safe_chroma_ar;
 use super::seeds::SeedSigmas;
-use super::segment::{PlaneEntry, curve_median, pooled_record, slice_median};
+use super::segment::{PlaneEntry, pooled_record, slice_median};
 use super::template::{ChromaPlane, TemplatePlane};
 
 /// A chroma plane's fitted texture.
@@ -89,7 +90,7 @@ fn plane_parts(chunks: &[GrainChunk], plane: ChromaPlane, edges: &[f32]) -> Chro
 
     let median = slice_median(&sigmas);
     let texture = median.and_then(|value| chroma_texture_of(&stats, value, edges));
-    let target = curve_median(&curves);
+    let target = guarded_curve_median(&curves, &sigmas);
 
     ChromaParts {
         table: stats,

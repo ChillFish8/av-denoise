@@ -1,6 +1,7 @@
 mod chroma;
 mod chunk;
 pub(crate) mod consts;
+mod curve_guard;
 mod diff_measure;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod export;
