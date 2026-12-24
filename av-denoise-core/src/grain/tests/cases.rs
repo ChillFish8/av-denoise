@@ -51,7 +51,7 @@ pub(crate) struct SaveCase {
     /// The saved entry they go to.
     pub(crate) entry: u32,
     /// Every neighbour's vectors, two words per block.
-    pub(crate) mv: Vec<i32>,
+    pub(crate) mv: Vec<f32>,
     /// Every neighbour's confidence, one word per block.
     pub(crate) conf: Vec<f32>,
 }
@@ -61,7 +61,9 @@ impl SaveCase {
     /// neighbour 2 into entry 1 of three.
     pub(crate) fn counting(blocks: u32) -> SaveCase {
         let neighbours = 4u32;
-        let mv = (0..neighbours * blocks * 2).map(|i| i as i32 - 50).collect();
+        let mv = (0..neighbours * blocks * 2)
+            .map(|i| (i as f32 - 50.0) * 0.25)
+            .collect();
         let conf = (0..neighbours * blocks).map(|i| i as f32 * 0.01).collect();
 
         SaveCase {
@@ -87,7 +89,7 @@ impl SaveCase {
 /// The saved ring after a copy.
 pub(crate) struct SavedVectors {
     /// Every entry's vectors.
-    pub(crate) saved_mv: Vec<i32>,
+    pub(crate) saved_mv: Vec<f32>,
     /// Every entry's confidence.
     pub(crate) saved_conf: Vec<f32>,
 }
@@ -150,7 +152,7 @@ pub(crate) struct Scene {
     /// The denoised frame `t`.
     pub(crate) out_t: Vec<f32>,
     /// `(dx, dy)` per motion block for `t` to `t + 1`.
-    pub(crate) source_mv: Vec<(i32, i32)>,
+    pub(crate) source_mv: Vec<(f32, f32)>,
     /// The confidence of each motion block.
     pub(crate) source_conf: Vec<f32>,
 }
@@ -165,7 +167,7 @@ impl Scene {
     }
 
     /// The saved vectors, two words per block.
-    pub(crate) fn saved_mv(&self) -> Vec<i32> {
+    pub(crate) fn saved_mv(&self) -> Vec<f32> {
         self.source_mv.iter().flat_map(|&(dx, dy)| [dx, dy]).collect()
     }
 }
@@ -197,7 +199,7 @@ fn add_noise(values: &[f32], sigma: f32, seed: u64, shape: Shape) -> Vec<f32> {
         .collect()
 }
 
-/// Fresh grain each frame over a flat 0.5 base, or 16x16 tiles of 0.4 and 0.6 when `tiled`.
+/// Fresh grain each frame over a flat 0.5 base, or 32x32 tiles of 0.4 and 0.6 when `tiled`.
 ///
 /// `shift` moves the next frame's content by whole pixels, and the saved vectors follow it. The
 /// output is the clean base.
@@ -213,7 +215,7 @@ pub(crate) fn scene_with(
     if tiled {
         for y in 0..shape.height {
             for x in 0..width {
-                let odd = (x / 16 + y / 16) % 2 == 1;
+                let odd = (x / 32 + y / 32) % 2 == 1;
                 base[(y * width + x) as usize] = if odd { 0.6 } else { 0.4 };
             }
         }
@@ -240,6 +242,49 @@ pub(crate) fn scene_with(
         source_t,
         source_next,
         out_t: base,
+        source_mv: vec![(shift.0 as f32, shift.1 as f32); blocks],
+        source_conf: vec![1.0; blocks],
+    }
+}
+
+/// Analytic sub-pixel panning scene over `base_fn` with explicit `grain_t` and `grain_next`.
+///
+/// `source_t(x, y) = base_fn(x, y) + grain_t`, `source_next(x, y) = base_fn(x - shift.0, y - shift.1) + grain_next`,
+/// and `out_t(x, y) = base_fn(x, y)`.
+pub(crate) fn subpixel_shaded_scene(
+    shape: Shape,
+    shift: (f32, f32),
+    base_fn: impl Fn(f32, f32) -> f32,
+    grain_t: &[f32],
+    grain_next: &[f32],
+) -> Scene {
+    let pixels = shape.pixels();
+    let mut source_t = Vec::with_capacity(pixels);
+    let mut source_next = Vec::with_capacity(pixels);
+    let mut out_t = Vec::with_capacity(pixels);
+
+    for y in 0..shape.height {
+        for x in 0..shape.width {
+            let idx = (y * shape.width + x) as usize;
+            let xf = x as f32;
+            let yf = y as f32;
+            let base = base_fn(xf, yf);
+            let shifted_base = base_fn(xf - shift.0, yf - shift.1);
+            out_t.push(base);
+            source_t.push(base + grain_t[idx]);
+            source_next.push(shifted_base + grain_next[idx]);
+        }
+    }
+
+    let blocks = shape.blocks();
+    Scene {
+        shape,
+        channels: 1,
+        channel: 0,
+        luma_band: true,
+        source_t,
+        source_next,
+        out_t,
         source_mv: vec![shift; blocks],
         source_conf: vec![1.0; blocks],
     }

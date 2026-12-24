@@ -1,5 +1,7 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
+use std::f32::consts::{FRAC_1_SQRT_2, PI};
+
 use crate::grain::consts::{
     AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
@@ -18,6 +20,15 @@ use crate::grain::consts::{
 };
 use crate::grain::fit::bucket_of;
 
+const HALO_X: i32 = 6;
+const TILE_W: usize = 20;
+const TILE_H: usize = 11;
+const TILE_LEN: usize = TILE_W * TILE_H;
+const SHIFT_MARGIN: i32 = 2;
+const SHIFT_W: usize = 25;
+const SHIFT_H: usize = 15;
+const TAP_EPSILON: f32 = 1.0e-6;
+
 /// One completed frame's inputs, each pixel holding `channels` interleaved samples.
 pub(super) struct MirrorFrame<'a> {
     pub width: u32,
@@ -31,7 +42,7 @@ pub(super) struct MirrorFrame<'a> {
     pub source_next: &'a [f32],
     pub out_t: &'a [f32],
     /// `(dx, dy)` per motion block for `t` to `t + 1`.
-    pub source_mv: &'a [(i32, i32)],
+    pub source_mv: &'a [(f32, f32)],
     pub source_conf: &'a [f32],
     pub blocks_x: u32,
     pub blocks_y: u32,
@@ -65,23 +76,24 @@ fn sample_index(frame: &MirrorFrame, x: u32, y: u32) -> usize {
     (pixel * frame.channels + frame.channel) as usize
 }
 
-fn warped_index(frame: &MirrorFrame, x: u32, y: u32, shift: (i32, i32)) -> usize {
-    let warped_x = clamp_coord(x as i32 + shift.0, frame.width);
-    let warped_y = clamp_coord(y as i32 + shift.1, frame.height);
-    sample_index(frame, warped_x, warped_y)
+fn clamped_sample(frame: &MirrorFrame, plane: &[f32], x: i32, y: i32) -> f32 {
+    let cx = clamp_coord(x, frame.width);
+    let cy = clamp_coord(y, frame.height);
+
+    plane[sample_index(frame, cx, cy)]
 }
 
 fn in_luma_band(frame: &MirrorFrame, mean: f32) -> bool {
     !frame.luma_band || (mean > LUMA_LOW && mean < LUMA_HIGH)
 }
 
-fn source_grain(frame: &MirrorFrame, x: u32, y: u32) -> f32 {
-    let block = block_of(frame, x / CELL, y / CELL);
-    let next_index = warped_index(frame, x, y, frame.source_mv[block]);
-    let next = frame.source_next[next_index];
-    let current_index = sample_index(frame, x, y);
-    let current = frame.source_t[current_index];
-    (next - current) * std::f32::consts::FRAC_1_SQRT_2
+fn periodic_sinc(distance: f32, tile_size: f32) -> f32 {
+    if distance.abs() < TAP_EPSILON {
+        return 1.0;
+    }
+
+    let angle = PI * distance;
+    angle.sin() / (tile_size * (angle / tile_size).sin())
 }
 
 fn stats_of(values: &[f32]) -> BlockStats {
@@ -96,24 +108,17 @@ fn stats_of(values: &[f32]) -> BlockStats {
     }
 }
 
-fn range_of(values: &[f32]) -> (f32, f32) {
-    let low = values.iter().copied().fold(f32::INFINITY, f32::min);
-    let high = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    (low, high)
-}
-
-/// Adds the cell's lag products to `record`, each pixel against its neighbour at every lag.
-///
-/// `mean` is the cell's mean grain, taken off every pixel and neighbour first.
-fn add_lag_sums(frame: &MirrorFrame, cell_left: u32, cell_top: u32, mean: f32, record: &mut [f64]) {
-    for y in cell_top..cell_top + CELL {
-        for x in cell_left..cell_left + CELL {
-            let centre = (source_grain(frame, x, y) - mean) as f64;
+/// Adds the cell's lag products from its `20 x 11` grain tile to `record`.
+fn add_lag_sums(tile: &[f32; TILE_LEN], mean: f32, record: &mut [f64]) {
+    for py in 0..CELL as usize {
+        for px in 0..CELL as usize {
+            let centre_index = py * TILE_W + px + HALO_X as usize;
+            let centre = (tile[centre_index] - mean) as f64;
 
             for (lane, &(dy, dx)) in LAGS.iter().enumerate() {
-                let neighbour_y = (y as i32 + dy) as u32;
-                let neighbour_x = (x as i32 + dx) as u32;
-                let neighbour = (source_grain(frame, neighbour_x, neighbour_y) - mean) as f64;
+                let ny = (py as i32 + dy) as usize;
+                let nx = (px as i32 + HALO_X + dx) as usize;
+                let neighbour = (tile[ny * TILE_W + nx] - mean) as f64;
                 record[lane] += centre * neighbour;
             }
         }
@@ -122,45 +127,156 @@ fn add_lag_sums(frame: &MirrorFrame, cell_left: u32, cell_top: u32, mean: f32, r
     record[LAG_COUNT] += (CELL * CELL) as f64;
 }
 
-/// Runs the measure kernel's gates and stds on one cell, returning its source stats if accepted.
-fn accepted_cell(frame: &MirrorFrame, cell_x: u32, cell_y: u32) -> Option<BlockStats> {
+/// Runs the measure kernel's 4-phase gates and `25 x 15` periodic-sinc shift on one cell.
+fn accepted_cell_tile(
+    frame: &MirrorFrame,
+    cell_x: u32,
+    cell_y: u32,
+) -> Option<([f32; TILE_LEN], BlockStats)> {
     let cells_x = frame.width / CELL;
     let cells_y = frame.height / CELL;
-    let cell_left = cell_x * CELL;
-    let cell_top = cell_y * CELL;
+    let interior = cell_x >= 1 && cell_x + 2 <= cells_x && cell_y + 2 <= cells_y;
     let block = block_of(frame, cell_x, cell_y);
-    let pixels = (CELL * CELL) as usize;
-    let mut grain = Vec::with_capacity(pixels);
-    let mut clean = Vec::with_capacity(pixels);
-    let mut noisy = Vec::with_capacity(2 * pixels);
+    let (mv_x, mv_y) = frame.source_mv[block];
+    if !frame.has_source
+        || !interior
+        || frame.source_conf[block] < CONF_MIN
+        || !mv_x.is_finite()
+        || !mv_y.is_finite()
+    {
+        return None;
+    }
 
-    for y in cell_top..cell_top + CELL {
-        for x in cell_left..cell_left + CELL {
-            let index = sample_index(frame, x, y);
-            let pixel_grain = source_grain(frame, x, y);
-            grain.push(pixel_grain);
-            clean.push(frame.out_t[index]);
-            noisy.push(frame.source_t[index]);
+    let origin_x = (cell_x * CELL) as i32;
+    let origin_y = (cell_y * CELL) as i32;
 
-            let next_index = warped_index(frame, x, y, frame.source_mv[block]);
-            noisy.push(frame.source_next[next_index]);
+    // Phase 1: core clean mean plus 25x15 shift-footprint clean flatness and slot_t clipping.
+    let mut clean_sum = 0.0_f32;
+    for dy in 0..CELL as i32 {
+        for dx in 0..CELL as i32 {
+            clean_sum += clamped_sample(frame, frame.out_t, origin_x + dx, origin_y + dy);
+        }
+    }
+    let clean_mean = clean_sum / (CELL * CELL) as f32;
+
+    let footprint_x = origin_x - (HALO_X + SHIFT_MARGIN);
+    let footprint_y = origin_y - SHIFT_MARGIN;
+    let mut clean_low = f32::INFINITY;
+    let mut clean_high = f32::NEG_INFINITY;
+    let mut curr_low = f32::INFINITY;
+    let mut curr_high = f32::NEG_INFINITY;
+    for sy in 0..SHIFT_H as i32 {
+        for sx in 0..SHIFT_W as i32 {
+            let clean = clamped_sample(frame, frame.out_t, footprint_x + sx, footprint_y + sy);
+            let curr = clamped_sample(frame, frame.source_t, footprint_x + sx, footprint_y + sy);
+            clean_low = clean_low.min(clean);
+            clean_high = clean_high.max(clean);
+            curr_low = curr_low.min(curr);
+            curr_high = curr_high.max(curr);
         }
     }
 
-    let interior = cell_x >= 1 && cell_x + 2 <= cells_x && cell_y + 2 <= cells_y;
-    let grain_stats = stats_of(&grain);
-    let clean_stats = stats_of(&clean);
-    let (clean_low, clean_high) = range_of(&clean);
-    let (noisy_low, noisy_high) = range_of(&noisy);
-    let shared_ok = frame.has_source
-        && clean_high - clean_low < FLAT_RANGE
-        && in_luma_band(frame, clean_stats.mean)
-        && noisy_low >= CLIP_LOW
-        && noisy_high <= CLIP_HIGH;
-    let source_ok =
-        shared_ok && interior && frame.source_conf[block] >= CONF_MIN && grain_stats.std > STD_MIN;
+    if (clean_high - clean_low) >= FLAT_RANGE
+        || !in_luma_band(frame, clean_mean)
+        || curr_low < CLIP_LOW
+        || curr_high > CLIP_HIGH
+    {
+        return None;
+    }
 
-    source_ok.then_some(grain_stats)
+    // Phase 2: warp slot_next onto the 20x11 lag tile using the centre cell's single MV.
+    let whole_x = mv_x.round_ties_even() as i32;
+    let whole_y = mv_y.round_ties_even() as i32;
+    let frac_x = mv_x - whole_x as f32;
+    let frac_y = mv_y - whole_y as f32;
+    let tile_origin_x = origin_x - HALO_X;
+    let tile_origin_y = origin_y;
+
+    let mut tile = [0.0_f32; TILE_LEN];
+    let mut next_low = f32::INFINITY;
+    let mut next_high = f32::NEG_INFINITY;
+
+    if frac_x.abs() < TAP_EPSILON && frac_y.abs() < TAP_EPSILON {
+        for ty in 0..TILE_H {
+            for tx in 0..TILE_W {
+                let curr_x = tile_origin_x + tx as i32;
+                let curr_y = tile_origin_y + ty as i32;
+                let curr_val = clamped_sample(frame, frame.source_t, curr_x, curr_y);
+                let next_val = clamped_sample(frame, frame.source_next, curr_x + whole_x, curr_y + whole_y);
+                next_low = next_low.min(next_val);
+                next_high = next_high.max(next_val);
+                tile[ty * TILE_W + tx] = (next_val - curr_val) * FRAC_1_SQRT_2;
+            }
+        }
+    } else {
+        let shift_origin_x = tile_origin_x + whole_x - SHIFT_MARGIN;
+        let shift_origin_y = tile_origin_y + whole_y - SHIFT_MARGIN;
+        let mut shift_tile = [0.0_f32; SHIFT_W * SHIFT_H];
+        for sy in 0..SHIFT_H {
+            for sx in 0..SHIFT_W {
+                let sample = clamped_sample(
+                    frame,
+                    frame.source_next,
+                    shift_origin_x + sx as i32,
+                    shift_origin_y + sy as i32,
+                );
+                next_low = next_low.min(sample);
+                next_high = next_high.max(sample);
+                shift_tile[sy * SHIFT_W + sx] = sample;
+            }
+        }
+
+        let mut shift_rows = [0.0_f32; SHIFT_H * TILE_W];
+        for sy in 0..SHIFT_H {
+            for tx in 0..TILE_W {
+                let mut sum = 0.0_f32;
+                for sx in 0..SHIFT_W {
+                    let distance = (SHIFT_MARGIN + tx as i32 - sx as i32) as f32 + frac_x;
+                    let weight = periodic_sinc(distance, SHIFT_W as f32);
+                    sum = shift_tile[sy * SHIFT_W + sx].mul_add(weight, sum);
+                }
+                shift_rows[sy * TILE_W + tx] = sum;
+            }
+        }
+
+        for ty in 0..TILE_H {
+            for tx in 0..TILE_W {
+                let mut next_val = 0.0_f32;
+                for sy in 0..SHIFT_H {
+                    let distance = (SHIFT_MARGIN + ty as i32 - sy as i32) as f32 + frac_y;
+                    let weight = periodic_sinc(distance, SHIFT_H as f32);
+                    next_val = shift_rows[sy * TILE_W + tx].mul_add(weight, next_val);
+                }
+                let curr_val = clamped_sample(
+                    frame,
+                    frame.source_t,
+                    tile_origin_x + tx as i32,
+                    tile_origin_y + ty as i32,
+                );
+                next_low = next_low.min(next_val);
+                next_high = next_high.max(next_val);
+                tile[ty * TILE_W + tx] = (next_val - curr_val) * FRAC_1_SQRT_2;
+            }
+        }
+    }
+
+    // Phase 3: core 8x8 grain stats and slot_next clipping gate.
+    if next_low < CLIP_LOW || next_high > CLIP_HIGH {
+        return None;
+    }
+
+    let mut core_grain = Vec::with_capacity((CELL * CELL) as usize);
+    for py in 0..CELL as usize {
+        for px in 0..CELL as usize {
+            core_grain.push(tile[py * TILE_W + px + HALO_X as usize]);
+        }
+    }
+    let grain_stats = stats_of(&core_grain);
+    if grain_stats.std <= STD_MIN {
+        return None;
+    }
+
+    Some((tile, grain_stats))
 }
 
 /// Runs the measure kernel's maths on the host.
@@ -171,12 +287,10 @@ pub(super) fn mirror_measure(frame: &MirrorFrame, edges: &[f32]) -> MirrorRecord
 
     for cell_y in 0..cells_y {
         for cell_x in 0..cells_x {
-            if let Some(grain_stats) = accepted_cell(frame, cell_x, cell_y) {
+            if let Some((tile, grain_stats)) = accepted_cell_tile(frame, cell_x, cell_y) {
                 let group = bucket_of(grain_stats.std, edges) / BUCKETS_PER_GROUP;
                 let record = &mut autocov[group * AUTOCOV_LEN..(group + 1) * AUTOCOV_LEN];
-                let cell_left = cell_x * CELL;
-                let cell_top = cell_y * CELL;
-                add_lag_sums(frame, cell_left, cell_top, grain_stats.mean, record);
+                add_lag_sums(&tile, grain_stats.mean, record);
             }
         }
     }
@@ -212,7 +326,7 @@ impl StillStream {
 /// confidence, and sums each chunk of `CHUNK_FRAMES` frames.
 pub(super) fn mirror_still_chunks(stream: &StillStream, edges: &[f32]) -> Vec<MirrorRecord> {
     let frame_count = stream.sources.len();
-    let still_mv = vec![(0, 0); stream.blocks()];
+    let still_mv = vec![(0.0_f32, 0.0_f32); stream.blocks()];
     let full_conf = vec![1.0f32; stream.blocks()];
     let mut chunks: Vec<MirrorRecord> = Vec::new();
 

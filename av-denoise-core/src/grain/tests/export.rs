@@ -16,11 +16,12 @@ use crate::grain::consts::{
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
     LAG_COUNT,
+    LAGS,
     LUMA_SIGMA_LEN,
     STRENGTH_GROUPS,
 };
 use crate::grain::export::{GrainExport, LastFields};
-use crate::grain::fit::bucket_edges;
+use crate::grain::fit::{bucket_edges, undo_mean_removal};
 use crate::grain::segment::SceneGrain;
 use crate::grain::{FitOptions, GrainGeometry, MeasuredPlanes};
 use crate::motion::Subsampling;
@@ -29,7 +30,7 @@ use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::denoiser::buffer_sizes;
-use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
+use crate::nl4d::{Nl4dDenoiser, Nl4dParams, StabilizeStrength};
 use crate::options::{ChannelMode, HqParams};
 use crate::testing::signals::centre;
 use crate::testing::test_gpu_client;
@@ -42,8 +43,8 @@ const PAN_HEIGHT: u32 = 128;
 const PAN_STEP: (i32, i32) = (3, 2);
 /// Side length of each flat tile in the panning content.
 ///
-/// Small enough that a vector off by a frame's motion pairs most flat cells across a tile edge.
-const PAN_TILE: i32 = 12;
+/// Wide enough for interior cells to fit a 25x15 shift footprint cleanly inside a single flat tile.
+const PAN_TILE: i32 = 48;
 const SIGMA: f32 = 3.0 / 255.0;
 const FLICKER: f32 = 2.0 / 255.0;
 /// The lane of lag `(0, 3)` in a record.
@@ -85,7 +86,7 @@ const GRID_CHROMA_HEIGHT: u32 = GRID_HEIGHT / 2;
 /// How far the tiled content moves each frame, in chroma pixels.
 const CHROMA_PAN: u32 = 4;
 /// Side length of each flat chroma tile.
-const CHROMA_TILE: u32 = 24;
+const CHROMA_TILE: u32 = 48;
 const GRID_FRAMES: usize = 12 + lookahead_frames(2) as usize;
 /// How far a panned lag may sit from the still one, relative to the still variance.
 const GRID_TOLERANCE: f64 = 0.02;
@@ -823,7 +824,7 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(radius);
-    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, false)
+    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true)
         .expect("luma motion ring");
     let model_depth = 32;
     let mut producer =
@@ -909,4 +910,199 @@ fn chroma_measure_reads_vectors_on_the_chroma_grid() {
             still_lags[lane]
         );
     }
+}
+
+fn unbiased_lag_correlation(table: &TableSums, dy: i32, dx: i32) -> f64 {
+    let lane = LAGS
+        .iter()
+        .position(|&lag| lag == (dy, dx))
+        .expect("requested lag exists in LAGS");
+    let mut record = vec![0.0_f64; AUTOCOV_LEN];
+    for group in 0..STRENGTH_GROUPS {
+        let sums = table.group_autocov(group);
+        for (dst, &val) in record[..LAG_COUNT].iter_mut().zip(sums) {
+            *dst += val;
+        }
+        record[LAG_COUNT] += table.pixels[group];
+    }
+
+    assert!(record[LAG_COUNT] > 0.0, "expected accepted source pixels");
+    let unbiased = undo_mean_removal(&record);
+    assert!(unbiased[0] > 0.0, "expected positive zero-lag autocovariance");
+
+    unbiased[lane] / unbiased[0]
+}
+
+fn shaded_tiled_plane(width: u32, height: u32, tile: f32, offset: f32, seed: u64) -> Vec<f32> {
+    let grain = gaussian_field(width as usize, height as usize, seed);
+    let mut plane = Vec::with_capacity(grain.len());
+
+    for y in 0..height {
+        for x in 0..width {
+            let sx = x as f32 + offset;
+            let sy = y as f32;
+            let tx = (sx / tile).floor() as i32;
+            let ty = (sy / tile).floor() as i32;
+            let base = if (tx + ty).rem_euclid(2) == 1 {
+                0.6_f32
+            } else {
+                0.4_f32
+            };
+            let shading = (1.8_f32 / 255.0_f32) * (2.0 * std::f32::consts::PI * sx / 16.0).sin();
+            let sample = grain[(y * width + x) as usize] as f32;
+            plane.push(base + shading + SIGMA * sample);
+        }
+    }
+
+    plane
+}
+
+#[test]
+fn subpixel_panning_420_luma_and_chroma_export_recovers_unbiased_lags() {
+    let client = make_client();
+    let luma_params = Nl4dParams {
+        grain_data: true,
+        ..Nl4dParams::default()
+    };
+    let chroma_params = Nl4dParams {
+        channels: ChannelMode::Chroma,
+        grain_data: true,
+        ..Nl4dParams::default()
+    };
+
+    let align = StorageAlign::from_gpu_client(&client);
+    let radius = chroma_params.temporal_radius;
+    let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
+    let reading_slots = lookahead_frames(radius);
+    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true)
+        .expect("luma motion ring");
+    let model_depth = 32;
+    let mut producer =
+        PairModelProducer::new(&client, GRID_WIDTH, GRID_HEIGHT, SampleFormat::F32, model_depth)
+            .expect("model producer");
+    let model_ring = ModelRing::from_buffer(producer.models().clone(), model_depth);
+    let (luma_motion, chroma_motion) = SharedMotion::pair(model_ring, Some(ring));
+
+    let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
+    let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)
+        .expect("chroma pass");
+
+    luma.set_shared_motion(luma_motion).expect("luma motion");
+    chroma.set_shared_motion(chroma_motion).expect("chroma motion");
+
+    for frame_index in 0..GRID_FRAMES as u32 {
+        let luma_offset = 3.0_f32 * frame_index as f32;
+        let chroma_offset = 1.5_f32 * frame_index as f32;
+        let seed = 3 * frame_index as u64 + 900;
+        let luma_frame = shaded_tiled_plane(GRID_WIDTH, GRID_HEIGHT, 96.0, luma_offset, seed);
+        let cb_plane = shaded_tiled_plane(
+            GRID_CHROMA_WIDTH,
+            GRID_CHROMA_HEIGHT,
+            48.0,
+            chroma_offset,
+            seed + 1,
+        );
+        let cr_plane = shaded_tiled_plane(
+            GRID_CHROMA_WIDTH,
+            GRID_CHROMA_HEIGHT,
+            48.0,
+            chroma_offset,
+            seed + 2,
+        );
+        let chroma_frame: Vec<f32> = cb_plane
+            .iter()
+            .zip(&cr_plane)
+            .flat_map(|(&cb, &cr)| [cb, cr])
+            .collect();
+
+        let luma_buf = upload(&client, &luma_frame);
+        producer
+            .push(&client, &luma_buf, frame_index)
+            .expect("model push");
+        luma.push_frame(&luma_frame);
+        luma.denoise().expect("luma denoise");
+
+        let centred_chroma = centre(&chroma_frame, 2);
+        chroma.push_frame(&centred_chroma);
+        chroma.denoise().expect("chroma denoise");
+    }
+
+    let luma_chunks = luma.drain_grain_chunks().expect("luma drain");
+    let chroma_chunks = chroma.drain_grain_chunks().expect("chroma drain");
+    let luma_table = merged_table(&luma_chunks);
+    let cb_table = merged_chroma_table(&chroma_chunks, 0);
+    let cr_table = merged_chroma_table(&chroma_chunks, 1);
+
+    assert!(total_pixels(&luma_table) > 0.0, "expected accepted luma pixels");
+    assert!(total_pixels(&cb_table) > 0.0, "expected accepted Cb pixels");
+    assert!(total_pixels(&cr_table) > 0.0, "expected accepted Cr pixels");
+
+    for (label, table) in [("luma", &luma_table), ("Cb", &cb_table), ("Cr", &cr_table)] {
+        for (dy, dx) in [(0, 1), (1, 0), (0, 2), (2, 0)] {
+            let corr = unbiased_lag_correlation(table, dy, dx);
+            assert!(
+                corr.abs() < 0.08,
+                "{label} sub-pixel pan lag ({dy}, {dx}) correlation {corr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn buffer_sizes_deduplicates_subpixel_field_and_zero_radius_grain_data_is_safe() {
+    let both = Nl4dParams {
+        stabilize: Some(StabilizeStrength::Medium),
+        grain_data: true,
+        temporal_radius: 2,
+        ..Nl4dParams::default()
+    };
+    let names = buffer_names(&both);
+    let subpixel_count = names
+        .iter()
+        .filter(|&&name| name == "gathered subpixel motion field")
+        .count();
+    assert_eq!(
+        subpixel_count, 1,
+        "gathered subpixel motion field must be listed once when both stabilize and grain_data are enabled"
+    );
+
+    let zero_radius = Nl4dParams {
+        temporal_radius: 0,
+        grain_data: true,
+        ..Nl4dParams::default()
+    };
+    let zero_names = buffer_names(&zero_radius);
+    assert!(
+        !zero_names.contains(&"gathered subpixel motion field"),
+        "zero temporal_radius should not allocate gathered subpixel motion field"
+    );
+
+    // Direct GrainExport::save_vectors with subpixel_mv = None and next_neighbour = None must not panic.
+    let client = make_client();
+    let geometry = GrainGeometry {
+        width: WIDTH,
+        height: HEIGHT,
+        channels: 1,
+        blocks_x: WIDTH / DIRECT_STEP,
+        blocks_y: HEIGHT / DIRECT_STEP,
+        step: DIRECT_STEP,
+        ring_frames: DIRECT_RING_FRAMES,
+    };
+    let blocks = geometry.blocks_x * geometry.blocks_y;
+    let mut export = GrainExport::new(&client, geometry, LUMA_PASS).expect("export");
+    let mut fields = still_fields(&client, blocks);
+    fields.subpixel_mv = None;
+    export
+        .save_vectors(&client, &fields, 0, None)
+        .expect("save_vectors with next_neighbour = None should not require subpixel_mv");
+
+    // A single-frame stream has no next neighbour and drains cleanly with 0 accepted source pixels.
+    let single_frame = grain_frames(SIGMA, 1);
+    let (outputs, chunks, has_export) = run(params(true), &single_frame);
+    let table = merged_table(&chunks);
+
+    assert!(has_export);
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(frames_counted(&chunks), 1);
+    assert_eq!(total_pixels(&table), 0.0);
 }

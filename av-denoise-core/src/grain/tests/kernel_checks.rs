@@ -47,8 +47,8 @@ pub(crate) fn check_save_vectors_copies_one_neighbour_into_its_entry(run: SaveRu
     let saved_start = (entry * blocks * 2) as usize;
     let saved_end = saved_start + (blocks * 2) as usize;
     assert_eq!(&saved_mv[saved_start..saved_end], &case.mv[mv_start..mv_end]);
-    assert!(saved_mv[..saved_start].iter().all(|&value| value == 0));
-    assert!(saved_mv[saved_end..].iter().all(|&value| value == 0));
+    assert!(saved_mv[..saved_start].iter().all(|&value| value == 0.0));
+    assert!(saved_mv[saved_end..].iter().all(|&value| value == 0.0));
 
     let conf_start = (neighbour * blocks) as usize;
     let saved_conf_start = (entry * blocks) as usize;
@@ -93,7 +93,7 @@ pub(super) fn mirror_frame(scene: &Scene, has_source: bool) -> MirrorFrame<'_> {
     }
 }
 
-fn mirror_of(scene: &Scene, has_source: bool) -> Vec<f64> {
+pub(super) fn mirror_of(scene: &Scene, has_source: bool) -> Vec<f64> {
     let edges = bucket_edges();
     let frame = mirror_frame(scene, has_source);
     let record = mirror_measure(&frame, &edges);
@@ -132,7 +132,7 @@ fn pixels_of(autocov: &[f64]) -> f64 {
 }
 
 /// The RMS grain std over every accepted pixel.
-fn rms_std(autocov: &[f64]) -> f64 {
+pub(super) fn rms_std(autocov: &[f64]) -> f64 {
     let totals = summed_record(autocov);
     let pixels = totals[AUTOCOV_LEN - 1];
     assert!(pixels > 0.0);
@@ -236,9 +236,9 @@ pub(crate) fn check_flicker_leaves_the_record_unchanged(run: MeasureRunner) {
 
 pub(crate) fn check_followed_motion_measures_the_same_grain_as_a_still_pair(run: MeasureRunner) {
     let still = scene_with(PLAIN, (0, 0), true, &[]);
-    let moved = scene_with(PLAIN, (3, -2), true, &[]);
-    let mut ignored = scene_with(PLAIN, (3, -2), true, &[]);
-    ignored.source_mv.fill((0, 0));
+    let moved = scene_with(PLAIN, (10, -2), true, &[]);
+    let mut ignored = scene_with(PLAIN, (10, -2), true, &[]);
+    ignored.source_mv.fill((0.0, 0.0));
 
     let still_autocov = run(&still, true);
     let moved_autocov = run(&moved, true);
@@ -260,7 +260,9 @@ pub(crate) fn check_a_textured_cell_is_rejected(run: MeasureRunner) {
     let plain_pixels = pixels_of(&run(&plain, true));
     let textured_pixels = pixels_of(&run(&textured, true));
 
-    assert_eq!(textured_pixels + CELL_PIXELS, plain_pixels);
+    // A single textured cell at (3, 3) overlaps the 25x15 shift footprint of 12 interior cells:
+    // cx in {1, 2, 3, 4} and cy in {2, 3, 4}.
+    assert_eq!(textured_pixels + 12.0 * CELL_PIXELS, plain_pixels);
 }
 
 pub(crate) fn check_a_cell_without_grain_is_rejected(run: MeasureRunner) {
@@ -311,8 +313,10 @@ pub(crate) fn check_clipped_blocks_are_rejected(run: MeasureRunner) {
     let clipped_pixels = pixels_of(&gpu_autocov);
 
     assert_autocov_close(&gpu_autocov, &host_autocov);
+    // Clipping rows 0 and 2 rejects rows 0, 1, 2, and 3 because row 1 overlaps rows 0 and 2,
+    // and row 3's 2-px top shift margin overlaps row 2.
     assert_eq!(
-        clipped_pixels + 2.0 * interior_per_row * CELL_PIXELS,
+        clipped_pixels + 4.0 * interior_per_row * CELL_PIXELS,
         plain_pixels
     );
 }
@@ -371,7 +375,7 @@ fn assert_groups_close(first: &[f64], second: &[f64], tolerance: f64) {
 }
 
 /// Every strength group's record added into one.
-fn summed_record(autocov: &[f64]) -> Vec<f64> {
+pub(super) fn summed_record(autocov: &[f64]) -> Vec<f64> {
     let mut summed = vec![0.0f64; AUTOCOV_LEN];
     let (records, _) = autocov.as_chunks::<AUTOCOV_LEN>();
     for record in records {
