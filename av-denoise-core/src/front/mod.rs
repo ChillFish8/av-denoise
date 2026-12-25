@@ -331,7 +331,7 @@ impl FrameFront {
     }
 
     /// Takes in one pushed frame with no extra per-slot hooks.
-    #[cfg(any(test, feature = "bench-api"))]
+    #[cfg(test)]
     pub(crate) fn push_planes(
         &mut self,
         planes: &[GpuBuffer],
