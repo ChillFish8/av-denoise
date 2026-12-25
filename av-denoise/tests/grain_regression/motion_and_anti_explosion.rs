@@ -9,10 +9,12 @@ use super::harness::{
     cel_plate,
     flat_plate,
     held_sequence,
+    high_texture_grad_rms,
     median,
     plane_mse_rect,
     quantize_planes,
     rel_err,
+    richtex_chroma_plate,
     richtex_plate,
     run_scene,
     run_scene_with_outputs,
@@ -338,4 +340,152 @@ fn burned_in_clean_text_overlay_preserves_sigma_curve_and_stability() {
         spread <= 0.12,
         "peak-to-trough spread too high: spread={spread:.3}, sigmas={post_sigmas:?}"
     );
+}
+
+#[test]
+fn chroma_and_luma_motion_breakdown_preserves_sigma_and_texture() {
+    let total_frames = 28usize;
+    let mut rng = Rng::new(805);
+    let y_sigma = 3.0_f64;
+    let cb_sigma = 2.5_f64;
+    let cr_sigma = 2.5_f64;
+
+    let mut clip = Vec::with_capacity(total_frames);
+    let mut clean_y_frames = Vec::with_capacity(total_frames);
+    let mut clean_u_frames = Vec::with_capacity(total_frames);
+    let mut clean_v_frames = Vec::with_capacity(total_frames);
+
+    for _ in 0..total_frames {
+        let ox = rng.uniform() * 190.0;
+        let oy = rng.uniform() * 130.0;
+        let clean_y = richtex_plate(ox, oy);
+        let clean_u = richtex_chroma_plate(ox * 0.5, oy * 0.5, 0.0);
+        let clean_v = richtex_chroma_plate(ox * 0.5, oy * 0.5, 1.7);
+
+        let grain_y = ar1_2d_field(WIDTH, HEIGHT, 0.0, &mut rng);
+        let grain_u = ar1_2d_field(CW, CH, 0.0, &mut rng);
+        let grain_v = ar1_2d_field(CW, CH, 0.0, &mut rng);
+
+        let noisy_y: Vec<f64> = clean_y
+            .iter()
+            .zip(&grain_y)
+            .map(|(&base, &noise)| base + y_sigma * noise)
+            .collect();
+        let noisy_u: Vec<f64> = clean_u
+            .iter()
+            .zip(&grain_u)
+            .map(|(&base, &noise)| base + cb_sigma * noise)
+            .collect();
+        let noisy_v: Vec<f64> = clean_v
+            .iter()
+            .zip(&grain_v)
+            .map(|(&base, &noise)| base + cr_sigma * noise)
+            .collect();
+
+        clip.push(quantize_planes(&noisy_y, &noisy_u, &noisy_v, false));
+        clean_y_frames.push(clean_y);
+        clean_u_frames.push(clean_u);
+        clean_v_frames.push(clean_v);
+    }
+
+    let (res, outputs) = run_scene_with_outputs(&clip, false);
+    assert_eq!(outputs.len(), total_frames, "captured all denoised frames");
+
+    let max_y = res
+        .rows
+        .iter()
+        .map(|row| row.strength.unwrap_or(0.0))
+        .fold(0.0_f64, f64::max);
+    let max_cb = res
+        .rows
+        .iter()
+        .map(|row| row.strength_cb.unwrap_or(0.0))
+        .fold(0.0_f64, f64::max);
+    let max_cr = res
+        .rows
+        .iter()
+        .map(|row| row.strength_cr.unwrap_or(0.0))
+        .fold(0.0_f64, f64::max);
+    assert!(max_y <= 5.0, "luma sigma exploded: max_y={max_y:.3} > 5.0");
+    assert!(max_cb <= 4.5, "Cb sigma exploded: max_cb={max_cb:.3} > 4.5");
+    assert!(max_cr <= 4.5, "Cr sigma exploded: max_cr={max_cr:.3} > 4.5");
+
+    let settled_y = res.settled_luma_sigma(4);
+    let settled_cb = res.settled_cb_sigma(4);
+    let settled_cr = res.settled_cr_sigma(4);
+    assert!(settled_y >= 1.8, "luma sigma collapsed: {settled_y:.3} < 1.8");
+    assert!(settled_cb >= 1.4, "Cb sigma collapsed: {settled_cb:.3} < 1.4");
+    assert!(settled_cr >= 1.4, "Cr sigma collapsed: {settled_cr:.3} < 1.4");
+
+    let mut in_mse = [0.0_f64; 3];
+    let mut out_mse = [0.0_f64; 3];
+    let mut grad_ratio_sum = [0.0_f64; 3];
+    let steady_frames = 4..24;
+    let steady_count = steady_frames.len() as f64;
+
+    for frame in steady_frames {
+        in_mse[0] += plane_mse_rect(
+            &clip[frame].y,
+            &clean_y_frames[frame],
+            WIDTH,
+            4,
+            WIDTH - 4,
+            4,
+            HEIGHT - 4,
+        );
+        out_mse[0] += plane_mse_rect(
+            &outputs[frame].y,
+            &clean_y_frames[frame],
+            WIDTH,
+            4,
+            WIDTH - 4,
+            4,
+            HEIGHT - 4,
+        );
+        in_mse[1] += plane_mse_rect(&clip[frame].u, &clean_u_frames[frame], CW, 4, CW - 4, 4, CH - 4);
+        out_mse[1] += plane_mse_rect(
+            &outputs[frame].u,
+            &clean_u_frames[frame],
+            CW,
+            4,
+            CW - 4,
+            4,
+            CH - 4,
+        );
+        in_mse[2] += plane_mse_rect(&clip[frame].v, &clean_v_frames[frame], CW, 4, CW - 4, 4, CH - 4);
+        out_mse[2] += plane_mse_rect(
+            &outputs[frame].v,
+            &clean_v_frames[frame],
+            CW,
+            4,
+            CW - 4,
+            4,
+            CH - 4,
+        );
+
+        let (out_gy, ref_gy) =
+            high_texture_grad_rms(&outputs[frame].y, &clean_y_frames[frame], WIDTH, HEIGHT, 4, 6.0);
+        let (out_gu, ref_gu) =
+            high_texture_grad_rms(&outputs[frame].u, &clean_u_frames[frame], CW, CH, 4, 8.0);
+        let (out_gv, ref_gv) =
+            high_texture_grad_rms(&outputs[frame].v, &clean_v_frames[frame], CW, CH, 4, 8.0);
+        grad_ratio_sum[0] += out_gy / ref_gy;
+        grad_ratio_sum[1] += out_gu / ref_gu;
+        grad_ratio_sum[2] += out_gv / ref_gv;
+    }
+
+    for (idx, plane_name) in ["Y", "Cb", "Cr"].iter().enumerate() {
+        let in_avg = in_mse[idx] / steady_count;
+        let out_avg = out_mse[idx] / steady_count;
+        assert!(
+            out_avg <= 1.25 * in_avg,
+            "{plane_name} MSE degraded under chaotic motion: out={out_avg:.3}, in={in_avg:.3}"
+        );
+
+        let grad_ratio = grad_ratio_sum[idx] / steady_count;
+        assert!(
+            (0.72..=1.25).contains(&grad_ratio),
+            "{plane_name} high-texture gradient RMS ratio {grad_ratio:.3} outside 0.72..=1.25"
+        );
+    }
 }

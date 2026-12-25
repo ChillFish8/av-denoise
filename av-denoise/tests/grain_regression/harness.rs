@@ -35,6 +35,7 @@ pub(super) use super::generators::{
     flat_plate,
     held_sequence,
     quantize_planes,
+    richtex_chroma_plate,
     richtex_plate,
     temporal_ar1_sequence,
     wide_ramp_plate,
@@ -383,4 +384,43 @@ pub(super) fn plane_mse_rect(
     }
 
     sum_sq / count.max(1) as f64
+}
+
+/// Gradient RMS of `(actual, clean)` over interior pixels whose clean gradient exceeds `grad_thresh`.
+pub(super) fn high_texture_grad_rms(
+    actual: &[u8],
+    clean: &[f64],
+    width: usize,
+    height: usize,
+    border: usize,
+    grad_thresh: f64,
+) -> (f64, f64) {
+    let mut actual_sq = 0.0_f64;
+    let mut clean_sq = 0.0_f64;
+    let mut count = 0usize;
+
+    for row in border..(height - border - 1) {
+        for col in border..(width - border - 1) {
+            let idx = row * width + col;
+            let clean_dx = clean[idx + 1] - clean[idx];
+            let clean_dy = clean[idx + width] - clean[idx];
+            if clean_dx.abs() + clean_dy.abs() < grad_thresh {
+                continue;
+            }
+
+            let actual_dx = f64::from(actual[idx + 1]) - f64::from(actual[idx]);
+            let actual_dy = f64::from(actual[idx + width]) - f64::from(actual[idx]);
+            actual_sq += actual_dx * actual_dx + actual_dy * actual_dy;
+            clean_sq += clean_dx * clean_dx + clean_dy * clean_dy;
+            count += 1;
+        }
+    }
+
+    assert!(
+        count >= 100,
+        "high_texture_grad_rms found only {count} qualifying pixels (threshold {grad_thresh})"
+    );
+
+    let inv = 1.0 / count as f64;
+    ((actual_sq * inv).sqrt(), (clean_sq * inv).sqrt())
 }

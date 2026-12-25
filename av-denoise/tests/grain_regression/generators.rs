@@ -176,6 +176,24 @@ pub(super) fn richtex_plate(dx: f64, dy: f64) -> Vec<f64> {
     out
 }
 
+/// Multi-octave procedural chroma texture shifted by `(dx, dy)` with smooth spatial envelope.
+pub(super) fn richtex_chroma_plate(dx: f64, dy: f64, phase: f64) -> Vec<f64> {
+    let mut out = vec![0.0_f64; CW * CH];
+    for row in 0..CH {
+        for col in 0..CW {
+            let sx = col as f64 + dx;
+            let sy = row as f64 + dy;
+            let base = 128.0 + 24.0 * (sx * 0.04 + phase).sin() * (sy * 0.04 - phase).cos();
+            let env = (0.5 + 0.5 * (sx * 0.05 + sy * 0.04 + phase).sin()).powi(2);
+            let detail = 16.0 * (sx * 0.19 + sy * 0.13 + phase).sin()
+                + 10.0 * (sx * 0.37 - sy * 0.29 - phase).cos()
+                + 6.0 * (sx * 0.61 + sy * 0.47 + phase).sin();
+            out[row * CW + col] = (base + env * detail).clamp(68.0, 188.0);
+        }
+    }
+    out
+}
+
 pub(super) fn quantize_planes(y: &[f64], u: &[f64], v: &[f64], full_range: bool) -> Planes {
     let (y_lo, y_hi) = if full_range { (0.0, 255.0) } else { (16.0, 235.0) };
     let (c_lo, c_hi) = if full_range { (0.0, 255.0) } else { (16.0, 240.0) };
