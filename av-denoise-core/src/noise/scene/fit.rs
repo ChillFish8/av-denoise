@@ -3,6 +3,7 @@ use super::calibrate::{
     CALM_CLAMP_RATIO,
     CalibrationSnapshot,
     GAMMA_TOL,
+    SPATIAL_ENERGY_FLOOR,
     estimate_r_coarse,
     softmin_log,
     spatial_dof,
@@ -263,7 +264,7 @@ struct ChromaBinPoint {
 
 /// Temporal variance ceiling (8-bit codes squared) treated as confirmed zero, absorbing `f32`
 /// `group_variance` rounding on clean panning stacks.
-const CONFIRMED_ZERO_LEVEL: f64 = 1.0e-8;
+pub(super) const CONFIRMED_ZERO_LEVEL: f64 = 1.0e-8;
 
 /// Accumulator for one uniform luma bin.
 #[derive(Default)]
@@ -399,12 +400,12 @@ pub(crate) fn fit_scene_calibrated(
         }
 
         let sp_energy = spatial_energy(sample);
-        if level_finite || sp_energy > 0.0 {
+        let has_spatial = sp_energy > SPATIAL_ENERGY_FLOOR;
+        if level_finite || has_spatial {
             any_unclipped_finite = true;
         }
 
         let has_temporal = level_finite && sample.level >= 0.0;
-        let has_spatial = sp_energy > 0.0;
         if !has_temporal && !has_spatial {
             continue;
         }
@@ -738,9 +739,9 @@ fn fit_chroma_stage(
             continue;
         }
 
-        let has_temporal = sample.level.is_finite() && sample.level > 0.0;
+        let has_temporal = sample.level.is_finite() && f64::from(sample.level) > CONFIRMED_ZERO_LEVEL;
         let sp_energy = spatial_energy(sample);
-        let has_spatial = sp_energy > 0.0;
+        let has_spatial = sp_energy > SPATIAL_ENERGY_FLOOR;
         if !has_temporal && !has_spatial {
             continue;
         }

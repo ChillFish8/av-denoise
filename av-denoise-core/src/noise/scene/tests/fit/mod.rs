@@ -66,7 +66,7 @@ pub(super) fn curve_log_level(luma: f64) -> f64 {
 }
 
 /// Draws one approximate normalized chi-squared sample `chi2(dof) / dof`.
-fn chi2_ratio(noise: &mut Noise, dof: f64) -> f64 {
+pub(super) fn chi2_ratio(noise: &mut Noise, dof: f64) -> f64 {
     let z = noise.gaussian();
     let term = 2.0 / (9.0 * dof);
     (1.0 - term + z * term.sqrt()).max(0.1).powi(3)

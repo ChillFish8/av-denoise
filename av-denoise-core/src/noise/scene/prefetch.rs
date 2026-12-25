@@ -3,7 +3,13 @@ use std::thread::JoinHandle;
 #[cfg(test)]
 use std::thread::ThreadId;
 
-use super::calibrate::{CalibrationSnapshot, frame_calm_weight, spatial_energy, spatial_grain_sigma_hint};
+use super::calibrate::{
+    CalibrationSnapshot,
+    SPATIAL_ENERGY_FLOOR,
+    frame_calm_weight,
+    spatial_energy,
+    spatial_grain_sigma_hint,
+};
 use super::fit::{CellSample, SceneFit, fit_scene_calibrated};
 use super::map::frame_sigma;
 
@@ -189,7 +195,7 @@ pub(super) fn fit_channel_window(
     let persist_sigma = sigma.max(spatial_grain_sigma_hint(samples, limits));
     let readable = samples
         .iter()
-        .any(|sample| sample.level.is_finite() || spatial_energy(sample) > 0.0);
+        .any(|sample| sample.level.is_finite() || spatial_energy(sample) > SPATIAL_ENERGY_FLOOR);
 
     (fit, sigma, persist_sigma, calm_weight, readable)
 }

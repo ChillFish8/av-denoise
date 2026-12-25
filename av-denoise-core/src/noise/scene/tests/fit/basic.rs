@@ -4,14 +4,17 @@ use super::{
     FALLBACK_TOLERANCE,
     FLAT_LEVEL,
     LOG_NOISE,
+    LUMA_RANGE,
     SATURATION_EDGE_TOLERANCE,
     SATURATION_TOLERANCE,
     TOLERANCE,
     assert_near,
+    chi2_ratio,
     coloured_sample,
     curve_log_level,
 };
-use crate::noise::scene::fit::{CellSample, ColourGroups, MIN_BIN_CELLS, fit_scene};
+use crate::noise::scene::calibrate::CalibrationSnapshot;
+use crate::noise::scene::fit::{CellSample, ColourGroups, MIN_BIN_CELLS, fit_scene, fit_scene_calibrated};
 use crate::noise::scene::tests::samples::{LIMITS, Noise, plain_sample};
 
 #[test]
@@ -358,4 +361,36 @@ fn all_zero_clean_cg_frame_returns_finite_zero_fit() {
         assert_eq!(fit.predict(luma, 0.0, 0.0, 0.0), 0.0);
         assert_eq!(fit.predict_sigma(luma, 0.0, 0.0, 0.0), 0.0);
     }
+}
+
+#[test]
+fn constant_graphic_blocks_with_dct_roundoff_below_floor_do_not_collapse_spatial_quantile() {
+    let mut noise = Noise::new(403);
+    let samples: Vec<CellSample> = (0..8_000)
+        .map(|index| {
+            let luma = noise.uniform(LUMA_RANGE.0, LUMA_RANGE.1);
+            let mut sample = plain_sample(f64::NAN, luma);
+            sample.looks = 1.0;
+            if index % 5 == 0 {
+                sample.spatial_mid = 1.0e-11;
+                sample.spatial_fine = 1.0e-11;
+            } else {
+                sample.spatial_mid = (16.0 * chi2_ratio(&mut noise, 18.0)) as f32;
+                sample.spatial_fine = (16.0 * chi2_ratio(&mut noise, 40.0)) as f32;
+            }
+            sample
+        })
+        .collect();
+
+    let cal = CalibrationSnapshot {
+        alpha_spatial: 1.0,
+        scene_calm_sigma: Some(4.0),
+    };
+    let fit = fit_scene_calibrated(&samples, LIMITS, cal, 0.0);
+    let predicted = f64::from(fit.predict_sigma(128.0, 0.0, 0.0, 0.0));
+    let rel = (predicted - 4.0).abs() / 4.0;
+    assert!(
+        rel <= 0.08,
+        "spatial quantile collapsed under DCT round-off: predicted {predicted:.4}, expected 4.0 (+/-8%)"
+    );
 }

@@ -1,6 +1,13 @@
 use std::collections::VecDeque;
 
-use super::fit::{CellSample, LOWER_ENVELOPE_Q, LUMA_BINS, MIN_BIN_CELLS, luma_bin_index};
+use super::fit::{
+    CONFIRMED_ZERO_LEVEL,
+    CellSample,
+    LOWER_ENVELOPE_Q,
+    LUMA_BINS,
+    MIN_BIN_CELLS,
+    luma_bin_index,
+};
 use super::fit_math::{
     chi2_quantile_factor,
     effective_temporal_dof,
@@ -44,6 +51,17 @@ const FINE_BAND_COEFFS: f64 = 40.0;
 
 /// Total DCT coefficients across mid and fine bands.
 const TOTAL_BAND_COEFFS: f64 = MID_BAND_COEFFS + FINE_BAND_COEFFS;
+
+/// Minimum combined or band spatial DCT energy (8-bit codes squared) treated as non-constant,
+/// excluding `f32` `dct8_reg_fwd` round-off on constant graphic blocks.
+pub(crate) const SPATIAL_ENERGY_FLOOR: f64 = 1.0e-4;
+
+/// Minimum calibrated `sigma_temporal / sigma_spatial` ratio, preventing textured bins from
+/// dragging `alpha_spatial` below physical grain bounds and halving smooth-region readings.
+const ALPHA_SPATIAL_MIN: f64 = 0.85;
+
+/// Maximum calibrated `sigma_temporal / sigma_spatial` ratio.
+const ALPHA_SPATIAL_MAX: f64 = 2.50;
 
 /// Minimum fine-band spatial sigma (8-bit codes) required for spatial-only grain plausibility.
 const CLEAN_SPATIAL_FINE_FLOOR: f64 = 0.35;
@@ -203,7 +221,7 @@ pub(crate) fn spatial_grain_sigma_hint(samples: &[CellSample], limits: (f32, f32
         }
 
         let sp_energy = spatial_energy(sample);
-        if sp_energy > 0.0 {
+        if sp_energy > SPATIAL_ENERGY_FLOOR {
             sp_keys.push(f32_total_key(sp_energy as f32));
         }
     }
@@ -262,8 +280,8 @@ pub(crate) fn estimate_r_coarse(samples: &[CellSample], limits: (f32, f32)) -> f
 
         if sample.spatial_mid.is_finite()
             && sample.spatial_fine.is_finite()
-            && sample.spatial_mid > 0.0
-            && sample.spatial_fine > 0.0
+            && f64::from(sample.spatial_mid) > SPATIAL_ENERGY_FLOOR
+            && f64::from(sample.spatial_fine) > SPATIAL_ENERGY_FLOOR
         {
             mid_keys.push(f32_total_key(sample.spatial_mid));
             fine_keys.push(f32_total_key(sample.spatial_fine));
@@ -362,9 +380,9 @@ impl SpatialCalibrator {
         cut: bool,
     ) {
         let (low, high) = limits;
-        let has_spatial = samples
-            .iter()
-            .any(|sample| sample.luma_min > low && sample.luma_max < high && spatial_energy(sample) > 0.0);
+        let has_spatial = samples.iter().any(|sample| {
+            sample.luma_min > low && sample.luma_max < high && spatial_energy(sample) > SPATIAL_ENERGY_FLOOR
+        });
         if !has_spatial {
             return;
         }
@@ -407,12 +425,15 @@ impl SpatialCalibrator {
             }
 
             let bin = luma_bin_index(sample.luma);
-            if sample.level.is_finite() && sample.level > 0.0 && sample.looks >= 2.0 {
+            if sample.level.is_finite()
+                && f64::from(sample.level) > CONFIRMED_ZERO_LEVEL
+                && sample.looks >= 2.0
+            {
                 temporal_bins[bin].push(f32_total_key(sample.level));
                 looks_bins[bin].push(f32_total_key(sample.looks));
             }
             let sp_energy = spatial_energy(sample);
-            if sp_energy > 0.0 {
+            if sp_energy > SPATIAL_ENERGY_FLOOR {
                 spatial_bins[bin].push(f32_total_key(sp_energy as f32));
             }
         }
@@ -436,7 +457,7 @@ impl SpatialCalibrator {
             let sigma_t = sigma_t_raw * temporal_dc_boost(r_coarse, sigma_t_raw, Some(sigma_s));
 
             if sigma_t > 0.0 && sigma_s > 0.0 {
-                ratios.push((sigma_t / sigma_s).clamp(0.5, 2.5));
+                ratios.push((sigma_t / sigma_s).clamp(ALPHA_SPATIAL_MIN, ALPHA_SPATIAL_MAX));
                 temporal_sigmas.push(sigma_t);
             }
         }

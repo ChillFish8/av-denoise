@@ -5,10 +5,12 @@ use crate::noise::scene::calibrate::{
     SceneCalmTracker,
     SpatialCalibrator,
     cold_start_alpha,
+    estimate_r_coarse,
     frame_calm_weight,
     softmin_log,
     spatial_dof,
     spatial_grain_plausible,
+    spatial_grain_sigma_hint,
     temporal_dc_boost,
 };
 use crate::noise::scene::fit::{CellSample, fit_scene_calibrated};
@@ -649,4 +651,92 @@ fn noisy_scene_with_20_percent_flat_matte_cells_keeps_true_sigma() {
 #[test]
 fn looks_two_temporal_dof_is_calibrated_to_31() {
     assert_eq!(effective_temporal_dof(2.0, 1.0), 31.0);
+}
+
+#[test]
+fn foliage_texture_does_not_drag_alpha_spatial_below_085() {
+    let mut noise = Noise::new(605);
+    let mut calibrator = SpatialCalibrator::new();
+
+    for frame in 0..4_u64 {
+        let samples: Vec<CellSample> = (0..8_000)
+            .map(|_| {
+                let luma = noise.uniform(22.0, 228.0);
+                let mut sample = plain_sample(4.0 * chi2_sample(&mut noise, 142.0), luma);
+                sample.spatial_mid = (36.0 * chi2_sample(&mut noise, 58.0)) as f32;
+                sample.spatial_fine = (36.0 * chi2_sample(&mut noise, 58.0)) as f32;
+                sample.conf_mean = 0.95;
+                sample
+            })
+            .collect();
+        calibrator.observe_frame(frame, &samples, LIMITS, false);
+    }
+
+    let alpha = calibrator.alpha_spatial_at(3, 1.0);
+    assert!(
+        (0.85..=0.86).contains(&alpha),
+        "foliage alpha_spatial {alpha:.4} should clamp at 0.85"
+    );
+
+    let sky_guarded = softmin_log(5.0, GAMMA_TOL * alpha * 5.0);
+    assert!(
+        sky_guarded >= 4.85,
+        "smooth sky softmin_log {sky_guarded:.4} should stay >= 4.85"
+    );
+}
+
+#[test]
+fn constant_graphic_and_gradient_roundoff_cells_do_not_corrupt_r_coarse() {
+    let mut noise = Noise::new(606);
+    let samples: Vec<CellSample> = (0..10_000)
+        .map(|index| {
+            let luma = noise.uniform(22.0, 228.0);
+            let mut sample = plain_sample(f64::NAN, luma);
+            sample.looks = 1.0;
+            let bucket = index % 100;
+            if bucket < 20 {
+                sample.spatial_mid = 1.0e-12;
+                sample.spatial_fine = 1.0e-12;
+            } else if bucket < 35 {
+                sample.spatial_mid = 1.0;
+                sample.spatial_fine = 1.0e-12;
+            } else {
+                sample.spatial_mid = (20.0 * chi2_sample(&mut noise, 18.0)) as f32;
+                sample.spatial_fine = (4.0 * chi2_sample(&mut noise, 40.0)) as f32;
+            }
+            sample
+        })
+        .collect();
+
+    let r_coarse = estimate_r_coarse(&samples, LIMITS);
+    assert!(
+        (3.5..=6.5).contains(&r_coarse),
+        "r_coarse {r_coarse:.3} should stay near 5.0 despite graphic and gradient round-off"
+    );
+
+    let cg_samples: Vec<CellSample> = (0..4_000)
+        .map(|index| {
+            let luma = noise.uniform(22.0, 228.0);
+            let mut sample = plain_sample(f64::NAN, luma);
+            sample.looks = 1.0;
+            if index % 5 == 0 {
+                sample.spatial_mid = 4.0;
+                sample.spatial_fine = 4.0;
+            } else {
+                sample.spatial_mid = 0.0;
+                sample.spatial_fine = 0.0;
+            }
+            sample
+        })
+        .collect();
+
+    assert!(
+        !spatial_grain_plausible(&cg_samples, LIMITS),
+        "clean CG with 80% zero cells must fail spatial_grain_plausible"
+    );
+    assert_eq!(
+        spatial_grain_sigma_hint(&cg_samples, LIMITS),
+        0.0,
+        "clean CG spatial_grain_sigma_hint must be 0.0"
+    );
 }
