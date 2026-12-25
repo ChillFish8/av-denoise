@@ -1,0 +1,333 @@
+use std::f64::consts::PI;
+
+use av_denoise::{
+    Algorithm,
+    ChannelIntent,
+    ChromaSiting,
+    DenoisingMode,
+    Depth,
+    FitOptions,
+    FrameGrain,
+    FrameLayout,
+    GrainMode,
+    GrainTable,
+    Nl4dOptions,
+    PlanarDenoiser,
+    PlaneOptions,
+    Planes,
+    SceneGrain,
+    Subsampling,
+    TuningMode,
+    build_table,
+    frame_rows,
+    push_needs_retry,
+};
+
+pub(super) use super::generators::{
+    CH,
+    CW,
+    HEIGHT,
+    Rng,
+    WIDTH,
+    ar1_2d_field,
+    cel_plate,
+    flat_plate,
+    held_sequence,
+    quantize_planes,
+    richtex_plate,
+    temporal_ar1_sequence,
+    wide_ramp_plate,
+};
+
+pub(super) const AR_COEFFS: usize = 24;
+
+const AR_OFFSETS: [(i32, i32); AR_COEFFS] = [
+    (-3, -3),
+    (-3, -2),
+    (-3, -1),
+    (-3, 0),
+    (-3, 1),
+    (-3, 2),
+    (-3, 3),
+    (-2, -3),
+    (-2, -2),
+    (-2, -1),
+    (-2, 0),
+    (-2, 1),
+    (-2, 2),
+    (-2, 3),
+    (-1, -3),
+    (-1, -2),
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (-1, 2),
+    (-1, 3),
+    (0, -3),
+    (0, -2),
+    (0, -1),
+];
+
+#[derive(Debug, Clone)]
+pub(super) struct ParsedEntry {
+    pub(super) ar_shift: u32,
+    pub(super) sy_active: bool,
+    pub(super) scb_active: bool,
+    pub(super) scr_active: bool,
+    pub(super) cy: [i32; AR_COEFFS],
+    pub(super) ccb: [i32; AR_COEFFS],
+    pub(super) ccr: [i32; AR_COEFFS],
+}
+
+pub(super) struct RunResult {
+    pub(super) rows: Vec<FrameGrain>,
+    pub(super) luma_curves: Vec<[f64; 5]>,
+    pub(super) calm_weights: Vec<f64>,
+    pub(super) table: GrainTable,
+    pub(super) entries: Vec<ParsedEntry>,
+}
+
+impl RunResult {
+    pub(super) fn settled_luma_sigma(&self, skip: usize) -> f64 {
+        let vals: Vec<f64> = self
+            .rows
+            .iter()
+            .skip(skip)
+            .map(|row| row.strength.unwrap_or(0.0))
+            .collect();
+        median(&vals)
+    }
+
+    pub(super) fn settled_cb_sigma(&self, skip: usize) -> f64 {
+        let vals: Vec<f64> = self
+            .rows
+            .iter()
+            .skip(skip)
+            .map(|row| row.strength_cb.unwrap_or(0.0))
+            .collect();
+        median(&vals)
+    }
+
+    pub(super) fn settled_cr_sigma(&self, skip: usize) -> f64 {
+        let vals: Vec<f64> = self
+            .rows
+            .iter()
+            .skip(skip)
+            .map(|row| row.strength_cr.unwrap_or(0.0))
+            .collect();
+        median(&vals)
+    }
+
+    pub(super) fn settled_calm(&self, skip: usize) -> f64 {
+        let vals: Vec<f64> = self.calm_weights.iter().skip(skip).copied().collect();
+        median(&vals)
+    }
+
+    pub(super) fn settled_knot(&self, skip: usize, knot: usize) -> f64 {
+        let vals: Vec<f64> = self.luma_curves.iter().skip(skip).map(|c| c[knot]).collect();
+        median(&vals)
+    }
+
+    pub(super) fn settled_persistence(&self, skip: usize, lag_idx: usize) -> f64 {
+        let vals: Vec<f64> = self
+            .rows
+            .iter()
+            .skip(skip)
+            .filter_map(|row| row.persistence[lag_idx])
+            .collect();
+        if vals.is_empty() {
+            return 0.0;
+        }
+        vals.iter().sum::<f64>() / vals.len() as f64
+    }
+
+    pub(super) fn dominant_mode(&self) -> GrainMode {
+        self.table
+            .runs
+            .iter()
+            .max_by_key(|run| run.last_frame - run.first_frame + 1)
+            .map_or(GrainMode::Fresh, |run| run.mode)
+    }
+}
+
+/// Runs `frames` through production `PlanarDenoiser` (`Nl4d`, `temporal_radius = 2`, `grain_data = true`).
+pub(super) fn run_scene(frames: &[Planes], full_range: bool) -> RunResult {
+    let layout = FrameLayout {
+        width: WIDTH as u32,
+        height: HEIGHT as u32,
+        subsampling: Subsampling::Yuv420,
+        depth: Depth::Eight,
+        chroma_siting: ChromaSiting::Unknown,
+        full_range,
+    };
+    let nl4d = Nl4dOptions {
+        grain_data: true,
+        ..Nl4dOptions::default()
+    };
+    let options = PlaneOptions {
+        accelerators: vec![av_denoise::testing::test_accelerator()],
+        device: av_denoise::testing::test_device(),
+        intent: ChannelIntent::LumaChroma,
+        mode: DenoisingMode::Temporal { radius: 2 },
+        algorithm: Algorithm::Nl4d(nl4d),
+        luma_strength: None,
+        chroma_strength: None,
+        luma_lambda_ht: None,
+        chroma_lambda_ht: None,
+        luma_sigma_scale: None,
+        chroma_sigma_scale: None,
+        luma_lambda_ht_scale: None,
+        chroma_lambda_ht_scale: None,
+        tuning: TuningMode::Off,
+        deterministic: true,
+    };
+
+    let mut denoiser = PlanarDenoiser::create(&options, layout).expect("denoiser builds");
+    for frame in frames {
+        let pushed = denoiser.push(frame);
+        if push_needs_retry(pushed).expect("push ok") {
+            let _ = denoiser.recv().expect("recv ok");
+            denoiser.push(frame).expect("retry push ok");
+        }
+    }
+    denoiser.flush(|_| {}).expect("flush ok");
+    let drained = denoiser.drain_grain_chunks().expect("drain grain chunks");
+
+    let mut luma_curves = Vec::new();
+    let mut calm_weights = Vec::new();
+    for chunk in &drained.luma {
+        for frame_vals in chunk.frame_sigma.as_chunks::<6>().0 {
+            luma_curves.push([
+                f64::from(frame_vals[1]) * 255.0,
+                f64::from(frame_vals[2]) * 255.0,
+                f64::from(frame_vals[3]) * 255.0,
+                f64::from(frame_vals[4]) * 255.0,
+                f64::from(frame_vals[5]) * 255.0,
+            ]);
+        }
+        for &calm in &chunk.frame_calm {
+            calm_weights.push(f64::from(calm));
+        }
+    }
+
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: drained.luma,
+        chroma_chunks: drained.chroma,
+    };
+    let rows = frame_rows(std::slice::from_ref(&scene));
+    let fit_opts = FitOptions::default().with_chroma(true).with_bit_depth(8);
+    let table = build_table(std::slice::from_ref(&scene), (24000, 1001), &fit_opts).expect("table builds");
+    let entries = parse_filmgrn1(&table.text);
+
+    RunResult {
+        rows,
+        luma_curves,
+        calm_weights,
+        table,
+        entries,
+    }
+}
+
+fn parse_filmgrn1(text: &str) -> Vec<ParsedEntry> {
+    let mut entries = Vec::new();
+    let mut cur: Option<ParsedEntry> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("E ") {
+            if let Some(prev) = cur.take() {
+                entries.push(prev);
+            }
+            cur = Some(ParsedEntry {
+                ar_shift: 7,
+                sy_active: false,
+                scb_active: false,
+                scr_active: false,
+                cy: [0; AR_COEFFS],
+                ccb: [0; AR_COEFFS],
+                ccr: [0; AR_COEFFS],
+            });
+        } else if let Some(entry) = cur.as_mut() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            match parts.first().copied() {
+                Some("p") if parts.len() >= 3 => {
+                    entry.ar_shift = parts[2].parse().unwrap_or(7);
+                },
+                Some("sY") => entry.sy_active = has_nonzero_scaling(&parts),
+                Some("sCb") => entry.scb_active = has_nonzero_scaling(&parts),
+                Some("sCr") => entry.scr_active = has_nonzero_scaling(&parts),
+                Some("cY") => parse_coeffs(&parts[1..], &mut entry.cy),
+                Some("cCb") => parse_coeffs(&parts[1..], &mut entry.ccb),
+                Some("cCr") => parse_coeffs(&parts[1..], &mut entry.ccr),
+                _ => {},
+            }
+        }
+    }
+    if let Some(last) = cur {
+        entries.push(last);
+    }
+    entries
+}
+
+fn has_nonzero_scaling(parts: &[&str]) -> bool {
+    if parts.len() < 4 {
+        return false;
+    }
+    parts[2..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .any(|[_, y_str]| y_str.parse::<u32>().unwrap_or(0) > 0)
+}
+
+fn parse_coeffs(tokens: &[&str], out: &mut [i32; AR_COEFFS]) {
+    for (slot, token) in out.iter_mut().zip(tokens.iter()) {
+        *slot = token.parse().unwrap_or(0);
+    }
+}
+
+/// Isotropic lag-1 autocorrelation `0.5 * (R(0,1) + R(1,0)) / R(0,0)` from AR power spectrum.
+pub(super) fn ar_rho_lag1(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> f64 {
+    let scale = (1u32 << ar_shift) as f64;
+    let weights: Vec<f64> = coeffs.iter().map(|&c| c as f64 / scale).collect();
+    let grid = 32usize;
+    let mut r0 = 0.0_f64;
+    let mut rx = 0.0_f64;
+    let mut ry = 0.0_f64;
+    for ky in 0..grid {
+        let wy = 2.0 * PI * ky as f64 / grid as f64;
+        for kx in 0..grid {
+            let wx = 2.0 * PI * kx as f64 / grid as f64;
+            let mut re = 1.0_f64;
+            let mut im = 0.0_f64;
+            for (&(dy, dx), &w) in AR_OFFSETS.iter().zip(&weights) {
+                let angle = wy * dy as f64 + wx * dx as f64;
+                re -= w * angle.cos();
+                im -= w * angle.sin();
+            }
+            let power = 1.0 / (re * re + im * im).max(1e-12);
+            r0 += power;
+            rx += power * wx.cos();
+            ry += power * wy.cos();
+        }
+    }
+    0.5 * (rx + ry) / r0.max(1e-12)
+}
+
+pub(super) fn median(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut copy = values.to_vec();
+    copy.sort_by(f64::total_cmp);
+    let mid = copy.len() / 2;
+    if copy.len() % 2 == 1 {
+        copy[mid]
+    } else {
+        0.5 * (copy[mid - 1] + copy[mid])
+    }
+}
+
+pub(super) fn rel_err(est: f64, truth: f64) -> f64 {
+    (est - truth) / truth
+}
