@@ -12,6 +12,8 @@ use anyhow::Context;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use self::fitting::{channel_histories, nan_cell_map, scene_limits};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::calibrate::{SceneCalmTracker, SpatialCalibrator};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::cells::{cell_readings_len, stack_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::kernels::{
@@ -97,6 +99,7 @@ struct FittedCentre {
     last: u64,
     sigmas: [f32; 2],
     curves: [[f32; 5]; 2],
+    calm_weight: f32,
 }
 
 /// What one fit gave, kept when tracing.
@@ -134,6 +137,8 @@ pub(crate) struct SceneReading {
     slots: Vec<ReadingSlot>,
     cells: Vec<CellHistory>,
     cuts: CutHistory,
+    calibrators: Vec<SpatialCalibrator>,
+    calm_trackers: Vec<SceneCalmTracker>,
     history_frames: usize,
     colour: Option<ColourSource>,
     coefficients: Vec<Option<MirroredBuffer>>,
@@ -205,6 +210,8 @@ impl SceneReading {
         let history_frames = (NOISE_WINDOW_RADIUS + shape.delay + 1) as usize;
         let cells = channel_histories(shape, history_frames);
         let cuts = CutHistory::new(history_frames);
+        let calibrators = (0..channels).map(|_| SpatialCalibrator::new()).collect();
+        let calm_trackers = (0..channels).map(|_| SceneCalmTracker::new()).collect();
         let limits = scene_limits(shape);
         let map = nan_cell_map(client, shape.width, shape.height, shape.channels)?;
         let sigma_words = [0.0_f32; 2];
@@ -222,6 +229,8 @@ impl SceneReading {
             slots,
             cells,
             cuts,
+            calibrators,
+            calm_trackers,
             history_frames,
             colour: None,
             coefficients,
@@ -288,9 +297,10 @@ impl SceneReading {
         &self.map
     }
 
-    /// The last fitted centre's normalised frame sigmas and 5-knot luma curves.
-    pub(crate) fn last_reading(&self) -> Option<([f32; 2], [[f32; 5]; 2])> {
-        self.fitted.map(|fitted| (fitted.sigmas, fitted.curves))
+    /// The last fitted centre's normalised frame sigmas, 5-knot luma curves, and calm weight.
+    pub(crate) fn last_reading(&self) -> Option<([f32; 2], [[f32; 5]; 2], f32)> {
+        self.fitted
+            .map(|fitted| (fitted.sigmas, fitted.curves, fitted.calm_weight))
     }
 
     /// Forgets every frame, so frame indices may name new pictures.
@@ -309,6 +319,12 @@ impl SceneReading {
         self.fitted = None;
         self.cells = channel_histories(self.shape, self.history_frames);
         self.cuts = CutHistory::new(self.history_frames);
+        for calibrator in &mut self.calibrators {
+            calibrator.reset();
+        }
+        for tracker in &mut self.calm_trackers {
+            tracker.reset();
+        }
 
         #[cfg(test)]
         {
@@ -588,8 +604,12 @@ impl SceneReading {
     /// Records stream frame `frame`'s per-channel cell `readings` and the `cut` flag of the pair
     /// ending at it.
     fn take_frame(&mut self, frame: u64, readings: Vec<Arc<[f32]>>, cut: Option<bool>) {
-        for (history, channel_readings) in self.cells.iter_mut().zip(readings) {
+        let is_cut = cut.unwrap_or(false);
+        for (channel, (history, channel_readings)) in self.cells.iter_mut().zip(readings).enumerate() {
             history.record(frame, channel_readings);
+            if let Some(sampled) = history.sampled_arc(frame) {
+                self.calibrators[channel].observe_frame(frame, &sampled, self.limits, is_cut);
+            }
         }
 
         let highest = self

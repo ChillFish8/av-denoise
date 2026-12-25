@@ -3,13 +3,16 @@ use std::thread::JoinHandle;
 #[cfg(test)]
 use std::thread::ThreadId;
 
-use super::fit::{CellSample, SceneFit, fit_scene};
+use super::calibrate::{CalibrationSnapshot, frame_calm_weight, spatial_energy};
+use super::fit::{CellSample, SceneFit, fit_scene_calibrated};
 use super::map::frame_sigma;
 
 /// Inputs for fitting one channel of a prefetched window.
 pub(super) struct ChannelJob {
     pub(super) sample_frames: Vec<Arc<[CellSample]>>,
+    pub(super) centre_samples: Arc<[CellSample]>,
     pub(super) readings: Arc<[f32]>,
+    pub(super) calibration: CalibrationSnapshot,
 }
 
 /// Inputs of one prefetched window fit across all active channels.
@@ -23,7 +26,9 @@ pub(super) struct WindowFit {
     pub(super) fits: Vec<SceneFit>,
     /// The frame sigmas of the window's centre, normalised so 1 is 255 codes.
     pub(super) sigmas: [f32; 2],
-    /// Whether any cell of the window read a level.
+    /// Channel 0's calm weight in `0.0..=1.0` at the window's centre.
+    pub(super) calm_weight: f32,
+    /// Whether any cell of the window read a temporal or spatial level.
     pub(super) readable: bool,
 }
 
@@ -32,6 +37,8 @@ pub(super) struct PrefetchedFit {
     pub(super) centre: u64,
     /// The last frame of the window it reads.
     pub(super) last: u64,
+    /// The per-channel calibration snapshots used by the in-flight job.
+    pub(super) cal_snapshots: Vec<CalibrationSnapshot>,
     #[cfg(test)]
     pub(super) thread_id: ThreadId,
 }
@@ -112,25 +119,31 @@ fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut [Vec<CellSample>; 2
         return WindowFit {
             fits: vec![first.0, second.0],
             sigmas: [first.1, second.1],
-            readable: first.2 || second.2,
+            calm_weight: first.2,
+            readable: first.3 || second.3,
         };
     }
 
     let mut fits = Vec::with_capacity(job.channels.len());
     let mut sigmas = [0.0_f32; 2];
+    let mut calm_weight = 0.0_f32;
     let mut readable = false;
 
     for (channel, channel_job) in job.channels.iter().enumerate() {
-        let (fit, sigma, channel_readable) =
+        let (fit, sigma, ch_calm, channel_readable) =
             fit_prefetch_channel(channel_job, &mut scratch_samples[0], job.limits);
         fits.push(fit);
         sigmas[channel] = sigma;
+        if channel == 0 {
+            calm_weight = ch_calm;
+        }
         readable |= channel_readable;
     }
 
     WindowFit {
         fits,
         sigmas,
+        calm_weight,
         readable,
     }
 }
@@ -139,7 +152,7 @@ fn fit_prefetch_channel(
     channel_job: &ChannelJob,
     scratch_samples: &mut Vec<CellSample>,
     limits: (f32, f32),
-) -> (SceneFit, f32, bool) {
+) -> (SceneFit, f32, f32, bool) {
     scratch_samples.clear();
     let total: usize = channel_job.sample_frames.iter().map(|slice| slice.len()).sum();
     scratch_samples.reserve(total);
@@ -147,18 +160,29 @@ fn fit_prefetch_channel(
         scratch_samples.extend_from_slice(frame_samples);
     }
 
-    fit_channel_window(scratch_samples, &channel_job.readings, limits)
+    fit_channel_window(
+        scratch_samples,
+        &channel_job.centre_samples,
+        &channel_job.readings,
+        limits,
+        channel_job.calibration,
+    )
 }
 
 /// The scene fit of one channel's `samples` and the frame sigma of its centre's `readings`.
 pub(super) fn fit_channel_window(
     samples: &[CellSample],
+    centre_samples: &[CellSample],
     readings: &[f32],
     limits: (f32, f32),
-) -> (SceneFit, f32, bool) {
-    let fit = fit_scene(samples, limits);
+    calibration: CalibrationSnapshot,
+) -> (SceneFit, f32, f32, bool) {
+    let calm_weight = frame_calm_weight(centre_samples, limits);
+    let fit = fit_scene_calibrated(samples, limits, calibration, calm_weight);
     let sigma = frame_sigma(&fit, readings, limits);
-    let readable = samples.iter().any(|sample| sample.level.is_finite());
+    let readable = samples
+        .iter()
+        .any(|sample| sample.level.is_finite() || spatial_energy(sample) > 0.0);
 
-    (fit, sigma, readable)
+    (fit, sigma, calm_weight, readable)
 }

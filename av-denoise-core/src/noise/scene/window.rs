@@ -108,7 +108,7 @@ impl CellHistory {
         Some(Arc::clone(&entry.readings))
     }
 
-    fn sampled_arc(&self, frame: u64) -> Option<Arc<[CellSample]>> {
+    pub(crate) fn sampled_arc(&self, frame: u64) -> Option<Arc<[CellSample]>> {
         let entry = self.frames.get(frame)?;
         Some(Arc::clone(&entry.sampled))
     }
@@ -135,6 +135,32 @@ impl CutHistory {
     /// Whether frames `later - 1` and `later` are known to be in the same scene.
     fn joins(&self, later: u64) -> bool {
         self.pairs.get(later) == Some(&false)
+    }
+
+    /// Whether any recorded pair in `range` was flagged as a scene cut.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub(crate) fn has_cut_in(&self, range: std::ops::RangeInclusive<u64>) -> bool {
+        for frame in range {
+            if self.pairs.get(frame) == Some(&true) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Returns the last frame in `centre..=last` reachable from `centre` without crossing a cut.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub(crate) fn last_frame_before_cut(&self, centre: u64, last: u64) -> u64 {
+        let mut scene_last = centre;
+        for frame in centre + 1..=last {
+            if self.pairs.get(frame) == Some(&true) {
+                break;
+            }
+            scene_last = frame;
+        }
+
+        scene_last
     }
 }
 

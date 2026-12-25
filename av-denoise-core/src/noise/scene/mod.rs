@@ -1,3 +1,4 @@
+pub(crate) mod calibrate;
 pub(crate) mod cells;
 pub(crate) mod constants;
 pub(crate) mod fit;

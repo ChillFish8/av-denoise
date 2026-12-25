@@ -77,6 +77,8 @@ pub(super) fn coloured_sample(noise: &mut Noise, level: impl Fn(f64, &CellSample
     let wobble = (LOG_NOISE * noise.gaussian()).exp();
     let true_level = level(luma, &sample);
     sample.level = (true_level * wobble) as f32;
+    sample.spatial_mid = sample.level;
+    sample.spatial_fine = sample.level;
 
     sample
 }

@@ -104,13 +104,19 @@ pub(crate) fn chi2_quantile_factor(dof: f64, quantile: f64) -> f64 {
 
 /// Effective temporal variance degrees of freedom for `median_looks` and spectral slope `r_coarse`.
 pub(crate) fn effective_temporal_dof(median_looks: f64, r_coarse: f64) -> f64 {
-    let clamped_looks = median_looks.clamp(2.0, 5.0);
+    let safe_looks = if median_looks.is_finite() {
+        median_looks
+    } else {
+        2.0
+    };
+    let safe_r = if r_coarse.is_finite() { r_coarse } else { 1.0 };
+    let clamped_looks = safe_looks.clamp(2.0, 5.0);
     let pos = clamped_looks - 2.0;
     let lower = (pos.floor() as usize).min(2);
     let blend = pos - lower as f64;
     let base_dof =
         TEMPORAL_DOF_TABLE[lower] + (TEMPORAL_DOF_TABLE[lower + 1] - TEMPORAL_DOF_TABLE[lower]) * blend;
-    let correlation_area = (1.0 + 0.5 * (r_coarse - 1.0).max(0.0)).clamp(1.0, 4.0);
+    let correlation_area = (1.0 + 0.5 * (safe_r - 1.0).max(0.0)).clamp(1.0, 4.0);
 
     base_dof / correlation_area
 }

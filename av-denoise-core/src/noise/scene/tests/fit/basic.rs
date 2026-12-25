@@ -171,6 +171,8 @@ fn full_range_boundary_slope_is_preserved() {
             sample.luma_max = (luma + 1.5) as f32;
             let wobble = (LOG_NOISE * noise.gaussian()).exp();
             sample.level = (smooth_level(luma) * wobble) as f32;
+            sample.spatial_mid = sample.level;
+            sample.spatial_fine = sample.level;
             sample
         })
         .collect();
@@ -193,6 +195,8 @@ fn all_dark_window_smoothly_pulls_unsupported_bright_knots_to_flat() {
             let mut sample = plain_sample(1.0, luma);
             let wobble = (LOG_NOISE * noise.gaussian()).exp();
             sample.level = (FLAT_LEVEL * wobble) as f32;
+            sample.spatial_mid = sample.level;
+            sample.spatial_fine = sample.level;
             sample
         })
         .collect();

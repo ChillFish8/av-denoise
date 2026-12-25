@@ -919,3 +919,80 @@ fn gpu_scene_reading_two_channel_chroma_independent_sigmas_and_maps() {
     luma_ring.clear_readings();
     assert!(luma_ring.scene_pass_ring(0).is_none());
 }
+
+#[test]
+fn first_frame_after_pair_cut_does_not_bleed_previous_scene_calm_baseline() {
+    use crate::noise::scene::cells::cell_fields::{
+        CB,
+        CONF_MEAN,
+        CR,
+        FIELDS,
+        LEVEL,
+        LOOKS,
+        LUMA,
+        LUMA_MAX,
+        LUMA_MIN,
+        MOTION,
+        SPATIAL_FINE,
+        SPATIAL_MID,
+    };
+
+    let gpu = test_gpu_client();
+    let shape = SceneShape {
+        width: 128,
+        height: 128,
+        channels: 1,
+        subsampling: LUMA_SUBSAMPLING,
+        reach: 2,
+        delay: 12,
+        bit_depth: 8,
+        full_range: true,
+    };
+    let mut scene = SceneReading::new(&gpu, shape).expect("gpu scene reading");
+    let readings_len = crate::noise::scene::cells::cell_readings_len(shape.width, shape.height);
+    let fields = FIELDS as usize;
+
+    let make_readings = |level: f32, motion: f32| {
+        let mut readings = vec![0.0_f32; readings_len];
+        for (idx, cell) in readings.chunks_exact_mut(fields).enumerate() {
+            let luma = 30.0 + (idx % 190) as f32;
+            cell[LEVEL as usize] = level;
+            cell[SPATIAL_MID as usize] = level;
+            cell[SPATIAL_FINE as usize] = level;
+            cell[MOTION as usize] = motion;
+            cell[CONF_MEAN as usize] = 1.0;
+            cell[LUMA as usize] = luma;
+            cell[LUMA_MIN as usize] = luma - 1.0;
+            cell[LUMA_MAX as usize] = luma + 1.0;
+            cell[CB as usize] = 128.0;
+            cell[CR as usize] = 128.0;
+            cell[LOOKS as usize] = 5.0;
+        }
+        readings
+    };
+
+    // Scene A (frames 0..=4): calm low-grain scene (sigma ~ 2.0 codes).
+    let calm_low = make_readings(4.0, 0.0);
+    for frame in 0..=4_u64 {
+        let cut = (frame > 0).then_some(false);
+        scene
+            .record_for_test(&gpu, frame, &calm_low, cut)
+            .expect("record scene A");
+    }
+    let scene_a_sigma = scene.fit_centre(&gpu, 2, 4).expect("fit scene A")[0] * 255.0;
+    assert!(
+        scene_a_sigma < 3.0,
+        "scene A sigma {scene_a_sigma} should be near 2.0"
+    );
+
+    // Scene B (frame 5, PAIR_CUT = true): high-grain moving frame (sigma ~ 10.0, low calm_weight).
+    let noisy_cut = make_readings(100.0, 12.0);
+    scene
+        .record_for_test(&gpu, 5, &noisy_cut, Some(true))
+        .expect("record scene B cut");
+    let scene_b_sigma = scene.fit_centre(&gpu, 5, 5).expect("fit scene B")[0] * 255.0;
+    assert!(
+        scene_b_sigma > 8.0,
+        "first frame after PAIR_CUT must not be clamped to Scene A's calm baseline (~2.7), got {scene_b_sigma}"
+    );
+}

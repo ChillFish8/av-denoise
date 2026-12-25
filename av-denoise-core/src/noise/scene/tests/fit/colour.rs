@@ -156,6 +156,8 @@ fn tv_range_shadow_cells_do_not_lever_k64_upward() {
         sample.luma_max = (luma + 0.5) as f32;
         let wobble = (LOG_NOISE * noise.gaussian()).exp();
         sample.level = (sigma * sigma * wobble) as f32;
+        sample.spatial_mid = sample.level;
+        sample.spatial_fine = sample.level;
         samples.push(sample);
     }
 
@@ -193,6 +195,8 @@ fn luma_curve_sigmas_decouples_from_neutral_slice_when_saturation_is_selected() 
         sample.set_chroma(cb, cr);
         let wobble = (LOG_NOISE * noise.gaussian()).exp();
         sample.level = (true_sigma * true_sigma * wobble) as f32;
+        sample.spatial_mid = sample.level;
+        sample.spatial_fine = sample.level;
         samples.push(sample);
     }
 

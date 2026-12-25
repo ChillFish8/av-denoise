@@ -7,6 +7,7 @@ use super::FitTrace;
 use super::{FittedCentre, SceneReading, SceneShape};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
+use crate::noise::scene::calibrate::{CalibrationSnapshot, estimate_r_coarse};
 use crate::noise::scene::cells::{chroma_clip_limits, clip_limits};
 use crate::noise::scene::fit::SceneFit;
 use crate::noise::scene::kernels::run_map_predict_at;
@@ -73,9 +74,14 @@ impl SceneReading {
             return Ok(fitted.sigmas);
         }
 
+        let current_snapshots = self.calibration_snapshots(centre, last);
         let prefetched = self.prefetched.take();
         let fitted = match prefetched {
-            Some(prefetched) if prefetched.centre == centre && prefetched.last == last => {
+            Some(prefetched)
+                if prefetched.centre == centre
+                    && prefetched.last == last
+                    && prefetched.cal_snapshots == current_snapshots =>
+            {
                 #[cfg(test)]
                 {
                     self.prefetch_hits += 1;
@@ -94,17 +100,25 @@ impl SceneReading {
                 if let Some(worker) = self.prefetch_worker.as_ref() {
                     let _ = worker.wait(stale.centre);
                 }
-                self.fit_now(centre)
+                self.fit_now(centre, &current_snapshots)
             },
-            None => self.fit_now(centre),
+            None => self.fit_now(centre, &current_snapshots),
         };
         let WindowFit {
             fits,
             sigmas,
+            calm_weight,
             readable,
         } = fitted;
         if !readable {
             warn_unreadable_window();
+        }
+
+        let cut_since_last = self
+            .fitted
+            .is_some_and(|prev| centre > prev.centre && self.cuts.has_cut_in(prev.centre + 1..=centre));
+        for (channel, tracker) in self.calm_trackers.iter_mut().enumerate() {
+            tracker.observe_fit(f64::from(sigmas[channel] * 255.0), calm_weight, cut_since_last);
         }
 
         let sigma_bytes = bytemuck::cast_slice(&sigmas);
@@ -137,6 +151,7 @@ impl SceneReading {
             last,
             sigmas,
             curves,
+            calm_weight,
         });
         let prefetch_newest = self.highest_recorded.unwrap_or(0).min(newest);
         self.prefetch(centre + 1, prefetch_newest)?;
@@ -198,17 +213,46 @@ impl SceneReading {
         let _ = self.prefetch(candidate, newest_recorded);
     }
 
+    /// Snapshots per-channel calibration strictly within `centre`'s scene up to `last`.
+    fn calibration_snapshots(&self, centre: u64, last: u64) -> Vec<CalibrationSnapshot> {
+        let scene_last = self.cuts.last_frame_before_cut(centre, last);
+        let cut_before_centre = self
+            .fitted
+            .is_some_and(|prev| centre > prev.centre && self.cuts.has_cut_in(prev.centre + 1..=centre));
+
+        let mut snapshots = Vec::with_capacity(self.cells.len());
+        for (channel, history) in self.cells.iter().enumerate() {
+            let fallback_r_coarse = history
+                .sampled_arc(centre)
+                .map_or(1.0, |samples| estimate_r_coarse(&samples, self.limits));
+            let alpha_spatial = self.calibrators[channel].alpha_spatial_at(scene_last, fallback_r_coarse);
+            let scene_calm_sigma = if cut_before_centre {
+                None
+            } else {
+                self.calm_trackers[channel].baseline_sigma()
+            };
+            snapshots.push(CalibrationSnapshot {
+                alpha_spatial,
+                scene_calm_sigma,
+            });
+        }
+
+        snapshots
+    }
+
     /// Fits the window of `centre` on this thread.
-    fn fit_now(&self, centre: u64) -> WindowFit {
+    fn fit_now(&self, centre: u64, snapshots: &[CalibrationSnapshot]) -> WindowFit {
         if self.cells.len() == 2 {
             let cuts = &self.cuts;
             let limits = self.limits;
             let first_history = &self.cells[0];
             let second_history = &self.cells[1];
+            let first_cal = snapshots[0];
+            let second_cal = snapshots[1];
             let (first, second) = std::thread::scope(|scope| {
                 let second_handle =
-                    scope.spawn(move || fit_channel_now(centre, second_history, cuts, limits));
-                let first = fit_channel_now(centre, first_history, cuts, limits);
+                    scope.spawn(move || fit_channel_now(centre, second_history, cuts, limits, second_cal));
+                let first = fit_channel_now(centre, first_history, cuts, limits, first_cal);
                 let second = second_handle.join().expect("chroma channel fit thread panicked");
 
                 (first, second)
@@ -217,24 +261,31 @@ impl SceneReading {
             return WindowFit {
                 fits: vec![first.0, second.0],
                 sigmas: [first.1, second.1],
-                readable: first.2 || second.2,
+                calm_weight: first.2,
+                readable: first.3 || second.3,
             };
         }
 
         let mut fits = Vec::with_capacity(self.cells.len());
         let mut sigmas = [0.0_f32; 2];
+        let mut calm_weight = 0.0_f32;
         let mut readable = false;
 
         for (channel, history) in self.cells.iter().enumerate() {
-            let (fit, sigma, channel_readable) = fit_channel_now(centre, history, &self.cuts, self.limits);
+            let (fit, sigma, ch_calm, channel_readable) =
+                fit_channel_now(centre, history, &self.cuts, self.limits, snapshots[channel]);
             fits.push(fit);
             sigmas[channel] = sigma;
+            if channel == 0 {
+                calm_weight = ch_calm;
+            }
             readable |= channel_readable;
         }
 
         WindowFit {
             fits,
             sigmas,
+            calm_weight,
             readable,
         }
     }
@@ -251,10 +302,10 @@ impl SceneReading {
             return Ok(());
         }
 
-        let running = self
-            .prefetched
-            .as_ref()
-            .is_some_and(|fit| fit.centre == centre && fit.last == last);
+        let cal_snapshots = self.calibration_snapshots(centre, last);
+        let running = self.prefetched.as_ref().is_some_and(|fit| {
+            fit.centre == centre && fit.last == last && fit.cal_snapshots == cal_snapshots
+        });
         if running {
             return Ok(());
         }
@@ -269,12 +320,15 @@ impl SceneReading {
         }
 
         let mut channel_jobs = Vec::with_capacity(self.cells.len());
-        for history in &self.cells {
+        for (channel, history) in self.cells.iter().enumerate() {
             let sample_frames = window_sample_slices(centre, history, &self.cuts, NOISE_WINDOW_RADIUS);
+            let centre_samples = history.sampled_arc(centre).expect("the centre is recorded");
             let readings = history.readings_arc(centre).expect("the centre is recorded");
             channel_jobs.push(ChannelJob {
                 sample_frames,
+                centre_samples,
                 readings,
+                calibration: cal_snapshots[channel],
             });
         }
 
@@ -291,6 +345,7 @@ impl SceneReading {
         self.prefetched = Some(PrefetchedFit {
             centre,
             last,
+            cal_snapshots,
             #[cfg(test)]
             thread_id,
         });
@@ -375,11 +430,13 @@ fn fit_channel_now(
     history: &CellHistory,
     cuts: &CutHistory,
     limits: (f32, f32),
-) -> (SceneFit, f32, bool) {
+    calibration: CalibrationSnapshot,
+) -> (SceneFit, f32, f32, bool) {
     let samples = window_samples(centre, history, cuts, NOISE_WINDOW_RADIUS);
+    let centre_samples = history.sampled_arc(centre).expect("the centre is recorded");
     let centre_readings = history.readings(centre).expect("the centre is recorded");
 
-    fit_channel_window(&samples, centre_readings, limits)
+    fit_channel_window(&samples, &centre_samples, centre_readings, limits, calibration)
 }
 
 /// The clip limits of `shape`, using chroma limits for 2-channel readings.

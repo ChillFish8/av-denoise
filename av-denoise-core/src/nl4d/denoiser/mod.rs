@@ -988,7 +988,7 @@ impl Nl4dDenoiser {
         match self.channels {
             ChannelMode::Luma => {
                 let values = match reading {
-                    Some((sigmas, curves)) => [
+                    Some((sigmas, curves, _)) => [
                         sigmas[0],
                         curves[0][0],
                         curves[0][1],
@@ -1002,7 +1002,7 @@ impl Nl4dDenoiser {
             },
             ChannelMode::Chroma => {
                 let values = match reading {
-                    Some((sigmas, curves)) => [
+                    Some((sigmas, curves, _)) => [
                         sigmas[0],
                         sigmas[1],
                         curves[0][0],
