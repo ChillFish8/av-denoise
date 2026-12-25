@@ -24,6 +24,14 @@ pub(crate) const LUMA_SIGMA_LEN: usize = 1 + CURVE_KNOTS;
 pub(crate) const CHROMA_SIGMA_LEN: usize = CHROMA_PLANES + CHROMA_PLANES * CURVE_KNOTS;
 /// One cell's autocovariance record followed by its strength group.
 pub(crate) const PARTIAL_LEN: usize = AUTOCOV_LEN + 1;
+/// Number of luma bins for smooth-cell removed-grain variance measurement.
+pub(crate) const REMOVED_BINS: usize = 16;
+/// Values per removed-grain bin (`[count, sum, sum_sq]`).
+pub(crate) const REMOVED_BIN_WORDS: usize = 3;
+/// Values in one frame-plane's removed-grain statistics (`16 * 3 = 48`).
+pub(crate) const FRAME_REMOVED_LEN: usize = REMOVED_BINS * REMOVED_BIN_WORDS;
+/// Values in one cell's removed-grain partial (`[count, sum, sum_sq, bin]`).
+pub(crate) const REMOVED_PARTIAL_LEN: usize = 4;
 /// Threads per cube that reduce one lane of every cell's partial.
 pub(crate) const REDUCE_THREADS: u32 = 128;
 pub(crate) const MAX_LAG_Y: i32 = 3;

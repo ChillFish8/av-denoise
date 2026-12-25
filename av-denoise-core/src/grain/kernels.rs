@@ -2,16 +2,22 @@ use super::GrainGeometry;
 use super::consts::{
     AUTOCOV_LEN,
     CELL,
+    FRAME_REMOVED_LEN,
     GROUPED_AUTOCOV_LEN,
     PARTIAL_LEN,
     REDUCE_THREADS,
+    REMOVED_BIN_WORDS,
+    REMOVED_PARTIAL_LEN,
     SPATIAL_CELL,
     STD_BUCKETS,
+    cell_count,
     spatial_cell_count,
 };
 use crate::gpu::shader_index::{
     GRAIN_MEASURE,
     GRAIN_REDUCE_PARTIALS,
+    GRAIN_REMOVED_MEASURE,
+    GRAIN_REMOVED_REDUCE,
     GRAIN_SAVE_VECTORS,
     GRAIN_SPATIAL_MEASURE,
 };
@@ -459,4 +465,130 @@ pub(crate) fn run_grain_spatial_measure_plan(
     let chunk = buffers.autocov.whole();
 
     run_grain_reduce_partials(client, partials, chunk, record_offset, cells)
+}
+
+/// Which plane `grain_removed_measure` reads and whether it bins by luma.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) struct RemovedPlan {
+    /// The channel read from each pixel.
+    pub channel: u32,
+    /// True for luma (16 luma bins); false for chroma (pooled into bin 0).
+    pub luma_binned: bool,
+}
+
+/// Buffers for smooth-cell removed-grain variance measurement.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) struct RemovedBuffers<'a> {
+    /// Per-cell partials (`cell_count(w, h) * REMOVED_PARTIAL_LEN`), overwritten unconditionally.
+    pub partials: &'a GpuBuffer,
+    /// Chunk-level binned removed-grain records, `FRAME_REMOVED_LEN` words per frame-plane.
+    pub removed: &'a GpuBuffer,
+}
+
+/// Queues smooth-cell removed-grain measurement of one plane of `frame`.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) fn run_grain_removed_measure(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &GrainFrame,
+    plan: &RemovedPlan,
+    buffers: &RemovedBuffers,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_REMOVED_MEASURE;
+    check_index(kernel, "ring frames", frame.frame_slot, geometry.ring_frames)?;
+    check_index(kernel, "channels", plan.channel, geometry.channels)?;
+
+    let width = geometry.width;
+    let height = geometry.height;
+    let cells_x = width / CELL;
+    let cells_y = height / CELL;
+    let frame_bytes = u64::from(width * height * geometry.channels) * WORD_BYTES;
+    let ring_bytes = frame_bytes * u64::from(geometry.ring_frames);
+    let partials_bytes = cell_count(width, height) * REMOVED_PARTIAL_LEN as u64 * WORD_BYTES;
+
+    let checks = [
+        ("ring bytes", ring_bytes, frame.input),
+        ("output bytes", frame_bytes, frame.output),
+        ("partial bytes", partials_bytes, buffers.partials),
+    ];
+    for (what, bytes, buffer) in checks {
+        check_bytes(kernel.name, what, bytes, buffer.whole())?;
+    }
+
+    if (cells_x == 0) | (cells_y == 0) {
+        return Ok(());
+    }
+
+    let spec = [
+        width,
+        height,
+        geometry.channels,
+        plan.channel,
+        u32::from(plan.luma_binned),
+    ];
+    let push = [frame.frame_slot];
+    let bindings = [
+        frame.input.range(0, ring_bytes),
+        frame.output.range(0, frame_bytes),
+        buffers.partials.range(0, partials_bytes),
+    ];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [cells_x, cells_y, 1],
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Queues reduction of `cells` removed-grain partials into `chunk_removed` at `record_offset`.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) fn run_grain_removed_reduce(
+    client: &GpuClient,
+    partials: BufferRange,
+    chunk_removed: BufferRange,
+    record_offset: u32,
+    cells: u32,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_REMOVED_REDUCE;
+    let partials_bytes = u64::from(cells) * REMOVED_PARTIAL_LEN as u64 * WORD_BYTES;
+    let chunk_bytes = (u64::from(record_offset) + FRAME_REMOVED_LEN as u64) * WORD_BYTES;
+    check_bytes(kernel.name, "partial bytes", partials_bytes, partials)?;
+    check_bytes(kernel.name, "chunk removed bytes", chunk_bytes, chunk_removed)?;
+
+    let push = [record_offset, cells];
+    let bindings = [partials, chunk_removed];
+    let launch = Launch {
+        kernel,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [REMOVED_BIN_WORDS as u32, 1, 1],
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Queues smooth-cell removed-grain measurement of one plane of `frame` into slot `frame_plane`,
+/// then reduces its partials into the slot's 16-bin record.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) fn run_grain_removed_plan(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &GrainFrame,
+    plan: &RemovedPlan,
+    buffers: &RemovedBuffers,
+    frame_plane: u32,
+) -> Result<(), GpuError> {
+    let record_offset = frame_plane * FRAME_REMOVED_LEN as u32;
+    let cells = cell_count(geometry.width, geometry.height) as u32;
+
+    run_grain_removed_measure(client, geometry, frame, plan, buffers)?;
+
+    let partials = buffers.partials.whole();
+    let chunk_removed = buffers.removed.whole();
+
+    run_grain_removed_reduce(client, partials, chunk_removed, record_offset, cells)
 }

@@ -1,5 +1,6 @@
 pub mod measure;
 pub mod persistence;
+pub mod removed;
 pub mod seed_score;
 pub mod spatial_measure;
 

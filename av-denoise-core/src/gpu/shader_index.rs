@@ -3093,6 +3093,56 @@ pub(crate) const GRAIN_REDUCE_PARTIALS: KernelEntry = KernelEntry {
     source_hash: 0x85957639aac67bd6,
 };
 
+pub(crate) const GRAIN_REMOVED_MEASURE: KernelEntry = KernelEntry {
+    name: "grain_removed_measure",
+    #[cfg(feature = "vulkan")]
+    entry: "grain::removed::grain_removed_measure",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/grain/grain_removed_measure.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(&[]),
+    #[cfg(feature = "metal")]
+    msl_entry: "grain_removed_grain_removed_measure",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/grain/grain_removed_measure.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(&[]),
+    spec_ids: &[0, 1, 2, 3, 4],
+    bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
+    push_bytes: 4,
+    workgroup: [8, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x53803a0b7ea257cb,
+};
+
+pub(crate) const GRAIN_REMOVED_REDUCE: KernelEntry = KernelEntry {
+    name: "grain_removed_reduce",
+    #[cfg(feature = "vulkan")]
+    entry: "grain::removed::grain_removed_reduce",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/grain/grain_removed_reduce.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(&[]),
+    #[cfg(feature = "metal")]
+    msl_entry: "grain_removed_grain_removed_reduce",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/grain/grain_removed_reduce.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(&[]),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    writable_bindings: 0x00000002,
+    push_bytes: 8,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xf3e99e3b431c1fd7,
+};
+
 pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
     name: "grain_save_vectors",
     #[cfg(feature = "vulkan")]
@@ -10865,6 +10915,8 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &GRAIN_PERSIST_REDUCE,
     &GRAIN_PROJECT,
     &GRAIN_REDUCE_PARTIALS,
+    &GRAIN_REMOVED_MEASURE,
+    &GRAIN_REMOVED_REDUCE,
     &GRAIN_SAVE_VECTORS,
     &GRAIN_SEED_FFT_COL_PSD,
     &GRAIN_SEED_FFT_ROW,

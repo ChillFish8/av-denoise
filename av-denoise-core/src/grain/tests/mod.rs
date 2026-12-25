@@ -19,6 +19,8 @@ mod modes;
 mod persistence;
 mod persistence_checks;
 mod refine;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod removed;
 mod repeat;
 mod report;
 mod runs;
