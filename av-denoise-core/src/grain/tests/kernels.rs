@@ -108,6 +108,11 @@ struct MeasurePlanOutput {
 
 /// Measures `scene` on rust-gpu into the last of [MEASURED_SLOTS] slots.
 fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasurePlanOutput {
+    measure_plan_on_rust_gpu_with_hint(scene, has_source, 0.0)
+}
+
+/// Measures `scene` on rust-gpu with an explicit `sigma_hint`.
+fn measure_plan_on_rust_gpu_with_hint(scene: &Scene, has_source: bool, sigma_hint: f32) -> MeasurePlanOutput {
     let client = test_gpu_client();
     let shape = scene.shape;
     let geometry = GrainGeometry {
@@ -150,6 +155,7 @@ fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasurePlanOutpu
     let plan = TablePlan {
         channel: scene.channel,
         luma_band: scene.luma_band,
+        sigma_hint,
     };
     let buffers = TableBuffers {
         saved: SavedVectors {
@@ -351,6 +357,7 @@ fn measure_adjusted(adjust: impl Fn(&mut GrainGeometry, &mut TablePlan)) -> Resu
     let mut plan = TablePlan {
         channel: scene.channel,
         luma_band: scene.luma_band,
+        sigma_hint: 0.0,
     };
     adjust(&mut geometry, &mut plan);
 
@@ -663,5 +670,254 @@ fn non_finite_motion_vector_rejects_cell_without_nan_on_rust_gpu() {
     assert_eq!(
         cell_partial(&broken_out, PLAIN, 2, 2),
         cell_partial(&plain_out, PLAIN, 2, 2),
+    );
+}
+
+fn measure_with_sigma_hint(scene: &Scene, has_source: bool, sigma_hint: f32) -> MeasureOutput {
+    let output = measure_plan_on_rust_gpu_with_hint(scene, has_source, sigma_hint);
+
+    output.measure
+}
+
+#[test]
+fn grain_measure_accepts_linear_ramp_and_residual_grain_with_sigma_hint() {
+    use super::mirror::{MirrorFrame, mirror_measure};
+    use super::synthetic::gaussian_field;
+
+    let shape = Shape {
+        width: 128,
+        height: 96,
+        step: 8,
+    };
+    let pixels = (shape.width * shape.height) as usize;
+    let sigma = 12.0 / 255.0_f32;
+    let g_t = gaussian_field(shape.width as usize, shape.height as usize, 710);
+    let g_next = gaussian_field(shape.width as usize, shape.height as usize, 711);
+    let g_res = gaussian_field(shape.width as usize, shape.height as usize, 712);
+
+    let mut source_t = vec![0.0_f32; pixels];
+    let mut source_next = vec![0.0_f32; pixels];
+    let mut out_t = vec![0.0_f32; pixels];
+    for y in 0..shape.height {
+        for x in 0..shape.width {
+            let idx = (y * shape.width + x) as usize;
+            let ramp = 0.25 + (0.44 / 255.0) * x as f32;
+            source_t[idx] = (ramp + sigma * g_t[idx] as f32).clamp(0.05, 0.95);
+            source_next[idx] = (ramp + sigma * g_next[idx] as f32).clamp(0.05, 0.95);
+            out_t[idx] = (ramp + 0.4 * sigma * g_res[idx] as f32).clamp(0.05, 0.95);
+        }
+    }
+
+    let blocks = shape.blocks();
+    let scene = Scene {
+        shape,
+        channels: 1,
+        channel: 0,
+        luma_band: true,
+        source_t,
+        source_next,
+        out_t,
+        source_mv: vec![(0.0, 0.0); blocks],
+        source_conf: vec![1.0; blocks],
+    };
+
+    let gpu = summarise(measure_with_sigma_hint(&scene, true, sigma));
+    let edges = bucket_edges();
+    let mirror = mirror_measure(
+        &MirrorFrame {
+            width: shape.width,
+            height: shape.height,
+            channels: 1,
+            channel: 0,
+            luma_band: true,
+            source_t: &scene.source_t,
+            source_next: &scene.source_next,
+            out_t: &scene.out_t,
+            source_mv: &scene.source_mv,
+            source_conf: &scene.source_conf,
+            blocks_x: shape.blocks_x(),
+            blocks_y: shape.blocks_y(),
+            step: shape.step,
+            has_source: true,
+            sigma_hint: sigma,
+        },
+        &edges,
+    );
+
+    let gpu_pixels: f64 = (0..16).map(|g| gpu[g * AUTOCOV_LEN + AUTOCOV_LEN - 1]).sum();
+    let host_pixels: f64 = (0..16)
+        .map(|g| mirror.autocov[g * AUTOCOV_LEN + AUTOCOV_LEN - 1])
+        .sum();
+    assert!(
+        gpu_pixels > 0.0,
+        "linear ramp with 0.4*sigma denoised residual should accept cells"
+    );
+    assert_eq!(gpu_pixels, host_pixels, "GPU and host accepted pixels must match");
+
+    // 16/255 cel step edge down the middle of `edge_cell` must reject cells straddling it.
+    let mut step_scene = scene;
+    let step_x = shape.width / 2 + CELL / 2;
+    for y in 0..shape.height {
+        for x in 0..shape.width {
+            let idx = (y * shape.width + x) as usize;
+            let base = if x < step_x { 0.45 } else { 0.45 + 16.0 / 255.0 };
+            step_scene.out_t[idx] = base;
+            step_scene.source_t[idx] = base + sigma * g_t[idx] as f32;
+            step_scene.source_next[idx] = base + sigma * g_next[idx] as f32;
+        }
+    }
+    let step_out = measure_with_sigma_hint(&step_scene, true, sigma);
+    let edge_cell = shape.width / (2 * CELL);
+    assert_eq!(
+        cell_partial(&step_out, shape, edge_cell, 4)[AUTOCOV_LEN - 1],
+        0.0,
+        "16/255 cel step edge must reject cell"
+    );
+}
+
+#[test]
+fn grain_measure_rejects_thin_ink_line_in_halo_with_sigma_hint() {
+    use super::synthetic::gaussian_field;
+
+    let shape = Shape {
+        width: 128,
+        height: 96,
+        step: 8,
+    };
+    let pixels = (shape.width * shape.height) as usize;
+    let sigma = 20.0 / 255.0_f32;
+    let g_t = gaussian_field(shape.width as usize, shape.height as usize, 720);
+    let g_next = gaussian_field(shape.width as usize, shape.height as usize, 721);
+    let cell = (6_u32, 5_u32);
+    let origin_x = (cell.0 * CELL) as i32;
+    let origin_y = (cell.1 * CELL) as i32;
+
+    // Test both a vertical 1-px ink line in the outer horizontal halo and a horizontal 1-px ink
+    // line in the outer vertical halo of `25x15`.
+    for &(vertical, offset) in &[(true, -8_i32), (true, 15_i32), (false, -2_i32), (false, 12_i32)] {
+        let mut out_t = vec![0.5_f32; pixels];
+        let mut source_t = vec![0.0_f32; pixels];
+        let mut source_next = vec![0.0_f32; pixels];
+        for y in 0..shape.height {
+            for x in 0..shape.width {
+                let idx = (y * shape.width + x) as usize;
+                let on_line = if vertical {
+                    x as i32 == origin_x + offset
+                } else {
+                    y as i32 == origin_y + offset
+                };
+                if on_line {
+                    out_t[idx] = 0.5 - 45.0 / 255.0;
+                }
+                source_t[idx] = (out_t[idx] + sigma * g_t[idx] as f32).clamp(0.05, 0.95);
+                source_next[idx] = (out_t[idx] + sigma * g_next[idx] as f32).clamp(0.05, 0.95);
+            }
+        }
+        let blocks = shape.blocks();
+        let scene = Scene {
+            shape,
+            channels: 1,
+            channel: 0,
+            luma_band: true,
+            source_t,
+            source_next,
+            out_t,
+            source_mv: vec![(0.0, 0.0); blocks],
+            source_conf: vec![1.0; blocks],
+        };
+        let out = measure_with_sigma_hint(&scene, true, sigma);
+        assert_eq!(
+            cell_partial(&out, shape, cell.0, cell.1)[AUTOCOV_LEN - 1],
+            0.0,
+            "1-px dark ink line (vertical={vertical}, offset={offset}) must be rejected"
+        );
+    }
+}
+
+#[test]
+fn grain_measure_fractional_mv_on_linear_ramp_has_zero_ringing() {
+    use super::mirror::{MirrorFrame, mirror_measure};
+    use super::synthetic::gaussian_field;
+
+    let shape = Shape {
+        width: 128,
+        height: 96,
+        step: 8,
+    };
+    let pixels = (shape.width * shape.height) as usize;
+    let sigma = 8.0 / 255.0_f32;
+    let slope_x = 0.44 / 255.0_f32;
+    let mv_x = 1.5_f32;
+    let mv_y = -0.5_f32;
+    let g_t = gaussian_field(shape.width as usize, shape.height as usize, 730);
+    let g_next = gaussian_field(shape.width as usize, shape.height as usize, 731);
+
+    let mut source_t = vec![0.0_f32; pixels];
+    let mut source_next = vec![0.0_f32; pixels];
+    let mut out_t = vec![0.0_f32; pixels];
+    for y in 0..shape.height {
+        for x in 0..shape.width {
+            let idx = (y * shape.width + x) as usize;
+            let ramp_t = 0.25 + slope_x * x as f32;
+            // Frame t+1 has the ramp shifted so sampling at (x + mv_x, y + mv_y) recovers ramp_t.
+            let ramp_next = 0.25 + slope_x * (x as f32 - mv_x);
+            out_t[idx] = ramp_t;
+            source_t[idx] = (ramp_t + sigma * g_t[idx] as f32).clamp(0.05, 0.95);
+            source_next[idx] = (ramp_next + sigma * g_next[idx] as f32).clamp(0.05, 0.95);
+        }
+    }
+
+    let blocks = shape.blocks();
+    let scene = Scene {
+        shape,
+        channels: 1,
+        channel: 0,
+        luma_band: true,
+        source_t,
+        source_next,
+        out_t,
+        source_mv: vec![(mv_x, mv_y); blocks],
+        source_conf: vec![1.0; blocks],
+    };
+
+    let gpu = summarise(measure_with_sigma_hint(&scene, true, sigma));
+    let edges = bucket_edges();
+    let mirror = mirror_measure(
+        &MirrorFrame {
+            width: shape.width,
+            height: shape.height,
+            channels: 1,
+            channel: 0,
+            luma_band: true,
+            source_t: &scene.source_t,
+            source_next: &scene.source_next,
+            out_t: &scene.out_t,
+            source_mv: &scene.source_mv,
+            source_conf: &scene.source_conf,
+            blocks_x: shape.blocks_x(),
+            blocks_y: shape.blocks_y(),
+            step: shape.step,
+            has_source: true,
+            sigma_hint: sigma,
+        },
+        &edges,
+    );
+
+    let mut r0 = 0.0_f64;
+    let mut r1 = 0.0_f64;
+    let mut total_px = 0.0_f64;
+    let mut host_px = 0.0_f64;
+    for g in 0..16 {
+        r0 += gpu[g * AUTOCOV_LEN];
+        r1 += gpu[g * AUTOCOV_LEN + 1];
+        total_px += gpu[g * AUTOCOV_LEN + AUTOCOV_LEN - 1];
+        host_px += mirror.autocov[g * AUTOCOV_LEN + AUTOCOV_LEN - 1];
+    }
+    assert!(total_px > 0.0, "moving linear ramp must accept cells");
+    assert_eq!(total_px, host_px, "GPU and host accepted pixels must match");
+    let lag1_corr = (r1 / r0).abs();
+    assert!(
+        lag1_corr < 0.05,
+        "moving linear ramp under fractional MV should have |lag1_corr| < 0.05, got {lag1_corr:.4}"
     );
 }

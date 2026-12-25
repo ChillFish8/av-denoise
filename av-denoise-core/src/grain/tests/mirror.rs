@@ -29,6 +29,15 @@ const SHIFT_W: usize = 25;
 const SHIFT_H: usize = 15;
 const TAP_EPSILON: f32 = 1.0e-6;
 
+const MAX_CLEAN_SLOPE: f32 = 1.0 / 255.0;
+const MEASURE_PLANE_AREA: f32 = 375.0;
+const MEASURE_PLANE_SS_U: f32 = 19_500.0;
+const MEASURE_PLANE_SS_V: f32 = 7_000.0;
+const MEASURE_CLEAN_STD_MULT: f32 = 0.65;
+const MEASURE_CLEAN_RANGE_MULT: f32 = 4.5;
+const MEASURE_LINE_RANGE_MULT: f32 = 1.40;
+const SPATIAL_SUM_STD_MULT: f32 = 1.55;
+
 /// One completed frame's inputs, each pixel holding `channels` interleaved samples.
 pub(super) struct MirrorFrame<'a> {
     pub width: u32,
@@ -48,6 +57,7 @@ pub(super) struct MirrorFrame<'a> {
     pub blocks_y: u32,
     pub step: u32,
     pub has_source: bool,
+    pub sigma_hint: f32,
 }
 
 pub(super) struct MirrorRecord {
@@ -150,37 +160,121 @@ fn accepted_cell_tile(
     let origin_x = (cell_x * CELL) as i32;
     let origin_y = (cell_y * CELL) as i32;
 
-    // Phase 1: core clean mean plus 25x15 shift-footprint clean flatness and slot_t clipping.
+    // Phase 1: core clean mean plus 25x15 shift-footprint plane-detrended clean flatness,
+    // thin-line row/column-mean check, core triangle guard, and slot_t clipping.
     let mut clean_sum = 0.0_f32;
+    let mut rem_core_sum = 0.0_f32;
+    let mut rem_core_sq = 0.0_f32;
     for dy in 0..CELL as i32 {
         for dx in 0..CELL as i32 {
-            clean_sum += clamped_sample(frame, frame.out_t, origin_x + dx, origin_y + dy);
+            let clean_val = clamped_sample(frame, frame.out_t, origin_x + dx, origin_y + dy);
+            let curr_val = clamped_sample(frame, frame.source_t, origin_x + dx, origin_y + dy);
+            clean_sum += clean_val;
+            let rem = curr_val - clean_val;
+            rem_core_sum += rem;
+            rem_core_sq += rem * rem;
         }
     }
     let clean_mean = clean_sum / (CELL * CELL) as f32;
 
     let footprint_x = origin_x - (HALO_X + SHIFT_MARGIN);
     let footprint_y = origin_y - SHIFT_MARGIN;
-    let mut clean_low = f32::INFINITY;
-    let mut clean_high = f32::NEG_INFINITY;
+    let mut clean_tile = [0.0_f32; SHIFT_W * SHIFT_H];
+    let mut sum_c = 0.0_f32;
+    let mut sum_u = 0.0_f32;
+    let mut sum_v = 0.0_f32;
     let mut curr_low = f32::INFINITY;
     let mut curr_high = f32::NEG_INFINITY;
-    for sy in 0..SHIFT_H as i32 {
-        for sx in 0..SHIFT_W as i32 {
-            let clean = clamped_sample(frame, frame.out_t, footprint_x + sx, footprint_y + sy);
-            let curr = clamped_sample(frame, frame.source_t, footprint_x + sx, footprint_y + sy);
-            clean_low = clean_low.min(clean);
-            clean_high = clean_high.max(clean);
+    for sy in 0..SHIFT_H {
+        let coord_v = sy as f32 - 7.0;
+        for sx in 0..SHIFT_W {
+            let coord_u = sx as f32 - 12.0;
+            let clean = clamped_sample(
+                frame,
+                frame.out_t,
+                footprint_x + sx as i32,
+                footprint_y + sy as i32,
+            );
+            let curr = clamped_sample(
+                frame,
+                frame.source_t,
+                footprint_x + sx as i32,
+                footprint_y + sy as i32,
+            );
+            clean_tile[sy * SHIFT_W + sx] = clean;
+            sum_c += clean;
+            sum_u += coord_u * clean;
+            sum_v += coord_v * clean;
             curr_low = curr_low.min(curr);
             curr_high = curr_high.max(curr);
         }
     }
+    let plane_a = sum_c / MEASURE_PLANE_AREA;
+    let plane_b = sum_u / MEASURE_PLANE_SS_U;
+    let plane_c = sum_v / MEASURE_PLANE_SS_V;
 
-    if (clean_high - clean_low) >= FLAT_RANGE
-        || !in_luma_band(frame, clean_mean)
-        || curr_low < CLIP_LOW
-        || curr_high > CLIP_HIGH
-    {
+    let mut resid_low = f32::INFINITY;
+    let mut resid_high = f32::NEG_INFINITY;
+    let mut resid_sq_sum = 0.0_f32;
+    for sy in 0..SHIFT_H {
+        let coord_v = sy as f32 - 7.0;
+        for sx in 0..SHIFT_W {
+            let coord_u = sx as f32 - 12.0;
+            let fitted = plane_a + plane_b * coord_u + plane_c * coord_v;
+            let resid = clean_tile[sy * SHIFT_W + sx] - fitted;
+            clean_tile[sy * SHIFT_W + sx] = resid;
+            resid_low = resid_low.min(resid);
+            resid_high = resid_high.max(resid);
+            resid_sq_sum += resid * resid;
+        }
+    }
+
+    let mut clean_core_sq = 0.0_f32;
+    for dy in 0..CELL as usize {
+        for dx in 0..CELL as usize {
+            let idx = (dy + SHIFT_MARGIN as usize) * SHIFT_W + (dx + HALO_X as usize + SHIFT_MARGIN as usize);
+            let resid = clean_tile[idx];
+            clean_core_sq += resid * resid;
+        }
+    }
+
+    let mut row_lo = f32::INFINITY;
+    let mut row_hi = f32::NEG_INFINITY;
+    for sy in 0..SHIFT_H {
+        let row_mean: f32 = clean_tile[sy * SHIFT_W..(sy + 1) * SHIFT_W].iter().sum::<f32>() / SHIFT_W as f32;
+        row_lo = row_lo.min(row_mean);
+        row_hi = row_hi.max(row_mean);
+    }
+    let mut col_lo = f32::INFINITY;
+    let mut col_hi = f32::NEG_INFINITY;
+    for sx in 0..SHIFT_W {
+        let mut col_sum = 0.0_f32;
+        for sy in 0..SHIFT_H {
+            col_sum += clean_tile[sy * SHIFT_W + sx];
+        }
+        let col_mean = col_sum / SHIFT_H as f32;
+        col_lo = col_lo.min(col_mean);
+        col_hi = col_hi.max(col_mean);
+    }
+    let line_range = (row_hi - row_lo).max(col_hi - col_lo);
+
+    let resid_range = resid_high - resid_low;
+    let resid_std = (resid_sq_sum / 372.0).max(0.0).sqrt();
+    let clean_core_std = (clean_core_sq / 61.0).max(0.0).sqrt();
+    let rem_core_std = ((rem_core_sq - rem_core_sum * rem_core_sum / 64.0) / 63.0)
+        .max(0.0)
+        .sqrt();
+    let slope_ok = plane_b.abs() <= MAX_CLEAN_SLOPE && plane_c.abs() <= MAX_CLEAN_SLOPE;
+    let sigma_hint = frame.sigma_hint;
+    let noise_ok = sigma_hint > 0.0
+        && resid_std <= MEASURE_CLEAN_STD_MULT * sigma_hint
+        && clean_core_std <= MEASURE_CLEAN_STD_MULT * sigma_hint
+        && (clean_core_std + rem_core_std) <= SPATIAL_SUM_STD_MULT * sigma_hint
+        && resid_range < FLAT_RANGE.max(MEASURE_CLEAN_RANGE_MULT * sigma_hint)
+        && line_range <= FLAT_RANGE.max(MEASURE_LINE_RANGE_MULT * sigma_hint);
+    let halo_flat = slope_ok && (resid_range < FLAT_RANGE || noise_ok);
+
+    if !halo_flat || !in_luma_band(frame, clean_mean) || curr_low < CLIP_LOW || curr_high > CLIP_HIGH {
         return None;
     }
 
@@ -213,7 +307,9 @@ fn accepted_cell_tile(
         let shift_origin_y = tile_origin_y + whole_y - SHIFT_MARGIN;
         let mut shift_tile = [0.0_f32; SHIFT_W * SHIFT_H];
         for sy in 0..SHIFT_H {
+            let coord_v = sy as f32 - 7.0;
             for sx in 0..SHIFT_W {
+                let coord_u = sx as f32 - 12.0;
                 let sample = clamped_sample(
                     frame,
                     frame.source_next,
@@ -222,7 +318,7 @@ fn accepted_cell_tile(
                 );
                 next_low = next_low.min(sample);
                 next_high = next_high.max(sample);
-                shift_tile[sy * SHIFT_W + sx] = sample;
+                shift_tile[sy * SHIFT_W + sx] = sample - (plane_b * coord_u + plane_c * coord_v);
             }
         }
 
@@ -240,13 +336,16 @@ fn accepted_cell_tile(
         }
 
         for ty in 0..TILE_H {
+            let shifted_v = (ty as i32 + SHIFT_MARGIN) as f32 - 7.0 + frac_y;
             for tx in 0..TILE_W {
+                let shifted_u = (tx as i32 + SHIFT_MARGIN) as f32 - 12.0 + frac_x;
                 let mut next_val = 0.0_f32;
                 for sy in 0..SHIFT_H {
                     let distance = (SHIFT_MARGIN + ty as i32 - sy as i32) as f32 + frac_y;
                     let weight = periodic_sinc(distance, SHIFT_H as f32);
                     next_val = shift_rows[sy * TILE_W + tx].mul_add(weight, next_val);
                 }
+                next_val += plane_b * shifted_u + plane_c * shifted_v;
                 let curr_val = clamped_sample(
                     frame,
                     frame.source_t,
@@ -348,6 +447,7 @@ pub(super) fn mirror_still_chunks(stream: &StillStream, edges: &[f32]) -> Vec<Mi
             blocks_y: stream.blocks_y(),
             step: stream.step,
             has_source,
+            sigma_hint: 0.0,
         };
         let record = mirror_measure(&frame, edges);
 

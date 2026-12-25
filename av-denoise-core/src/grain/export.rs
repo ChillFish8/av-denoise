@@ -130,6 +130,7 @@ fn table_plans_for(planes: MeasuredPlanes) -> Vec<TablePlan> {
             let luma = TablePlan {
                 channel: 0,
                 luma_band: true,
+                sigma_hint: 0.0,
             };
             vec![luma]
         },
@@ -137,6 +138,7 @@ fn table_plans_for(planes: MeasuredPlanes) -> Vec<TablePlan> {
             let plans = (0..CHROMA_PLANES).map(|plane| TablePlan {
                 channel: plane as u32,
                 luma_band: false,
+                sigma_hint: 0.0,
             });
             plans.collect()
         },
@@ -151,6 +153,7 @@ fn persist_plans_for(planes: MeasuredPlanes) -> Vec<PersistPlan> {
                 lags: PERSISTENCE_LAGS as u32,
                 luma_band: true,
                 record_offset: 0,
+                sigma_hint: 0.0,
             };
             vec![luma]
         },
@@ -160,6 +163,7 @@ fn persist_plans_for(planes: MeasuredPlanes) -> Vec<PersistPlan> {
                 lags: CHROMA_LAGS as u32,
                 luma_band: false,
                 record_offset: (plane * CHROMA_LAGS * LAG_RECORD_LEN) as u32,
+                sigma_hint: 0.0,
             });
             plans.collect()
         },
@@ -265,6 +269,7 @@ impl GpuTableMeasure {
         client: &GpuClient,
         geometry: &GrainGeometry,
         frame: &GpuCompletedFrame<'_>,
+        sigma: &CpuSigmaRing,
         autocov: &GpuBuffer,
         spatial_autocov: &GpuBuffer,
         removed: &GpuBuffer,
@@ -308,14 +313,18 @@ impl GpuTableMeasure {
         };
 
         let planes = self.plans.len() as u32;
-        for (plane, plan) in self.plans.iter().enumerate() {
+        for (plane, base_plan) in self.plans.iter().enumerate() {
+            let plan = TablePlan {
+                sigma_hint: sigma.plane_sigma(frame.frame_slot, plane),
+                ..*base_plan
+            };
             let frame_plane = chunk_frames * planes + plane as u32;
-            run_grain_measure_plan(client, geometry, &grain_frame, plan, &buffers, frame_plane)?;
+            run_grain_measure_plan(client, geometry, &grain_frame, &plan, &buffers, frame_plane)?;
             run_grain_spatial_measure_plan(
                 client,
                 geometry,
                 &grain_frame,
-                plan,
+                &plan,
                 &spatial_buffers,
                 frame_plane,
             )?;
@@ -423,6 +432,7 @@ impl GpuPersistenceMeasure {
         client: &GpuClient,
         geometry: &GrainGeometry,
         frame: &GpuCompletedFrame<'_>,
+        sigma: &CpuSigmaRing,
         frame_record: &GpuBuffer,
         chunk_frames: u32,
     ) -> Result<(), GpuError> {
@@ -440,9 +450,13 @@ impl GpuPersistenceMeasure {
             frames_in_stream: self.frames_in_stream,
         };
 
-        for channel_state in &self.channels {
+        for (plane, channel_state) in self.channels.iter().enumerate() {
+            let plan = PersistPlan {
+                sigma_hint: sigma.plane_sigma(frame.frame_slot, plane),
+                ..channel_state.plan
+            };
             let channel = PersistChannel {
-                plan: channel_state.plan,
+                plan,
                 history: &channel_state.history,
                 partials: &channel_state.partials,
             };
@@ -554,14 +568,21 @@ impl GrainExport {
             client,
             &self.geometry,
             &frame,
+            &self.sigma,
             &autocov,
             &spatial_autocov,
             &removed,
             chunk_frames,
         )?;
 
-        self.persistence
-            .measure(client, &self.geometry, &frame, &frame_record, chunk_frames)?;
+        self.persistence.measure(
+            client,
+            &self.geometry,
+            &frame,
+            &self.sigma,
+            &frame_record,
+            chunk_frames,
+        )?;
 
         let newest = self.chunks.last_mut().expect("ensure_open_chunk pushed a chunk");
         self.sigma.measure(frame_slot, &mut newest.frame_sigma);

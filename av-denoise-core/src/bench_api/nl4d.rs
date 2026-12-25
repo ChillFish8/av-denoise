@@ -123,6 +123,7 @@ pub fn measure(
     let table_plan = TablePlan {
         channel: u32::from(chroma),
         luma_band: !chroma,
+        sigma_hint: 0.0,
     };
     let table_buffers = TableBuffers {
         saved: SavedVectors {
@@ -167,6 +168,7 @@ pub fn project(
         lags: 0,
         luma_band: !chroma,
         record_offset: 0,
+        sigma_hint: 0.0,
     };
 
     run_grain_project(

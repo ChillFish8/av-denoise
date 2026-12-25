@@ -218,6 +218,8 @@ pub(crate) struct TablePlan {
     pub channel: u32,
     /// Whether a cell must sit inside the luma band to count.
     pub luma_band: bool,
+    /// Normalized frame sigma hint for this plane, or `0.0` when unmeasured/clean.
+    pub sigma_hint: f32,
 }
 
 /// The buffers a table measure reads and writes besides the frame's own.
@@ -301,6 +303,7 @@ pub(crate) fn run_grain_measure(
         frame.next_or_own_slot,
         frame.frame_slot,
         u32::from(frame.has_source),
+        plan.sigma_hint.to_bits(),
     ];
     let bindings = [
         frame.input.range(0, ring_bytes),
@@ -424,7 +427,7 @@ pub(crate) fn run_grain_spatial_measure(
         u32::from(plan.luma_band),
         SPATIAL_STD_DIVISOR.to_bits(),
     ];
-    let push = [frame.frame_slot];
+    let push = [frame.frame_slot, plan.sigma_hint.to_bits()];
     let bindings = [
         frame.input.range(0, ring_bytes),
         frame.output.range(0, frame_bytes),

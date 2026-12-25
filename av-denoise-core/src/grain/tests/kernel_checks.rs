@@ -90,6 +90,7 @@ pub(super) fn mirror_frame(scene: &Scene, has_source: bool) -> MirrorFrame<'_> {
         blocks_y: shape.blocks_y(),
         step: shape.step,
         has_source,
+        sigma_hint: 0.0,
     }
 }
 

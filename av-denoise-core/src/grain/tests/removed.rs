@@ -293,3 +293,75 @@ fn gpu_removed_measure_pools_chroma_into_bin_zero() {
         assert_eq!(reduced[base + 2], 0.0, "chroma bin {bin} sum_sq must be 0");
     }
 }
+
+#[test]
+fn gpu_removed_measure_accepts_gentle_linear_ramp_and_rejects_steep_slope() {
+    let client = test_gpu_client();
+    let width = 64_u32;
+    let height = 96_u32;
+    let pixels = (width * height) as usize;
+    let noise = white_field(width as usize, height as usize, 4.0 / 255.0, 750);
+    let cells = cell_count(width, height) as usize;
+    let partials_buf = client
+        .alloc((cells * REMOVED_PARTIAL_LEN * size_of::<f32>()) as u64)
+        .expect("alloc partials");
+    let geometry = GrainGeometry {
+        width,
+        height,
+        channels: 1,
+        blocks_x: width / 4,
+        blocks_y: height / 4,
+        step: 4,
+        ring_frames: 1,
+    };
+    let plan = RemovedPlan {
+        channel: 0,
+        luma_binned: true,
+    };
+
+    let run_slope = |slope_codes_per_px: f32| -> f32 {
+        let mut out = vec![0.0_f32; pixels];
+        let mut inp = vec![0.0_f32; pixels];
+        for y in 0..height {
+            for x in 0..width {
+                let idx = (y * width + x) as usize;
+                // Keep every cell inside (0.05, 0.95) so no column clamps flat.
+                let base = 0.08 + (slope_codes_per_px / 255.0) * x as f32;
+                out[idx] = base;
+                inp[idx] = (base + noise[idx] as f32).clamp(0.05, 0.95);
+            }
+        }
+        let input_buf = client.upload(&inp).expect("upload input");
+        let out_buf = client.upload(&out).expect("upload out");
+        let removed_buf = client
+            .upload(&[0.0_f32; FRAME_REMOVED_LEN])
+            .expect("upload removed");
+        let frame = GrainFrame {
+            input: &input_buf,
+            output: &out_buf,
+            frame_slot: 0,
+            next_or_own_slot: 0,
+            has_source: false,
+        };
+        let buffers = RemovedBuffers {
+            partials: &partials_buf,
+            removed: &removed_buf,
+        };
+        run_grain_removed_plan(&client, &geometry, &frame, &plan, &buffers, 0).expect("run removed");
+        let reduced: Vec<f32> = client.read(&removed_buf).expect("read removed");
+        (0..REMOVED_BINS)
+            .map(|bin| reduced[bin * REMOVED_BIN_WORDS])
+            .sum()
+    };
+
+    assert_eq!(
+        run_slope(0.44),
+        pixels as f32,
+        "gentle 0.44 codes/px ramp must accept all cells"
+    );
+    assert_eq!(
+        run_slope(2.0),
+        0.0,
+        "steep 2.0 codes/px slope must reject all cells"
+    );
+}

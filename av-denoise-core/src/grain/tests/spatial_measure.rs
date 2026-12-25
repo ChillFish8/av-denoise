@@ -211,6 +211,7 @@ fn gpu_spatial_measure_removes_linear_gradient_and_works_on_still_frames() {
     let plan = TablePlan {
         channel: 0,
         luma_band: true,
+        sigma_hint: 0.0,
     };
     let buffers = SpatialTableBuffers {
         edges: &edges_buf,
@@ -286,6 +287,7 @@ fn gpu_spatial_measure_handles_non_multiple_of_16_height_and_overwrites_stale_pa
     let plan = TablePlan {
         channel: 0,
         luma_band: true,
+        sigma_hint: 0.0,
     };
     let buffers = SpatialTableBuffers {
         edges: &edges_buf,
@@ -325,5 +327,123 @@ fn gpu_spatial_measure_handles_non_multiple_of_16_height_and_overwrites_stale_pa
     assert!(
         frame1_slot.iter().all(|&v| v == 0.0),
         "rejected frame 1 must overwrite all stale partials to 0.0"
+    );
+}
+
+#[test]
+fn gpu_spatial_measure_accepts_wide_ramp_and_static_frozen_residual_with_sigma_hint() {
+    let client = test_gpu_client();
+    let width = 256_u32;
+    let height = 144_u32;
+    let pixels = (width * height) as usize;
+    let sigma = 12.0 / 255.0_f64;
+    let grain = white_field(width as usize, height as usize, sigma, 910);
+
+    let edges = bucket_edges();
+    let edges_buf = client.upload(&edges).expect("upload edges");
+    let cells = spatial_cell_count(width, height) as usize;
+    let partials_buf = client
+        .alloc((cells * PARTIAL_LEN * size_of::<f32>()) as u64)
+        .expect("alloc partials");
+    let geometry = GrainGeometry {
+        width,
+        height,
+        channels: 1,
+        blocks_x: width / 4,
+        blocks_y: height / 4,
+        step: 4,
+        ring_frames: 1,
+    };
+
+    let run_case = |input: &[f32], out: &[f32], sigma_hint: f32| -> f32 {
+        let input_buf = client.upload(input).expect("upload input");
+        let out_buf = client.upload(out).expect("upload out");
+        let autocov_buf = client
+            .upload(&vec![0.0_f32; GROUPED_AUTOCOV_LEN])
+            .expect("upload autocov");
+        let frame = GrainFrame {
+            input: &input_buf,
+            output: &out_buf,
+            frame_slot: 0,
+            next_or_own_slot: 0,
+            has_source: false,
+        };
+        let plan = TablePlan {
+            channel: 0,
+            luma_band: true,
+            sigma_hint,
+        };
+        let buffers = SpatialTableBuffers {
+            edges: &edges_buf,
+            partials: &partials_buf,
+            autocov: &autocov_buf,
+        };
+        run_grain_spatial_measure_plan(&client, &geometry, &frame, &plan, &buffers, 0)
+            .expect("run spatial measure");
+        let reduced: Vec<f32> = client.read(&autocov_buf).expect("read autocov");
+        (0..STRENGTH_GROUPS)
+            .map(|g| reduced[g * AUTOCOV_LEN + LAG_COUNT])
+            .sum()
+    };
+
+    // Case 1: WideRamp (0.44 codes/px) with clean denoised ramp passes even with sigma_hint = 0.0.
+    let mut ramp_out = vec![0.0_f32; pixels];
+    let mut ramp_in = vec![0.0_f32; pixels];
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            let base = 0.25 + (0.44 / 255.0) * x as f32;
+            ramp_out[idx] = base;
+            ramp_in[idx] = (base + grain[idx] as f32).clamp(0.05, 0.95);
+        }
+    }
+    assert!(
+        run_case(&ramp_in, &ramp_out, 0.0) > 0.0,
+        "WideRamp should accept cells after plane detrending"
+    );
+
+    // Case 2: StaticFrozen (out_t == input) accepts cells when sigma_hint = sigma.
+    assert!(
+        run_case(&ramp_in, &ramp_in, sigma as f32) > 0.0,
+        "StaticFrozen (out_t == input) should accept cells with sigma_hint"
+    );
+
+    // Case 3: 12/255 cel step edge across every cell must reject.
+    let mut step_out = vec![0.0_f32; pixels];
+    let mut step_in = vec![0.0_f32; pixels];
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            let base = if (x % 16) < 8 { 0.45 } else { 0.45 + 12.0 / 255.0 };
+            step_out[idx] = base;
+            step_in[idx] = (base + grain[idx] as f32).clamp(0.05, 0.95);
+        }
+    }
+    assert_eq!(
+        run_case(&step_in, &step_out, sigma as f32),
+        0.0,
+        "12/255 cel step edge must be rejected even with sigma_hint"
+    );
+
+    // Case 4: 4x4 sub-block checkerboard (amplitude 30/255) must reject via subblock_range guard.
+    let mut checker_out = vec![0.0_f32; pixels];
+    let mut checker_in = vec![0.0_f32; pixels];
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            let sign = if ((x / 4) + (y / 4)).is_multiple_of(2) {
+                1.0_f32
+            } else {
+                -1.0_f32
+            };
+            let base = 0.5 + sign * (30.0 / 255.0);
+            checker_out[idx] = base;
+            checker_in[idx] = (base + grain[idx] as f32).clamp(0.05, 0.95);
+        }
+    }
+    assert_eq!(
+        run_case(&checker_in, &checker_out, sigma as f32),
+        0.0,
+        "4x4 sub-block checkerboard must be rejected"
     );
 }

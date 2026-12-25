@@ -343,6 +343,7 @@ fn table_plans(planes: MeasuredPlanes) -> Vec<TablePlan> {
             let luma = TablePlan {
                 channel: 0,
                 luma_band: true,
+                sigma_hint: 0.0,
             };
             vec![luma]
         },
@@ -350,6 +351,7 @@ fn table_plans(planes: MeasuredPlanes) -> Vec<TablePlan> {
             let plans = (0..CHROMA_PLANES).map(|plane| TablePlan {
                 channel: plane as u32,
                 luma_band: false,
+                sigma_hint: 0.0,
             });
             plans.collect()
         },
@@ -365,6 +367,7 @@ fn persist_plans(planes: MeasuredPlanes) -> Vec<PersistPlan> {
                 lags: PERSISTENCE_LAGS as u32,
                 luma_band: true,
                 record_offset: 0,
+                sigma_hint: 0.0,
             };
             vec![luma]
         },
@@ -374,6 +377,7 @@ fn persist_plans(planes: MeasuredPlanes) -> Vec<PersistPlan> {
                 lags: CHROMA_LAGS as u32,
                 luma_band: false,
                 record_offset: (plane * CHROMA_LAGS * LAG_RECORD_LEN) as u32,
+                sigma_hint: 0.0,
             });
             plans.collect()
         },

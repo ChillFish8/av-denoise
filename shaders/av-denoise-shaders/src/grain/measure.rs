@@ -10,8 +10,16 @@ use super::{
     CLIP_HIGH,
     CLIP_LOW,
     FLAT_RANGE,
+    MAX_CLEAN_SLOPE,
+    MEASURE_CLEAN_RANGE_MULT,
+    MEASURE_CLEAN_STD_MULT,
+    MEASURE_LINE_RANGE_MULT,
+    MEASURE_PLANE_AREA,
+    MEASURE_PLANE_SS_U,
+    MEASURE_PLANE_SS_V,
     PlaneLayout,
     REDUCE_THREADS,
+    SPATIAL_SUM_STD_MULT,
     in_band,
 };
 use crate::helpers::{
@@ -92,8 +100,8 @@ const AUTOCOV_LEN: u32 = LAG_LANES + 1;
 /// One cell's autocovariance record followed by its strength group.
 const PARTIAL_LEN: u32 = AUTOCOV_LEN + 1;
 
-/// Shared lanes for sums of the clean sample (Phase 1) and grain / grain-square (Phase 3).
-const SUM_LANES: u32 = 2;
+/// Shared lanes for sums in Phase 1 (plane fit & residual stats) and Phase 3 (grain stats).
+const SUM_LANES: u32 = 4;
 
 /// Shared lanes for the lowest and highest clean and source samples.
 const RANGE_LANES: u32 = 2;
@@ -330,6 +338,8 @@ pub struct GrainMeasureParams {
     pub source_entry: u32,
     /// Non-zero when the frame has a next frame and saved vectors to it.
     pub has_source: u32,
+    /// Normalized frame sigma hint for this plane, or `0.0` when unmeasured/clean.
+    pub sigma_hint: f32,
 }
 
 /// Measures one completed frame's source grain autocovariance over one 8x8 cell.
@@ -379,6 +389,7 @@ pub fn grain_measure(
     #[spirv(workgroup)] highs: &mut [f32; RANGE_WORDS],
     #[spirv(workgroup)] accepted: &mut [f32; 1],
     #[spirv(workgroup)] strength_group: &mut [f32; 1],
+    #[spirv(workgroup)] plane_slopes: &mut [f32; 2],
 ) {
     let shape = MeasureShape {
         width,
@@ -425,14 +436,16 @@ pub fn grain_measure(
         let frac_x = mv_x - whole_x as f32;
         let frac_y = mv_y - whole_y as f32;
 
-        // Phase 1: full 25x15 shift-footprint clean flatness, core luma band, and slot_t clipping.
+        // Phase 1: full 25x15 shift-footprint plane-detrended clean flatness, core luma band,
+        // thin-line row/column-mean check, core triangle guard, and slot_t clipping.
         let clean_core = shape.clean_sample(out_t, origin_x + local_x, origin_y + local_y);
-        write_unchecked(sums, thread_id, clean_core);
+        let curr_core = shape.sample(input, origin_x + local_x, origin_y + local_y, params.slot_t);
 
         let footprint_x = origin_x as i32 - (HALO_X + SHIFT_MARGIN) as i32;
         let footprint_y = origin_y as i32 - SHIFT_MARGIN as i32;
-        let mut shift_clean_low = f32::INFINITY;
-        let mut shift_clean_high = f32::NEG_INFINITY;
+        let mut sum_c = 0.0_f32;
+        let mut sum_u = 0.0_f32;
+        let mut sum_v = 0.0_f32;
         let mut shift_curr_low = f32::INFINITY;
         let mut shift_curr_high = f32::NEG_INFINITY;
 
@@ -444,8 +457,12 @@ pub fn grain_measure(
             let py = clamp_to(footprint_y + sy as i32, height);
             let clean = shape.clean_sample(out_t, px, py);
             let curr = shape.sample(input, px, py, params.slot_t);
-            shift_clean_low = fmin(shift_clean_low, clean);
-            shift_clean_high = fmax(shift_clean_high, clean);
+            let coord_u = sx as f32 - 12.0;
+            let coord_v = sy as f32 - 7.0;
+            write_unchecked(shift_tile, idx, clean);
+            sum_c += clean;
+            sum_u = ffma(coord_u, clean, sum_u);
+            sum_v = ffma(coord_v, clean, sum_v);
             shift_curr_low = fmin(shift_curr_low, curr);
             shift_curr_high = fmax(shift_curr_high, curr);
 
@@ -455,9 +472,11 @@ pub fn grain_measure(
             }
         }
 
-        write_unchecked(lows, thread_id, shift_clean_low);
+        write_unchecked(sums, thread_id, sum_c);
+        write_unchecked(sums, CELL_THREADS + thread_id, sum_u);
+        write_unchecked(sums, 2 * CELL_THREADS + thread_id, sum_v);
+        write_unchecked(sums, 3 * CELL_THREADS + thread_id, clean_core);
         write_unchecked(lows, CELL_THREADS + thread_id, shift_curr_low);
-        write_unchecked(highs, thread_id, shift_clean_high);
         write_unchecked(highs, CELL_THREADS + thread_id, shift_curr_high);
 
         sync_cube();
@@ -466,34 +485,186 @@ pub fn grain_measure(
             const STRIDE: u32 = CELL_THREADS >> (ROUND + 1);
 
             if thread_id < STRIDE {
-                let own_sum = read_unchecked(sums, thread_id);
-                let partner_sum = read_unchecked(sums, thread_id + STRIDE);
-                write_unchecked(sums, thread_id, own_sum + partner_sum);
-
-                unroll!(LANE in 0..2 => {
+                unroll!(LANE in 0..4 => {
                     let here = LANE * CELL_THREADS + thread_id;
                     let there = here + STRIDE;
-                    let own_low = read_unchecked(lows, here);
-                    let partner_low = read_unchecked(lows, there);
-                    write_unchecked(lows, here, fmin(own_low, partner_low));
-
-                    let own_high = read_unchecked(highs, here);
-                    let partner_high = read_unchecked(highs, there);
-                    write_unchecked(highs, here, fmax(own_high, partner_high));
+                    let own = read_unchecked(sums, here);
+                    let partner = read_unchecked(sums, there);
+                    write_unchecked(sums, here, own + partner);
                 });
+
+                let curr_here = CELL_THREADS + thread_id;
+                let curr_there = curr_here + STRIDE;
+                let own_low = read_unchecked(lows, curr_here);
+                let partner_low = read_unchecked(lows, curr_there);
+                write_unchecked(lows, curr_here, fmin(own_low, partner_low));
+
+                let own_high = read_unchecked(highs, curr_here);
+                let partner_high = read_unchecked(highs, curr_there);
+                write_unchecked(highs, curr_here, fmax(own_high, partner_high));
             }
 
             sync_cube();
         });
 
+        let plane_a = read_unchecked(sums, 0) / MEASURE_PLANE_AREA;
+        let plane_b = read_unchecked(sums, CELL_THREADS) / MEASURE_PLANE_SS_U;
+        let plane_c = read_unchecked(sums, 2 * CELL_THREADS) / MEASURE_PLANE_SS_V;
+        let clean_core_mean = read_unchecked(sums, 3 * CELL_THREADS) / CELL_THREADS as f32;
+        let curr_low = read_unchecked(lows, CELL_THREADS);
+        let curr_high = read_unchecked(highs, CELL_THREADS);
         if thread_id == 0 {
-            let clean_sum = read_unchecked(sums, 0);
-            let clean_low = read_unchecked(lows, 0);
-            let clean_high = read_unchecked(highs, 0);
-            let curr_low = read_unchecked(lows, CELL_THREADS);
-            let curr_high = read_unchecked(highs, CELL_THREADS);
-            let halo_flat = (clean_high - clean_low) < FLAT_RANGE;
-            let banded = in_band(clean_sum / CELL_THREADS as f32, luma_band);
+            write_unchecked(plane_slopes, 0, plane_b);
+            write_unchecked(plane_slopes, 1, plane_c);
+        }
+
+        sync_cube();
+
+        let mut resid_low = f32::INFINITY;
+        let mut resid_high = f32::NEG_INFINITY;
+        let mut resid_sq_sum = 0.0_f32;
+        let mut detrend_idx = thread_id;
+        loop {
+            let sx = detrend_idx % SHIFT_W;
+            let sy = detrend_idx / SHIFT_W;
+            let coord_u = sx as f32 - 12.0;
+            let coord_v = sy as f32 - 7.0;
+            let fitted = ffma(plane_c, coord_v, ffma(plane_b, coord_u, plane_a));
+            let resid = read_unchecked(shift_tile, detrend_idx) - fitted;
+            write_unchecked(shift_tile, detrend_idx, resid);
+            resid_low = fmin(resid_low, resid);
+            resid_high = fmax(resid_high, resid);
+            resid_sq_sum = ffma(resid, resid, resid_sq_sum);
+
+            detrend_idx += CELL_THREADS;
+            if detrend_idx >= SHIFT_PIXELS {
+                break;
+            }
+        }
+
+        sync_cube();
+
+        let core_tile_idx = (local_y + SHIFT_MARGIN) * SHIFT_W + (local_x + HALO_X + SHIFT_MARGIN);
+        let clean_core_resid = read_unchecked(shift_tile, core_tile_idx);
+        let rem_core = curr_core - clean_core;
+        write_unchecked(sums, thread_id, resid_sq_sum);
+        write_unchecked(
+            sums,
+            CELL_THREADS + thread_id,
+            clean_core_resid * clean_core_resid,
+        );
+        write_unchecked(sums, 2 * CELL_THREADS + thread_id, rem_core);
+        write_unchecked(sums, 3 * CELL_THREADS + thread_id, rem_core * rem_core);
+        write_unchecked(lows, thread_id, resid_low);
+        write_unchecked(highs, thread_id, resid_high);
+
+        sync_cube();
+
+        unroll!(ROUND in 0..6 => {
+            const STRIDE: u32 = CELL_THREADS >> (ROUND + 1);
+
+            if thread_id < STRIDE {
+                unroll!(LANE in 0..4 => {
+                    let here = LANE * CELL_THREADS + thread_id;
+                    let there = here + STRIDE;
+                    let own = read_unchecked(sums, here);
+                    let partner = read_unchecked(sums, there);
+                    write_unchecked(sums, here, own + partner);
+                });
+
+                let own_low = read_unchecked(lows, thread_id);
+                let partner_low = read_unchecked(lows, thread_id + STRIDE);
+                write_unchecked(lows, thread_id, fmin(own_low, partner_low));
+
+                let own_high = read_unchecked(highs, thread_id);
+                let partner_high = read_unchecked(highs, thread_id + STRIDE);
+                write_unchecked(highs, thread_id, fmax(own_high, partner_high));
+            }
+
+            sync_cube();
+        });
+
+        let total_resid_sq = read_unchecked(sums, 0);
+        let clean_core_sq = read_unchecked(sums, CELL_THREADS);
+        let rem_core_sum = read_unchecked(sums, 2 * CELL_THREADS);
+        let rem_core_sq = read_unchecked(sums, 3 * CELL_THREADS);
+        let total_resid_low = read_unchecked(lows, 0);
+        let total_resid_high = read_unchecked(highs, 0);
+
+        sync_cube();
+
+        // Thin-line row/column-mean edge check over detrended shift_tile.
+        if thread_id < SHIFT_H {
+            let row_base = thread_id * SHIFT_W;
+            let mut row_sum = 0.0_f32;
+            let mut sx = 0_u32;
+            loop {
+                row_sum += read_unchecked(shift_tile, row_base + sx);
+                sx += 1;
+                if sx >= SHIFT_W {
+                    break;
+                }
+            }
+            write_unchecked(sums, thread_id, row_sum / SHIFT_W as f32);
+        }
+        let col = thread_id.wrapping_sub(SHIFT_H);
+        if col < SHIFT_W {
+            let mut col_sum = 0.0_f32;
+            let mut sy = 0_u32;
+            loop {
+                col_sum += read_unchecked(shift_tile, sy * SHIFT_W + col);
+                sy += 1;
+                if sy >= SHIFT_H {
+                    break;
+                }
+            }
+            write_unchecked(sums, CELL_THREADS + col, col_sum / SHIFT_H as f32);
+        }
+
+        sync_cube();
+
+        if thread_id == 0 {
+            let mut row_lo = f32::INFINITY;
+            let mut row_hi = f32::NEG_INFINITY;
+            let mut r = 0_u32;
+            loop {
+                let val = read_unchecked(sums, r);
+                row_lo = fmin(row_lo, val);
+                row_hi = fmax(row_hi, val);
+                r += 1;
+                if r >= SHIFT_H {
+                    break;
+                }
+            }
+            let mut col_lo = f32::INFINITY;
+            let mut col_hi = f32::NEG_INFINITY;
+            let mut c = 0_u32;
+            loop {
+                let val = read_unchecked(sums, CELL_THREADS + c);
+                col_lo = fmin(col_lo, val);
+                col_hi = fmax(col_hi, val);
+                c += 1;
+                if c >= SHIFT_W {
+                    break;
+                }
+            }
+            let line_range = fmax(row_hi - row_lo, col_hi - col_lo);
+
+            let resid_range = total_resid_high - total_resid_low;
+            let resid_std = fsqrt(fmax(total_resid_sq / 372.0, 0.0));
+            let clean_core_std = fsqrt(fmax(clean_core_sq / 61.0, 0.0));
+            let rem_core_var = (rem_core_sq - rem_core_sum * rem_core_sum / 64.0) / 63.0;
+            let rem_core_std = fsqrt(fmax(rem_core_var, 0.0));
+            let slope_ok = (plane_b.abs() <= MAX_CLEAN_SLOPE) & (plane_c.abs() <= MAX_CLEAN_SLOPE);
+            let sigma_hint = params.sigma_hint;
+            let noise_ok = (sigma_hint > 0.0)
+                & (resid_std <= MEASURE_CLEAN_STD_MULT * sigma_hint)
+                & (clean_core_std <= MEASURE_CLEAN_STD_MULT * sigma_hint)
+                & ((clean_core_std + rem_core_std) <= SPATIAL_SUM_STD_MULT * sigma_hint)
+                & (resid_range < fmax(FLAT_RANGE, MEASURE_CLEAN_RANGE_MULT * sigma_hint))
+                & (line_range <= fmax(FLAT_RANGE, MEASURE_LINE_RANGE_MULT * sigma_hint));
+            let halo_flat = slope_ok & ((resid_range < FLAT_RANGE) | noise_ok);
+            let banded = in_band(clean_core_mean, luma_band);
             let curr_unclipped = (curr_low >= CLIP_LOW) & (curr_high <= CLIP_HIGH);
             let pre_passes = halo_flat & banded & curr_unclipped;
             write_unchecked(accepted, 0, if pre_passes { 1.0 } else { 0.0 });
@@ -546,6 +717,8 @@ pub fn grain_measure(
                     write_unchecked(shift_rows, TAPS_Y_BASE + thread_id, weight);
                 }
 
+                let ramp_b = read_unchecked(plane_slopes, 0);
+                let ramp_c = read_unchecked(plane_slopes, 1);
                 let shift_origin_x = tile_origin_x + whole_x - SHIFT_MARGIN as i32;
                 let shift_origin_y = tile_origin_y + whole_y - SHIFT_MARGIN as i32;
                 let mut load_idx = thread_id;
@@ -557,7 +730,10 @@ pub fn grain_measure(
                     let sample = shape.sample(input, sample_x, sample_y, params.slot_next);
                     next_low = fmin(next_low, sample);
                     next_high = fmax(next_high, sample);
-                    write_unchecked(shift_tile, load_idx, sample);
+                    let coord_u = sx as f32 - 12.0;
+                    let coord_v = sy as f32 - 7.0;
+                    let ramp = ffma(ramp_c, coord_v, ramp_b * coord_u);
+                    write_unchecked(shift_tile, load_idx, sample - ramp);
 
                     load_idx += CELL_THREADS;
                     if load_idx >= SHIFT_PIXELS {
@@ -610,6 +786,10 @@ pub fn grain_measure(
                             break;
                         }
                     }
+
+                    let shifted_u = (tx + SHIFT_MARGIN) as f32 - 12.0 + frac_x;
+                    let shifted_v = (ty + SHIFT_MARGIN) as f32 - 7.0 + frac_y;
+                    next_val = ffma(ramp_c, shifted_v, ffma(ramp_b, shifted_u, next_val));
 
                     let sample_curr_x = clamp_to(tile_origin_x + tx as i32, width);
                     let sample_curr_y = clamp_to(tile_origin_y + ty as i32, height);
@@ -801,8 +981,8 @@ const _: () = assert!(CELL_ROUNDS == 6, "the cell reduce runs six halving rounds
 const _: () = assert!(CHUNK_ROUNDS == 7, "the chunk reduce runs seven halving rounds");
 const _: () = assert!(STRENGTH_GROUPS == 16, "the chunk reduce clears sixteen groups");
 const _: () = assert!(
-    SUM_LANES == 2 && RANGE_LANES == 2,
-    "the cell reduce uses two sum lanes and two range lanes"
+    SUM_LANES == 4 && RANGE_LANES == 2,
+    "the cell reduce uses four sum lanes and two range lanes"
 );
 const _: () = assert!(
     SHIFT_W % 2 == 1 && SHIFT_H % 2 == 1,

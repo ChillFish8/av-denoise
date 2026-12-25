@@ -37,6 +37,16 @@ impl CpuSigmaRing {
         let values = &self.slots[start..start + self.frame_len];
         chunk.extend_from_slice(values);
     }
+
+    /// Returns the sanitized positive frame sigma for `plane` in `ring_slot`, or `0.0`.
+    pub(super) fn plane_sigma(&self, ring_slot: u32, plane: usize) -> f32 {
+        let value = self.slots[ring_slot as usize * self.frame_len + plane];
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            0.0
+        }
+    }
 }
 
 /// CPU-side ring buffer of each frame's motion calm weight in `0.0..=1.0`.

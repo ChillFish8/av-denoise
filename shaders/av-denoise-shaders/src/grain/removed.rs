@@ -1,7 +1,18 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{CELL, CELL_ROUNDS, CELL_THREADS, CLIP_HIGH, CLIP_LOW, FLAT_RANGE, PlaneLayout, REDUCE_THREADS};
+use super::{
+    CELL,
+    CELL_ROUNDS,
+    CELL_THREADS,
+    CLIP_HIGH,
+    CLIP_LOW,
+    FLAT_RANGE,
+    MAX_CLEAN_SLOPE,
+    PLANE_COORD_SS_8,
+    PlaneLayout,
+    REDUCE_THREADS,
+};
 use crate::helpers::{ffma, fmax, fmin, read_unchecked, sync_cube, to_u32_fast, unroll, write_unchecked};
 
 /// Number of luma bins for removed-grain variance accumulation.
@@ -72,10 +83,13 @@ pub fn grain_removed_measure(
     let clean_val = shape.sample(out_t, px, py, 0);
     let curr_val = shape.sample(input, px, py, params.slot_t);
     let resid = curr_val - clean_val;
+    let coord_u = local_x as f32 - 3.5;
+    let coord_v = local_y as f32 - 3.5;
 
+    // Pass 1: orthogonal 8x8 plane fit on clean_val and raw clipping ranges.
     write_unchecked(sums, thread_id, clean_val);
-    write_unchecked(sums, CELL_THREADS + thread_id, resid);
-    write_unchecked(sums, 2 * CELL_THREADS + thread_id, ffma(resid, resid, 0.0));
+    write_unchecked(sums, CELL_THREADS + thread_id, coord_u * clean_val);
+    write_unchecked(sums, 2 * CELL_THREADS + thread_id, coord_v * clean_val);
     write_unchecked(lows, thread_id, clean_val);
     write_unchecked(lows, CELL_THREADS + thread_id, curr_val);
     write_unchecked(highs, thread_id, clean_val);
@@ -108,16 +122,55 @@ pub fn grain_removed_measure(
         sync_cube();
     });
 
-    if thread_id == 0 {
-        let clean_sum = read_unchecked(sums, 0);
-        let resid_sum = read_unchecked(sums, CELL_THREADS);
-        let resid_sq_sum = read_unchecked(sums, 2 * CELL_THREADS);
-        let clean_lo = read_unchecked(lows, 0);
-        let clean_hi = read_unchecked(highs, 0);
-        let curr_lo = read_unchecked(lows, CELL_THREADS);
-        let curr_hi = read_unchecked(highs, CELL_THREADS);
+    let clean_sum = read_unchecked(sums, 0);
+    let a_c = clean_sum / CELL_THREADS as f32;
+    let b_c = read_unchecked(sums, CELL_THREADS) / PLANE_COORD_SS_8;
+    let c_c = read_unchecked(sums, 2 * CELL_THREADS) / PLANE_COORD_SS_8;
+    let clean_lo = read_unchecked(lows, 0);
+    let clean_hi = read_unchecked(highs, 0);
+    let curr_lo = read_unchecked(lows, CELL_THREADS);
+    let curr_hi = read_unchecked(highs, CELL_THREADS);
+    sync_cube();
 
-        let flat = (clean_hi - clean_lo) < FLAT_RANGE;
+    // Pass 2: detrended clean residual range and removed-grain sums.
+    let fitted = ffma(c_c, coord_v, ffma(b_c, coord_u, a_c));
+    let clean_resid = clean_val - fitted;
+    write_unchecked(sums, thread_id, resid);
+    write_unchecked(sums, CELL_THREADS + thread_id, ffma(resid, resid, 0.0));
+    write_unchecked(lows, thread_id, clean_resid);
+    write_unchecked(highs, thread_id, clean_resid);
+    sync_cube();
+
+    unroll!(ROUND in 0..6 => {
+        const STRIDE: u32 = CELL_THREADS >> (ROUND + 1);
+        if thread_id < STRIDE {
+            unroll!(LANE in 0..2 => {
+                let here = LANE * CELL_THREADS + thread_id;
+                let there = here + STRIDE;
+                let own = read_unchecked(sums, here);
+                let partner = read_unchecked(sums, there);
+                write_unchecked(sums, here, own + partner);
+            });
+
+            let own_lo = read_unchecked(lows, thread_id);
+            let partner_lo = read_unchecked(lows, thread_id + STRIDE);
+            write_unchecked(lows, thread_id, fmin(own_lo, partner_lo));
+
+            let own_hi = read_unchecked(highs, thread_id);
+            let partner_hi = read_unchecked(highs, thread_id + STRIDE);
+            write_unchecked(highs, thread_id, fmax(own_hi, partner_hi));
+        }
+        sync_cube();
+    });
+
+    if thread_id == 0 {
+        let resid_sum = read_unchecked(sums, 0);
+        let resid_sq_sum = read_unchecked(sums, CELL_THREADS);
+        let clean_resid_lo = read_unchecked(lows, 0);
+        let clean_resid_hi = read_unchecked(highs, 0);
+
+        let slope_ok = (b_c.abs() <= MAX_CLEAN_SLOPE) & (c_c.abs() <= MAX_CLEAN_SLOPE);
+        let flat = slope_ok & ((clean_resid_hi - clean_resid_lo) < FLAT_RANGE);
         let clean_unclipped = (clean_lo >= CLIP_LOW) & (clean_hi <= CLIP_HIGH);
         let curr_unclipped = (curr_lo >= CLIP_LOW) & (curr_hi <= CLIP_HIGH);
         let passes = flat & clean_unclipped & curr_unclipped;

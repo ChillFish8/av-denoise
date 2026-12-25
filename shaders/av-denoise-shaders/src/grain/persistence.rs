@@ -8,11 +8,16 @@ use super::{
     CLIP_HIGH,
     CLIP_LOW,
     FLAT_RANGE,
+    MAX_CLEAN_SLOPE,
+    PERSIST_CLEAN_RANGE_MULT,
+    PLANE_COORD_SS_8,
     PlaneLayout,
     REDUCE_THREADS,
+    SPATIAL_CLEAN_STD_MULT,
+    SPATIAL_SUM_STD_MULT,
     in_band,
 };
-use crate::helpers::{ffma, fmax, fmin, read_unchecked, sync_cube, unroll, write_unchecked};
+use crate::helpers::{ffma, fmax, fmin, fsqrt, read_unchecked, sync_cube, unroll, write_unchecked};
 
 /// Projections kept of each cell's source pixels.
 const PROJECTIONS: u32 = 8;
@@ -84,6 +89,8 @@ pub struct GrainProjectParams {
     pub frame_slot: u32,
     /// The history slot the projections go to.
     pub history_slot: u32,
+    /// Normalized frame sigma hint for this plane, or `0.0` when unmeasured/clean.
+    pub sigma_hint: f32,
 }
 
 /// Writes one completed frame's cell projections and flat flags into history slot `history_slot`.
@@ -130,17 +137,57 @@ pub fn grain_project(
     let sample = layout.sample(input, x, y, params.frame_slot);
     let clean_index = (y * width + x) * channels + channel;
     let clean = read_unchecked(output, clean_index);
+    let coord_u = local_id.x as f32 - 3.5;
+    let coord_v = local_id.y as f32 - 3.5;
+    let rem = sample - clean;
 
+    // Pass 1: orthogonal 8x8 plane fit on clean plus removed-grain sums.
+    write_unchecked(sums, thread_id, clean);
+    write_unchecked(sums, CELL_THREADS + thread_id, coord_u * clean);
+    write_unchecked(sums, 2 * CELL_THREADS + thread_id, coord_v * clean);
+    write_unchecked(sums, 3 * CELL_THREADS + thread_id, rem);
+    write_unchecked(sums, 4 * CELL_THREADS + thread_id, rem * rem);
+    sync_cube();
+
+    unroll!(ROUND in 0..6 => {
+        const STRIDE: u32 = CELL_THREADS >> (ROUND + 1);
+        if thread_id < STRIDE {
+            unroll!(LANE in 0..5 => {
+                let here = LANE * CELL_THREADS + thread_id;
+                let there = here + STRIDE;
+                let own = read_unchecked(sums, here);
+                let partner = read_unchecked(sums, there);
+                write_unchecked(sums, here, own + partner);
+            });
+        }
+        sync_cube();
+    });
+
+    let a_c = read_unchecked(sums, 0) / CELL_THREADS as f32;
+    let b_c = read_unchecked(sums, CELL_THREADS) / PLANE_COORD_SS_8;
+    let c_c = read_unchecked(sums, 2 * CELL_THREADS) / PLANE_COORD_SS_8;
+    let rem_sum = read_unchecked(sums, 3 * CELL_THREADS);
+    let rem_sq_sum = read_unchecked(sums, 4 * CELL_THREADS);
+    sync_cube();
+
+    let fitted = ffma(c_c, coord_v, ffma(b_c, coord_u, a_c));
+    let clean_resid = clean - fitted;
+
+    // Pass 2: 8 Walsh projections plus detrended clean residual squared and min/max ranges.
     unroll!(PROJECTION in 0..8 => {
         let sign = pattern_sign(patterns, PROJECTION, thread_id);
         let projected = sign * sample;
         write_unchecked(sums, PROJECTION * CELL_THREADS + thread_id, projected);
     });
 
-    write_unchecked(sums, PROJECTIONS * CELL_THREADS + thread_id, clean);
-    write_unchecked(lows, thread_id, clean);
+    write_unchecked(
+        sums,
+        PROJECTIONS * CELL_THREADS + thread_id,
+        clean_resid * clean_resid,
+    );
+    write_unchecked(lows, thread_id, clean_resid);
     write_unchecked(lows, CELL_THREADS + thread_id, sample);
-    write_unchecked(highs, thread_id, clean);
+    write_unchecked(highs, thread_id, clean_resid);
     write_unchecked(highs, CELL_THREADS + thread_id, sample);
 
     sync_cube();
@@ -184,16 +231,24 @@ pub fn grain_project(
             write_unchecked(history, base + PROJECTION, projected);
         });
 
-        let clean_sum = read_unchecked(sums, PROJECTIONS * CELL_THREADS);
-        let mean = clean_sum / CELL_THREADS as f32;
-        let clean_high = read_unchecked(highs, 0);
-        let clean_low = read_unchecked(lows, 0);
-        let range = clean_high - clean_low;
+        let clean_sq_sum = read_unchecked(sums, PROJECTIONS * CELL_THREADS);
+        let clean_resid_high = read_unchecked(highs, 0);
+        let clean_resid_low = read_unchecked(lows, 0);
+        let clean_resid_range = clean_resid_high - clean_resid_low;
         let source_low = read_unchecked(lows, CELL_THREADS);
         let source_high = read_unchecked(highs, CELL_THREADS);
 
-        let narrow = range < FLAT_RANGE;
-        let banded = in_band(mean, luma_band);
+        let clean_resid_std = fsqrt(fmax(clean_sq_sum / 61.0, 0.0));
+        let rem_var = (rem_sq_sum - rem_sum * rem_sum / 64.0) / 63.0;
+        let rem_resid_std = fsqrt(fmax(rem_var, 0.0));
+        let slope_ok = (b_c.abs() <= MAX_CLEAN_SLOPE) & (c_c.abs() <= MAX_CLEAN_SLOPE);
+        let sigma_hint = params.sigma_hint;
+        let noise_ok = (sigma_hint > 0.0)
+            & (clean_resid_std <= SPATIAL_CLEAN_STD_MULT * sigma_hint)
+            & ((clean_resid_std + rem_resid_std) <= SPATIAL_SUM_STD_MULT * sigma_hint)
+            & (clean_resid_range < fmax(FLAT_RANGE, PERSIST_CLEAN_RANGE_MULT * sigma_hint));
+        let narrow = slope_ok & ((clean_resid_range < FLAT_RANGE) | noise_ok);
+        let banded = in_band(a_c, luma_band);
         let above_clip = source_low >= CLIP_LOW;
         let below_clip = source_high <= CLIP_HIGH;
         let flat = narrow & banded & above_clip & below_clip;

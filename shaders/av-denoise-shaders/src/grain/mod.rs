@@ -21,6 +21,45 @@ const REDUCE_THREADS: u32 = 128;
 /// The largest denoised range a cell may span and still count as flat.
 const FLAT_RANGE: f32 = 5.0 / 255.0;
 
+/// Maximum allowed absolute per-pixel linear slope of the fitted 2D plane on `out_t`.
+const MAX_CLEAN_SLOPE: f32 = 1.0 / 255.0;
+
+/// Orthogonal coordinate sum of squares over an `8x8` cell (`8 * sum((k - 3.5)^2)`).
+const PLANE_COORD_SS_8: f32 = 336.0;
+
+/// Pixel count of the `25x15` shift footprint in `grain_measure`.
+const MEASURE_PLANE_AREA: f32 = 375.0;
+
+/// Orthogonal horizontal coordinate sum of squares over the `25x15` footprint.
+const MEASURE_PLANE_SS_U: f32 = 19_500.0;
+
+/// Orthogonal vertical coordinate sum of squares over the `25x15` footprint.
+const MEASURE_PLANE_SS_V: f32 = 7_000.0;
+
+/// Maximum allowed detrended `out_t` std relative to `sigma_hint` in `grain_measure`.
+const MEASURE_CLEAN_STD_MULT: f32 = 0.65;
+
+/// Maximum allowed detrended `out_t` range relative to `sigma_hint` in `grain_measure`.
+const MEASURE_CLEAN_RANGE_MULT: f32 = 4.5;
+
+/// Maximum allowed row/column-mean range relative to `sigma_hint` in `grain_measure`.
+const MEASURE_LINE_RANGE_MULT: f32 = 1.40;
+
+/// Maximum allowed detrended `out_t` std relative to `sigma_hint` in spatial/persistence shaders.
+const SPATIAL_CLEAN_STD_MULT: f32 = 1.35;
+
+/// Maximum allowed sum of unremoved and removed stds relative to `sigma_hint`.
+const SPATIAL_SUM_STD_MULT: f32 = 1.55;
+
+/// Maximum allowed `4x4` sub-block mean range relative to `sigma_hint` in `grain_spatial_measure`.
+const SPATIAL_SUBBLOCK_RANGE_MULT: f32 = 3.2;
+
+/// Maximum allowed detrended `out_t` range relative to `sigma_hint` in `grain_spatial_measure`.
+const SPATIAL_CLEAN_RANGE_MULT: f32 = 7.0;
+
+/// Maximum allowed detrended `out_t` range relative to `sigma_hint` in `grain_project`.
+const PERSIST_CLEAN_RANGE_MULT: f32 = 5.5;
+
 /// The lowest denoised mean of a cell inside the luma band.
 const LUMA_LOW: f32 = 20.0 / 255.0;
 

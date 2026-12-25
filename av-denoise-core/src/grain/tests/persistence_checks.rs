@@ -77,7 +77,13 @@ fn pattern_sign(projection: usize, x: u32, y: u32) -> f64 {
 }
 
 /// Runs the project kernel's maths on the host, one history entry per cell.
-fn mirror_project(width: u32, height: u32, source: &[f32], denoised: &[f32]) -> Vec<f32> {
+fn mirror_project(width: u32, height: u32, source: &[f32], denoised: &[f32], sigma_hint: f32) -> Vec<f32> {
+    const MAX_CLEAN_SLOPE: f32 = 1.0 / 255.0;
+    const PLANE_COORD_SS_8: f32 = 336.0;
+    const SPATIAL_CLEAN_STD_MULT: f32 = 1.35;
+    const SPATIAL_SUM_STD_MULT: f32 = 1.55;
+    const PERSIST_CLEAN_RANGE_MULT: f32 = 5.5;
+
     let cells_x = width / CELL;
     let cells_y = height / CELL;
     let mut history = Vec::with_capacity((cells_x * cells_y) as usize * HISTORY_ENTRY_LEN);
@@ -85,14 +91,18 @@ fn mirror_project(width: u32, height: u32, source: &[f32], denoised: &[f32]) -> 
     for cell_y in 0..cells_y {
         for cell_x in 0..cells_x {
             let mut projections = [0.0f64; PROJECTIONS];
-            let mut clean_sum = 0.0f64;
-            let mut clean_low = f32::INFINITY;
-            let mut clean_high = f32::NEG_INFINITY;
+            let mut clean_sum = 0.0f32;
+            let mut sum_u = 0.0f32;
+            let mut sum_v = 0.0f32;
+            let mut rem_sum = 0.0f32;
+            let mut rem_sq_sum = 0.0f32;
             let mut source_low = f32::INFINITY;
             let mut source_high = f32::NEG_INFINITY;
 
             for local_y in 0..CELL {
+                let coord_v = local_y as f32 - 3.5;
                 for local_x in 0..CELL {
+                    let coord_u = local_x as f32 - 3.5;
                     let x = cell_x * CELL + local_x;
                     let y = cell_y * CELL + local_y;
                     let index = (y * width + x) as usize;
@@ -104,18 +114,49 @@ fn mirror_project(width: u32, height: u32, source: &[f32], denoised: &[f32]) -> 
                         *sum += sign * luma as f64;
                     }
 
-                    clean_sum += clean as f64;
-                    clean_low = clean_low.min(clean);
-                    clean_high = clean_high.max(clean);
+                    clean_sum += clean;
+                    sum_u += coord_u * clean;
+                    sum_v += coord_v * clean;
+                    let rem = luma - clean;
+                    rem_sum += rem;
+                    rem_sq_sum += rem * rem;
                     source_low = source_low.min(luma);
                     source_high = source_high.max(luma);
                 }
             }
 
-            let mean = (clean_sum / CELL_PIXELS as f64) as f32;
-            let flat = clean_high - clean_low < FLAT_RANGE
-                && mean > LUMA_LOW
-                && mean < LUMA_HIGH
+            let a_c = clean_sum / CELL_PIXELS as f32;
+            let b_c = sum_u / PLANE_COORD_SS_8;
+            let c_c = sum_v / PLANE_COORD_SS_8;
+            let mut resid_lo = f32::INFINITY;
+            let mut resid_hi = f32::NEG_INFINITY;
+            let mut clean_sq_sum = 0.0f32;
+            for local_y in 0..CELL {
+                let coord_v = local_y as f32 - 3.5;
+                for local_x in 0..CELL {
+                    let coord_u = local_x as f32 - 3.5;
+                    let x = cell_x * CELL + local_x;
+                    let y = cell_y * CELL + local_y;
+                    let clean = denoised[(y * width + x) as usize];
+                    let resid = clean - (a_c + b_c * coord_u + c_c * coord_v);
+                    resid_lo = resid_lo.min(resid);
+                    resid_hi = resid_hi.max(resid);
+                    clean_sq_sum += resid * resid;
+                }
+            }
+
+            let resid_range = resid_hi - resid_lo;
+            let clean_std = (clean_sq_sum / 61.0).max(0.0).sqrt();
+            let rem_std = ((rem_sq_sum - rem_sum * rem_sum / 64.0) / 63.0).max(0.0).sqrt();
+            let slope_ok = b_c.abs() <= MAX_CLEAN_SLOPE && c_c.abs() <= MAX_CLEAN_SLOPE;
+            let noise_ok = sigma_hint > 0.0
+                && clean_std <= SPATIAL_CLEAN_STD_MULT * sigma_hint
+                && (clean_std + rem_std) <= SPATIAL_SUM_STD_MULT * sigma_hint
+                && resid_range < FLAT_RANGE.max(PERSIST_CLEAN_RANGE_MULT * sigma_hint);
+            let narrow = slope_ok && (resid_range < FLAT_RANGE || noise_ok);
+            let flat = narrow
+                && a_c > LUMA_LOW
+                && a_c < LUMA_HIGH
                 && source_low >= CLIP_LOW
                 && source_high <= CLIP_HIGH;
 
@@ -518,7 +559,7 @@ pub(crate) fn check_projections_and_flags_match_the_mirror(project: ProjectRunne
     let gpu_history = project(&case);
 
     let gpu_slot = slot_values(&gpu_history, slot);
-    let expected = mirror_project(SIZE, SIZE, &source, &denoised);
+    let expected = mirror_project(SIZE, SIZE, &source, &denoised, 0.0);
     let (expected_entries, _) = expected.as_chunks::<HISTORY_ENTRY_LEN>();
     let flagged = expected_entries
         .iter()
@@ -548,7 +589,7 @@ pub(crate) fn check_the_luma_gate_reads_the_denoised_output(project: ProjectRunn
 
     let gpu_slot = slot_values(&gpu_history, slot);
     let (gpu_entries, _) = gpu_slot.as_chunks::<HISTORY_ENTRY_LEN>();
-    let expected = mirror_project(SIZE, SIZE, &source, &denoised);
+    let expected = mirror_project(SIZE, SIZE, &source, &denoised, 0.0);
     let (expected_entries, _) = expected.as_chunks::<HISTORY_ENTRY_LEN>();
     let flag_at =
         |(cell_x, cell_y): (u32, u32)| gpu_entries[(cell_y * CELLS_X + cell_x) as usize][PROJECTIONS];
@@ -577,7 +618,7 @@ pub(crate) fn check_sums_match_the_mirror_at_every_lag(project: ProjectRunner, p
         let edged_cells = [(index as u32, 2), (3, index as u32)];
         let denoised = edged_output_on(WIDE, &edged_cells);
         let slot = (first_slot + index as u32) % HISTORY_FRAMES;
-        let expected = mirror_project(WIDE.width, WIDE.height, frame, &denoised);
+        let expected = mirror_project(WIDE.width, WIDE.height, frame, &denoised, 0.0);
         expected_slots.push(expected);
 
         projected.push(ProjectFrame {
