@@ -31,7 +31,6 @@ const SAVE_THREADS: u32 = 256;
 const STD_DIVISOR: f32 = 63.0;
 
 /// The sample std's divisor for `16x16` plane-detrended spatial AR (`256 - 3` DoF).
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 const SPATIAL_STD_DIVISOR: f32 = 253.0;
 
 /// The odd horizontal period of the unitary periodic-sinc phase shift.
@@ -373,7 +372,6 @@ pub(crate) fn run_grain_measure_plan(
 }
 
 /// Buffers for `16x16` plane-detrended spatial AR measurement.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) struct SpatialTableBuffers<'a> {
     /// The std bucket edges.
     pub edges: &'a GpuBuffer,
@@ -384,7 +382,6 @@ pub(crate) struct SpatialTableBuffers<'a> {
 }
 
 /// Queues the `16x16` plane-detrended spatial AR measurement of one plane of `frame`.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) fn run_grain_spatial_measure(
     client: &GpuClient,
     geometry: &GrainGeometry,
@@ -447,7 +444,6 @@ pub(crate) fn run_grain_spatial_measure(
 
 /// Queues the `16x16` spatial AR measure of one plane of `frame` into slot `frame_plane`, then
 /// reduces its partials into the slot's grouped records.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) fn run_grain_spatial_measure_plan(
     client: &GpuClient,
     geometry: &GrainGeometry,
@@ -468,7 +464,6 @@ pub(crate) fn run_grain_spatial_measure_plan(
 }
 
 /// Which plane `grain_removed_measure` reads and whether it bins by luma.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) struct RemovedPlan {
     /// The channel read from each pixel.
     pub channel: u32,
@@ -477,7 +472,6 @@ pub(crate) struct RemovedPlan {
 }
 
 /// Buffers for smooth-cell removed-grain variance measurement.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) struct RemovedBuffers<'a> {
     /// Per-cell partials (`cell_count(w, h) * REMOVED_PARTIAL_LEN`), overwritten unconditionally.
     pub partials: &'a GpuBuffer,
@@ -486,7 +480,6 @@ pub(crate) struct RemovedBuffers<'a> {
 }
 
 /// Queues smooth-cell removed-grain measurement of one plane of `frame`.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) fn run_grain_removed_measure(
     client: &GpuClient,
     geometry: &GrainGeometry,
@@ -544,7 +537,6 @@ pub(crate) fn run_grain_removed_measure(
 }
 
 /// Queues reduction of `cells` removed-grain partials into `chunk_removed` at `record_offset`.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) fn run_grain_removed_reduce(
     client: &GpuClient,
     partials: BufferRange,
@@ -573,7 +565,6 @@ pub(crate) fn run_grain_removed_reduce(
 
 /// Queues smooth-cell removed-grain measurement of one plane of `frame` into slot `frame_plane`,
 /// then reduces its partials into the slot's 16-bin record.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) fn run_grain_removed_plan(
     client: &GpuClient,
     geometry: &GrainGeometry,

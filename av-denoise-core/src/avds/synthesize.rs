@@ -12,17 +12,28 @@ use crate::{
 };
 
 /// The groups [av1_table] reads, for [read_avds_groups](crate::avds::read_avds_groups).
-pub const AV1_TABLE_GROUPS: [AvdsGroup; 3] =
-    [AvdsGroup::Table, AvdsGroup::Persistence, AvdsGroup::FrameSigma];
+pub const AV1_TABLE_GROUPS: [AvdsGroup; 6] = [
+    AvdsGroup::Table,
+    AvdsGroup::Persistence,
+    AvdsGroup::FrameSigma,
+    AvdsGroup::FrameCalm,
+    AvdsGroup::RemovedGrain,
+    AvdsGroup::SpatialTable,
+];
 
 /// The groups [av1_table] reads with chroma grain on, for
 /// [read_avds_groups](crate::avds::read_avds_groups).
-pub const AV1_CHROMA_TABLE_GROUPS: [AvdsGroup; 5] = [
+pub const AV1_CHROMA_TABLE_GROUPS: [AvdsGroup; 10] = [
     AvdsGroup::Table,
     AvdsGroup::ChromaTable,
     AvdsGroup::Persistence,
     AvdsGroup::FrameSigma,
     AvdsGroup::ChromaSigma,
+    AvdsGroup::FrameCalm,
+    AvdsGroup::RemovedGrain,
+    AvdsGroup::ChromaRemovedGrain,
+    AvdsGroup::SpatialTable,
+    AvdsGroup::ChromaSpatialTable,
 ];
 
 /// The groups [report_rows] reads, for [read_avds_groups](crate::avds::read_avds_groups).

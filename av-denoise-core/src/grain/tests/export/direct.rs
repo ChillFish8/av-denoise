@@ -716,3 +716,40 @@ fn buffer_sizes_deduplicates_subpixel_field_and_zero_radius_grain_data_is_safe()
     assert_eq!(frames_counted(&chunks), 1);
     assert_eq!(total_pixels(&table), 0.0);
 }
+
+#[test]
+fn single_frame_stream_still_populates_spatial_table_and_removed_grain() {
+    let single_frame = grain_frames(SIGMA, 1);
+    let (outputs, chunks, has_export) = run(params(true), &single_frame);
+    let temporal = merged_table(&chunks);
+
+    assert!(has_export);
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(frames_counted(&chunks), 1);
+    assert_eq!(
+        total_pixels(&temporal),
+        0.0,
+        "single-frame stream has no next neighbour for temporal AR"
+    );
+
+    let spatial_pixels: f64 = chunks
+        .iter()
+        .map(|chunk| chunk.summed_spatial_table().pixels.iter().sum::<f64>())
+        .sum();
+    assert!(
+        spatial_pixels > 0.0,
+        "single-frame stream must populate spatial AR table, got {spatial_pixels}"
+    );
+
+    let removed_pixels: f64 = chunks
+        .iter()
+        .map(|chunk| chunk.summed_removed().count.iter().sum::<f64>())
+        .sum();
+    assert!(
+        removed_pixels > 0.0,
+        "single-frame stream must populate removed-grain bins, got {removed_pixels}"
+    );
+
+    let total_calm: usize = chunks.iter().map(|chunk| chunk.frame_calm.len()).sum();
+    assert_eq!(total_calm, 1, "single-frame stream must record 1 calm weight");
+}

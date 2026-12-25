@@ -174,7 +174,6 @@ pub(crate) fn cell_count(width: u32, height: u32) -> u64 {
 }
 
 /// The whole 16x16 spatial AR cells of a `width` by `height` plane.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
 pub(crate) fn spatial_cell_count(width: u32, height: u32) -> u64 {
     u64::from(width / SPATIAL_CELL) * u64::from(height / SPATIAL_CELL)
 }

@@ -55,12 +55,12 @@ pub(super) fn metadata_pairs(meta: &AvdsMeta) -> Vec<KeyValue> {
     key_values
 }
 
-/// Reads the metadata from a file's pairs, refusing a major version other than this one's.
+/// Reads the metadata from a file's pairs, refusing a major version other than `"2"`.
 pub(super) fn meta_from_pairs(pairs: &[KeyValue]) -> Result<AvdsMeta, anyhow::Error> {
     let version = value_of(pairs, VERSION_KEY)?;
     let major = version.split('.').next().unwrap_or_default();
-    if major != AVDS_VERSION {
-        anyhow::bail!("the grain data file has version {version}, only version {AVDS_VERSION} can be read");
+    if major != "2" {
+        anyhow::bail!("the grain data file has version {version}, only version 2.x can be read");
     }
 
     let writer = value_of(pairs, WRITER_KEY)?;

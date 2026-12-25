@@ -418,3 +418,119 @@ fn scenes_from_rows_restore_chroma_frame_tables() {
         assert_eq!(chunk.frame_tables, original.frame_tables);
     }
 }
+
+#[test]
+fn avds_v2_1_roundtrips_calm_removed_and_spatial_tables() {
+    use crate::grain::consts::FRAME_REMOVED_LEN;
+
+    let mut scenes = scenes_of(&[30, 5], Measured::ALL);
+    for (scene_idx, scene) in scenes.iter_mut().enumerate() {
+        for (chunk_idx, chunk) in scene.chunks.iter_mut().enumerate() {
+            let n = chunk.frames as usize;
+            chunk.frame_calm = (0..n)
+                .map(|i| (0.2 + 0.02 * ((scene_idx * 7 + chunk_idx * 3 + i) % 35) as f32).min(1.0))
+                .collect();
+            chunk.frame_removed = (0..n * FRAME_REMOVED_LEN)
+                .map(|i| 0.5 + (i % 19) as f32 * 0.125)
+                .collect();
+            chunk.frame_spatial_tables = (0..n * FRAME_TABLE_LEN)
+                .map(|i| 0.25 + (i % 23) as f32 * 0.0625)
+                .collect();
+        }
+        for chunk in &mut scene.chroma_chunks {
+            let n = chunk.frames as usize;
+            chunk.frame_removed = (0..n * CHROMA_PLANES * FRAME_REMOVED_LEN)
+                .map(|i| 0.75 + (i % 17) as f32 * 0.125)
+                .collect();
+            chunk.frame_spatial_tables = (0..n * CHROMA_PLANES * FRAME_TABLE_LEN)
+                .map(|i| 0.125 + (i % 29) as f32 * 0.0625)
+                .collect();
+        }
+    }
+
+    let rows = rows_from_scenes(&scenes);
+    let meta = sample_meta(rows.len() as u64);
+    let file = written_file(&meta, &rows);
+
+    let (read_meta, read_rows) = read_avds(file).expect("v2.1 file reads");
+    assert_eq!(read_meta, meta);
+    assert_eq!(read_rows, rows);
+
+    let regrouped = scenes_from_rows(read_rows);
+    assert_eq!(regrouped, scenes);
+}
+
+#[test]
+fn legacy_avds_v2_0_without_optional_columns_reads_cleanly() {
+    let scenes = scenes_of(&[10], Measured::ALL);
+    let rows = rows_from_scenes(&scenes);
+    let batch = sample_batch(&rows);
+
+    let schema = batch.schema();
+    let v2_0_columns: Vec<usize> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| {
+            let name = field.name();
+            !name.starts_with("frame_calm")
+                && !name.starts_with("removed_grain_")
+                && !name.starts_with("chroma_removed_grain_")
+                && !name.starts_with("spatial_table_")
+                && !name.starts_with("chroma_spatial_table_")
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let v2_0_batch = batch.project(&v2_0_columns).expect("project v2.0 batch");
+
+    let mut pairs = pairs_with_frames(rows.len() as u64);
+    for pair in &mut pairs {
+        if pair.key == VERSION_KEY {
+            pair.value = Some("2".to_owned());
+        }
+    }
+    let file = raw_file(&v2_0_batch, pairs);
+
+    let (read_meta, read_rows) = read_avds(file).expect("legacy v2.0 file reads cleanly");
+    assert_eq!(read_rows.len(), rows.len());
+    for row in &read_rows {
+        assert_eq!(row.frame_calm, None);
+        assert_eq!(row.removed_grain, None);
+        assert_eq!(row.chroma_removed_grain, None);
+        assert_eq!(row.spatial_table, None);
+        assert_eq!(row.chroma_spatial_table, None);
+    }
+
+    let options = crate::FitOptions::default();
+    let table = crate::avds::av1_table(&read_meta, read_rows, &options);
+    assert!(
+        table.is_ok(),
+        "av1_table must succeed on legacy v2.0 rows: {:?}",
+        table.err()
+    );
+}
+
+#[test]
+fn avds_rejects_partial_optional_v2_1_group() {
+    let scenes = scenes_of(&[4], Measured::ALL);
+    let rows = rows_from_scenes(&scenes);
+    let batch = sample_batch(&rows);
+
+    let schema = batch.schema();
+    let dropped = schema
+        .index_of("spatial_table_pixels")
+        .expect("spatial_table_pixels column exists");
+    let kept: Vec<usize> = (0..batch.num_columns())
+        .filter(|&index| index != dropped)
+        .collect();
+    let partial_batch = batch.project(&kept).expect("project partial batch");
+
+    let pairs = pairs_with_frames(4);
+    let file = raw_file(&partial_batch, pairs);
+    let error = read_avds(file).expect_err("partial optional v2.1 group must be rejected");
+
+    assert!(
+        error.to_string().contains("spatial_table_pixels"),
+        "expected missing column name in error, got: {error}"
+    );
+}

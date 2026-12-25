@@ -48,7 +48,7 @@ pub use crate::{
 };
 
 /// The file format version a writer stamps on every file.
-pub const AVDS_VERSION: &str = "2";
+pub const AVDS_VERSION: &str = "2.1";
 
 /// One frame of a grain data file.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,11 +76,23 @@ pub struct AvdsFrame {
     /// The Cb and Cr frame sigmas followed by their 5-knot curves, 12 values, `None` when not
     /// measured.
     pub chroma_sigma: Option<Vec<f32>>,
+    /// The luma frame motion calm weight in `0.0..=1.0`, 1 value, `None` when not measured.
+    pub frame_calm: Option<Vec<f32>>,
+    /// The luma smooth-cell removed-grain bin sums, 48 values, `None` when not measured.
+    pub removed_grain: Option<Vec<f32>>,
+    /// The chroma smooth-cell removed-grain bin sums, 96 values (Cb then Cr), `None` when not
+    /// measured.
+    pub chroma_removed_grain: Option<Vec<f32>>,
+    /// The luma `16x16` spatial AR table statistics, 752 values, `None` when not measured.
+    pub spatial_table: Option<Vec<f32>>,
+    /// The chroma `16x16` spatial AR table statistics, 1504 values (Cb then Cr), `None` when not
+    /// measured.
+    pub chroma_spatial_table: Option<Vec<f32>>,
 }
 
 impl AvdsFrame {
     /// A row with every group unmeasured.
-    fn unmeasured(frame: u64, scene: u64, first_of_scene: bool) -> Self {
+    pub fn unmeasured(frame: u64, scene: u64, first_of_scene: bool) -> Self {
         Self {
             frame,
             scene,
@@ -91,6 +103,11 @@ impl AvdsFrame {
             chroma_persistence: None,
             frame_sigma: None,
             chroma_sigma: None,
+            frame_calm: None,
+            removed_grain: None,
+            chroma_removed_grain: None,
+            spatial_table: None,
+            chroma_spatial_table: None,
         }
     }
 
@@ -101,6 +118,11 @@ impl AvdsFrame {
             AvdsGroup::ChromaTable => self.chroma_table.as_deref(),
             AvdsGroup::FrameSigma => self.frame_sigma.as_deref(),
             AvdsGroup::ChromaSigma => self.chroma_sigma.as_deref(),
+            AvdsGroup::FrameCalm => self.frame_calm.as_deref(),
+            AvdsGroup::RemovedGrain => self.removed_grain.as_deref(),
+            AvdsGroup::ChromaRemovedGrain => self.chroma_removed_grain.as_deref(),
+            AvdsGroup::SpatialTable => self.spatial_table.as_deref(),
+            AvdsGroup::ChromaSpatialTable => self.chroma_spatial_table.as_deref(),
             AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => None,
         }
     }
@@ -110,9 +132,15 @@ impl AvdsFrame {
         match group {
             AvdsGroup::Persistence => self.persistence.as_deref(),
             AvdsGroup::ChromaPersistence => self.chroma_persistence.as_deref(),
-            AvdsGroup::Table | AvdsGroup::ChromaTable | AvdsGroup::FrameSigma | AvdsGroup::ChromaSigma => {
-                None
-            },
+            AvdsGroup::Table
+            | AvdsGroup::ChromaTable
+            | AvdsGroup::FrameSigma
+            | AvdsGroup::ChromaSigma
+            | AvdsGroup::FrameCalm
+            | AvdsGroup::RemovedGrain
+            | AvdsGroup::ChromaRemovedGrain
+            | AvdsGroup::SpatialTable
+            | AvdsGroup::ChromaSpatialTable => None,
         }
     }
 
@@ -122,6 +150,11 @@ impl AvdsFrame {
             AvdsGroup::ChromaTable => Some(&mut self.chroma_table),
             AvdsGroup::FrameSigma => Some(&mut self.frame_sigma),
             AvdsGroup::ChromaSigma => Some(&mut self.chroma_sigma),
+            AvdsGroup::FrameCalm => Some(&mut self.frame_calm),
+            AvdsGroup::RemovedGrain => Some(&mut self.removed_grain),
+            AvdsGroup::ChromaRemovedGrain => Some(&mut self.chroma_removed_grain),
+            AvdsGroup::SpatialTable => Some(&mut self.spatial_table),
+            AvdsGroup::ChromaSpatialTable => Some(&mut self.chroma_spatial_table),
             AvdsGroup::Persistence | AvdsGroup::ChromaPersistence => None,
         }
     }
@@ -130,9 +163,15 @@ impl AvdsFrame {
         match group {
             AvdsGroup::Persistence => Some(&mut self.persistence),
             AvdsGroup::ChromaPersistence => Some(&mut self.chroma_persistence),
-            AvdsGroup::Table | AvdsGroup::ChromaTable | AvdsGroup::FrameSigma | AvdsGroup::ChromaSigma => {
-                None
-            },
+            AvdsGroup::Table
+            | AvdsGroup::ChromaTable
+            | AvdsGroup::FrameSigma
+            | AvdsGroup::ChromaSigma
+            | AvdsGroup::FrameCalm
+            | AvdsGroup::RemovedGrain
+            | AvdsGroup::ChromaRemovedGrain
+            | AvdsGroup::SpatialTable
+            | AvdsGroup::ChromaSpatialTable => None,
         }
     }
 }

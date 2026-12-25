@@ -49,7 +49,7 @@ pub fn read_avds_groups<R: ChunkReader + 'static>(
 
     let columns: Vec<Column> = all_columns
         .into_iter()
-        .filter(|column| groups.contains(&column.group))
+        .filter(|column| groups.contains(&column.group) && schema.field_with_name(&column.name).is_ok())
         .collect();
     let parquet_schema = builder.parquet_schema();
     let projection = projection_of(parquet_schema, &columns);
@@ -92,12 +92,24 @@ fn check_columns(schema: &Schema, columns: &[Column]) -> Result<(), anyhow::Erro
         }
     }
 
-    for column in columns {
-        let actual = column_type(schema, &column.name)?;
-        if !type_matches(actual, column) {
-            let name = &column.name;
-            let expected = column.data_type();
-            anyhow::bail!("the grain data file's {name} column is {actual} instead of {expected}");
+    for group in AvdsGroup::ALL {
+        let group_columns: Vec<&Column> = columns.iter().filter(|col| col.group == group).collect();
+        let present_count = group_columns
+            .iter()
+            .filter(|col| schema.field_with_name(&col.name).is_ok())
+            .count();
+
+        if group.is_optional_v2() && present_count == 0 {
+            continue;
+        }
+
+        for column in group_columns {
+            let actual = column_type(schema, &column.name)?;
+            if !type_matches(actual, column) {
+                let name = &column.name;
+                let expected = column.data_type();
+                anyhow::bail!("the grain data file's {name} column is {actual} instead of {expected}");
+            }
         }
     }
 

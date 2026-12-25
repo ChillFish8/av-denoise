@@ -14,11 +14,14 @@ use crate::grain::consts::{
     CHROMA_SIGMA_LEN,
     CURVE_KNOTS,
     FRAME_RECORD_LEN,
+    FRAME_REMOVED_LEN,
     FRAME_TABLE_LEN,
     LAG_COUNT,
     LAG_RECORD_LEN,
     LUMA_SIGMA_LEN,
     PERSISTENCE_LAGS,
+    REMOVED_BIN_WORDS,
+    REMOVED_BINS,
     STRENGTH_GROUPS,
 };
 
@@ -52,6 +55,21 @@ pub enum AvdsGroup {
     /// The chroma frame sigmas and 5-knot Cb/Cr curves,
     /// [AvdsFrame::chroma_sigma](crate::avds::AvdsFrame::chroma_sigma).
     ChromaSigma,
+    /// The luma frame motion calm weight,
+    /// [AvdsFrame::frame_calm](crate::avds::AvdsFrame::frame_calm).
+    FrameCalm,
+    /// The luma smooth-cell removed-grain bin sums,
+    /// [AvdsFrame::removed_grain](crate::avds::AvdsFrame::removed_grain).
+    RemovedGrain,
+    /// The chroma smooth-cell removed-grain bin sums,
+    /// [AvdsFrame::chroma_removed_grain](crate::avds::AvdsFrame::chroma_removed_grain).
+    ChromaRemovedGrain,
+    /// The luma `16x16` spatial AR table statistics,
+    /// [AvdsFrame::spatial_table](crate::avds::AvdsFrame::spatial_table).
+    SpatialTable,
+    /// The chroma `16x16` spatial AR table statistics,
+    /// [AvdsFrame::chroma_spatial_table](crate::avds::AvdsFrame::chroma_spatial_table).
+    ChromaSpatialTable,
 }
 
 /// How a column stores its values.
@@ -75,24 +93,44 @@ pub(super) struct Column {
 
 impl AvdsGroup {
     /// Every group, in file order.
-    pub const ALL: [AvdsGroup; 6] = [
+    pub const ALL: [AvdsGroup; 11] = [
         AvdsGroup::Table,
         AvdsGroup::ChromaTable,
         AvdsGroup::Persistence,
         AvdsGroup::ChromaPersistence,
         AvdsGroup::FrameSigma,
         AvdsGroup::ChromaSigma,
+        AvdsGroup::FrameCalm,
+        AvdsGroup::RemovedGrain,
+        AvdsGroup::ChromaRemovedGrain,
+        AvdsGroup::SpatialTable,
+        AvdsGroup::ChromaSpatialTable,
     ];
+
+    /// Whether this group was added in `.avds` v2.1 and may be wholly absent in legacy v2.0 files.
+    pub(super) fn is_optional_v2(self) -> bool {
+        matches!(
+            self,
+            AvdsGroup::FrameCalm
+                | AvdsGroup::RemovedGrain
+                | AvdsGroup::ChromaRemovedGrain
+                | AvdsGroup::SpatialTable
+                | AvdsGroup::ChromaSpatialTable
+        )
+    }
 
     /// Values in one frame of the group.
     pub(super) fn len(self) -> usize {
         match self {
-            AvdsGroup::Table => FRAME_TABLE_LEN,
-            AvdsGroup::ChromaTable => CHROMA_PLANES * FRAME_TABLE_LEN,
+            AvdsGroup::Table | AvdsGroup::SpatialTable => FRAME_TABLE_LEN,
+            AvdsGroup::ChromaTable | AvdsGroup::ChromaSpatialTable => CHROMA_PLANES * FRAME_TABLE_LEN,
             AvdsGroup::Persistence => FRAME_RECORD_LEN,
             AvdsGroup::ChromaPersistence => CHROMA_RECORD_LEN,
             AvdsGroup::FrameSigma => LUMA_SIGMA_LEN,
             AvdsGroup::ChromaSigma => CHROMA_SIGMA_LEN,
+            AvdsGroup::FrameCalm => 1,
+            AvdsGroup::RemovedGrain => FRAME_REMOVED_LEN,
+            AvdsGroup::ChromaRemovedGrain => CHROMA_PLANES * FRAME_REMOVED_LEN,
         }
     }
 
@@ -104,6 +142,11 @@ impl AvdsGroup {
             AvdsGroup::ChromaPersistence => "chroma persistence",
             AvdsGroup::FrameSigma => "frame sigma",
             AvdsGroup::ChromaSigma => "chroma sigma",
+            AvdsGroup::FrameCalm => "frame calm weight",
+            AvdsGroup::RemovedGrain => "removed grain",
+            AvdsGroup::ChromaRemovedGrain => "chroma removed grain",
+            AvdsGroup::SpatialTable => "spatial table statistics",
+            AvdsGroup::ChromaSpatialTable => "chroma spatial table statistics",
         }
     }
 }
@@ -178,6 +221,11 @@ pub(super) fn columns() -> Vec<Column> {
     columns.extend(chroma_persistence_columns());
     columns.extend(frame_sigma_columns());
     columns.extend(chroma_sigma_columns());
+    columns.extend(frame_calm_columns());
+    columns.extend(removed_grain_columns());
+    columns.extend(chroma_removed_grain_columns());
+    columns.extend(spatial_table_columns());
+    columns.extend(chroma_spatial_table_columns());
 
     columns
 }
@@ -291,6 +339,76 @@ fn chroma_sigma_columns() -> Vec<Column> {
     );
 
     vec![sigma, cb_curve, cr_curve]
+}
+
+/// The per-frame motion calm weight.
+fn frame_calm_columns() -> Vec<Column> {
+    vec![Column::span(
+        "frame_calm",
+        AvdsGroup::FrameCalm,
+        Value::Float,
+        0,
+        1,
+    )]
+}
+
+/// Smooth-cell removed-grain bin sums for one plane.
+fn removed_plane_columns(group: AvdsGroup, prefix: &str, plane_start: usize) -> Vec<Column> {
+    let parts = ["count", "sum", "sum_sq"];
+    let mut columns = Vec::with_capacity(parts.len());
+    for (part_index, part) in parts.into_iter().enumerate() {
+        let indices = (0..REMOVED_BINS)
+            .map(|bin| plane_start + bin * REMOVED_BIN_WORDS + part_index)
+            .collect();
+        let name = format!("{prefix}_{part}");
+        columns.push(Column::new(name, group, Value::Float, indices));
+    }
+
+    columns
+}
+
+/// Smooth-cell removed-grain columns of luma.
+fn removed_grain_columns() -> Vec<Column> {
+    removed_plane_columns(AvdsGroup::RemovedGrain, "removed_grain", 0)
+}
+
+/// Smooth-cell removed-grain columns of Cb then Cr.
+fn chroma_removed_grain_columns() -> Vec<Column> {
+    let planes = ["cb", "cr"];
+    let mut columns = Vec::new();
+    for (plane_index, plane) in planes.into_iter().enumerate() {
+        let prefix = format!("chroma_removed_grain_{plane}");
+        let plane_columns = removed_plane_columns(
+            AvdsGroup::ChromaRemovedGrain,
+            &prefix,
+            plane_index * FRAME_REMOVED_LEN,
+        );
+        columns.extend(plane_columns);
+    }
+
+    columns
+}
+
+/// The `16x16` spatial AR table columns of luma.
+fn spatial_table_columns() -> Vec<Column> {
+    table_plane_columns(AvdsGroup::SpatialTable, "spatial_table", 0)
+}
+
+/// The `16x16` spatial AR table columns of Cb then Cr.
+fn chroma_spatial_table_columns() -> Vec<Column> {
+    let planes = ["cb", "cr"];
+    let mut columns = Vec::new();
+    for (plane_index, plane) in planes.into_iter().enumerate() {
+        let prefix = format!("chroma_spatial_table_{plane}");
+        let plane_columns = table_plane_columns(
+            AvdsGroup::ChromaSpatialTable,
+            &prefix,
+            plane_index * FRAME_TABLE_LEN,
+        );
+        columns.extend(plane_columns);
+    }
+
+    columns
 }
 
 /// The Arrow schema of the identity columns followed by `columns`.

@@ -121,15 +121,9 @@ fn write_minimal_avds(path: &Path, width: u32, height: u32, frames: u64) {
     let sigma = vec![sigma_val; 6];
     let rows: Vec<AvdsFrame> = (0..frames)
         .map(|frame| AvdsFrame {
-            frame,
-            scene: 0,
-            first_of_scene: frame == 0,
             table: Some(table.clone()),
-            chroma_table: None,
-            persistence: None,
-            chroma_persistence: None,
             frame_sigma: Some(sigma.clone()),
-            chroma_sigma: None,
+            ..AvdsFrame::unmeasured(frame, 0, frame == 0)
         })
         .collect();
 
@@ -374,15 +368,9 @@ fn write_avds_with_sigma(path: &Path, width: u32, height: u32, frames: u64, sigm
         .map(|frame| {
             let scene = (frame / scene_len).min(scenes.saturating_sub(1));
             AvdsFrame {
-                frame,
-                scene,
-                first_of_scene: frame == scene * scene_len,
                 table: Some(table.clone()),
-                chroma_table: None,
-                persistence: None,
-                chroma_persistence: None,
                 frame_sigma: Some(sigma.clone()),
-                chroma_sigma: None,
+                ..AvdsFrame::unmeasured(frame, scene, frame == scene * scene_len)
             }
         })
         .collect();
@@ -650,15 +638,9 @@ fn empty_measurable_avds_skips_closed_loop_without_slicing_empty_base_ivf() {
     };
     let rows: Vec<AvdsFrame> = (0..16)
         .map(|frame| AvdsFrame {
-            frame,
-            scene: 0,
-            first_of_scene: frame == 0,
             table: Some(vec![0.0; 16 * 47]),
-            chroma_table: None,
-            persistence: None,
-            chroma_persistence: None,
             frame_sigma: Some(vec![0.0; 6]),
-            chroma_sigma: None,
+            ..AvdsFrame::unmeasured(frame, 0, frame == 0)
         })
         .collect();
     let file = File::create(&avds).expect("avds creates");

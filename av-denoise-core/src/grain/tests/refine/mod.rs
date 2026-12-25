@@ -119,6 +119,7 @@ pub(super) fn synthetic_luma_chunk(
         frame_tables,
         frame_records: Vec::new(),
         frame_sigma,
+        ..GrainChunk::empty()
     }
 }
 
@@ -151,6 +152,7 @@ pub(super) fn synthetic_chroma_chunk(
         frame_tables,
         frame_records: Vec::new(),
         frame_sigma,
+        ..GrainChunk::empty()
     }
 }
 
@@ -175,6 +177,7 @@ pub(super) fn synthetic_luma_chunk_with_sigma(
         frame_tables,
         frame_records: Vec::new(),
         frame_sigma,
+        ..GrainChunk::empty()
     }
 }
 
@@ -204,6 +207,7 @@ pub(super) fn synthetic_chroma_chunk_with_sigma(
         frame_tables,
         frame_records: Vec::new(),
         frame_sigma,
+        ..GrainChunk::empty()
     }
 }
 

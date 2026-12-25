@@ -1,7 +1,9 @@
 mod collab_pass;
+mod grain;
 
 use std::collections::VecDeque;
 
+use self::grain::{grain_buffer_sizes, grain_planes};
 #[cfg(any(test, feature = "bench-api"))]
 use super::params::MotionSnapshot;
 use super::params::Nl4dParams;
@@ -22,9 +24,8 @@ use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
 use crate::front::{BufferSize, FrameFront, FrontParams, RingView, front_buffer_sizes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
-use crate::grain::consts::{CHROMA_SIGMA_LEN, LUMA_SIGMA_LEN};
 use crate::grain::export::{GrainExport, LastFields};
-use crate::grain::{GrainChunk, GrainGeometry, MeasuredPlanes};
+use crate::grain::{GrainChunk, GrainGeometry};
 use crate::motion::flow::ring::BackwardFlow;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
@@ -177,36 +178,9 @@ pub(crate) fn buffer_sizes(
         buffers.extend(stabiliser_buffers);
     }
 
-    if params.grain_data {
-        let align = StorageAlign::from_gpu_client(client);
-        let grid = fine_motion_ctx(width, height, 0, align);
-        let blocks = u64::from(grid.blocks_x) * u64::from(grid.blocks_y);
-        let ring_frames = 1 + 2 * u64::from(params.temporal_radius);
-        let saved_mv = blocks.checked_mul(2 * ring_frames);
-        buffers.push(("grain saved vectors", saved_mv));
-    }
-
-    if let Some(planes) = grain_planes(params, channels) {
-        let (history, partials) = planes.buffer_lens(width, height);
-        buffers.push(("grain persistence history", Some(history)));
-        buffers.push(("grain persistence partials", Some(partials)));
-    }
+    buffers.extend(grain_buffer_sizes(client, params, width, height));
 
     buffers
-}
-
-/// The planes a pass over `channels` measures grain on, or `None` without grain data.
-fn grain_planes(params: &Nl4dParams, channels: ChannelMode) -> Option<MeasuredPlanes> {
-    if !params.grain_data {
-        return None;
-    }
-
-    let planes = match channels {
-        ChannelMode::Luma => MeasuredPlanes::Luma,
-        ChannelMode::Chroma => MeasuredPlanes::Chroma,
-    };
-
-    Some(planes)
 }
 
 /// Uploads a noise map for a `width` by `height` frame of `channels` planes with `NaN` in every cell.
@@ -968,76 +942,6 @@ impl Nl4dDenoiser {
         };
 
         unread - context as usize
-    }
-
-    fn keep_pass_grain(&mut self, centre_slot: u32, centre: u32, last_real: u32) -> Result<(), GpuError> {
-        let Some(grain) = self.grain.as_mut() else {
-            return Ok(());
-        };
-
-        let fields = self
-            .last_fields
-            .as_ref()
-            .expect("a pass ran before its vectors are saved");
-        let next_neighbour = (centre < last_real).then_some(centre);
-        let client = self.front.client();
-        grain.save_vectors(client, fields, centre_slot, next_neighbour)?;
-
-        let reading = self.front.scene().and_then(|scene| scene.last_reading());
-        let pinned = self.front.pinned_sigma().unwrap_or(0.0);
-        match self.channels {
-            ChannelMode::Luma => {
-                let values = match reading {
-                    Some((sigmas, curves, _)) => [
-                        sigmas[0],
-                        curves[0][0],
-                        curves[0][1],
-                        curves[0][2],
-                        curves[0][3],
-                        curves[0][4],
-                    ],
-                    None => [pinned; LUMA_SIGMA_LEN],
-                };
-                grain.keep_sigma(&values, centre_slot);
-            },
-            ChannelMode::Chroma => {
-                let values = match reading {
-                    Some((sigmas, curves, _)) => [
-                        sigmas[0],
-                        sigmas[1],
-                        curves[0][0],
-                        curves[0][1],
-                        curves[0][2],
-                        curves[0][3],
-                        curves[0][4],
-                        curves[1][0],
-                        curves[1][1],
-                        curves[1][2],
-                        curves[1][3],
-                        curves[1][4],
-                    ],
-                    None => [pinned; CHROMA_SIGMA_LEN],
-                };
-                grain.keep_sigma(&values, centre_slot);
-            },
-        }
-
-        Ok(())
-    }
-
-    fn measure_grain(
-        &mut self,
-        slot_t: u32,
-        slot_next: Option<u32>,
-        output_slot: usize,
-    ) -> Result<(), GpuError> {
-        let Some(grain) = self.grain.as_mut() else {
-            return Ok(());
-        };
-
-        let client = self.front.client();
-        let input = self.front.input_ring();
-        grain.measure(client, input, &self.outputs, slot_t, slot_next, output_slot)
     }
 
     fn normalise_region(&mut self, region_slot: u32) -> Result<(GpuBuffer, usize), GpuError> {

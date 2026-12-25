@@ -100,15 +100,11 @@ fn table_row(frame: u64, chroma: ChromaRows) -> AvdsFrame {
     let table = table_values(0.001, 1);
 
     AvdsFrame {
-        frame,
-        scene: 0,
-        first_of_scene: frame == 0,
         table: Some(table),
         chroma_table,
-        persistence: None,
-        chroma_persistence: None,
         frame_sigma: Some(vec![BLOCK_SIGMA; 6]),
         chroma_sigma,
+        ..AvdsFrame::unmeasured(frame, 0, frame == 0)
     }
 }
 

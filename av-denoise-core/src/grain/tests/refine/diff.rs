@@ -194,6 +194,7 @@ fn direct_diff_autocov_additivity_compensates_lowpass_base_without_double_undo()
         frame_tables: frame_table,
         frame_records: Vec::new(),
         frame_sigma,
+        ..GrainChunk::empty()
     };
     fitter.apply_base_measurements(&[UnitMeasurement {
         unit_id: 0,

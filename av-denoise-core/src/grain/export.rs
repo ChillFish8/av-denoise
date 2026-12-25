@@ -3,6 +3,7 @@ use super::consts::{
     CHROMA_LAGS,
     CHROMA_PLANES,
     CHUNK_FRAMES,
+    FRAME_REMOVED_LEN,
     GROUPED_AUTOCOV_LEN,
     HISTORY_ENTRY_LEN,
     HISTORY_FRAMES,
@@ -11,18 +12,25 @@ use super::consts::{
     PATTERNS,
     PERSISTENCE_LAGS,
     PROJECTIONS,
+    REMOVED_PARTIAL_LEN,
     STD_BUCKETS,
     STD_MAX,
     STD_MIN,
+    spatial_cell_count,
 };
 use super::kernels::{
     GrainFrame,
     PassFields,
+    RemovedBuffers,
+    RemovedPlan,
     SavedVectors,
+    SpatialTableBuffers,
     TableBuffers,
     TablePlan,
     run_grain_measure_plan,
+    run_grain_removed_plan,
     run_grain_save_vectors,
+    run_grain_spatial_measure_plan,
 };
 use super::persistence::{
     PersistChannel,
@@ -32,12 +40,15 @@ use super::persistence::{
     persist_blocks,
     run_grain_persistence,
 };
-use super::snapshot::CpuSigmaRing;
+use super::snapshot::{CpuCalmRing, CpuSigmaRing};
 use super::{GrainChunk, GrainGeometry, MeasuredPlanes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 
 /// Values in one plane's grouped records of one chunk, one slot per frame.
 const CHUNK_AUTOCOV_LEN: usize = CHUNK_FRAMES as usize * GROUPED_AUTOCOV_LEN;
+
+/// Values in one plane's removed-grain records of one chunk, one slot per frame.
+const CHUNK_REMOVED_LEN: usize = CHUNK_FRAMES as usize * FRAME_REMOVED_LEN;
 
 /// The device buffers one pass handed the collaborative kernel, kept for grain reads.
 pub(crate) struct LastFields {
@@ -64,13 +75,19 @@ struct GpuCompletedFrame<'a> {
 }
 
 struct GpuChunkBuffers {
-    /// Each frame's grouped autocovariance records.
+    /// Each frame's grouped temporal autocovariance records.
     autocov: GpuBuffer,
+    /// Each frame's grouped `16x16` spatial autocovariance records.
+    spatial_autocov: GpuBuffer,
+    /// Each frame's smooth-cell removed-grain bin sums.
+    removed: GpuBuffer,
     planes: usize,
     /// Each frame's persistence sums.
     frame_record: GpuBuffer,
     /// Each frame's CPU-captured sigma and 5-knot curves.
     frame_sigma: Vec<f32>,
+    /// Each frame's CPU-captured motion calm weight (luma only; empty for chroma).
+    frame_calm: Vec<f32>,
     frames: u32,
 }
 
@@ -161,6 +178,8 @@ struct GpuTableMeasure {
     saved_valid: Vec<bool>,
     edges: GpuBuffer,
     partials: GpuBuffer,
+    spatial_partials: GpuBuffer,
+    removed_partials: GpuBuffer,
     /// How many measured frames had a saved entry to their next frame.
     #[cfg(test)]
     measured_with_entry: u32,
@@ -183,6 +202,10 @@ impl GpuTableMeasure {
 
         let partials_words = (geometry_cells(geometry) * PARTIAL_LEN as u64).max(1);
         let partials = client.alloc(partials_words * WORD_BYTES)?;
+        let spatial_words = (spatial_cell_count(geometry.width, geometry.height) * PARTIAL_LEN as u64).max(1);
+        let spatial_partials = client.alloc(spatial_words * WORD_BYTES)?;
+        let removed_words = (geometry_cells(geometry) * REMOVED_PARTIAL_LEN as u64).max(1);
+        let removed_partials = client.alloc(removed_words * WORD_BYTES)?;
 
         Ok(Self {
             plans,
@@ -191,6 +214,8 @@ impl GpuTableMeasure {
             saved_valid: vec![false; ring_frames],
             edges,
             partials,
+            spatial_partials,
+            removed_partials,
             #[cfg(test)]
             measured_with_entry: 0,
         })
@@ -231,12 +256,18 @@ impl GpuTableMeasure {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "dispatches temporal, spatial, and removed-grain kernels for one completed frame"
+    )]
     fn measure(
         &mut self,
         client: &GpuClient,
         geometry: &GrainGeometry,
         frame: &GpuCompletedFrame<'_>,
         autocov: &GpuBuffer,
+        spatial_autocov: &GpuBuffer,
+        removed: &GpuBuffer,
         chunk_frames: u32,
     ) -> Result<(), GpuError> {
         let frame_slot = frame.frame_slot;
@@ -266,11 +297,41 @@ impl GpuTableMeasure {
             partials: &self.partials,
             autocov,
         };
+        let spatial_buffers = SpatialTableBuffers {
+            edges: &self.edges,
+            partials: &self.spatial_partials,
+            autocov: spatial_autocov,
+        };
+        let removed_buffers = RemovedBuffers {
+            partials: &self.removed_partials,
+            removed,
+        };
 
         let planes = self.plans.len() as u32;
         for (plane, plan) in self.plans.iter().enumerate() {
             let frame_plane = chunk_frames * planes + plane as u32;
             run_grain_measure_plan(client, geometry, &grain_frame, plan, &buffers, frame_plane)?;
+            run_grain_spatial_measure_plan(
+                client,
+                geometry,
+                &grain_frame,
+                plan,
+                &spatial_buffers,
+                frame_plane,
+            )?;
+
+            let removed_plan = RemovedPlan {
+                channel: plan.channel,
+                luma_binned: plan.luma_band,
+            };
+            run_grain_removed_plan(
+                client,
+                geometry,
+                &grain_frame,
+                &removed_plan,
+                &removed_buffers,
+                frame_plane,
+            )?;
         }
 
         Ok(())
@@ -280,14 +341,19 @@ impl GpuTableMeasure {
         self.saved_valid.fill(false);
     }
 
-    fn open_chunk(&self, client: &GpuClient) -> Result<(GpuBuffer, usize), GpuError> {
+    fn open_chunk(&self, client: &GpuClient) -> Result<(GpuBuffer, GpuBuffer, GpuBuffer, usize), GpuError> {
         let planes = self.plans.len();
         let autocov_bytes = (planes * CHUNK_AUTOCOV_LEN) as u64 * WORD_BYTES;
+        let removed_bytes = (planes * CHUNK_REMOVED_LEN) as u64 * WORD_BYTES;
 
         let autocov = client.alloc(autocov_bytes)?;
         zero_words(client, autocov.whole())?;
+        let spatial_autocov = client.alloc(autocov_bytes)?;
+        zero_words(client, spatial_autocov.whole())?;
+        let removed = client.alloc(removed_bytes)?;
+        zero_words(client, removed.whole())?;
 
-        Ok((autocov, planes))
+        Ok((autocov, spatial_autocov, removed, planes))
     }
 }
 
@@ -410,9 +476,11 @@ impl GpuPersistenceMeasure {
 /// The rust-gpu grain measurement state of one collaborative denoiser.
 pub(crate) struct GrainExport {
     geometry: GrainGeometry,
+    planes: MeasuredPlanes,
     table: GpuTableMeasure,
     persistence: GpuPersistenceMeasure,
     sigma: CpuSigmaRing,
+    calm: CpuCalmRing,
     chunks: Vec<GpuChunkBuffers>,
     chunk_open: bool,
 }
@@ -426,12 +494,15 @@ impl GrainExport {
         let table = GpuTableMeasure::new(client, &geometry, planes)?;
         let persistence = GpuPersistenceMeasure::new(client, &geometry, planes)?;
         let sigma = CpuSigmaRing::new(geometry.ring_frames, planes.frame_sigma_len());
+        let calm = CpuCalmRing::new(geometry.ring_frames);
 
         Ok(Self {
             geometry,
+            planes,
             table,
             persistence,
             sigma,
+            calm,
             chunks: Vec::new(),
             chunk_open: false,
         })
@@ -440,6 +511,11 @@ impl GrainExport {
     /// Stores the centre frame's sigma and 5-knot curves into ring slot `centre_slot`.
     pub(crate) fn keep_sigma(&mut self, values: &[f32], centre_slot: u32) {
         self.sigma.keep(values, centre_slot);
+    }
+
+    /// Stores the centre frame's motion calm weight into ring slot `centre_slot`.
+    pub(crate) fn keep_calm(&mut self, weight: f32, centre_slot: u32) {
+        self.calm.keep(weight, centre_slot);
     }
 
     /// Saves the centre frame's vectors to the next frame, or marks the entry empty.
@@ -471,16 +547,27 @@ impl GrainExport {
             next_slot,
             output_slot,
         };
-        let (autocov, frame_record, chunk_frames) = self.ensure_open_chunk(client)?;
+        let (autocov, spatial_autocov, removed, frame_record, chunk_frames) =
+            self.ensure_open_chunk(client)?;
 
-        self.table
-            .measure(client, &self.geometry, &frame, &autocov, chunk_frames)?;
+        self.table.measure(
+            client,
+            &self.geometry,
+            &frame,
+            &autocov,
+            &spatial_autocov,
+            &removed,
+            chunk_frames,
+        )?;
 
         self.persistence
             .measure(client, &self.geometry, &frame, &frame_record, chunk_frames)?;
 
         let newest = self.chunks.last_mut().expect("ensure_open_chunk pushed a chunk");
         self.sigma.measure(frame_slot, &mut newest.frame_sigma);
+        if self.planes == MeasuredPlanes::Luma {
+            self.calm.measure(frame_slot, &mut newest.frame_calm);
+        }
         newest.frames += 1;
         if newest.frames == CHUNK_FRAMES {
             self.chunk_open = false;
@@ -490,23 +577,40 @@ impl GrainExport {
     }
 
     /// Ensures a chunk is open and returns handles to its GPU buffers and current frame count.
-    fn ensure_open_chunk(&mut self, client: &GpuClient) -> Result<(GpuBuffer, GpuBuffer, u32), GpuError> {
+    fn ensure_open_chunk(
+        &mut self,
+        client: &GpuClient,
+    ) -> Result<(GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, u32), GpuError> {
         if !self.chunk_open {
-            let (autocov, planes) = self.table.open_chunk(client)?;
+            let (autocov, spatial_autocov, removed, planes) = self.table.open_chunk(client)?;
             let frame_record = self.persistence.open_chunk(client)?;
             let frame_sigma = self.sigma.open_chunk();
+            let frame_calm = if self.planes == MeasuredPlanes::Luma {
+                self.calm.open_chunk()
+            } else {
+                Vec::new()
+            };
             self.chunks.push(GpuChunkBuffers {
                 autocov,
+                spatial_autocov,
+                removed,
                 planes,
                 frame_record,
                 frame_sigma,
+                frame_calm,
                 frames: 0,
             });
             self.chunk_open = true;
         }
 
         let chunk = self.chunks.last().expect("a chunk is open");
-        Ok((chunk.autocov.clone(), chunk.frame_record.clone(), chunk.frames))
+        Ok((
+            chunk.autocov.clone(),
+            chunk.spatial_autocov.clone(),
+            chunk.removed.clone(),
+            chunk.frame_record.clone(),
+            chunk.frames,
+        ))
     }
 
     #[cfg(test)]
@@ -550,23 +654,31 @@ fn read_chunk(
 
     let autocov_words = frames as usize * buffer.planes * GROUPED_AUTOCOV_LEN;
     let record_words = frames as usize * record_len;
+    let removed_words = frames as usize * buffer.planes * FRAME_REMOVED_LEN;
     let autocov_bytes = autocov_words as u64 * WORD_BYTES;
     let record_bytes = record_words as u64 * WORD_BYTES;
+    let removed_bytes = removed_words as u64 * WORD_BYTES;
 
     let ranges = [
         buffer.autocov.range(0, autocov_bytes),
         buffer.frame_record.range(0, record_bytes),
+        buffer.spatial_autocov.range(0, autocov_bytes),
+        buffer.removed.range(0, removed_bytes),
     ];
     let batch = client
         .read_async_batch(&ranges)
         .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?;
-    let (frame_tables, frame_records) = batch
+    let (frame_tables, frame_records, frame_spatial_tables, frame_removed) = batch
         .finish_with(|slices| {
             let tables: &[f32] = bytemuck::cast_slice(slices[0]);
             let records: &[f32] = bytemuck::cast_slice(slices[1]);
+            let spatial: &[f32] = bytemuck::cast_slice(slices[2]);
+            let removed: &[f32] = bytemuck::cast_slice(slices[3]);
             let frame_tables = tables.to_vec();
             let frame_records: Vec<f64> = records.iter().map(|&value| value as f64).collect();
-            (frame_tables, frame_records)
+            let frame_spatial_tables = spatial.to_vec();
+            let frame_removed = removed.to_vec();
+            (frame_tables, frame_records, frame_spatial_tables, frame_removed)
         })
         .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?;
 
@@ -575,5 +687,8 @@ fn read_chunk(
         frame_tables,
         frame_records,
         frame_sigma: buffer.frame_sigma,
+        frame_calm: buffer.frame_calm,
+        frame_removed,
+        frame_spatial_tables,
     })
 }

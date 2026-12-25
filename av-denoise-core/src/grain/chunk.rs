@@ -1,7 +1,16 @@
-use super::consts::{AUTOCOV_LEN, CHROMA_PLANES, FRAME_TABLE_LEN, LAG_COUNT, STRENGTH_GROUPS};
+use super::consts::{
+    AUTOCOV_LEN,
+    CHROMA_PLANES,
+    FRAME_REMOVED_LEN,
+    FRAME_TABLE_LEN,
+    LAG_COUNT,
+    REMOVED_BIN_WORDS,
+    REMOVED_BINS,
+    STRENGTH_GROUPS,
+};
 
 /// The grain statistics of up to 24 consecutive completed frames of one scene.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GrainChunk {
     /// How many completed frames the chunk covers.
     pub frames: u32,
@@ -15,6 +24,15 @@ pub struct GrainChunk {
     pub frame_records: Vec<f64>,
     /// Each frame's sigma and 5-knot curves, 6 values per luma frame and 12 per chroma frame.
     pub frame_sigma: Vec<f32>,
+    /// Per-frame motion calm weight in `0.0..=1.0`, one value per luma frame. Empty defaults to
+    /// `1.0` per frame.
+    pub frame_calm: Vec<f32>,
+    /// Each frame's smooth-cell removed-grain bin sums (`[count, sum, sum_sq]` x 16 bins = 48
+    /// values per luma frame, 96 per chroma frame). Empty when unmeasured.
+    pub frame_removed: Vec<f32>,
+    /// Each frame's `16x16` plane-detrended spatial AR grouped lag sums and pixel counts, 752
+    /// values per luma frame and 1504 per chroma frame. Empty when unmeasured.
+    pub frame_spatial_tables: Vec<f32>,
 }
 
 /// Summed table statistics of one or more frames, the inputs the table fit reads.
@@ -24,6 +42,17 @@ pub(crate) struct TableSums {
     pub autocov: Vec<f64>,
     /// How many source pixels each strength group's sums cover.
     pub pixels: Vec<f64>,
+}
+
+/// Summed smooth-cell removed-grain bin statistics across one or more frames.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RemovedSums {
+    /// Smooth pixel counts per luma bin (chroma pools into bin 0).
+    pub count: [f64; REMOVED_BINS],
+    /// Sum of `input - out_t` per bin.
+    pub sum: [f64; REMOVED_BINS],
+    /// Sum of `(input - out_t)^2` per bin.
+    pub sum_sq: [f64; REMOVED_BINS],
 }
 
 /// The grain chunks drained from each plane group, in frame order.
@@ -37,36 +66,124 @@ pub struct GrainChunks {
 
 impl GrainChunk {
     pub fn empty() -> Self {
-        Self {
-            frames: 0,
-            frame_tables: Vec::new(),
-            frame_records: Vec::new(),
-            frame_sigma: Vec::new(),
-        }
+        Self::default()
     }
 
-    /// The chunk's table statistics, the sum of its frames.
+    /// The chunk's temporal table statistics, the sum of its frames.
     pub(crate) fn summed_table(&self) -> TableSums {
-        let mut sums = TableSums::zeroed();
-        let (frame_tables, _) = self.frame_tables.as_chunks::<FRAME_TABLE_LEN>();
-        for frame_table in frame_tables {
-            sums.add_frame(frame_table);
+        sum_luma_tables(&self.frame_tables)
+    }
+
+    /// The chunk's temporal table statistics of chroma plane `plane`, 0 for Cb and 1 for Cr,
+    /// summed over its frames.
+    pub(crate) fn summed_chroma_table(&self, plane: usize) -> TableSums {
+        sum_chroma_tables(&self.frame_tables, plane)
+    }
+
+    /// The chunk's `16x16` spatial AR table statistics, the sum of its frames.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired into AR solver in Task 8"))]
+    pub(crate) fn summed_spatial_table(&self) -> TableSums {
+        sum_luma_tables(&self.frame_spatial_tables)
+    }
+
+    /// The chunk's `16x16` spatial AR table statistics of chroma plane `plane`, 0 for Cb and 1
+    /// for Cr, summed over its frames.
+    #[expect(dead_code, reason = "wired into AR solver in Task 8")]
+    pub(crate) fn summed_chroma_spatial_table(&self, plane: usize) -> TableSums {
+        sum_chroma_tables(&self.frame_spatial_tables, plane)
+    }
+
+    /// The chunk's luma smooth-cell removed-grain statistics, summed over its frames.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "wired into removed-grain ceiling in Task 8")
+    )]
+    pub(crate) fn summed_removed(&self) -> RemovedSums {
+        let mut sums = RemovedSums::zeroed();
+        let (frame_removed, _) = self.frame_removed.as_chunks::<FRAME_REMOVED_LEN>();
+        for frame in frame_removed {
+            sums.add_frame(frame);
         }
 
         sums
     }
 
-    /// The chunk's table statistics of chroma plane `plane`, 0 for Cb and 1 for Cr, summed over
-    /// its frames.
-    pub(crate) fn summed_chroma_table(&self, plane: usize) -> TableSums {
-        let mut sums = TableSums::zeroed();
-        let (frame_tables, _) = self.frame_tables.as_chunks::<FRAME_TABLE_LEN>();
-        let plane_tables = frame_tables.iter().skip(plane).step_by(CHROMA_PLANES);
-        for plane_table in plane_tables {
-            sums.add_frame(plane_table);
+    /// The chunk's chroma smooth-cell removed-grain statistics for `plane` (0 for Cb, 1 for Cr),
+    /// summed over its frames.
+    #[expect(dead_code, reason = "wired into removed-grain ceiling in Task 8")]
+    pub(crate) fn summed_chroma_removed(&self, plane: usize) -> RemovedSums {
+        let mut sums = RemovedSums::zeroed();
+        let (frame_removed, _) = self.frame_removed.as_chunks::<FRAME_REMOVED_LEN>();
+        let plane_frames = frame_removed.iter().skip(plane).step_by(CHROMA_PLANES);
+        for frame in plane_frames {
+            sums.add_frame(frame);
         }
 
         sums
+    }
+
+    /// Per-frame calm weights in `f64`, defaulting to `1.0` for every frame when `frame_calm` is
+    /// empty (such as in legacy `.avds` v2.0 files).
+    #[expect(dead_code, reason = "wired into segmentation in Task 8")]
+    pub(crate) fn frame_calm_weights(&self) -> Vec<f64> {
+        if self.frame_calm.is_empty() {
+            return vec![1.0_f64; self.frames as usize];
+        }
+
+        self.frame_calm.iter().map(|&weight| f64::from(weight)).collect()
+    }
+}
+
+fn sum_luma_tables(tables: &[f32]) -> TableSums {
+    let mut sums = TableSums::zeroed();
+    let (frame_tables, _) = tables.as_chunks::<FRAME_TABLE_LEN>();
+    for frame_table in frame_tables {
+        sums.add_frame(frame_table);
+    }
+
+    sums
+}
+
+fn sum_chroma_tables(tables: &[f32], plane: usize) -> TableSums {
+    let mut sums = TableSums::zeroed();
+    let (frame_tables, _) = tables.as_chunks::<FRAME_TABLE_LEN>();
+    let plane_tables = frame_tables.iter().skip(plane).step_by(CHROMA_PLANES);
+    for plane_table in plane_tables {
+        sums.add_frame(plane_table);
+    }
+
+    sums
+}
+
+impl Default for RemovedSums {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
+impl RemovedSums {
+    pub(crate) fn zeroed() -> Self {
+        Self {
+            count: [0.0; REMOVED_BINS],
+            sum: [0.0; REMOVED_BINS],
+            sum_sq: [0.0; REMOVED_BINS],
+        }
+    }
+
+    #[expect(dead_code, reason = "wired into removed-grain ceiling in Task 8")]
+    pub(crate) fn add(&mut self, other: &RemovedSums) {
+        add_sums(&mut self.count, &other.count);
+        add_sums(&mut self.sum, &other.sum);
+        add_sums(&mut self.sum_sq, &other.sum_sq);
+    }
+
+    fn add_frame(&mut self, frame_removed: &[f32; FRAME_REMOVED_LEN]) {
+        let (bins, _) = frame_removed.as_chunks::<REMOVED_BIN_WORDS>();
+        for (bin, values) in bins.iter().enumerate() {
+            self.count[bin] += f64::from(values[0]);
+            self.sum[bin] += f64::from(values[1]);
+            self.sum_sq[bin] += f64::from(values[2]);
+        }
     }
 }
 
