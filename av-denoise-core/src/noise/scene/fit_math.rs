@@ -59,6 +59,8 @@ pub(super) enum IrlsMode {
     Symmetric,
     /// Asymmetric Huber into asymmetric Tukey biweight with tighter downward outlier rejection.
     DownwardProtected,
+    /// Skips Phase 1 Huber and runs asymmetric Tukey biweight directly from `init`.
+    WarmTukeyOnly,
 }
 
 /// Returns the piecewise-linear saturation hat weights at knots `0.5` and `1.0`.
@@ -340,25 +342,27 @@ pub(super) fn solve_irls_ridge<const N: usize>(
 
     let mut beta = init;
 
-    for _ in 0..HUBER_ITERS {
-        let mut gram = [[0.0_f64; N]; N];
-        let mut rhs = [0.0_f64; N];
-        for i in 0..len {
-            let residual = targets[i] - dot_product(beta, basis[i]);
-            let robust_weight = weights[i] * huber_weight(residual, HUBER_DELTA_POS, delta_neg);
-            for row in 0..N {
-                rhs[row] += robust_weight * basis[i][row] * targets[i];
-                for col in 0..N {
-                    gram[row][col] += robust_weight * basis[i][row] * basis[i][col];
+    if !matches!(mode, IrlsMode::WarmTukeyOnly) {
+        for _ in 0..HUBER_ITERS {
+            let mut gram = [[0.0_f64; N]; N];
+            let mut rhs = [0.0_f64; N];
+            for i in 0..len {
+                let residual = targets[i] - dot_product(beta, basis[i]);
+                let robust_weight = weights[i] * huber_weight(residual, HUBER_DELTA_POS, delta_neg);
+                for row in 0..N {
+                    rhs[row] += robust_weight * basis[i][row] * targets[i];
+                    for col in 0..N {
+                        gram[row][col] += robust_weight * basis[i][row] * basis[i][col];
+                    }
                 }
             }
-        }
 
-        let solution = solve_dense_ridge(gram, rhs, ridge)?;
-        let diff = max_abs_diff(solution, beta);
-        beta = solution;
-        if diff < IRLS_TOL {
-            break;
+            let solution = solve_dense_ridge(gram, rhs, ridge)?;
+            let diff = max_abs_diff(solution, beta);
+            beta = solution;
+            if diff < IRLS_TOL {
+                break;
+            }
         }
     }
 

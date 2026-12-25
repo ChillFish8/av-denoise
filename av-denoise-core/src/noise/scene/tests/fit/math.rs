@@ -405,3 +405,41 @@ fn solve_irls_ridge_rejects_gross_outliers_while_matching_wls_on_inliers() {
         far_init[0]
     );
 }
+
+#[test]
+fn warm_tukey_only_immediately_zeroes_outliers_below_init() {
+    use crate::noise::scene::fit_math::sat_hat_pair;
+
+    let coords: [(f64, f64, f64, f64); 7] = [
+        (0.0, 0.0, 0.0, 0.0),
+        (0.45, 0.45, 0.0, 0.0),
+        (0.45, 0.0, 0.45, 0.0),
+        (0.45, -0.45, 0.0, 0.0),
+        (0.85, -0.60, -0.60, 0.0),
+        (0.85, 0.60, -0.60, 0.0),
+        (0.85, 0.60, 0.60, -2.4),
+    ];
+
+    let mut basis = [[0.0_f64; 5]; 7];
+    let mut targets = [0.0_f64; 7];
+    let weights = [16.0_f64; 7];
+    for (i, &(sat, hue_cos, hue_sin, outlier_shift)) in coords.iter().enumerate() {
+        let (mid, high) = sat_hat_pair(sat);
+        basis[i] = [1.0, mid, high, hue_cos, hue_sin];
+        targets[i] = 1.0 * mid + 2.0 * high + outlier_shift;
+    }
+
+    let ridge = [0.0, 0.02, 0.02, 0.02, 0.02];
+    let init = [0.0, 1.0, 2.0, 0.0, 0.0];
+    let sol = solve_irls_ridge(&basis, &targets, &weights, ridge, init, IrlsMode::WarmTukeyOnly)
+        .expect("WarmTukeyOnly IRLS solves");
+
+    assert!(
+        (sol[1] - 1.0).abs() < 0.05 && (sol[2] - 2.0).abs() < 0.05,
+        "WarmTukeyOnly distorted saturation weights: {sol:?}"
+    );
+    assert!(
+        sol[3].abs() < 0.05 && sol[4].abs() < 0.05,
+        "WarmTukeyOnly let -2.4 outlier pull hue weights: {sol:?}"
+    );
+}
