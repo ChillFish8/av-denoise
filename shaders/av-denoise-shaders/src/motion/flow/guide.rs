@@ -118,14 +118,16 @@ pub(super) fn bin_log_hist(value: f32) -> u32 {
     }
 }
 
-/// Walks a 64-bin log-histogram to decode the value at 1-indexed `target_rank`.
+/// Walks a 64-bin log-histogram to decode the sub-bin interpolated value at 1-indexed `target_rank`.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 pub(super) fn decode_log_hist_median(hist: &[u32; HIST_BINS], target_rank: u32) -> f32 {
     let mut acc = 0_u32;
     let mut bin = 0_u32;
+    let mut count = 0_u32;
     while bin < HIST_BINS as u32 {
-        acc += read_unchecked(hist, bin);
+        count = read_unchecked(hist, bin);
+        acc += count;
         if acc >= target_rank {
             break;
         }
@@ -135,7 +137,13 @@ pub(super) fn decode_log_hist_median(hist: &[u32; HIST_BINS], target_rank: u32) 
     if bin == 0 {
         0.0
     } else {
-        fexp(LOG_HIST_MIN + ((bin as f32 - 0.5) * (1.0 / 62.0)) * LOG_HIST_SPAN)
+        let prev_acc = acc - count;
+        let frac = clamp_fast(
+            (target_rank - prev_acc) as f32 / fmax(count as f32, 1.0),
+            0.0,
+            1.0,
+        );
+        fexp(LOG_HIST_MIN + (((bin - 1) as f32 + frac) * (1.0 / 62.0)) * LOG_HIST_SPAN)
     }
 }
 
@@ -237,20 +245,20 @@ pub fn flow_guide_prefilter(
         let s2 = 1.4826 * med2;
         let ratio = s2 / fmax(s1, 1.0e-6);
 
-        // 2D separable AR(1) grain has E[s2/s1] = (1 + rho)(3 - rho^2)/(3 - rho) (~1.65 at rho=0.50);
-        // cap rho_est at 0.60 here and let the direct L1 2x2 mixed-difference floor handle coarser
-        // correlation (e.g. rho=0.75) without inflating rho=0.50 textured pans.
-        let s1_weight = clamp_fast((s1 - 0.0012) * (1.0 / 0.0018), 0.0, 1.0);
-        let rho_raw = if ratio <= 1.05 || ratio >= 2.80 {
+        // 2D separable AR(1) grain has E[s2/s1] = (1 + rho)(3 - rho^2)/(3 - rho) (1.65 at rho=0.50,
+        // 1.76 at rho=0.60, 1.90 at rho=0.75); ratios >= 2.25 indicate smooth or multi-octave
+        // texture (e.g. fbm), so taper to 0 at 2.25.
+        let s1_weight = clamp_fast((s1 - 0.0020) * (1.0 / 0.0018), 0.0, 1.0);
+        let rho_raw = if ratio <= 1.05 || ratio >= 2.25 {
             0.0
         } else if ratio <= 1.35 {
             (ratio - 1.05) * (1.0 / 1.20)
         } else if ratio <= 1.65 {
             0.25 + (ratio - 1.35) * (0.35 / 0.30)
-        } else if ratio <= 2.32 {
+        } else if ratio <= 1.95 {
             0.60
         } else {
-            0.60 * (2.80 - ratio) * (1.0 / 0.48)
+            (2.25 - ratio) * 2.0
         };
         let rho_est = s1_weight * rho_raw;
 
@@ -350,8 +358,9 @@ pub fn flow_guide_prefilter(
         let full_tile = (group.x * 4 + 4 <= push.l1_width) && (group.y * 4 + 4 <= push.l1_height);
         let mut final_sig_l1 = base_sig_l1;
         // Direct L1 2x2 mixed-difference floor for correlated grain tiles (cancels linear ramps
-        // and 1D edges, and rejects high-contrast textured tiles via noise-relative `l1_range`).
-        if full_tile && s1 > 0.0015 && ratio > 1.25 && ratio < 3.20 {
+        // and 1D edges, rejects smooth multi-octave textures via `ratio < 2.25` and
+        // `l1_range <= 18 * s1`, and caps the floor at `5.5 * s1` so textured tiles never blow up).
+        if full_tile && s1 > 0.0030 && ratio > 1.25 && ratio < 2.25 {
             let mut l1_lo = f32::INFINITY;
             let mut l1_hi = f32::NEG_INFINITY;
             let mut k = 0_u32;
@@ -405,13 +414,18 @@ pub fn flow_guide_prefilter(
             let s_l1_quad = 1.435 * trim_mean;
             let q_ratio = s_l1_quad / fmax(s1, 1.0e-6);
             let l1_range = l1_hi - l1_lo;
-            let coarse_t = clamp_fast((q_ratio - 1.00) * (1.0 / 0.30), 0.0, 1.0);
-            let heavy_t = clamp_fast((s1 - 0.025) * 8.0, 0.0, 1.0);
-            let l1_range_limit = fmin(0.42, 0.24 + 0.16 * coarse_t + 0.18 * heavy_t);
+            let q_t = clamp_fast((q_ratio - 0.85) * (1.0 / 0.25), 0.0, 1.0);
+            let ratio_t = clamp_fast((ratio - 1.45) * (1.0 / 0.15), 0.0, 1.0);
+            let coarse_t = q_t * ratio_t;
+            let heavy_t = clamp_fast((s1 - 0.032) * 16.0, 0.0, 1.0);
+            let very_coarse_t =
+                clamp_fast((q_ratio - 1.18) * 6.0, 0.0, 1.0) * clamp_fast((ratio - 1.55) * 6.0, 0.0, 1.0);
+            let abs_range_limit = fmin(0.46, 0.20 + 0.26 * very_coarse_t + 0.22 * heavy_t);
+            let l1_range_limit = fmin(abs_range_limit, (18.0 + 10.0 * very_coarse_t) * s1);
             // `q_ratio` is ~0.15 for white, ~0.75 for rho=0.50, and ~1.50 for rho=0.75.
-            if q_ratio > 0.45 && s_l1_quad <= 1.45 * s2 && l1_range <= l1_range_limit {
-                let mult = 1.55 + 2.55 * coarse_t + 0.45 * heavy_t;
-                let direct_floor = fmin(mult * s_l1_quad, 4.1 * s2);
+            if q_ratio > 0.45 && s_l1_quad <= 1.25 * s2 && l1_range <= l1_range_limit {
+                let mult = 1.55 + 3.00 * coarse_t + 0.45 * heavy_t;
+                let direct_floor = fmin(mult * s_l1_quad, 5.5 * s1);
                 final_sig_l1 = fmax(base_sig_l1, direct_floor);
             }
         }

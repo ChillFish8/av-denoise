@@ -354,6 +354,61 @@ fn adaptive_bilateral_preserves_sigma_under_dark_and_coarse_ar1_grain() {
 }
 
 #[test]
+fn fbm_texture_under_light_noise_preserves_low_sigma_and_active_census() {
+    let client = test_gpu_client();
+    let (width, height) = (192u32, 96u32);
+    let layout = GuideLayout::new(width, height);
+    let ring = GuideRing::new(&client, &layout, false).expect("guide ring allocation");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+    let l1_count = (layout.l1().width * layout.l1().height) as usize;
+
+    let base = crate::testing::models::fbm_texture(width, height, 11);
+    let noise = gaussian_noise((width * height) as usize, 2.0 / 255.0, 77);
+    let plane: Vec<f32> = base
+        .into_iter()
+        .zip(noise)
+        .map(|(pixel, n)| (pixel + n).clamp(0.0, 1.0))
+        .collect();
+    let plane_buf = client.upload(&plane).expect("upload fbm plane");
+    build_guide_frame(
+        &client,
+        &plane_buf,
+        0,
+        None,
+        &layout,
+        &ring,
+        ChromaInput::None,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("build guide frame");
+
+    let mut pyr_sigma: Vec<f32> = client.read(&ring.slot(0).pyramid_sigma).expect("read sigma");
+    let pyr_census: Vec<u32> = client.read(&ring.slot(0).pyramid_census).expect("read census");
+
+    let l1_sigmas = &mut pyr_sigma[..l1_count];
+    l1_sigmas.sort_by(f32::total_cmp);
+    let median_sigma = l1_sigmas[l1_count / 2];
+    let p90_sigma = l1_sigmas[l1_count * 9 / 10];
+    assert!(
+        median_sigma < 0.004 && p90_sigma < 0.040,
+        "fbm_texture + 2/255 noise inflated pyramid_sigma: median={median_sigma:.5} p90={p90_sigma:.5}"
+    );
+
+    let active_blocks = pyr_census[..l1_count]
+        .iter()
+        .filter(|&&desc| active_trit_count(desc) >= 6)
+        .count();
+    let active_ratio = active_blocks as f32 / l1_count as f32;
+    assert!(
+        active_ratio >= 0.70,
+        "fbm_texture + 2/255 noise lost Census activity: active_ratio={:.1}% (median_sigma={median_sigma:.5})",
+        active_ratio * 100.0
+    );
+}
+
+#[test]
 fn guide_prefilter_handles_all_black_and_extreme_noise_without_nans() {
     let client = test_gpu_client();
     let (width, height) = (64u32, 64u32);
