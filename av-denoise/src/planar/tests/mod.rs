@@ -1,6 +1,9 @@
 mod chroma_dims;
 // Gated on `vulkan` because the planar denoiser it builds names the `Vulkan` accelerator variant.
 #[cfg(feature = "vulkan")]
+mod chroma_flow_reseed;
+// Gated on `vulkan` because the planar denoiser it builds names the `Vulkan` accelerator variant.
+#[cfg(feature = "vulkan")]
 mod chroma_guide;
 mod cli_options;
 mod layout;
