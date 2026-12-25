@@ -15,6 +15,8 @@ mod kernel_checks;
 mod kernels;
 mod mirror;
 mod modes;
+#[cfg(all(any(feature = "vulkan", feature = "metal"), feature = "avds"))]
+mod overhaul_e2e;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod persistence;
 mod persistence_checks;
