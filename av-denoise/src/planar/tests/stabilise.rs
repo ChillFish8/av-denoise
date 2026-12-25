@@ -442,3 +442,224 @@ fn stabilise_is_deterministic_bit_exact() {
         );
     }
 }
+
+#[test]
+fn stabilise_preserves_moving_fine_detail_at_medium_and_high() {
+    let width = 160_u32;
+    let height = 128_u32;
+    let frame_count = 16_usize;
+    let step_x = 0.5_f32;
+    let step_y = 0.25_f32;
+    let layout = yuv420_layout(width, height);
+    let (chroma_width, chroma_height) = layout.chroma_dims();
+
+    let frames: Vec<Planes> = (0..frame_count)
+        .map(|frame_index| {
+            let shift_x = frame_index as f32 * step_x;
+            let shift_y = frame_index as f32 * step_y;
+            let flicker = if frame_index.is_multiple_of(2) { 1.0 } else { -1.0 };
+
+            let mut y_plane = Vec::with_capacity((width * height) as usize);
+            for row in 0..height {
+                for col in 0..width {
+                    let world_x = col as f32 + shift_x;
+                    let world_y = row as f32 + shift_y;
+                    // Left half: flat region with subtle flicker; right half: 1-px high-frequency lines.
+                    let clean = if col < width / 2 {
+                        90.0 + value_noise(world_x, world_y, 16.0, 401) * 8.0
+                    } else {
+                        let line_x = (world_x.rem_euclid(6.0) - 3.0).abs();
+                        let line_y = (world_y.rem_euclid(6.0) - 3.0).abs();
+                        let strand = if line_x < 0.75 || line_y < 0.75 {
+                            170.0
+                        } else {
+                            60.0
+                        };
+                        strand + value_noise(world_x, world_y, 4.0, 402) * 20.0
+                    };
+                    y_plane.push((clean + flicker).clamp(16.0, 235.0).round() as u8);
+                }
+            }
+
+            let neutral_chroma = vec![128_u8; (chroma_width * chroma_height) as usize];
+            Planes {
+                y: y_plane,
+                u: neutral_chroma.clone(),
+                v: neutral_chroma,
+            }
+        })
+        .collect();
+
+    let base_options = nl4d_stabilise_options(None, ChannelIntent::Luma, true);
+    let mut base_denoiser = PlanarDenoiser::create(&base_options, layout).expect("create baseline");
+    let baseline = stream(&mut base_denoiser, &frames);
+
+    let mid = frame_count / 2;
+    let base_sharpness = interior_edge_sharpness(&baseline[mid].y, width as usize, height as usize, 24);
+    let flat_mse = |clip: &[Planes]| -> f64 {
+        let mut sum_sq = 0.0_f64;
+        let mut count = 0_usize;
+        for idx in 4..(frame_count - 3) {
+            for row in 24..(height as usize - 24) {
+                for col in 24..(width as usize / 2 - 8) {
+                    let prev = i32::from(clip[idx - 1].y[row * width as usize + col]);
+                    let curr = i32::from(clip[idx].y[row * width as usize + col]);
+                    let diff = f64::from(curr - prev);
+                    sum_sq += diff * diff;
+                    count += 1;
+                }
+            }
+        }
+        sum_sq / count as f64
+    };
+    let base_flat_mse = flat_mse(&baseline);
+
+    for strength in [
+        StabilizeStrength::VeryLow,
+        StabilizeStrength::Medium,
+        StabilizeStrength::High,
+    ] {
+        let stab_options = nl4d_stabilise_options(Some(strength), ChannelIntent::Luma, true);
+        let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
+        let stabilised = stream(&mut stab_denoiser, &frames);
+
+        let stab_sharpness = interior_edge_sharpness(&stabilised[mid].y, width as usize, height as usize, 24);
+        let stab_flat_mse = flat_mse(&stabilised);
+
+        assert!(
+            stab_sharpness >= base_sharpness * 0.92,
+            "{strength:?}: moving detail sharpness {stab_sharpness:.4} < 92% of baseline {base_sharpness:.4}"
+        );
+        assert!(
+            stab_flat_mse < base_flat_mse,
+            "{strength:?}: expected flat-region temporal MSE to drop: stabilised={stab_flat_mse:.6}, baseline={base_flat_mse:.6}"
+        );
+    }
+}
+
+#[test]
+fn stabilise_prevents_disocclusion_ghosting() {
+    let width = 160_u32;
+    let height = 96_u32;
+    let frame_count = 14_usize;
+    let step_x = 6_u32;
+    let box_w = 28_u32;
+    let box_top = 24_u32;
+    let box_bottom = 72_u32;
+    let layout = yuv420_layout(width, height);
+    let (chroma_width, chroma_height) = layout.chroma_dims();
+
+    let frames: Vec<Planes> = (0..frame_count)
+        .map(|frame_index| {
+            let box_left = 16 + frame_index as u32 * step_x;
+            let box_right = box_left + box_w;
+            let mut y_plane = Vec::with_capacity((width * height) as usize);
+
+            for row in 0..height {
+                for col in 0..width {
+                    let bg = 50.0 + value_noise(col as f32, row as f32, 6.0, 501) * 18.0;
+                    let inside = (box_left..box_right).contains(&col) && (box_top..box_bottom).contains(&row);
+                    let value = if inside { bg + 120.0 } else { bg };
+                    y_plane.push(value.clamp(16.0, 235.0).round() as u8);
+                }
+            }
+
+            let neutral_chroma = vec![128_u8; (chroma_width * chroma_height) as usize];
+            Planes {
+                y: y_plane,
+                u: neutral_chroma.clone(),
+                v: neutral_chroma,
+            }
+        })
+        .collect();
+
+    let base_options = nl4d_stabilise_options(None, ChannelIntent::Luma, true);
+    let mut base_denoiser = PlanarDenoiser::create(&base_options, layout).expect("create baseline");
+    let baseline = stream(&mut base_denoiser, &frames);
+
+    let stab_options = nl4d_stabilise_options(Some(StabilizeStrength::High), ChannelIntent::Luma, true);
+    let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
+    let stabilised = stream(&mut stab_denoiser, &frames);
+
+    let mut max_disoccluded_err = 0_i32;
+    for frame_index in 4..(frame_count - 2) {
+        let box_left = 16 + frame_index as u32 * step_x;
+        let strip_start = box_left - step_x;
+        let strip_end = box_left;
+
+        for row in (box_top + 2)..(box_bottom - 2) {
+            for col in strip_start..strip_end {
+                let idx = (row * width + col) as usize;
+                let err = (i32::from(stabilised[frame_index].y[idx])
+                    - i32::from(baseline[frame_index].y[idx]))
+                .abs();
+                max_disoccluded_err = max_disoccluded_err.max(err);
+            }
+        }
+    }
+
+    assert!(
+        max_disoccluded_err <= 3,
+        "disoccluded strip behind fast foreground had ghosting residual {max_disoccluded_err} > 3"
+    );
+}
+
+#[test]
+fn stabilise_tracks_brightness_fade_without_lag() {
+    let width = 96_u32;
+    let height = 96_u32;
+    let frame_count = 16_usize;
+    let layout = yuv420_layout(width, height);
+    let (chroma_width, chroma_height) = layout.chroma_dims();
+
+    let frames: Vec<Planes> = (0..frame_count)
+        .map(|frame_index| {
+            let fade_offset = frame_index as f32 * 2.5;
+            let mut y_plane = Vec::with_capacity((width * height) as usize);
+
+            for row in 0..height {
+                for col in 0..width {
+                    let texture = value_noise(col as f32, row as f32, 8.0, 601) * 30.0;
+                    let value = (50.0 + texture + fade_offset).clamp(16.0, 235.0);
+                    y_plane.push(value.round() as u8);
+                }
+            }
+
+            let neutral_chroma = vec![128_u8; (chroma_width * chroma_height) as usize];
+            Planes {
+                y: y_plane,
+                u: neutral_chroma.clone(),
+                v: neutral_chroma,
+            }
+        })
+        .collect();
+
+    let base_options = nl4d_stabilise_options(None, ChannelIntent::Luma, true);
+    let mut base_denoiser = PlanarDenoiser::create(&base_options, layout).expect("create baseline");
+    let baseline = stream(&mut base_denoiser, &frames);
+
+    let stab_options = nl4d_stabilise_options(Some(StabilizeStrength::High), ChannelIntent::Luma, true);
+    let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
+    let stabilised = stream(&mut stab_denoiser, &frames);
+
+    for frame_index in 6..14 {
+        let base_mean = baseline[frame_index]
+            .y
+            .iter()
+            .map(|&sample| f64::from(sample))
+            .sum::<f64>()
+            / baseline[frame_index].y.len() as f64;
+        let stab_mean = stabilised[frame_index]
+            .y
+            .iter()
+            .map(|&sample| f64::from(sample))
+            .sum::<f64>()
+            / stabilised[frame_index].y.len() as f64;
+        let lag = (base_mean - stab_mean).abs();
+
+        assert!(
+            lag <= 1.5,
+            "frame {frame_index}: fade tracking lag {lag:.4} > 1.5 codes (base={base_mean:.2}, stab={stab_mean:.2})"
+        );
+    }
+}
