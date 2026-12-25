@@ -66,7 +66,7 @@ pub(crate) fn motion_pass_sizes(
 
     let fine = PassGrid::for_level(width, height, &FINE);
     let depth = ring_depth(temporal_radius, lookahead);
-    let flow_words = FlowPass::memory_bytes(width, height, depth, align) / WORD_BYTES;
+    let flow_words = FlowPass::memory_bytes(width, height, depth, false, align) / WORD_BYTES;
     let scene_words = ComposedSceneLags::memory_bytes(&fine, align) / WORD_BYTES;
     let gathered_confidence = neighbours.map(|neighbours| neighbours * u64::from(grid.conf_stride()));
     let confidence = gathered_confidence.map(|elements| ("gathered confidence", Some(elements)));

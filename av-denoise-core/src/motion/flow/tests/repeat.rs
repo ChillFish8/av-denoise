@@ -1,7 +1,10 @@
-use super::gaussian_noise;
+use super::{gaussian_noise, pack_native_chroma};
+use crate::SampleFormat;
 use crate::engine::align::StorageAlign;
+use crate::gpu::WORD_BYTES;
+use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, PAIR_FLAG_REPEAT};
-use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
+use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::repeat::{
     IndirectSlot,
     RepeatScratch,
@@ -37,7 +40,8 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
     let grid = fine_motion_ctx(width, height, 2, align);
     let ring_layout = FlowRingLayout::new(&grid, 4, align);
     let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
-    let mut guides = GuideRing::new(&client, &layout).expect("guide ring");
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     let scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
     scratch.reset(&client).expect("reset scratch");
 
@@ -58,8 +62,11 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
         &client,
         &f0,
         0,
+        None,
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -68,8 +75,11 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
         &client,
         &f1_moved,
         1,
+        Some(0),
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -83,6 +93,8 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
         true,
         &ring,
         &scratch,
+        false,
+        &placeholder,
     )
     .expect("repeat check 0->1");
 
@@ -94,8 +106,11 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
         &client,
         &f2_exact,
         0,
+        Some(1),
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -109,6 +124,8 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
         true,
         &ring,
         &scratch,
+        false,
+        &placeholder,
     )
     .expect("repeat check 1->2");
 
@@ -152,8 +169,11 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
         &client,
         &f3_near,
         1,
+        Some(0),
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -167,6 +187,8 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
         true,
         &ring,
         &scratch,
+        false,
+        &placeholder,
     )
     .expect("repeat check 2->3");
     let flags: Vec<u32> = client.read(&ring.flags).expect("read flags 2->3");
@@ -182,7 +204,8 @@ fn long_3s_4s_8s_hold_sequence_never_collapses_d_ref() {
     let grid = fine_motion_ctx(width, height, 2, align);
     let ring_layout = FlowRingLayout::new(&grid, 12, align);
     let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
-    let mut guides = GuideRing::new(&client, &layout).expect("guide ring");
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     let scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
     scratch.reset(&client).expect("reset scratch");
 
@@ -195,8 +218,11 @@ fn long_3s_4s_8s_hold_sequence_never_collapses_d_ref() {
         &client,
         &pose0,
         0,
+        None,
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -206,8 +232,11 @@ fn long_3s_4s_8s_hold_sequence_never_collapses_d_ref() {
         &client,
         &pose1,
         1,
+        Some(0),
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -221,6 +250,8 @@ fn long_3s_4s_8s_hold_sequence_never_collapses_d_ref() {
         false,
         &ring,
         &scratch,
+        false,
+        &placeholder,
     )
     .expect("pair 0");
 
@@ -232,8 +263,11 @@ fn long_3s_4s_8s_hold_sequence_never_collapses_d_ref() {
             &client,
             &pose1,
             curr_slot,
+            Some(prev_slot),
             &layout,
-            &mut guides,
+            &guides,
+            ChromaInput::None,
+            &placeholder,
             CENSUS_TAU_MIN,
             CENSUS_TAU_SCALE,
         )
@@ -247,6 +281,8 @@ fn long_3s_4s_8s_hold_sequence_never_collapses_d_ref() {
             false,
             &ring,
             &scratch,
+            false,
+            &placeholder,
         )
         .expect("repeat hold");
         std::mem::swap(&mut prev_slot, &mut curr_slot);
@@ -257,8 +293,11 @@ fn long_3s_4s_8s_hold_sequence_never_collapses_d_ref() {
         &client,
         &pose2,
         curr_slot,
+        Some(prev_slot),
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -272,6 +311,8 @@ fn long_3s_4s_8s_hold_sequence_never_collapses_d_ref() {
         false,
         &ring,
         &scratch,
+        false,
+        &placeholder,
     )
     .expect("pair 9 jump");
 
@@ -311,7 +352,8 @@ fn noisy_static_tripod_frames_are_not_flagged_as_repeats() {
     let grid = fine_motion_ctx(width, height, 2, align);
     let ring_layout = FlowRingLayout::new(&grid, 6, align);
     let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
-    let mut guides = GuideRing::new(&client, &layout).expect("guide ring");
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     let scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
     scratch.reset(&client).expect("reset scratch");
 
@@ -331,8 +373,11 @@ fn noisy_static_tripod_frames_are_not_flagged_as_repeats() {
         &client,
         &f0,
         0,
+        None,
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -346,8 +391,11 @@ fn noisy_static_tripod_frames_are_not_flagged_as_repeats() {
             &client,
             &frame,
             curr_slot,
+            Some(prev_slot),
             &layout,
-            &mut guides,
+            &guides,
+            ChromaInput::None,
+            &placeholder,
             CENSUS_TAU_MIN,
             CENSUS_TAU_SCALE,
         )
@@ -361,6 +409,8 @@ fn noisy_static_tripod_frames_are_not_flagged_as_repeats() {
             false,
             &ring,
             &scratch,
+            false,
+            &placeholder,
         )
         .expect("repeat check noisy");
         std::mem::swap(&mut prev_slot, &mut curr_slot);
@@ -375,4 +425,209 @@ fn noisy_static_tripod_frames_are_not_flagged_as_repeats() {
             "independent noisy tripod pair {pair} must not be flagged repeat"
         );
     }
+}
+
+#[test]
+fn sparse_isoluminant_chroma_line_wakes_patchmatch_while_jitter_stays_repeat() {
+    let client = test_gpu_client();
+    let (width, height) = (128u32, 96u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let layout = GuideLayout::new(width, height);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 4, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+    let guides = GuideRing::new(&client, &layout, true).expect("chroma guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+    let scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
+    scratch.reset(&client).expect("reset scratch");
+
+    let sub = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
+    let cw = width / 2;
+    let ch = height / 2;
+    let flat_luma = client
+        .upload(&vec![0.5_f32; (width * height) as usize])
+        .expect("flat luma");
+
+    let make_line_chroma = |line_x_luma: u32| -> (Vec<f32>, Vec<f32>) {
+        let mut cb = vec![0.5_f32; (cw * ch) as usize];
+        let mut cr = vec![0.5_f32; (cw * ch) as usize];
+        let cx0 = line_x_luma / 2;
+        for cy in 0..ch {
+            for cx in cx0..(cx0 + 2).min(cw) {
+                let idx = (cy * cw + cx) as usize;
+                cb[idx] = 0.5 + 64.0 / 255.0;
+                cr[idx] = 0.5 - 64.0 / 255.0;
+            }
+        }
+        (cb, cr)
+    };
+
+    // Frame 0: line at x=40; Frame 1: line shifted by 12 px to x=52 (< 10% of 16x16 blocks).
+    let (cb0, cr0) = make_line_chroma(40);
+    let (cb1, cr1) = make_line_chroma(52);
+    let cb0_buf = client
+        .upload(&pack_native_chroma(&cb0, SampleFormat::U8))
+        .expect("cb0");
+    let cr0_buf = client
+        .upload(&pack_native_chroma(&cr0, SampleFormat::U8))
+        .expect("cr0");
+    let cb1_buf = client
+        .upload(&pack_native_chroma(&cb1, SampleFormat::U8))
+        .expect("cb1");
+    let cr1_buf = client
+        .upload(&pack_native_chroma(&cr1, SampleFormat::U8))
+        .expect("cr1");
+
+    build_guide_frame(
+        &client,
+        &flat_luma,
+        0,
+        None,
+        &layout,
+        &guides,
+        ChromaInput::Planes {
+            cb: &cb0_buf,
+            cr: &cr0_buf,
+            format: SampleFormat::U8,
+            subsampling: sub,
+        },
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("guide 0");
+    build_guide_frame(
+        &client,
+        &flat_luma,
+        1,
+        Some(0),
+        &layout,
+        &guides,
+        ChromaInput::Planes {
+            cb: &cb1_buf,
+            cr: &cr1_buf,
+            format: SampleFormat::U8,
+            subsampling: sub,
+        },
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("guide 1");
+    run_repeat_check(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        0,
+        false,
+        &ring,
+        &scratch,
+        true,
+        &placeholder,
+    )
+    .expect("repeat sparse line");
+
+    let flags: Vec<u32> = client.read(&ring.flags).expect("read flags");
+    assert_eq!(
+        flags[0] & PAIR_FLAG_REPEAT,
+        0,
+        "sparse isoluminant chroma line must not be flagged PAIR_FLAG_REPEAT"
+    );
+    let indirect: Vec<u32> = client.read(&scratch.indirect).expect("read indirect");
+    let l1_base = IndirectSlot::L1 as usize * 3;
+    assert!(
+        indirect[l1_base] > 0,
+        "sparse isoluminant chroma line must schedule non-zero PatchMatch groups"
+    );
+
+    // Pair 1->2: 0.1/255 codec jitter in luma + F32 chroma must stay flagged PAIR_FLAG_REPEAT.
+    let luma_jit: Vec<f32> = gaussian_noise((width * height) as usize, 0.1 / 255.0, 91)
+        .into_iter()
+        .map(|n| (0.5 + n).clamp(0.0, 1.0))
+        .collect();
+    let cb_jit: Vec<f32> = cb1
+        .iter()
+        .zip(gaussian_noise((cw * ch) as usize, 0.1 / 255.0, 92))
+        .map(|(&v, n)| (v + n).clamp(0.0, 1.0))
+        .collect();
+    let cr_jit: Vec<f32> = cr1
+        .iter()
+        .zip(gaussian_noise((cw * ch) as usize, 0.1 / 255.0, 93))
+        .map(|(&v, n)| (v + n).clamp(0.0, 1.0))
+        .collect();
+    let luma_jit_buf = client.upload(&luma_jit).expect("luma jit");
+    let cb_jit_buf = client
+        .upload(&pack_native_chroma(&cb_jit, SampleFormat::F32))
+        .expect("cb jit");
+    let cr_jit_buf = client
+        .upload(&pack_native_chroma(&cr_jit, SampleFormat::F32))
+        .expect("cr jit");
+    let cb1_f32_buf = client
+        .upload(&pack_native_chroma(&cb1, SampleFormat::F32))
+        .expect("cb1 f32");
+    let cr1_f32_buf = client
+        .upload(&pack_native_chroma(&cr1, SampleFormat::F32))
+        .expect("cr1 f32");
+
+    build_guide_frame(
+        &client,
+        &flat_luma,
+        0,
+        None,
+        &layout,
+        &guides,
+        ChromaInput::Planes {
+            cb: &cb1_f32_buf,
+            cr: &cr1_f32_buf,
+            format: SampleFormat::F32,
+            subsampling: sub,
+        },
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("guide base f32");
+    build_guide_frame(
+        &client,
+        &luma_jit_buf,
+        1,
+        Some(0),
+        &layout,
+        &guides,
+        ChromaInput::Planes {
+            cb: &cb_jit_buf,
+            cr: &cr_jit_buf,
+            format: SampleFormat::F32,
+            subsampling: sub,
+        },
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("guide jit f32");
+    run_repeat_check(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        1,
+        false,
+        &ring,
+        &scratch,
+        true,
+        &placeholder,
+    )
+    .expect("repeat jitter");
+
+    let flags2: Vec<u32> = client.read(&ring.flags).expect("read flags2");
+    let stride = ring_layout.flags_stride_words() as usize;
+    assert_eq!(
+        flags2[stride] & PAIR_FLAG_REPEAT,
+        PAIR_FLAG_REPEAT,
+        "0.1/255 codec jitter in luma + chroma must remain flagged PAIR_FLAG_REPEAT"
+    );
 }

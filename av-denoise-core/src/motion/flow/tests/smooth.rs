@@ -1,6 +1,7 @@
 use crate::engine::align::StorageAlign;
+use crate::gpu::WORD_BYTES;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE};
-use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
+use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::patchmatch::PatchMatchScratch;
 use crate::motion::flow::repeat::{RepeatScratch, run_repeat_check};
 use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
@@ -17,7 +18,8 @@ fn smooth_diffuses_edge_subpixel_into_flat_interior_and_snaps_to_cel_boundary() 
     let grid = fine_motion_ctx(width, height, 2, align);
     let ring_layout = FlowRingLayout::new(&grid, 2, align);
     let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
-    let mut guides = GuideRing::new(&client, &layout).expect("guide ring");
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     let repeat_scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
     repeat_scratch.reset(&client).expect("reset scratch");
     let pm_scratch = PatchMatchScratch::new(&client, &layout).expect("pm scratch");
@@ -36,8 +38,11 @@ fn smooth_diffuses_edge_subpixel_into_flat_interior_and_snaps_to_cel_boundary() 
         &client,
         &buf0,
         0,
+        None,
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -46,8 +51,11 @@ fn smooth_diffuses_edge_subpixel_into_flat_interior_and_snaps_to_cel_boundary() 
         &client,
         &buf1,
         1,
+        Some(0),
         &layout,
-        &mut guides,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -61,6 +69,8 @@ fn smooth_diffuses_edge_subpixel_into_flat_interior_and_snaps_to_cel_boundary() 
         true,
         &ring,
         &repeat_scratch,
+        false,
+        &placeholder,
     )
     .expect("repeat check");
 

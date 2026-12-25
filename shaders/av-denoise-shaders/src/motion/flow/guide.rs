@@ -2,11 +2,12 @@ use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{luma_perceptual, sample_sigma_median5};
+use super::{luma_perceptual, pack_chroma_u16x2, sample_sigma_median5, unpack_chroma_u16x2};
 use crate::helpers::{
     clamp_fast,
     fexp,
     fmax,
+    fsqrt,
     read_unchecked,
     sclamp,
     sync_cube,
@@ -71,6 +72,25 @@ pub struct DownsamplePush {
     pub dst_height: u32,
     pub src_offset: u32,
     pub dst_offset: u32,
+    pub has_chroma: u32,
+}
+
+/// Push constants for `flow_guide_chroma_l1`.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct ChromaL1Push {
+    pub l1_width: u32,
+    pub l1_height: u32,
+    pub l1_offset: u32,
+    pub chroma_sigma_offset: u32,
+    pub chroma_width: u32,
+    pub chroma_height: u32,
+    pub shift_x: u32,
+    pub shift_y: u32,
+    pub samples_per_word: u32,
+    pub float_flag: u32,
+    pub inv_max: f32,
+    pub bias: f32,
 }
 
 /// Push constants for `flow_census`.
@@ -306,13 +326,219 @@ pub fn flow_guide_prefilter(
     }
 }
 
-/// Downsamples one coarse pyramid level by 2x2 box averaging for luma and noise sigma.
+/// Unpacks one normalized chroma sample from a packed native `U8`, `U16`, or `F32` device plane.
+#[inline(always)]
+fn read_native_chroma_sample(
+    plane: &[u32],
+    idx: u32,
+    samples_per_word: u32,
+    float_flag: u32,
+    inv_max: f32,
+    bias: f32,
+) -> f32 {
+    if float_flag != 0 {
+        f32::from_bits(read_unchecked(plane, idx)) + bias
+    } else if samples_per_word == 4 {
+        let word = read_unchecked(plane, idx >> 2);
+        let shift = (idx & 3) * 8;
+        ((word >> shift) & 0xFF) as f32 * inv_max
+    } else {
+        let word = read_unchecked(plane, idx >> 1);
+        let shift = (idx & 1) * 16;
+        ((word >> shift) & 0xFFFF) as f32 * inv_max
+    }
+}
+
+/// Downsamples native `Cb`/`Cr` planes directly into `L1` `unorm16x2` packed chroma and writes one
+/// per-`16x16`-`L1`-tile chroma noise estimate (`f32::to_bits()`) at `chroma_sigma_offset`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SPIR-V compute entry point binds builtins, push constants, storage buffers, and workgroup memory"
+)]
+#[spirv(compute(threads(16, 16, 1)))]
+pub fn flow_guide_chroma_l1(
+    #[spirv(workgroup_id)] group: UVec3,
+    #[spirv(local_invocation_id)] local: UVec3,
+    #[spirv(local_invocation_index)] local_idx: u32,
+    #[spirv(push_constant)] push: &ChromaL1Push,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] cb_plane: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] cr_plane: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] pyramid_chroma: &mut [u32],
+    #[spirv(workgroup)] cb_tile: &mut [f32; TILE_LEN],
+    #[spirv(workgroup)] cr_tile: &mut [f32; TILE_LEN],
+    #[spirv(workgroup)] hist_nat: &mut [u32; HIST_BINS],
+    #[spirv(workgroup)] hist_l1: &mut [u32; HIST_BINS],
+) {
+    if local_idx < HIST_BINS as u32 {
+        write_unchecked(hist_nat, local_idx, 0);
+        write_unchecked(hist_l1, local_idx, 0);
+    }
+    sync_cube();
+
+    let bx = group.x * TILE + local.x;
+    let by = group.y * TILE + local.y;
+    let step_x = 4_u32 >> push.shift_x;
+    let step_y = 4_u32 >> push.shift_y;
+    let tile_pos = local.y * TILE + local.x;
+
+    if bx < push.l1_width && by < push.l1_height {
+        let x0 = bx * step_x;
+        let x1 = (x0 + step_x).min(push.chroma_width);
+        let y0 = by * step_y;
+        let y1 = (y0 + step_y).min(push.chroma_height);
+
+        let mut cb_sum = 0.0_f32;
+        let mut cr_sum = 0.0_f32;
+        let mut count = 0.0_f32;
+        let mut cb00 = 0.0_f32;
+        let mut cb01 = 0.0_f32;
+        let mut cb10 = 0.0_f32;
+        let mut cb11 = 0.0_f32;
+        let mut cr00 = 0.0_f32;
+        let mut cr01 = 0.0_f32;
+        let mut cr10 = 0.0_f32;
+        let mut cr11 = 0.0_f32;
+
+        let mut cy = y0;
+        while cy < y1 {
+            let row_base = cy * push.chroma_width;
+            let dy = cy - y0;
+            let mut cx = x0;
+            while cx < x1 {
+                let sample_idx = row_base + cx;
+                let cb_val = read_native_chroma_sample(
+                    cb_plane,
+                    sample_idx,
+                    push.samples_per_word,
+                    push.float_flag,
+                    push.inv_max,
+                    push.bias,
+                );
+                let cr_val = read_native_chroma_sample(
+                    cr_plane,
+                    sample_idx,
+                    push.samples_per_word,
+                    push.float_flag,
+                    push.inv_max,
+                    push.bias,
+                );
+                cb_sum += cb_val;
+                cr_sum += cr_val;
+                count += 1.0;
+
+                let dx = cx - x0;
+                if dy == 0 && dx == 0 {
+                    cb00 = cb_val;
+                    cr00 = cr_val;
+                } else if dy == 0 && dx == 1 {
+                    cb01 = cb_val;
+                    cr01 = cr_val;
+                } else if dy == 1 && dx == 0 {
+                    cb10 = cb_val;
+                    cr10 = cr_val;
+                } else if dy == 1 && dx == 1 {
+                    cb11 = cb_val;
+                    cr11 = cr_val;
+                }
+
+                cx += 1;
+            }
+            cy += 1;
+        }
+
+        let inv_count = 1.0 / fmax(count, 1.0);
+        let cb_avg = cb_sum * inv_count;
+        let cr_avg = cr_sum * inv_count;
+        write_unchecked(cb_tile, tile_pos, cb_avg);
+        write_unchecked(cr_tile, tile_pos, cr_avg);
+        write_unchecked(
+            pyramid_chroma,
+            push.l1_offset + by * push.l1_width + bx,
+            pack_chroma_u16x2(cb_avg, cr_avg),
+        );
+
+        if x0 + 1 < push.chroma_width && y0 + 1 < push.chroma_height {
+            let d_cb = ((cb00 - cb01) - (cb10 - cb11)).abs();
+            let d_cr = ((cr00 - cr01) - (cr10 - cr11)).abs();
+            let d_nat = 0.25 * (d_cb + d_cr);
+            let bin_nat = bin_log_hist(d_nat);
+            // SAFETY: `bin_log_hist` clamps into `0..64`, strictly within `HIST_BINS`.
+            unsafe {
+                workgroup_atomic_add_u32(hist_nat.index_unchecked_mut(bin_nat as usize), 1);
+            }
+        }
+    }
+
+    sync_cube();
+
+    let valid_w = (push.l1_width - group.x * TILE).min(TILE);
+    let valid_h = (push.l1_height - group.y * TILE).min(TILE);
+    if local.x + 1 < valid_w && local.y + 1 < valid_h {
+        let idx00 = local.y * TILE + local.x;
+        let idx01 = idx00 + 1;
+        let idx10 = idx00 + TILE;
+        let idx11 = idx10 + 1;
+        let d_cb = ((read_unchecked(cb_tile, idx00) - read_unchecked(cb_tile, idx01))
+            - (read_unchecked(cb_tile, idx10) - read_unchecked(cb_tile, idx11)))
+        .abs();
+        let d_cr = ((read_unchecked(cr_tile, idx00) - read_unchecked(cr_tile, idx01))
+            - (read_unchecked(cr_tile, idx10) - read_unchecked(cr_tile, idx11)))
+        .abs();
+        let d_l1 = 0.25 * (d_cb + d_cr);
+        let bin_l1 = bin_log_hist(d_l1);
+        // SAFETY: `bin_log_hist` clamps into `0..64`, strictly within `HIST_BINS`.
+        unsafe {
+            workgroup_atomic_add_u32(hist_l1.index_unchecked_mut(bin_l1 as usize), 1);
+        }
+    }
+
+    sync_cube();
+
+    if local_idx == 0 {
+        let mut nat_count = 0_u32;
+        let mut l1_count = 0_u32;
+        let mut b = 0_u32;
+        while b < HIST_BINS as u32 {
+            nat_count += read_unchecked(hist_nat, b);
+            l1_count += read_unchecked(hist_l1, b);
+            b += 1;
+        }
+
+        let sigma_c_l1 = if nat_count == 0 {
+            0.0_f32
+        } else {
+            let med_nat = decode_log_hist_median(hist_nat, nat_count.div_ceil(2));
+            let s_nat = 1.293 * med_nat;
+            let r0 = 1.0 / fsqrt((step_x * step_y) as f32);
+            if l1_count == 0 {
+                r0 * s_nat
+            } else {
+                let med_l1 = decode_log_hist_median(hist_l1, l1_count.div_ceil(2));
+                let s_l1_raw = 1.293 * med_l1;
+                let ratio = s_l1_raw / fmax(s_nat, 1.0e-6);
+                if s_nat < 0.002 || ratio > 2.2 * r0 + 0.5 {
+                    r0 * s_nat
+                } else {
+                    let boost = clamp_fast(1.0 + 0.65 * (ratio / r0 - 1.0), 1.0, 1.65);
+                    boost * s_l1_raw
+                }
+            }
+        };
+
+        let tiles_x = push.l1_width.div_ceil(TILE);
+        let sigma_idx = push.chroma_sigma_offset + group.y * tiles_x + group.x;
+        write_unchecked(pyramid_chroma, sigma_idx, sigma_c_l1.to_bits());
+    }
+}
+
+/// Downsamples one coarse pyramid level by 2x2 box averaging for luma, noise sigma, and optional chroma.
 #[spirv(compute(threads(16, 16, 1)))]
 pub fn flow_guide_downsample(
     #[spirv(global_invocation_id)] global: UVec3,
     #[spirv(push_constant)] push: &DownsamplePush,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] pyramid_luma: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] pyramid_sigma: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] pyramid_chroma: &mut [u32],
 ) {
     let dst_x = global.x;
     let dst_y = global.y;
@@ -344,6 +570,16 @@ pub fn flow_guide_downsample(
     let out_idx = push.dst_offset + dst_y * push.dst_width + dst_x;
     write_unchecked(pyramid_luma, out_idx, luma_avg);
     write_unchecked(pyramid_sigma, out_idx, sigma_avg);
+
+    if push.has_chroma != 0 {
+        let (cb00, cr00) = unpack_chroma_u16x2(read_unchecked(pyramid_chroma, row0 + x0));
+        let (cb01, cr01) = unpack_chroma_u16x2(read_unchecked(pyramid_chroma, row0 + x1));
+        let (cb10, cr10) = unpack_chroma_u16x2(read_unchecked(pyramid_chroma, row1 + x0));
+        let (cb11, cr11) = unpack_chroma_u16x2(read_unchecked(pyramid_chroma, row1 + x1));
+        let cb_avg = 0.25 * (cb00 + cb01 + cb10 + cb11);
+        let cr_avg = 0.25 * (cr00 + cr01 + cr10 + cr11);
+        write_unchecked(pyramid_chroma, out_idx, pack_chroma_u16x2(cb_avg, cr_avg));
+    }
 }
 
 /// Encodes one packed `u32` 16-neighbour Ternary Census descriptor per pixel at a coarse level.

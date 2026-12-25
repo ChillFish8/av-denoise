@@ -1,6 +1,9 @@
-use super::{active_trit_count, ar1_noise, gaussian_noise};
+use super::{active_trit_count, ar1_noise, gaussian_noise, pack_native_chroma};
+use crate::SampleFormat;
+use crate::gpu::WORD_BYTES;
+use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, FLOW_L0_ALPHA};
-use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
+use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use crate::testing::test_gpu_client;
 
 fn luma_perceptual_cpu(value: f32) -> f32 {
@@ -38,14 +41,18 @@ fn perceptual_prefilter_expands_dark_edge_and_preserves_1px_ink_line() {
     }
 
     let layout = GuideLayout::new(width, height);
-    let mut ring = GuideRing::new(&client, &layout).expect("guide ring allocation");
+    let ring = GuideRing::new(&client, &layout, false).expect("guide ring allocation");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     let input = client.upload(&plane).expect("upload dark step");
     build_guide_frame(
         &client,
         &input,
         0,
+        None,
         &layout,
-        &mut ring,
+        &ring,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -72,8 +79,11 @@ fn perceptual_prefilter_expands_dark_edge_and_preserves_1px_ink_line() {
         &client,
         &ink_buf,
         1,
+        Some(0),
         &layout,
-        &mut ring,
+        &ring,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -102,7 +112,8 @@ fn ternary_census_is_quiet_on_heavy_flat_grain_and_active_on_dark_edge() {
     let client = test_gpu_client();
     let (width, height) = (128u32, 128u32);
     let layout = GuideLayout::new(width, height);
-    let mut ring = GuideRing::new(&client, &layout).expect("guide ring allocation");
+    let ring = GuideRing::new(&client, &layout, false).expect("guide ring allocation");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     let l1_count = (layout.l1().width * layout.l1().height) as usize;
 
     for (idx, &grain) in [2.0f32, 6.0, 12.0, 20.0].iter().enumerate() {
@@ -113,8 +124,11 @@ fn ternary_census_is_quiet_on_heavy_flat_grain_and_active_on_dark_edge() {
             &client,
             &buf,
             0,
+            None,
             &layout,
-            &mut ring,
+            &ring,
+            ChromaInput::None,
+            &placeholder,
             CENSUS_TAU_MIN,
             CENSUS_TAU_SCALE,
         )
@@ -154,8 +168,11 @@ fn ternary_census_is_quiet_on_heavy_flat_grain_and_active_on_dark_edge() {
         &client,
         &dark_buf,
         0,
+        None,
         &layout,
-        &mut ring,
+        &ring,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -164,8 +181,11 @@ fn ternary_census_is_quiet_on_heavy_flat_grain_and_active_on_dark_edge() {
         &client,
         &bright_buf,
         1,
+        Some(0),
         &layout,
-        &mut ring,
+        &ring,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -211,14 +231,18 @@ fn guide_build_handles_small_and_odd_frames_without_nans() {
             .map(|i| ((i * 37) % 256) as f32 / 255.0)
             .collect();
         let layout = GuideLayout::new(width, height);
-        let mut ring = GuideRing::new(&client, &layout).expect("guide ring allocation");
+        let ring = GuideRing::new(&client, &layout, false).expect("guide ring allocation");
+        let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
         let buf = client.upload(&plane).expect("upload odd plane");
         build_guide_frame(
             &client,
             &buf,
             0,
+            None,
             &layout,
-            &mut ring,
+            &ring,
+            ChromaInput::None,
+            &placeholder,
             CENSUS_TAU_MIN,
             CENSUS_TAU_SCALE,
         )
@@ -236,7 +260,8 @@ fn adaptive_bilateral_preserves_sigma_under_dark_and_coarse_ar1_grain() {
     let client = test_gpu_client();
     let (width, height) = (128u32, 128u32);
     let layout = GuideLayout::new(width, height);
-    let mut ring = GuideRing::new(&client, &layout).expect("guide ring allocation");
+    let ring = GuideRing::new(&client, &layout, false).expect("guide ring allocation");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     let l1_w = layout.l1().width as usize;
     let l1_h = layout.l1().height as usize;
     let l1_count = l1_w * l1_h;
@@ -267,8 +292,11 @@ fn adaptive_bilateral_preserves_sigma_under_dark_and_coarse_ar1_grain() {
             &client,
             &buf,
             0,
+            None,
             &layout,
-            &mut ring,
+            &ring,
+            ChromaInput::None,
+            &placeholder,
             CENSUS_TAU_MIN,
             CENSUS_TAU_SCALE,
         )
@@ -324,7 +352,8 @@ fn guide_prefilter_handles_all_black_and_extreme_noise_without_nans() {
     let client = test_gpu_client();
     let (width, height) = (64u32, 64u32);
     let layout = GuideLayout::new(width, height);
-    let mut ring = GuideRing::new(&client, &layout).expect("guide ring allocation");
+    let ring = GuideRing::new(&client, &layout, false).expect("guide ring allocation");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     let l1_count = (layout.l1().width * layout.l1().height) as usize;
 
     let black_plane = vec![0.0_f32; (width * height) as usize];
@@ -333,8 +362,11 @@ fn guide_prefilter_handles_all_black_and_extreme_noise_without_nans() {
         &client,
         &black_buf,
         0,
+        None,
         &layout,
-        &mut ring,
+        &ring,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -362,8 +394,11 @@ fn guide_prefilter_handles_all_black_and_extreme_noise_without_nans() {
         &client,
         &extreme_buf,
         1,
+        Some(0),
         &layout,
-        &mut ring,
+        &ring,
+        ChromaInput::None,
+        &placeholder,
         CENSUS_TAU_MIN,
         CENSUS_TAU_SCALE,
     )
@@ -384,5 +419,258 @@ fn guide_prefilter_handles_all_black_and_extreme_noise_without_nans() {
     assert!(
         median_sigma > 0.02,
         "extreme noise sigma=0.25 must produce median pyramid_sigma > 0.02, got {median_sigma:.5}"
+    );
+}
+
+#[test]
+fn chroma_l1_downsample_handles_420_422_444_odd_dims_and_formats() {
+    let client = test_gpu_client();
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+
+    let subsamplings = [
+        Subsampling {
+            shift_x: 1,
+            shift_y: 1,
+        },
+        Subsampling {
+            shift_x: 1,
+            shift_y: 0,
+        },
+        Subsampling {
+            shift_x: 0,
+            shift_y: 0,
+        },
+    ];
+    let dims = [(64u32, 48u32), (33, 17), (70, 45), (16, 16), (65, 65)];
+    let formats = [
+        SampleFormat::U8,
+        SampleFormat::U16 { depth: 10 },
+        SampleFormat::U16 { depth: 12 },
+        SampleFormat::F32,
+    ];
+
+    for sub in subsamplings {
+        for &(width, height) in &dims {
+            let layout = GuideLayout::new(width, height);
+            let ring = GuideRing::new(&client, &layout, true).expect("chroma guide ring");
+            let luma = vec![0.5_f32; (width * height) as usize];
+            let luma_buf = client.upload(&luma).expect("upload luma");
+            let chroma_w = width.div_ceil(1 << sub.shift_x);
+            let chroma_h = height.div_ceil(1 << sub.shift_y);
+
+            for format in formats {
+                let mut cb_norm = Vec::with_capacity((chroma_w * chroma_h) as usize);
+                let mut cr_norm = Vec::with_capacity((chroma_w * chroma_h) as usize);
+                let max_val = format.max_value();
+                for cy in 0..chroma_h {
+                    for cx in 0..chroma_w {
+                        let raw_cb = 0.2 + 0.6 * (cx as f32 / chroma_w.max(1) as f32);
+                        let raw_cr = 0.8 - 0.6 * (cy as f32 / chroma_h.max(1) as f32);
+                        let (q_cb, q_cr) = match format {
+                            SampleFormat::F32 => (raw_cb, raw_cr),
+                            _ => (
+                                (raw_cb * max_val).round() / max_val,
+                                (raw_cr * max_val).round() / max_val,
+                            ),
+                        };
+                        cb_norm.push(q_cb);
+                        cr_norm.push(q_cr);
+                    }
+                }
+
+                let cb_buf = client
+                    .upload(&pack_native_chroma(&cb_norm, format))
+                    .expect("upload cb");
+                let cr_buf = client
+                    .upload(&pack_native_chroma(&cr_norm, format))
+                    .expect("upload cr");
+
+                build_guide_frame(
+                    &client,
+                    &luma_buf,
+                    0,
+                    None,
+                    &layout,
+                    &ring,
+                    ChromaInput::Planes {
+                        cb: &cb_buf,
+                        cr: &cr_buf,
+                        format,
+                        subsampling: sub,
+                    },
+                    &placeholder,
+                    CENSUS_TAU_MIN,
+                    CENSUS_TAU_SCALE,
+                )
+                .expect("build chroma guide");
+
+                let pyr_words: Vec<u32> = client
+                    .read(ring.slot(0).pyramid_chroma.as_ref().expect("chroma buf"))
+                    .expect("read pyramid_chroma");
+
+                // Verify L1 against CPU box average.
+                let l1 = layout.l1();
+                let step_x = 4 >> sub.shift_x;
+                let step_y = 4 >> sub.shift_y;
+                let mut cpu_l1 = Vec::with_capacity((l1.width * l1.height) as usize);
+                for by in 0..l1.height {
+                    for bx in 0..l1.width {
+                        let x0 = bx * step_x;
+                        let x1 = (x0 + step_x).min(chroma_w);
+                        let y0 = by * step_y;
+                        let y1 = (y0 + step_y).min(chroma_h);
+                        let mut cb_sum = 0.0_f32;
+                        let mut cr_sum = 0.0_f32;
+                        let mut count = 0.0_f32;
+                        for cy in y0..y1 {
+                            for cx in x0..x1 {
+                                let idx = (cy * chroma_w + cx) as usize;
+                                cb_sum += cb_norm[idx];
+                                cr_sum += cr_norm[idx];
+                                count += 1.0;
+                            }
+                        }
+                        let exp_cb = cb_sum / count;
+                        let exp_cr = cr_sum / count;
+                        cpu_l1.push((exp_cb, exp_cr));
+
+                        let packed = pyr_words[(by * l1.width + bx) as usize];
+                        let got_cb = (packed & 0xFFFF) as f32 / 65535.0;
+                        let got_cr = (packed >> 16) as f32 / 65535.0;
+                        assert!(
+                            (got_cb - exp_cb).abs() <= 1.5e-4 && (got_cr - exp_cr).abs() <= 1.5e-4,
+                            "sub={sub:?} {width}x{height} {format:?} L1 ({bx},{by}): \
+                             got ({got_cb:.5},{got_cr:.5}) vs expected ({exp_cb:.5},{exp_cr:.5})"
+                        );
+                    }
+                }
+
+                // Verify L2 against 2x2 box average of L1.
+                let l2 = layout.coarse_levels()[1];
+                for dy in 0..l2.height {
+                    for dx in 0..l2.width {
+                        let x0 = (dx * 2).min(l1.width - 1);
+                        let x1 = (dx * 2 + 1).min(l1.width - 1);
+                        let y0 = (dy * 2).min(l1.height - 1);
+                        let y1 = (dy * 2 + 1).min(l1.height - 1);
+                        let p00 = cpu_l1[(y0 * l1.width + x0) as usize];
+                        let p01 = cpu_l1[(y0 * l1.width + x1) as usize];
+                        let p10 = cpu_l1[(y1 * l1.width + x0) as usize];
+                        let p11 = cpu_l1[(y1 * l1.width + x1) as usize];
+                        let exp_cb = 0.25 * (p00.0 + p01.0 + p10.0 + p11.0);
+                        let exp_cr = 0.25 * (p00.1 + p01.1 + p10.1 + p11.1);
+                        let packed = pyr_words[(l2.offset_words + dy * l2.width + dx) as usize];
+                        let got_cb = (packed & 0xFFFF) as f32 / 65535.0;
+                        let got_cr = (packed >> 16) as f32 / 65535.0;
+                        assert!(
+                            (got_cb - exp_cb).abs() <= 1.5e-4 && (got_cr - exp_cr).abs() <= 1.5e-4,
+                            "sub={sub:?} {width}x{height} {format:?} L2 ({dx},{dy}): \
+                             got ({got_cb:.5},{got_cr:.5}) vs expected ({exp_cb:.5},{exp_cr:.5})"
+                        );
+                    }
+                }
+
+                // Verify all tail chroma_sigma_l1 words are finite and non-negative.
+                let sigma_offset = layout.chroma_sigma_offset() as usize;
+                for &bits in &pyr_words[sigma_offset..] {
+                    let sigma = f32::from_bits(bits);
+                    assert!(
+                        sigma.is_finite() && sigma >= 0.0,
+                        "sub={sub:?} {width}x{height} {format:?}: invalid chroma_sigma {sigma}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Verify noisy 20/255 chroma sigma_c_l1 estimate and ChromaInput::DuplicateLast bit-exact copy.
+    let (width, height) = (128u32, 128u32);
+    let sub420 = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
+    let layout = GuideLayout::new(width, height);
+    let ring = GuideRing::new(&client, &layout, true).expect("noisy chroma ring");
+    let luma_buf = client
+        .upload(&vec![0.5_f32; (width * height) as usize])
+        .expect("luma");
+    let chroma_len = ((width / 2) * (height / 2)) as usize;
+    let cb_noisy: Vec<f32> = gaussian_noise(chroma_len, 20.0 / 255.0, 601)
+        .into_iter()
+        .map(|n| (0.5 + n).clamp(0.0, 1.0))
+        .collect();
+    let cr_noisy: Vec<f32> = gaussian_noise(chroma_len, 20.0 / 255.0, 602)
+        .into_iter()
+        .map(|n| (0.5 + n).clamp(0.0, 1.0))
+        .collect();
+    let cb_buf = client
+        .upload(&pack_native_chroma(&cb_noisy, SampleFormat::U8))
+        .expect("cb noisy");
+    let cr_buf = client
+        .upload(&pack_native_chroma(&cr_noisy, SampleFormat::U8))
+        .expect("cr noisy");
+
+    build_guide_frame(
+        &client,
+        &luma_buf,
+        0,
+        None,
+        &layout,
+        &ring,
+        ChromaInput::Planes {
+            cb: &cb_buf,
+            cr: &cr_buf,
+            format: SampleFormat::U8,
+            subsampling: sub420,
+        },
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("build noisy chroma guide");
+
+    let slot0_words: Vec<u32> = client
+        .read(ring.slot(0).pyramid_chroma.as_ref().expect("slot0 chroma"))
+        .expect("read slot0 chroma");
+    let l1_count = (layout.l1().width * layout.l1().height) as usize;
+    let l1_cb: Vec<f32> = slot0_words[..l1_count]
+        .iter()
+        .map(|&w| (w & 0xFFFF) as f32 / 65535.0)
+        .collect();
+    let mean_cb = l1_cb.iter().sum::<f32>() / l1_cb.len() as f32;
+    let emp_std =
+        (l1_cb.iter().map(|&v| (v - mean_cb) * (v - mean_cb)).sum::<f32>() / l1_cb.len() as f32).sqrt();
+
+    let sigma_offset = layout.chroma_sigma_offset() as usize;
+    let mut tile_sigmas: Vec<f32> = slot0_words[sigma_offset..]
+        .iter()
+        .map(|&b| f32::from_bits(b))
+        .collect();
+    tile_sigmas.sort_by(f32::total_cmp);
+    let median_sigma = tile_sigmas[tile_sigmas.len() / 2];
+    assert!(
+        median_sigma > 0.5 * emp_std,
+        "noisy 20/255 chroma median sigma_c_l1 {median_sigma:.5} must be > 0.5 * empirical std {emp_std:.5}"
+    );
+
+    build_guide_frame(
+        &client,
+        &luma_buf,
+        1,
+        Some(0),
+        &layout,
+        &ring,
+        ChromaInput::DuplicateLast,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("build duplicate last");
+    let slot1_words: Vec<u32> = client
+        .read(ring.slot(1).pyramid_chroma.as_ref().expect("slot1 chroma"))
+        .expect("read slot1 chroma");
+    assert_eq!(
+        slot0_words, slot1_words,
+        "ChromaInput::DuplicateLast must copy pyramid_chroma and chroma_sigma tail bit-for-bit"
     );
 }

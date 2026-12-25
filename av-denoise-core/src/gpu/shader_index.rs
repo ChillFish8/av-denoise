@@ -2614,7 +2614,7 @@ pub(crate) const FLOW_EDGE_AWARE_SMOOTH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x108f0bb381d76e50,
+    source_hash: 0x0fe7045e19977db9,
 };
 
 pub(crate) const FLOW_EMIT_ZERO: KernelEntry = KernelEntry {
@@ -2667,6 +2667,31 @@ pub(crate) const FLOW_FB_CONSISTENCY: KernelEntry = KernelEntry {
     source_hash: 0xc781e732ac94a167,
 };
 
+pub(crate) const FLOW_GUIDE_CHROMA_L1: KernelEntry = KernelEntry {
+    name: "flow_guide_chroma_l1",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::flow::guide::flow_guide_chroma_l1",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/motion/flow_guide_chroma_l1.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(MOTION_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_flow_guide_flow_guide_chroma_l1",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/motion/flow_guide_chroma_l1.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MOTION_MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    writable_bindings: 0x00000004,
+    push_bytes: 48,
+    workgroup: [16, 16, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x589838c5f7b60a51,
+};
+
 pub(crate) const FLOW_GUIDE_DOWNSAMPLE: KernelEntry = KernelEntry {
     name: "flow_guide_downsample",
     #[cfg(feature = "vulkan")]
@@ -2682,14 +2707,14 @@ pub(crate) const FLOW_GUIDE_DOWNSAMPLE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
-    bindings: &[0, 1],
-    writable_bindings: 0x00000003,
-    push_bytes: 24,
+    bindings: &[0, 1, 2],
+    writable_bindings: 0x00000007,
+    push_bytes: 28,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xad76c1d0ef2b2689,
+    source_hash: 0xf283c72d1d00b16f,
 };
 
 pub(crate) const FLOW_GUIDE_PREFILTER: KernelEntry = KernelEntry {
@@ -2714,7 +2739,7 @@ pub(crate) const FLOW_GUIDE_PREFILTER: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe383cd6dc645a7ca,
+    source_hash: 0x8810f74394c00386,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL: KernelEntry = KernelEntry {
@@ -2739,7 +2764,7 @@ pub(crate) const FLOW_IC_SUBPIXEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe73731e20a59f1f9,
+    source_hash: 0x6da083730fe8be29,
 };
 
 pub(crate) const FLOW_PM_INIT_COARSE: KernelEntry = KernelEntry {
@@ -2889,7 +2914,7 @@ pub(crate) const FLOW_REPEAT_DECIDE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6c288813c2159857,
+    source_hash: 0x385618a4bb6cde60,
 };
 
 pub(crate) const FLOW_REPEAT_ENERGY: KernelEntry = KernelEntry {
@@ -2907,14 +2932,14 @@ pub(crate) const FLOW_REPEAT_ENERGY: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
-    bindings: &[0, 1, 2],
+    bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000004,
-    push_bytes: 16,
+    push_bytes: 20,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7f13b2442383ef77,
+    source_hash: 0x4f98c4cb767ec045,
 };
 
 #[cfg(test)]
@@ -10922,6 +10947,7 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &FLOW_EDGE_AWARE_SMOOTH,
     &FLOW_EMIT_ZERO,
     &FLOW_FB_CONSISTENCY,
+    &FLOW_GUIDE_CHROMA_L1,
     &FLOW_GUIDE_DOWNSAMPLE,
     &FLOW_GUIDE_PREFILTER,
     &FLOW_IC_SUBPIXEL,

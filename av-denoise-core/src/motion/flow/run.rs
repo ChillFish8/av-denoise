@@ -8,7 +8,7 @@ use super::compose::{
 };
 use super::consistency::run_fb_consistency_and_cut;
 use super::constants::PAIR_FLAG_CUT;
-use super::guide::{GuideLayout, GuideRing, build_guide_frame};
+use super::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use super::params::FlowParams;
 use super::patchmatch::{PatchMatchScratch, run_patchmatch};
 use super::repeat::{RepeatScratch, run_repeat_check};
@@ -31,6 +31,7 @@ pub(crate) struct FlowPass {
     flow_ring: FlowRing,
     compose_scratch: ComposeScratch,
     params: FlowParams,
+    has_chroma: bool,
     subpixel_enabled: bool,
     last_frame: Option<u64>,
     pair_frames: Vec<Option<u64>>,
@@ -39,7 +40,7 @@ pub(crate) struct FlowPass {
 }
 
 impl FlowPass {
-    /// Allocates GPU buffers for a `width x height` frame stream with `ring_depth` pair slots.
+    /// Allocates GPU buffers for a `width x height` luma-only frame stream with `ring_depth` pair slots.
     pub(crate) fn new(
         client: &GpuClient,
         width: u32,
@@ -48,13 +49,26 @@ impl FlowPass {
         ring_depth: u32,
         params: FlowParams,
     ) -> Result<Self, GpuError> {
+        Self::new_with_chroma(client, width, height, temporal_radius, ring_depth, params, false)
+    }
+
+    /// Allocates GPU buffers for a `width x height` frame stream with optional coarse chroma support.
+    pub(crate) fn new_with_chroma(
+        client: &GpuClient,
+        width: u32,
+        height: u32,
+        temporal_radius: u32,
+        ring_depth: u32,
+        params: FlowParams,
+        has_chroma: bool,
+    ) -> Result<Self, GpuError> {
         let align = StorageAlign::from_gpu_client(client);
         let guide_layout = GuideLayout::new(width, height);
         let grid = fine_motion_ctx(width, height, temporal_radius.max(1), align);
         let ring_depth = ring_depth.max(2);
         let ring_layout = FlowRingLayout::new(&grid, ring_depth, align);
 
-        let guides = GuideRing::new(client, &guide_layout)?;
+        let guides = GuideRing::new(client, &guide_layout, has_chroma)?;
         let repeat_scratch = RepeatScratch::new(client, &guide_layout)?;
         repeat_scratch.reset(client)?;
         let pm_scratch = PatchMatchScratch::new(client, &guide_layout)?;
@@ -78,6 +92,7 @@ impl FlowPass {
             flow_ring,
             compose_scratch,
             params,
+            has_chroma,
             subpixel_enabled: true,
             last_frame: None,
             pair_frames: vec![None; ring_depth as usize],
@@ -117,13 +132,36 @@ impl FlowPass {
         frame: u64,
         plane: &GpuBuffer,
     ) -> Result<(), GpuError> {
+        self.add_frame_with_chroma(client, frame, plane, ChromaInput::None)
+    }
+
+    /// Ingests frame `frame`'s luma plane and optional native chroma planes, building its Stage 0
+    /// guide and solving Stages 1 to 5 for adjacent pair `(frame - 1, frame)` when `frame > 0`.
+    pub(crate) fn add_frame_with_chroma(
+        &mut self,
+        client: &GpuClient,
+        frame: u64,
+        plane: &GpuBuffer,
+        chroma: ChromaInput<'_>,
+    ) -> Result<(), GpuError> {
+        debug_assert_eq!(
+            self.has_chroma,
+            !matches!(chroma, ChromaInput::None),
+            "FlowPass has_chroma={} disagrees with ChromaInput variant",
+            self.has_chroma
+        );
+
         let curr_slot = (frame as usize) & 1;
+        let prev_slot_opt = self.last_frame.map(|prev| (prev as usize) & 1);
         build_guide_frame(
             client,
             plane,
             curr_slot,
+            prev_slot_opt,
             &self.guide_layout,
-            &mut self.guides,
+            &self.guides,
+            chroma,
+            &self.placeholder,
             self.params.census_tau_min,
             self.params.census_tau_scale,
         )?;
@@ -143,6 +181,8 @@ impl FlowPass {
                 self.subpixel_enabled,
                 &self.flow_ring,
                 &self.repeat_scratch,
+                self.has_chroma,
+                &self.placeholder,
             )?;
 
             let pm_out = run_patchmatch(
@@ -405,14 +445,20 @@ impl FlowPass {
     }
 
     /// Total GPU memory in bytes held by a [FlowPass] of `width x height` and `ring_depth`.
-    pub(crate) fn memory_bytes(width: u32, height: u32, ring_depth: u32, align: StorageAlign) -> u64 {
+    pub(crate) fn memory_bytes(
+        width: u32,
+        height: u32,
+        ring_depth: u32,
+        has_chroma: bool,
+        align: StorageAlign,
+    ) -> u64 {
         let guide_layout = GuideLayout::new(width, height);
         let grid = fine_motion_ctx(width, height, 2, align);
         let ring_layout = FlowRingLayout::new(&grid, ring_depth.max(2), align);
         let l1 = guide_layout.l1();
         let ic_active_bytes = u64::from(l1.width) * u64::from(l1.height) * 2 * WORD_BYTES;
 
-        2 * guide_layout.slot_bytes()
+        2 * guide_layout.slot_bytes(has_chroma)
             + RepeatScratch::memory_bytes(&guide_layout)
             + PatchMatchScratch::memory_bytes(&guide_layout)
             + ic_active_bytes

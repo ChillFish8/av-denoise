@@ -64,3 +64,32 @@ pub(super) fn ar1_noise(width: u32, height: u32, sigma: f32, rho: f32, seed: u32
 
     output
 }
+
+pub(super) fn pack_native_chroma(samples: &[f32], format: crate::SampleFormat) -> Vec<u32> {
+    use crate::SampleFormat;
+
+    let words = (format.plane_bytes(samples.len() as u64) / 4) as usize;
+    let mut packed = vec![0_u32; words];
+    match format {
+        SampleFormat::U8 => {
+            for (idx, &val) in samples.iter().enumerate() {
+                let quantized = (val.clamp(0.0, 1.0) * 255.0).round() as u32;
+                packed[idx >> 2] |= (quantized & 0xFF) << ((idx & 3) * 8);
+            }
+        },
+        SampleFormat::U16 { depth } => {
+            let max_val = ((1_u32 << depth) - 1) as f32;
+            for (idx, &val) in samples.iter().enumerate() {
+                let quantized = (val.clamp(0.0, 1.0) * max_val).round() as u32;
+                packed[idx >> 1] |= (quantized & 0xFFFF) << ((idx & 1) * 16);
+            }
+        },
+        SampleFormat::F32 => {
+            for (idx, &val) in samples.iter().enumerate() {
+                packed[idx] = (val - 0.5).to_bits();
+            }
+        },
+    }
+
+    packed
+}

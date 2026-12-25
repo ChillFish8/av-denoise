@@ -2,7 +2,7 @@ use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::PAIR_FLAG_REPEAT;
+use super::{PAIR_FLAG_REPEAT, unpack_chroma_u16x2};
 use crate::helpers::{
     clamp_fast,
     fexp,
@@ -39,6 +39,9 @@ const INV_LOG_HIST_RANGE: f32 = 1.0 / 18.420_681;
 /// Absolute MSE threshold below which a pair is treated as an exact/lossless held repeat.
 const ABS_REPEAT_MSE: f32 = (0.25 / 255.0) * (0.25 / 255.0);
 
+/// Maximum single-block MSE allowed for a held repeat so sparse moving lines wake PatchMatch.
+const MAX_LOCAL_REPEAT_MSE: f32 = 16.0 * ABS_REPEAT_MSE;
+
 /// Word offset of `count` in `RepeatScratch::state`.
 pub const STATE_COUNT: u32 = 8;
 
@@ -62,6 +65,7 @@ pub struct RepeatEnergyPush {
     pub l1_height: u32,
     pub energy_width: u32,
     pub energy_height: u32,
+    pub has_chroma: u32,
 }
 
 /// Push constants for `flow_repeat_decide`.
@@ -95,7 +99,11 @@ pub struct EmitZeroPush {
     pub conf_base_words: u32,
 }
 
-/// Computes per-4x4-`L1`-block zero-shift MSE between consecutive frames.
+/// Computes per-4x4-`L1`-block zero-shift MSE between consecutive frames (luma + optional chroma).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SPIR-V compute entry point binds builtins, push constants, storage buffers, and workgroup memory"
+)]
 #[spirv(compute(threads(16, 16, 1)))]
 pub fn flow_repeat_energy(
     #[spirv(workgroup_id)] group: UVec3,
@@ -104,6 +112,8 @@ pub fn flow_repeat_energy(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] block_energies: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] prev_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] curr_chroma: &[u32],
     #[spirv(workgroup)] sq_tile: &mut [f32; TILE_LEN],
 ) {
     let px = group.x * TILE + local.x;
@@ -111,7 +121,15 @@ pub fn flow_repeat_energy(
     let sq_diff = if px < push.l1_width && py < push.l1_height {
         let idx = py * push.l1_width + px;
         let diff = read_unchecked(curr_luma, idx) - read_unchecked(prev_luma, idx);
-        diff * diff
+        let mut total_sq = diff * diff;
+        if push.has_chroma != 0 {
+            let (p_cb, p_cr) = unpack_chroma_u16x2(read_unchecked(prev_chroma, idx));
+            let (c_cb, c_cr) = unpack_chroma_u16x2(read_unchecked(curr_chroma, idx));
+            let d_cb = c_cb - p_cb;
+            let d_cr = c_cr - p_cr;
+            total_sq += d_cb * d_cb + d_cr * d_cr;
+        }
+        total_sq
     } else {
         0.0
     };
@@ -160,6 +178,10 @@ fn write_indirect(indirect: &mut [u32], slot: u32, x: u32, y: u32, z: u32) {
 
 /// Decides whether the adjacent pair is a held repeat, updates the 8-entry non-repeat rolling
 /// reference, resets cut counters, and populates all 7 indirect dispatch triples.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SPIR-V compute entry point binds builtins, push constants, storage buffers, and workgroup memory"
+)]
 #[spirv(compute(threads(256, 1, 1)))]
 pub fn flow_repeat_decide(
     #[spirv(local_invocation_index)] local_idx: u32,
@@ -169,15 +191,18 @@ pub fn flow_repeat_decide(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] flags: &mut [u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] indirect: &mut [u32],
     #[spirv(workgroup)] hist: &mut [u32; HIST_BINS],
+    #[spirv(workgroup)] max_scratch: &mut [f32; DECIDE_THREADS as usize],
 ) {
     if local_idx < HIST_BINS as u32 {
         write_unchecked(hist, local_idx, 0);
     }
     sync_cube();
 
+    let mut local_max = 0.0_f32;
     let mut idx = local_idx;
     while idx < push.energy_count {
         let energy = read_unchecked(block_energies, idx);
+        local_max = fmax(local_max, energy);
         let bin = if energy <= HIST_MIN {
             0_u32
         } else {
@@ -190,9 +215,23 @@ pub fn flow_repeat_decide(
         workgroup_atomic_add_u32(bin_ref, 1);
         idx += DECIDE_THREADS;
     }
+
+    write_unchecked(max_scratch, local_idx, local_max);
     sync_cube();
 
+    let mut stride = DECIDE_THREADS >> 1;
+    while stride > 0 {
+        if local_idx < stride {
+            let other = read_unchecked(max_scratch, local_idx + stride);
+            let cur = read_unchecked(max_scratch, local_idx);
+            write_unchecked(max_scratch, local_idx, fmax(cur, other));
+        }
+        sync_cube();
+        stride >>= 1;
+    }
+
     if local_idx == 0 {
+        let max_energy = read_unchecked(max_scratch, 0);
         let target_rank = (push.energy_count * 3).div_ceil(4);
         let mut accum = 0_u32;
         let mut p75_bin = 0_u32;
@@ -214,9 +253,9 @@ pub fn flow_repeat_decide(
         };
 
         let count = read_unchecked(state, STATE_COUNT).min(8);
-        // Use the absolute MSE threshold so held-frame detection is shift-invariant across
-        // stream reseeds and never false-triggers after a scene cut or flash.
-        let is_repeat = d_pair < ABS_REPEAT_MSE;
+        // Use the absolute MSE threshold plus localized max-energy guard so held-frame detection
+        // is shift-invariant across reseeds while sparse moving chroma/luma lines wake PatchMatch.
+        let is_repeat = d_pair < ABS_REPEAT_MSE && max_energy < MAX_LOCAL_REPEAT_MSE;
 
         let flag_idx = push.pair_slot * push.flags_stride_words;
         if is_repeat {

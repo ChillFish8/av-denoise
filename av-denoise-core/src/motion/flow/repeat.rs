@@ -96,6 +96,7 @@ struct RepeatEnergyPush {
     l1_height: u32,
     energy_width: u32,
     energy_height: u32,
+    has_chroma: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -148,6 +149,8 @@ pub(crate) fn run_repeat_check(
     subpixel_enabled: bool,
     ring: &FlowRing,
     scratch: &RepeatScratch,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let levels = layout.coarse_levels();
     let l1 = levels[0];
@@ -160,12 +163,25 @@ pub(crate) fn run_repeat_check(
         l1_height: l1.height,
         energy_width: scratch.energy_width,
         energy_height: scratch.energy_height,
+        has_chroma: u32::from(has_chroma),
     };
     let energy_groups = [l1.width.div_ceil(GUIDE_TILE), l1.height.div_ceil(GUIDE_TILE), 1];
+    let prev_chroma = if has_chroma {
+        prev_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
+    };
+    let curr_chroma = if has_chroma {
+        curr_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
+    };
     let energy_bindings = [
         prev_guide.pyramid_luma.whole(),
         curr_guide.pyramid_luma.whole(),
         scratch.block_energies.whole(),
+        prev_chroma.whole(),
+        curr_chroma.whole(),
     ];
     client.dispatch(&Launch {
         kernel: &FLOW_REPEAT_ENERGY,

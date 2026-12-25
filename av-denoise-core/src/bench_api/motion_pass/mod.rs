@@ -36,7 +36,7 @@ pub fn pass_ring_bytes(client: &GpuClient, width: u32, height: u32) -> u64 {
     let depth = ring_depth(radius, lookahead);
     let align = StorageAlign::from_gpu_client(client);
 
-    FlowPass::memory_bytes(width, height, depth, align)
+    FlowPass::memory_bytes(width, height, depth, false, align)
 }
 
 /// One lag's pass fields for one centre frame, one entry per fine block in row order.

@@ -12,7 +12,17 @@ pub mod subpixel;
 pub use super::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
 use crate::helpers::bit_count;
 #[cfg(target_arch = "spirv")]
-use crate::helpers::{clamp_fast, ffloor, flog, fmax, fmin, read_unchecked, sclamp, to_i32_fast};
+use crate::helpers::{
+    clamp_fast,
+    ffloor,
+    flog,
+    fmax,
+    fmin,
+    read_unchecked,
+    sclamp,
+    to_i32_fast,
+    to_u32_fast,
+};
 
 /// Shadow-expansion gain in the perceptual log-luma transfer `ln(1 + alpha * I) / ln(1 + alpha)`.
 pub(crate) const PERC_ALPHA: f32 = 16.0;
@@ -202,6 +212,16 @@ pub(crate) fn sample_sigma_median5(
     let down = read_unchecked(sigma_buf, level_offset + dy * width + px);
 
     median5(center, left, right, up, down)
+}
+
+/// Packs normalized `(cb, cr)` in `0.0..=1.0` into one `u32` (`cb` low 16 bits, `cr` high 16 bits).
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn pack_chroma_u16x2(cb: f32, cr: f32) -> u32 {
+    let cb_q = to_u32_fast(clamp_fast(cb, 0.0, 1.0) * 65535.0 + 0.5);
+    let cr_q = to_u32_fast(clamp_fast(cr, 0.0, 1.0) * 65535.0 + 0.5);
+
+    cb_q | (cr_q << 16)
 }
 
 /// Unpacks one `unorm16x2` `u32` word into `(cb, cr)` in `0.0..=1.0`.

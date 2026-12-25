@@ -1,6 +1,7 @@
 use super::{ar1_noise, gaussian_noise};
 use crate::engine::align::StorageAlign;
 use crate::motion::flow::constants::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
+use crate::motion::flow::guide::GuideLayout;
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::ring::BackwardFlow;
 use crate::motion::flow::run::FlowPass;
@@ -285,11 +286,22 @@ fn flow_pass_handles_odd_dimensions_and_4k_l4_layout() {
     }
 
     let align = StorageAlign::new(client.properties().storage_offset_alignment);
-    let mem_1080p_r8 = FlowPass::memory_bytes(1920, 1080, 2 * 8 + 8 + 4, align);
+    let mem_1080p_luma = FlowPass::memory_bytes(1920, 1080, 2 * 8 + 8 + 4, false, align);
+    let mem_1080p_chroma = FlowPass::memory_bytes(1920, 1080, 2 * 8 + 8 + 4, true, align);
     assert!(
-        mem_1080p_r8 < 220 * 1024 * 1024,
-        "1080p R=8 FlowPass VRAM {} bytes must be < 220 MB",
-        mem_1080p_r8
+        mem_1080p_luma < 220 * 1024 * 1024,
+        "1080p R=8 luma FlowPass VRAM {} bytes must be < 220 MB",
+        mem_1080p_luma
+    );
+    assert!(
+        mem_1080p_chroma < 220 * 1024 * 1024,
+        "1080p R=8 chroma FlowPass VRAM {} bytes must be < 220 MB",
+        mem_1080p_chroma
+    );
+    assert_eq!(
+        mem_1080p_chroma - mem_1080p_luma,
+        2 * GuideLayout::new(1920, 1080).chroma_bytes(),
+        "chroma FlowPass VRAM delta must equal 2 * GuideLayout::chroma_bytes()"
     );
 
     let pass_4k = FlowPass::new(&client, 3840, 2160, 2, 4, FlowParams::default()).expect("4k");
