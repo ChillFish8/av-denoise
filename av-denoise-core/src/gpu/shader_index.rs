@@ -2739,7 +2739,7 @@ pub(crate) const FLOW_GUIDE_PREFILTER: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2051048c535729d9,
+    source_hash: 0xe01a4c91039d770c,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL: KernelEntry = KernelEntry {
@@ -2782,14 +2782,14 @@ pub(crate) const FLOW_PM_INIT_COARSE: KernelEntry = KernelEntry {
     #[cfg(feature = "metal")]
     msl_dict: Some(MOTION_MSL_DICTIONARY),
     spec_ids: &[],
-    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
     writable_bindings: 0x00000040,
     push_bytes: 52,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9fa88a525b20d948,
+    source_hash: 0x07a3ae694e26d63b,
 };
 
 pub(crate) const FLOW_PM_INIT_LEVEL: KernelEntry = KernelEntry {
@@ -2839,7 +2839,7 @@ pub(crate) const FLOW_PM_L0_INT_REFINE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x27fb53310b16b33c,
+    source_hash: 0xaa687937b7b1edfe,
 };
 
 pub(crate) const FLOW_PM_PROPAGATE: KernelEntry = KernelEntry {

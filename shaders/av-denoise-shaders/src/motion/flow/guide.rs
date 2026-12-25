@@ -236,17 +236,22 @@ pub fn flow_guide_prefilter(
         let ratio = s2 / fmax(s1, 1.0e-6);
 
         // 2D separable AR(1) grain has E[s2/s1] = (1 + rho)(3 - rho^2)/(3 - rho) (1.65 at rho=0.50,
-        // 1.76 at rho=0.60); higher ratios indicate smooth or 1D-structured texture, so taper to 0.
-        let rho_est = if s1 < 0.004 || ratio <= 1.05 || ratio >= 2.25 {
+        // 1.90 at rho=0.75); stay flat at 0.60 through 1.84 so rho=0.50 is unaffected, then extend
+        // to 0.78 for coarse rho=0.75 grain before tapering to 0 at 2.32 for smooth/1D texture.
+        let rho_est = if s1 < 0.004 || ratio <= 1.05 || ratio >= 2.32 {
             0.0
         } else if ratio <= 1.35 {
             (ratio - 1.05) * (1.0 / 1.20)
         } else if ratio <= 1.65 {
             0.25 + (ratio - 1.35) * (0.35 / 0.30)
-        } else if ratio <= 1.95 {
+        } else if ratio <= 1.84 {
             0.60
+        } else if ratio <= 1.98 {
+            0.60 + (ratio - 1.84) * (0.18 / 0.14)
+        } else if ratio <= 2.02 {
+            0.78
         } else {
-            (2.25 - ratio) * 2.0
+            0.78 * (2.32 - ratio) * (1.0 / 0.30)
         };
 
         let c0 = 3.0 / ((1.0 - rho_est) * (3.0 - rho_est));

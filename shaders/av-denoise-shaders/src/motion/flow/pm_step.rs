@@ -466,8 +466,7 @@ pub fn flow_pm_refine(
     write_unchecked(out_flow, self_idx + 2, best_cost);
 }
 
-/// Evaluates a contiguous 14x14 mean-removed SAD on `L0` perceptual luma with a small L1 anchor
-/// tie-breaker.
+/// Evaluates a contiguous 14x14 raw mean-removed SAD on `L0` perceptual luma.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 #[expect(
@@ -484,9 +483,6 @@ fn eval_l0_mrsad_14x14(
     origin_y: i32,
     vx: i32,
     vy: i32,
-    anchor_x: i32,
-    anchor_y: i32,
-    smooth_weight: f32,
 ) -> f32 {
     let max_x = width as i32 - 1;
     let max_y = height as i32 - 1;
@@ -551,8 +547,35 @@ fn eval_l0_mrsad_14x14(
         row2 += 1;
     }
 
-    let smooth = fmin(((vx - anchor_x).abs() + (vy - anchor_y).abs()) as f32, 4.0) * smooth_weight;
-    sad * (1.0 / 196.0) + smooth
+    sad * (1.0 / 196.0)
+}
+
+/// Scores an `L0` candidate with a `±3` quantization deadzone around `med` and a tiny anchor
+/// tie-breaker.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "scores one L0 integer refinement candidate against its median and anchor"
+)]
+fn score_l0_candidate(
+    mrsad: f32,
+    vx: i32,
+    vy: i32,
+    med_x: i32,
+    med_y: i32,
+    anchor_x: i32,
+    anchor_y: i32,
+    smooth_weight: f32,
+) -> f32 {
+    let dx = (vx - med_x).abs();
+    let dy = (vy - med_y).abs();
+    let dead_x = if dx > 3 { dx - 3 } else { 0 };
+    let dead_y = if dy > 3 { dy - 3 } else { 0 };
+    let deadzone_dist = dead_x + dead_y;
+    let anchor_tie = ((vx - anchor_x).abs() + (vy - anchor_y).abs()) as f32 * 0.0003;
+
+    mrsad + fmin(deadzone_dist as f32, 4.0) * smooth_weight + anchor_tie
 }
 
 /// Refines `4 * v_L1` to full-resolution integer accuracy on `L0` via a 2-step `±2` then `±1`
@@ -660,17 +683,14 @@ pub fn flow_pm_l0_int_refine(
     }
 
     let src_mad = src_abs_sum * (1.0 / 196.0);
-    let tau_flat = fmax(0.004, 1.20 * local_sigma);
-    if src_mad < tau_flat {
+    if src_mad < 0.001 {
         write_unchecked(out_flow, self_idx, anchor_x as f32);
         write_unchecked(out_flow, self_idx + 1, anchor_y as f32);
         write_unchecked(out_flow, self_idx + 2, read_unchecked(in_flow_l1, self_idx + 2));
         return;
     }
 
-    let mut best_vx = anchor_x;
-    let mut best_vy = anchor_y;
-    let mut best_cost = eval_l0_mrsad_14x14(
+    let anchor_sad = eval_l0_mrsad_14x14(
         dir,
         prev_l0,
         curr_l0,
@@ -678,15 +698,25 @@ pub fn flow_pm_l0_int_refine(
         push.height,
         origin_x,
         origin_y,
-        best_vx,
-        best_vy,
+        anchor_x,
+        anchor_y,
+    );
+    let mut best_vx = anchor_x;
+    let mut best_vy = anchor_y;
+    let mut best_sad = anchor_sad;
+    let mut best_score = score_l0_candidate(
+        anchor_sad,
+        anchor_x,
+        anchor_y,
         med_x,
         med_y,
+        anchor_x,
+        anchor_y,
         smooth_weight,
     );
 
     if med_x != best_vx || med_y != best_vy {
-        let med_cost = eval_l0_mrsad_14x14(
+        let med_sad = eval_l0_mrsad_14x14(
             dir,
             prev_l0,
             curr_l0,
@@ -696,19 +726,27 @@ pub fn flow_pm_l0_int_refine(
             origin_y,
             med_x,
             med_y,
+        );
+        let med_score = score_l0_candidate(
+            med_sad,
             med_x,
             med_y,
+            med_x,
+            med_y,
+            anchor_x,
+            anchor_y,
             smooth_weight,
         );
-        if med_cost < best_cost {
-            best_cost = med_cost;
+        if med_score < best_score {
+            best_score = med_score;
+            best_sad = med_sad;
             best_vx = med_x;
             best_vy = med_y;
         }
     }
 
     if best_vx != 0 || best_vy != 0 {
-        let zero_cost = eval_l0_mrsad_14x14(
+        let zero_sad = eval_l0_mrsad_14x14(
             dir,
             prev_l0,
             curr_l0,
@@ -718,12 +756,11 @@ pub fn flow_pm_l0_int_refine(
             origin_y,
             0,
             0,
-            med_x,
-            med_y,
-            smooth_weight,
         );
-        if zero_cost < best_cost {
-            best_cost = zero_cost;
+        let zero_score = score_l0_candidate(zero_sad, 0, 0, med_x, med_y, anchor_x, anchor_y, smooth_weight);
+        if zero_score < best_score {
+            best_score = zero_score;
+            best_sad = zero_sad;
             best_vx = 0;
             best_vy = 0;
         }
@@ -740,7 +777,7 @@ pub fn flow_pm_l0_int_refine(
                 if ox != 0 || oy != 0 {
                     let cand_x = cx + ox;
                     let cand_y = cy + oy;
-                    let cost = eval_l0_mrsad_14x14(
+                    let cand_sad = eval_l0_mrsad_14x14(
                         dir,
                         prev_l0,
                         curr_l0,
@@ -750,12 +787,20 @@ pub fn flow_pm_l0_int_refine(
                         origin_y,
                         cand_x,
                         cand_y,
+                    );
+                    let cand_score = score_l0_candidate(
+                        cand_sad,
+                        cand_x,
+                        cand_y,
                         med_x,
                         med_y,
+                        anchor_x,
+                        anchor_y,
                         smooth_weight,
                     );
-                    if cost < best_cost {
-                        best_cost = cost;
+                    if cand_score < best_score {
+                        best_score = cand_score;
+                        best_sad = cand_sad;
                         best_vx = cand_x;
                         best_vy = cand_y;
                     }
@@ -767,7 +812,15 @@ pub fn flow_pm_l0_int_refine(
         step >>= 1;
     }
 
+    let moved_from_anchor = (best_vx != anchor_x) || (best_vy != anchor_y);
+    let gain_ok = (best_sad < 0.93 * src_mad) && (best_sad < 0.95 * anchor_sad);
+    if moved_from_anchor && !gain_ok {
+        best_vx = anchor_x;
+        best_vy = anchor_y;
+        best_sad = anchor_sad;
+    }
+
     write_unchecked(out_flow, self_idx, best_vx as f32);
     write_unchecked(out_flow, self_idx + 1, best_vy as f32);
-    write_unchecked(out_flow, self_idx + 2, best_cost);
+    write_unchecked(out_flow, self_idx + 2, best_sad);
 }

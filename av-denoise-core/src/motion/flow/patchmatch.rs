@@ -201,6 +201,8 @@ pub(crate) fn run_patchmatch<'a>(
         prev_chroma.whole(),
         curr_chroma.whole(),
         pm_scratch.ping.whole(),
+        prev_guide.pyramid_sigma.whole(),
+        curr_guide.pyramid_sigma.whole(),
     ];
     client.dispatch_indirect(&IndirectLaunch {
         kernel: &FLOW_PM_INIT_COARSE,

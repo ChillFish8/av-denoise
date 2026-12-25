@@ -1,12 +1,12 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::pack_chroma_u16x2;
+use super::{pack_chroma_u16x2, sample_sigma_median5};
 #[cfg(target_arch = "spirv")]
 use super::{ternary_census_dist, unpack_chroma_u16x2};
 #[cfg(target_arch = "spirv")]
 use crate::helpers::fmin;
-use crate::helpers::{fround, read_unchecked, sclamp, sync_cube, to_i32_fast, write_unchecked};
+use crate::helpers::{fmax, fround, read_unchecked, sclamp, sync_cube, to_i32_fast, write_unchecked};
 
 /// Workgroup side for PatchMatch kernels.
 const TILE: u32 = 16;
@@ -392,6 +392,8 @@ pub fn flow_pm_init_coarse(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_chroma: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] curr_chroma: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] prev_sigma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] curr_sigma: &[f32],
     #[spirv(workgroup)] ref_luma_packed: &mut [u32; REF_LUMA_WORDS],
     #[spirv(workgroup)] ref_census: &mut [u32; REF_LEN],
     #[spirv(workgroup)] ref_chroma: &mut [u32; REF_LEN],
@@ -510,6 +512,13 @@ pub fn flow_pm_init_coarse(
         return;
     }
 
+    let local_sigma = if dir == 0 {
+        sample_sigma_median5(prev_sigma, push.level_offset, push.width, push.height, px, py, 1)
+    } else {
+        sample_sigma_median5(curr_sigma, push.level_offset, push.width, push.height, px, py, 1)
+    };
+    let penalty_step = fmax(COARSE_MAG_PENALTY, 0.25 * local_sigma);
+
     let mut best_vx = 0_i32;
     let mut best_vy = 0_i32;
     let mut best_cost = eval_patch_cost_tiled(
@@ -533,7 +542,7 @@ pub fn flow_pm_init_coarse(
         let mut vx = -COARSE_RADIUS;
         while vx <= COARSE_RADIUS {
             if vx != 0 || vy != 0 {
-                let mag_penalty = COARSE_MAG_PENALTY * (vx.abs() + vy.abs()) as f32;
+                let mag_penalty = penalty_step * (vx.abs() + vy.abs()) as f32;
                 let cost = eval_patch_cost_tiled(
                     ref_luma_packed,
                     ref_census,
