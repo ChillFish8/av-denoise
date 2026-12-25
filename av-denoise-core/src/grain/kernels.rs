@@ -1,6 +1,20 @@
 use super::GrainGeometry;
-use super::consts::{AUTOCOV_LEN, CELL, GROUPED_AUTOCOV_LEN, PARTIAL_LEN, REDUCE_THREADS, STD_BUCKETS};
-use crate::gpu::shader_index::{GRAIN_MEASURE, GRAIN_REDUCE_PARTIALS, GRAIN_SAVE_VECTORS};
+use super::consts::{
+    AUTOCOV_LEN,
+    CELL,
+    GROUPED_AUTOCOV_LEN,
+    PARTIAL_LEN,
+    REDUCE_THREADS,
+    SPATIAL_CELL,
+    STD_BUCKETS,
+    spatial_cell_count,
+};
+use crate::gpu::shader_index::{
+    GRAIN_MEASURE,
+    GRAIN_REDUCE_PARTIALS,
+    GRAIN_SAVE_VECTORS,
+    GRAIN_SPATIAL_MEASURE,
+};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
 use crate::noise::check_bytes;
 
@@ -9,6 +23,10 @@ const SAVE_THREADS: u32 = 256;
 
 /// The sample std's divisor, one less than the pixels of a cell.
 const STD_DIVISOR: f32 = 63.0;
+
+/// The sample std's divisor for `16x16` plane-detrended spatial AR (`256 - 3` DoF).
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+const SPATIAL_STD_DIVISOR: f32 = 253.0;
 
 /// The odd horizontal period of the unitary periodic-sinc phase shift.
 const SHIFT_W_DIVISOR: f32 = 25.0;
@@ -33,6 +51,10 @@ const _: () = assert!(
 const _: () = assert!(
     GRAIN_MEASURE.binding_slots() == MEASURE_SLOTS,
     "grain_measure binds its six slots"
+);
+const _: () = assert!(
+    GRAIN_SPATIAL_MEASURE.workgroup[0] == SPATIAL_CELL && GRAIN_SPATIAL_MEASURE.workgroup[1] == SPATIAL_CELL,
+    "grain_spatial_measure runs one thread per pixel of a 16x16 cell"
 );
 const _: () = assert!(
     GRAIN_REDUCE_PARTIALS.workgroup[0] == REDUCE_THREADS,
@@ -337,6 +359,101 @@ pub(crate) fn run_grain_measure_plan(
     let cells = (geometry.width / CELL) * (geometry.height / CELL);
 
     run_grain_measure(client, geometry, frame, plan, buffers)?;
+
+    let partials = buffers.partials.whole();
+    let chunk = buffers.autocov.whole();
+
+    run_grain_reduce_partials(client, partials, chunk, record_offset, cells)
+}
+
+/// Buffers for `16x16` plane-detrended spatial AR measurement.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) struct SpatialTableBuffers<'a> {
+    /// The std bucket edges.
+    pub edges: &'a GpuBuffer,
+    /// Per-cell partials (`spatial_cell_count(w, h) * PARTIAL_LEN`), overwritten unconditionally.
+    pub partials: &'a GpuBuffer,
+    /// The chunk's grouped spatial AR records, one set per plane of each frame.
+    pub autocov: &'a GpuBuffer,
+}
+
+/// Queues the `16x16` plane-detrended spatial AR measurement of one plane of `frame`.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) fn run_grain_spatial_measure(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &GrainFrame,
+    plan: &TablePlan,
+    buffers: &SpatialTableBuffers,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_SPATIAL_MEASURE;
+    check_index(kernel, "ring frames", frame.frame_slot, geometry.ring_frames)?;
+    check_index(kernel, "channels", plan.channel, geometry.channels)?;
+
+    let width = geometry.width;
+    let height = geometry.height;
+    let cells_x = width / SPATIAL_CELL;
+    let cells_y = height / SPATIAL_CELL;
+    let frame_bytes = u64::from(width * height * geometry.channels) * WORD_BYTES;
+    let ring_bytes = frame_bytes * u64::from(geometry.ring_frames);
+    let edges_bytes = EDGES_LEN * WORD_BYTES;
+    let partials_bytes = spatial_cell_count(width, height) * PARTIAL_LEN as u64 * WORD_BYTES;
+
+    let checks = [
+        ("ring bytes", ring_bytes, frame.input),
+        ("output bytes", frame_bytes, frame.output),
+        ("edge bytes", edges_bytes, buffers.edges),
+        ("partial bytes", partials_bytes, buffers.partials),
+    ];
+    for (what, bytes, buffer) in checks {
+        check_bytes(kernel.name, what, bytes, buffer.whole())?;
+    }
+
+    if (cells_x == 0) | (cells_y == 0) {
+        return Ok(());
+    }
+
+    let spec = [
+        width,
+        height,
+        geometry.channels,
+        plan.channel,
+        u32::from(plan.luma_band),
+        SPATIAL_STD_DIVISOR.to_bits(),
+    ];
+    let push = [frame.frame_slot];
+    let bindings = [
+        frame.input.range(0, ring_bytes),
+        frame.output.range(0, frame_bytes),
+        buffers.edges.range(0, edges_bytes),
+        buffers.partials.range(0, partials_bytes),
+    ];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [cells_x, cells_y, 1],
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Queues the `16x16` spatial AR measure of one plane of `frame` into slot `frame_plane`, then
+/// reduces its partials into the slot's grouped records.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) fn run_grain_spatial_measure_plan(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &GrainFrame,
+    plan: &TablePlan,
+    buffers: &SpatialTableBuffers,
+    frame_plane: u32,
+) -> Result<(), GpuError> {
+    let record_offset = frame_plane * GROUPED_AUTOCOV_LEN as u32;
+    let cells = spatial_cell_count(geometry.width, geometry.height) as u32;
+
+    run_grain_spatial_measure(client, geometry, frame, plan, buffers)?;
 
     let partials = buffers.partials.whole();
     let chunk = buffers.autocov.whole();

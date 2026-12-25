@@ -1,5 +1,7 @@
 /// Side length of a measured block in pixels.
 pub(crate) const CELL: u32 = 8;
+/// Side length of a `16x16` plane-detrended spatial AR cell in pixels.
+pub(crate) const SPATIAL_CELL: u32 = 16;
 pub(crate) const STD_BUCKETS: usize = 64;
 /// The 46 half-plane autocovariance lags, with `dy` in `0..=3` and `dx` in `-6..=6`.
 pub(crate) const LAG_COUNT: usize = 46;
@@ -161,6 +163,12 @@ pub(crate) fn pattern_words() -> Vec<u32> {
 /// The whole 8x8 cells of a `width` by `height` plane.
 pub(crate) fn cell_count(width: u32, height: u32) -> u64 {
     u64::from(width / CELL) * u64::from(height / CELL)
+}
+
+/// The whole 16x16 spatial AR cells of a `width` by `height` plane.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into GrainExport in Task 7"))]
+pub(crate) fn spatial_cell_count(width: u32, height: u32) -> u64 {
+    u64::from(width / SPATIAL_CELL) * u64::from(height / SPATIAL_CELL)
 }
 
 /// Blocks of cells the persist kernel covers.

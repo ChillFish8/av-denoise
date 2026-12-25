@@ -25,6 +25,8 @@ mod runs;
 mod seeds;
 mod segment;
 mod snapshot;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod spatial_measure;
 mod synthetic;
 mod table;
 mod template;

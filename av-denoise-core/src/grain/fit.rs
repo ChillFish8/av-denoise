@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::consts::{
     AR_COEFFS,
     AR_OFFSETS,
@@ -137,6 +139,140 @@ pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
     };
 
     let zero_lag = record[0];
+    for (sum, &value) in corrected.iter_mut().zip(&rho) {
+        *sum = value * zero_lag;
+    }
+
+    corrected
+}
+
+/// Exact `46 x 46` plane-projection bias matrix for `16x16` plane-detrended autocovariance,
+/// including non-orthogonal shifted halo cross-terms `K(p + d, q)`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into Frozen AR solver in Task 8")
+)]
+fn plane_bias_matrix_16() -> &'static [[f64; LAG_COUNT]; LAG_COUNT] {
+    static MATRIX: OnceLock<[[f64; LAG_COUNT]; LAG_COUNT]> = OnceLock::new();
+    MATRIX.get_or_init(|| {
+        const SIDE: i32 = 16;
+        const AREA: f64 = 256.0;
+        const COORD_SS: f64 = 5440.0;
+        let mut matrix = [[0.0_f64; LAG_COUNT]; LAG_COUNT];
+
+        let kernel =
+            |rx: f64, ry: f64, qx: f64, qy: f64| -> f64 { 1.0 / AREA + (rx * qx + ry * qy) / COORD_SS };
+
+        for (lag_idx, &(dy, dx)) in LAGS.iter().enumerate() {
+            let row = &mut matrix[lag_idx];
+            let dx_f = f64::from(dx);
+            let dy_f = f64::from(dy);
+
+            // Term 1a & 1b: mean_{p in C} sum_{q in C} [K(p, q) R(q - p - d) + K(p + d, q) R(q - p)].
+            for py in 0..SIDE {
+                let vp = f64::from(py) - 7.5;
+                for px in 0..SIDE {
+                    let up = f64::from(px) - 7.5;
+                    for qy in 0..SIDE {
+                        let oy = qy - py;
+                        if oy.abs() > 6 {
+                            continue;
+                        }
+                        let vq = f64::from(qy) - 7.5;
+                        for qx in 0..SIDE {
+                            let ox = qx - px;
+                            if ox.abs() > 12 {
+                                continue;
+                            }
+                            let uq = f64::from(qx) - 7.5;
+
+                            if let Some(lane) = measured_lane(oy - dy, ox - dx) {
+                                row[lane] += kernel(up, vp, uq, vq) / AREA;
+                            }
+                            if let Some(lane) = measured_lane(oy, ox) {
+                                row[lane] += kernel(up + dx_f, vp + dy_f, uq, vq) / AREA;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Term 2: -sum_{q1, q2 in C} W_d(q1, q2) R(q2 - q1).
+            for q1y in 0..SIDE {
+                let v1 = f64::from(q1y) - 7.5;
+                for q1x in 0..SIDE {
+                    let u1 = f64::from(q1x) - 7.5;
+                    for q2y in (q1y - 3).max(0)..=(q1y + 3).min(SIDE - 1) {
+                        let v2 = f64::from(q2y) - 7.5;
+                        for q2x in (q1x - 6).max(0)..=(q1x + 6).min(SIDE - 1) {
+                            let Some(lane) = measured_lane(q2y - q1y, q2x - q1x) else {
+                                continue;
+                            };
+                            let u2 = f64::from(q2x) - 7.5;
+                            let w_d = (1.0 / AREA) * (1.0 / AREA + (dx_f * u2 + dy_f * v2) / COORD_SS)
+                                + (u1 * u2 + v1 * v2) / (AREA * COORD_SS);
+                            row[lane] -= w_d;
+                        }
+                    }
+                }
+            }
+        }
+
+        matrix
+    })
+}
+
+/// Undoes the plane-detrending bias of `16x16` spatial AR autocovariance records.
+///
+/// The result holds unbiased `rho` scaled by the measured zero-lag sum, then the unchanged pixel
+/// count.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into Frozen AR solver in Task 8")
+)]
+pub(crate) fn undo_plane_removal_16(record: &[f64]) -> Vec<f64> {
+    let mut corrected = record.to_vec();
+    if record.len() < LAG_COUNT {
+        return corrected;
+    }
+
+    let zero_lag = record[0];
+    if !zero_lag.is_finite() || zero_lag <= 0.0 {
+        return corrected;
+    }
+
+    let mut measured = [0.0_f64; LAG_COUNT];
+    for (dst, &sum) in measured.iter_mut().zip(&record[..LAG_COUNT]) {
+        if !sum.is_finite() {
+            return corrected;
+        }
+        *dst = sum / zero_lag;
+    }
+
+    let bias_matrix = plane_bias_matrix_16();
+    let mut rho = measured;
+    rho[0] = 1.0;
+
+    for _ in 0..MEAN_REMOVAL_ROUNDS {
+        let mut bias_0 = 0.0;
+        for (coeff, &rho_val) in bias_matrix[0].iter().zip(&rho) {
+            bias_0 += coeff * rho_val;
+        }
+        let mut next = [0.0_f64; LAG_COUNT];
+        for (lag, (dst, &measured_lag)) in next.iter_mut().zip(&measured).enumerate() {
+            let mut bias_lag = 0.0;
+            for (coeff, &rho_val) in bias_matrix[lag].iter().zip(&rho) {
+                bias_lag += coeff * rho_val;
+            }
+            *dst = measured_lag * (1.0 - bias_0) + bias_lag;
+        }
+        rho = next;
+    }
+
+    if !rho.iter().all(|value| value.is_finite()) {
+        return corrected;
+    }
+
     for (sum, &value) in corrected.iter_mut().zip(&rho) {
         *sum = value * zero_lag;
     }

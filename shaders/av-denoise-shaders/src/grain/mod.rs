@@ -1,6 +1,7 @@
 pub mod measure;
 pub mod persistence;
 pub mod seed_score;
+pub mod spatial_measure;
 
 use crate::helpers::read_unchecked;
 
