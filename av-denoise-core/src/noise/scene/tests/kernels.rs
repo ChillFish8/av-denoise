@@ -1,6 +1,7 @@
 use super::cells::{
     check_a_fully_held_stack_reads_nan,
     check_cells_match_host_reference,
+    check_clean_panning_stack_reports_multiple_looks_and_zero_level,
     check_faint_grain_on_a_bright_plate_matches_host_reference,
     check_fractional_pan_keeps_the_level,
     check_held_frames_on_twos_read_the_true_level,
@@ -261,6 +262,14 @@ fn spatial_mad_rejects_moving_edge_outliers_in_cell_on_rust_gpu() {
 fn spatial_dct_bands_separate_white_and_coarse_grain_on_rust_gpu() {
     let gpu = test_gpu_client();
     check_spatial_dct_bands_separate_white_and_coarse_grain(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+#[test]
+fn clean_panning_stack_reports_multiple_looks_and_zero_level() {
+    let gpu = test_gpu_client();
+    check_clean_panning_stack_reports_multiple_looks_and_zero_level(|stack| {
+        rust_gpu_cell_readings(&gpu, stack)
+    });
 }
 
 /// A zeroed pass ring, a flat plane and a readings buffer for the launch checks.

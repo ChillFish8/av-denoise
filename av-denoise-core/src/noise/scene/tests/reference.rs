@@ -138,6 +138,19 @@ fn shifted_cell(
     vector: [i32; 2],
     offset: [f32; 2],
 ) -> Vec<f64> {
+    if offset[0].abs() < 1.0e-6 && offset[1].abs() < 1.0e-6 {
+        let mut cell = Vec::with_capacity(CELL_PIXELS);
+        for row in 0..CELL {
+            for column in 0..CELL {
+                let x = origin[0] + vector[0] + column as i32;
+                let y = origin[1] + vector[1] + row as i32;
+                cell.push(stack.sample_channel(plane, x, y, stride, channel_offset));
+            }
+        }
+
+        return cell;
+    }
+
     let tile_x = origin[0] + vector[0] - SHIFT_MARGIN;
     let tile_y = origin[1] + vector[1] - SHIFT_MARGIN;
     let mut tile = vec![0.0; SHIFT_TILE * SHIFT_TILE];
@@ -212,6 +225,7 @@ fn mean_squared_difference(first: &[f64], second: &[f64]) -> f64 {
 /// One live frame of a cell stack.
 struct Frame {
     lag: i32,
+    still: bool,
     samples: Vec<f64>,
 }
 
@@ -251,7 +265,8 @@ fn merge_repeats(frames: &[Frame]) -> (Vec<usize>, usize) {
     for index in order {
         let neighbour = towards_centre(frames, index);
         let difference = mean_squared_difference(&frames[index].samples, &frames[neighbour].samples);
-        if difference <= threshold {
+        let allow_merge = threshold > 0.0 || frames[index].still;
+        if allow_merge && difference <= threshold {
             groups[index] = groups[neighbour];
             continue;
         }
@@ -362,6 +377,7 @@ fn read_cell_sampled(
     );
     let mut frames = vec![Frame {
         lag: 0,
+        still: true,
         samples: centre,
     }];
     let mut speeds = Vec::new();
@@ -383,13 +399,15 @@ fn read_cell_sampled(
             [whole_x, whole_y],
             [frac_x, frac_y],
         );
+        let distance = f64::from(member.lag.unsigned_abs());
+        let moved_distance = moved_x.hypot(moved_y);
         frames.push(Frame {
             lag: member.lag,
+            still: moved_distance < 0.5 * distance,
             samples,
         });
 
-        let distance = f64::from(member.lag.unsigned_abs());
-        let speed = moved_x.hypot(moved_y) / distance;
+        let speed = moved_distance / distance;
         speeds.push(speed);
     }
 
@@ -397,6 +415,7 @@ fn read_cell_sampled(
         .iter()
         .map(|frame| Frame {
             lag: frame.lag,
+            still: frame.still,
             samples: demeaned_samples(&frame.samples),
         })
         .collect();

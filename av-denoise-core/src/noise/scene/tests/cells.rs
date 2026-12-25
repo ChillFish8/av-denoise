@@ -523,3 +523,86 @@ pub(super) fn check_spatial_dct_bands_separate_white_and_coarse_grain(run: impl 
         "coarse mid {coarse_mid} should exceed 2.5 * fine {coarse_fine}"
     );
 }
+
+pub(super) fn check_clean_panning_stack_reports_multiple_looks_and_zero_level(
+    run: impl Fn(&HostStack) -> Readings,
+) {
+    let base = &fbm_frames(SIDE, SIDE, &[(0, 0)])[0];
+    let shifted_plane = |dx: i32, dy: i32| -> Vec<f32> {
+        let side = SIDE as i32;
+        let mut out = vec![0.0_f32; (SIDE * SIDE) as usize];
+        for y in 0..side {
+            let src_y = (y - dy).clamp(0, side - 1) as usize;
+            for x in 0..side {
+                let src_x = (x - dx).clamp(0, side - 1) as usize;
+                out[(y * side + x) as usize] = base.samples[src_y * SIDE as usize + src_x];
+            }
+        }
+        out
+    };
+    let members = CENTRED_LAGS
+        .iter()
+        .map(|lag| {
+            let dx = lag * 3;
+            let dy = -lag;
+            let plane = shifted_plane(dx, dy);
+            uniform_member(SIDE, SIDE, *lag, plane, (f64::from(dx), f64::from(dy)))
+        })
+        .collect();
+    let panning = HostStack {
+        width: SIDE,
+        height: SIDE,
+        centre: base.samples.clone(),
+        members,
+    };
+
+    let gpu_pan = run(&panning);
+    let host_pan = host_cell_readings(&panning);
+    assert_readings_match(&gpu_pan, &host_pan, "clean panning");
+
+    let cells = SIDE / 8;
+    for (index, reading) in gpu_pan.iter().enumerate() {
+        let cell_x = index as u32 % cells;
+        let cell_y = index as u32 / cells;
+        if !(EDGE_CELLS..cells - EDGE_CELLS).contains(&cell_x)
+            || !(EDGE_CELLS..cells - EDGE_CELLS).contains(&cell_y)
+        {
+            continue;
+        }
+        assert!(
+            reading[LOOKS as usize] >= 2.0,
+            "interior cell {index} should have looks >= 2.0, got {}",
+            reading[LOOKS as usize]
+        );
+        assert!(
+            reading[LEVEL as usize].is_finite() && reading[LEVEL as usize] <= 1.0e-12,
+            "interior cell {index} should have near-zero level, got {}",
+            reading[LEVEL as usize]
+        );
+    }
+
+    let static_members = CENTRED_LAGS
+        .iter()
+        .map(|lag| uniform_member(SIDE, SIDE, *lag, base.samples.clone(), (0.0, 0.0)))
+        .collect();
+    let static_stack = HostStack {
+        width: SIDE,
+        height: SIDE,
+        centre: base.samples.clone(),
+        members: static_members,
+    };
+    let gpu_static = run(&static_stack);
+    let host_static = host_cell_readings(&static_stack);
+    assert_readings_match(&gpu_static, &host_static, "clean static");
+
+    for (index, reading) in gpu_static.iter().enumerate() {
+        assert_eq!(
+            reading[LOOKS as usize], 1.0,
+            "static cell {index} should stay looks == 1.0"
+        );
+        assert!(
+            reading[LEVEL as usize].is_nan(),
+            "static cell {index} should stay level == NaN"
+        );
+    }
+}

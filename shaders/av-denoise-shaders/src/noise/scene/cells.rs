@@ -286,6 +286,7 @@ pub fn scene_cell_readings(
 
     let mut lags = [0_i32; STACK_FRAMES as usize];
     let mut member_live = [0_u32; STACK_MEMBERS as usize];
+    let mut member_still = [0_u32; STACK_MEMBERS as usize];
     let mut places = [MemberPlace::ZERO; STACK_MEMBERS as usize];
     let mut speeds = [0.0_f32; STACK_MEMBERS as usize];
     let mut speed_count = 0_u32;
@@ -331,6 +332,7 @@ pub fn scene_cell_readings(
             let moved_square = ffma(moved_x, moved_x, moved_y_square);
             let distance = fsqrt(moved_square);
             let lag_frames = entry.lag.abs() as f32;
+            member_still[index] = u32::from(distance < 0.5 * lag_frames);
             write_unchecked(&mut speeds, speed_count, distance / lag_frames);
             speed_count += 1;
         }
@@ -455,6 +457,7 @@ pub fn scene_cell_readings(
     let neighbourhood = Neighbourhood {
         lags: &lags,
         live: &live,
+        still: &member_still,
         neighbours: &neighbours,
         differences: &neighbour_differences,
     };
@@ -691,6 +694,7 @@ fn towards_centre(lags: &[i32; 5], live: &[u32; 5], member: u32) -> u32 {
 struct Neighbourhood<'a> {
     lags: &'a [i32; 5],
     live: &'a [u32; 5],
+    still: &'a [u32; 4],
     neighbours: &'a [u32; 4],
     differences: &'a [f32; 4],
 }
@@ -717,7 +721,8 @@ fn merge_repeats(neighbourhood: &Neighbourhood, threshold: f32, groups: &mut [u3
             let at_distance = neighbourhood.lags[index].unsigned_abs() == distance;
             let is_live = neighbourhood.live[index] != 0;
             if is_live & at_distance {
-                if neighbourhood.differences[index] <= threshold {
+                let allow_merge = (threshold > 0.0) || (neighbourhood.still[index] != 0);
+                if allow_merge & (neighbourhood.differences[index] <= threshold) {
                     let neighbour = neighbourhood.neighbours[index];
                     groups[index] = read_unchecked(groups, neighbour);
                 } else {
