@@ -1,11 +1,11 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::hash_u32;
 use super::pm_init::eval_patch_cost_global;
+use super::{hash_u32, sample_sigma_median5};
 #[cfg(target_arch = "spirv")]
-use crate::helpers::{fmax, fmin};
-use crate::helpers::{fround, read_unchecked, sclamp, to_i32_fast, write_unchecked};
+use crate::helpers::fmin;
+use crate::helpers::{fmax, fround, read_unchecked, sclamp, to_i32_fast, write_unchecked};
 
 /// Push constants for `flow_pm_propagate` and `flow_pm_refine`.
 #[derive(Clone, Copy)]
@@ -554,16 +554,12 @@ pub fn flow_pm_l0_int_refine(
     let block_idx = by * push.l1_width + bx;
     let self_idx = base + block_idx * 3;
     let local_sigma = if dir == 0 {
-        read_unchecked(prev_sigma, block_idx)
+        sample_sigma_median5(prev_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
     } else {
-        read_unchecked(curr_sigma, block_idx)
+        sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
     };
-    let excess_sigma = if local_sigma > 0.010 {
-        local_sigma - 0.010
-    } else {
-        0.0
-    };
-    let smooth_weight = 0.0003 + 0.25 * excess_sigma;
+    let excess_sigma = fmax(local_sigma - 0.0035, 0.0);
+    let smooth_weight = 0.0003 + 0.75 * excess_sigma;
     let anchor_x = to_i32_fast(fround(read_unchecked(in_flow_l1, self_idx))) * 4;
     let anchor_y = to_i32_fast(fround(read_unchecked(in_flow_l1, self_idx + 1))) * 4;
 

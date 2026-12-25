@@ -32,3 +32,35 @@ pub(super) fn gaussian_noise(len: usize, sigma: f32, seed: u32) -> Vec<f32> {
 
     output
 }
+
+pub(super) fn ar1_noise(width: u32, height: u32, sigma: f32, rho: f32, seed: u32) -> Vec<f32> {
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let eps = gaussian_noise(width_usize * height_usize, 1.0, seed);
+    let scale = (1.0 - rho * rho).sqrt();
+    let mut horiz = vec![0.0_f32; width_usize * height_usize];
+
+    for row in 0..height_usize {
+        let base = row * width_usize;
+        horiz[base] = eps[base];
+        for col in 1..width_usize {
+            horiz[base + col] = rho * horiz[base + col - 1] + scale * eps[base + col];
+        }
+    }
+
+    let mut output = vec![0.0_f32; width_usize * height_usize];
+    for col in 0..width_usize {
+        output[col] = horiz[col];
+        for row in 1..height_usize {
+            let idx = row * width_usize + col;
+            let prev_idx = (row - 1) * width_usize + col;
+            output[idx] = rho * output[prev_idx] + scale * horiz[idx];
+        }
+    }
+
+    for sample in &mut output {
+        *sample *= sigma;
+    }
+
+    output
+}

@@ -12,7 +12,7 @@ pub mod subpixel;
 pub use super::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
 use crate::helpers::bit_count;
 #[cfg(target_arch = "spirv")]
-use crate::helpers::{clamp_fast, ffloor, flog, fmax, read_unchecked, sclamp, to_i32_fast};
+use crate::helpers::{clamp_fast, ffloor, flog, fmax, fmin, read_unchecked, sclamp, to_i32_fast};
 
 /// Shadow-expansion gain in the perceptual log-luma transfer `ln(1 + alpha * I) / ln(1 + alpha)`.
 pub(crate) const PERC_ALPHA: f32 = 16.0;
@@ -24,7 +24,7 @@ pub(crate) const INV_LN_17: f32 = 0.352_956_12;
 pub(crate) const CENSUS_TAU_MIN: f32 = 1.5 / 255.0;
 
 /// Multiplier converting local `L1` noise sigma to Ternary Census deadzone.
-pub(crate) const CENSUS_TAU_SCALE: f32 = 2.0;
+pub(crate) const CENSUS_TAU_SCALE: f32 = 3.6;
 
 /// Pair stats word index holding accumulated pair flags.
 pub(crate) const STATS_PAIR_FLAGS: u32 = 0;
@@ -156,4 +156,50 @@ pub(crate) fn bilinear_sample_vec2(
     let bot_y = vy01 + (vy11 - vy01) * frac_x;
 
     (top_x + (bot_x - top_x) * frac_y, top_y + (bot_y - top_y) * frac_y)
+}
+
+/// Exact branchless median of five `f32` values.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn median5(a: f32, b: f32, c: f32, d: f32, e: f32) -> f32 {
+    let lo1 = fmin(a, b);
+    let hi1 = fmax(a, b);
+    let lo2 = fmin(c, d);
+    let hi2 = fmax(c, d);
+    let mid1 = fmax(lo1, lo2);
+    let mid2 = fmin(hi1, hi2);
+    let m_lo = fmin(mid1, mid2);
+    let m_hi = fmax(mid1, mid2);
+
+    fmax(m_lo, fmin(m_hi, e))
+}
+
+/// Edge-preserving 5-tap cross median of `pyramid_sigma` at `stride` pixels.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn sample_sigma_median5(
+    sigma_buf: &[f32],
+    level_offset: u32,
+    width: u32,
+    height: u32,
+    px: u32,
+    py: u32,
+    stride: i32,
+) -> f32 {
+    let max_x = width as i32 - 1;
+    let max_y = height as i32 - 1;
+    let ix = px as i32;
+    let iy = py as i32;
+    let lx = sclamp(ix - stride, 0, max_x) as u32;
+    let rx = sclamp(ix + stride, 0, max_x) as u32;
+    let uy = sclamp(iy - stride, 0, max_y) as u32;
+    let dy = sclamp(iy + stride, 0, max_y) as u32;
+
+    let center = read_unchecked(sigma_buf, level_offset + py * width + px);
+    let left = read_unchecked(sigma_buf, level_offset + py * width + lx);
+    let right = read_unchecked(sigma_buf, level_offset + py * width + rx);
+    let up = read_unchecked(sigma_buf, level_offset + uy * width + px);
+    let down = read_unchecked(sigma_buf, level_offset + dy * width + px);
+
+    median5(center, left, right, up, down)
 }

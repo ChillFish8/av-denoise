@@ -1,7 +1,7 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{active_trit_count, bilinear_sample_f32};
+use super::{active_trit_count, bilinear_sample_f32, sample_sigma_median5};
 use crate::helpers::{clamp_fast, fsqrt, read_unchecked, sclamp, sync_cube, write_unchecked};
 
 /// Threads per workgroup for `flow_ic_subpixel` (4 pixels of the 16x16 window per thread).
@@ -185,11 +185,11 @@ pub fn flow_ic_subpixel(
     let h11 = reduce_sum_64(local_idx, h11_part, red);
 
     let sigma_l1 = if dir == 0 {
-        read_unchecked(prev_sigma, block_idx)
+        sample_sigma_median5(prev_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
     } else {
-        read_unchecked(curr_sigma, block_idx)
+        sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
     };
-    let eps_noise = 8.0 * sigma_l1 * sigma_l1 + 1.0e-6;
+    let eps_noise = 64.0 * sigma_l1 * sigma_l1 + 1.0e-6;
     let trace = h00 + h11;
     let reg = eps_noise + push.ic_beta * trace;
 

@@ -17,7 +17,7 @@ pub(crate) const FLOW_L0_ALPHA: f32 = 16.0;
 pub(crate) const CENSUS_TAU_MIN: f32 = 1.5 / 255.0;
 
 /// Multiplier converting local `L1` noise sigma to Ternary Census deadzone.
-pub(crate) const CENSUS_TAU_SCALE: f32 = 2.0;
+pub(crate) const CENSUS_TAU_SCALE: f32 = 3.6;
 
 /// Resolution threshold above which `L4` (1/32 scale) is added to the guide pyramid.
 pub(crate) const L4_RESOLUTION_THRESHOLD: u32 = 2048;

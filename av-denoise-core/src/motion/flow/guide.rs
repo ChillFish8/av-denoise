@@ -164,6 +164,7 @@ struct CensusPush {
     level_offset: u32,
     tau_min: f32,
     tau_scale: f32,
+    sigma_stride: u32,
 }
 
 const _: () = assert!(size_of::<PrefilterPush>() == FLOW_GUIDE_PREFILTER.push_bytes as usize);
@@ -243,6 +244,7 @@ pub(crate) fn build_guide_frame(
             level_offset: level.offset_words,
             tau_min,
             tau_scale,
+            sigma_stride: (16 / level.scale).max(1),
         };
         let census_groups = [
             level.width.div_ceil(GUIDE_TILE),

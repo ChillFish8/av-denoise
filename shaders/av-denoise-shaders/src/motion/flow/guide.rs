@@ -1,8 +1,20 @@
+use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::luma_perceptual;
-use crate::helpers::{fexp, fmax, read_unchecked, sclamp, sync_cube, write_unchecked};
+use super::{luma_perceptual, sample_sigma_median5};
+use crate::helpers::{
+    clamp_fast,
+    fexp,
+    fmax,
+    read_unchecked,
+    sclamp,
+    sync_cube,
+    workgroup_atomic_add_u32,
+    write_unchecked,
+};
+#[cfg(target_arch = "spirv")]
+use crate::helpers::{flog, to_u32_fast};
 
 /// Workgroup side for Stage 0 guide kernels.
 const TILE: u32 = 16;
@@ -19,14 +31,23 @@ const PADDED_LEN: usize = (PADDED_SIDE * PADDED_SIDE) as usize;
 /// Workgroup shared element count (`16 * 16 = 256`).
 const TILE_LEN: usize = (TILE * TILE) as usize;
 
+/// Number of log-spaced bins used for workgroup median noise estimation.
+pub(super) const HIST_BINS: usize = 64;
+
+/// Lower magnitude threshold mapped to exact zero bin `0`.
+const HIST_MIN: f32 = 1.0e-4;
+
+/// `ln(HIST_MIN)` for log-histogram binning.
+const LOG_HIST_MIN: f32 = -9.210_34;
+
+/// `ln(0.5 / 1e-4) = ln(5000)` spanning `1e-4..=0.5`.
+const LOG_HIST_SPAN: f32 = 8.517_193;
+
+/// Reciprocal of `LOG_HIST_SPAN`.
+const INV_LOG_HIST_RANGE: f32 = 1.0 / LOG_HIST_SPAN;
+
 /// Reciprocal of `2 * sigma_s^2` with `sigma_s = 1.5`.
 const INV_TWO_SIGMA_S_SQ: f32 = 1.0 / (2.0 * 1.5 * 1.5);
-
-/// Reciprocal of `2 * sigma_r^2` with `sigma_r = 0.06` in perceptual luma units.
-const INV_TWO_SIGMA_R_SQ: f32 = 1.0 / (2.0 * 0.06 * 0.06);
-
-/// MAD-to-sigma conversion factor scaled for 4x4 downsampled `L1` noise estimation.
-const L1_SIGMA_SCALE: f32 = 0.5 * 1.4826;
 
 /// Push constants for `flow_guide_prefilter`.
 #[derive(Clone, Copy)]
@@ -61,10 +82,66 @@ pub struct CensusPush {
     pub level_offset: u32,
     pub tau_min: f32,
     pub tau_scale: f32,
+    pub sigma_stride: u32,
 }
 
-/// Computes perceptual log-luma, a 5x5 bilateral prefilter into `L0`, and 4x4 downsampled `L1`
-/// luma and local noise sigma.
+/// Maps a non-negative response magnitude into a 64-bin log-spaced histogram index (`0..64`).
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(super) fn bin_log_hist(value: f32) -> u32 {
+    if value <= HIST_MIN {
+        0
+    } else {
+        let norm = (flog(value) - LOG_HIST_MIN) * INV_LOG_HIST_RANGE;
+        1 + to_u32_fast(clamp_fast(norm * 62.0, 0.0, 62.0))
+    }
+}
+
+/// Walks a 64-bin log-histogram to decode the value at 1-indexed `target_rank`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(super) fn decode_log_hist_median(hist: &[u32; HIST_BINS], target_rank: u32) -> f32 {
+    let mut acc = 0_u32;
+    let mut bin = 0_u32;
+    while bin < HIST_BINS as u32 {
+        acc += read_unchecked(hist, bin);
+        if acc >= target_rank {
+            break;
+        }
+        bin += 1;
+    }
+
+    if bin == 0 {
+        0.0
+    } else {
+        fexp(LOG_HIST_MIN + ((bin as f32 - 0.5) * (1.0 / 62.0)) * LOG_HIST_SPAN)
+    }
+}
+
+/// Evaluates the 3x3 Immerkaer noise response at `stride` pixels inside `perc_tile`.
+#[inline(always)]
+fn immerkaer_response(perc_tile: &[f32; PADDED_LEN], center_x: u32, center_y: u32, stride: u32) -> f32 {
+    let row_m = (center_y - stride) * PADDED_SIDE;
+    let row_0 = center_y * PADDED_SIDE;
+    let row_p = (center_y + stride) * PADDED_SIDE;
+    let col_m = center_x - stride;
+    let col_p = center_x + stride;
+
+    let center = read_unchecked(perc_tile, row_0 + center_x);
+    let cross = read_unchecked(perc_tile, row_0 + col_m)
+        + read_unchecked(perc_tile, row_0 + col_p)
+        + read_unchecked(perc_tile, row_m + center_x)
+        + read_unchecked(perc_tile, row_p + center_x);
+    let corners = read_unchecked(perc_tile, row_m + col_m)
+        + read_unchecked(perc_tile, row_m + col_p)
+        + read_unchecked(perc_tile, row_p + col_m)
+        + read_unchecked(perc_tile, row_p + col_p);
+
+    (4.0 * center - 2.0 * cross + corners).abs() * (1.0 / 6.0)
+}
+
+/// Computes perceptual log-luma, dual-scale Immerkaer noise and correlation estimation, an
+/// adaptive 5x5 bilateral prefilter into `L0`, and 4x4 downsampled `L1` luma and noise sigma.
 #[expect(
     clippy::too_many_arguments,
     reason = "SPIR-V compute entry point binds builtins, push constants, storage buffers, and workgroup memory"
@@ -81,8 +158,15 @@ pub fn flow_guide_prefilter(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] pyramid_sigma: &mut [f32],
     #[spirv(workgroup)] perc_tile: &mut [f32; PADDED_LEN],
     #[spirv(workgroup)] l0_tile: &mut [f32; TILE_LEN],
-    #[spirv(workgroup)] res_tile: &mut [f32; TILE_LEN],
+    #[spirv(workgroup)] hist1: &mut [u32; HIST_BINS],
+    #[spirv(workgroup)] hist2: &mut [u32; HIST_BINS],
+    #[spirv(workgroup)] tile_params: &mut [f32; 2],
 ) {
+    if local_idx < HIST_BINS as u32 {
+        write_unchecked(hist1, local_idx, 0);
+        write_unchecked(hist2, local_idx, 0);
+    }
+
     let base_x = (group.x * TILE) as i32 - HALO as i32;
     let base_y = (group.y * TILE) as i32 - HALO as i32;
     let max_x = push.width as i32 - 1;
@@ -103,6 +187,57 @@ pub fn flow_guide_prefilter(
 
     let center_tx = local.x + HALO;
     let center_ty = local.y + HALO;
+    let global_x = group.x * TILE + local.x;
+    let global_y = group.y * TILE + local.y;
+
+    if global_x < push.width && global_y < push.height {
+        let resp1 = immerkaer_response(perc_tile, center_tx, center_ty, 1);
+        let resp2 = immerkaer_response(perc_tile, center_tx, center_ty, 2);
+        let bin1 = bin_log_hist(resp1);
+        let bin2 = bin_log_hist(resp2);
+        // SAFETY: `bin_log_hist` clamps into `0..64`, strictly within `HIST_BINS`.
+        unsafe {
+            workgroup_atomic_add_u32(hist1.index_unchecked_mut(bin1 as usize), 1);
+            workgroup_atomic_add_u32(hist2.index_unchecked_mut(bin2 as usize), 1);
+        }
+    }
+
+    sync_cube();
+
+    if local_idx == 0 {
+        let valid_w = (push.width - group.x * TILE).min(TILE);
+        let valid_h = (push.height - group.y * TILE).min(TILE);
+        let target_rank = (valid_w * valid_h).div_ceil(2);
+
+        let med1 = decode_log_hist_median(hist1, target_rank);
+        let med2 = decode_log_hist_median(hist2, target_rank);
+        let s1 = 1.4826 * med1;
+        let s2 = 1.4826 * med2;
+        let ratio = s2 / fmax(s1, 1.0e-6);
+
+        let rho_est = if s1 < 0.004 || ratio > 2.65 {
+            0.0
+        } else {
+            clamp_fast((ratio - 1.05) * (1.0 / 1.20), 0.0, 0.65)
+        };
+
+        let c0 = 3.0 / ((1.0 - rho_est) * (3.0 - rho_est));
+        let sigma_0 = s1 * c0;
+        let sigma_r = clamp_fast(3.0 * sigma_0, 0.06, 0.35);
+        let inv_two_sigma_r_sq = 1.0 / (2.0 * sigma_r * sigma_r);
+
+        let rho_sq = rho_est * rho_est;
+        let var1d = (4.0 + 2.0 * (3.0 * rho_est + 2.0 * rho_sq + rho_sq * rho_est)) * (1.0 / 16.0);
+        let bilat_factor = 0.72 + 0.36 * rho_est;
+        let sig_l1_tile = bilat_factor * var1d * sigma_0;
+
+        write_unchecked(tile_params, 0, inv_two_sigma_r_sq);
+        write_unchecked(tile_params, 1, sig_l1_tile);
+    }
+
+    sync_cube();
+
+    let inv_two_sigma_r_sq = read_unchecked(tile_params, 0);
     let center_val = read_unchecked(perc_tile, center_ty * PADDED_SIDE + center_tx);
 
     let mut weighted_sum = 0.0_f32;
@@ -116,7 +251,7 @@ pub fn flow_guide_prefilter(
             let sample = read_unchecked(perc_tile, row_idx + (center_tx as i32 + dx) as u32);
             let diff = sample - center_val;
             let spatial = (dx * dx) as f32 + dy_sq;
-            let exponent = -spatial * INV_TWO_SIGMA_S_SQ - diff * diff * INV_TWO_SIGMA_R_SQ;
+            let exponent = -spatial * INV_TWO_SIGMA_S_SQ - diff * diff * inv_two_sigma_r_sq;
             let weight = fexp(exponent);
             weighted_sum += weight * sample;
             weight_sum += weight;
@@ -126,13 +261,9 @@ pub fn flow_guide_prefilter(
     }
 
     let l0_val = weighted_sum / weight_sum;
-    let residual = (center_val - l0_val).abs();
     let tile_pos = local.y * TILE + local.x;
     write_unchecked(l0_tile, tile_pos, l0_val);
-    write_unchecked(res_tile, tile_pos, residual);
 
-    let global_x = group.x * TILE + local.x;
-    let global_y = group.y * TILE + local.y;
     if global_x < push.width && global_y < push.height {
         write_unchecked(l0_out, global_y * push.width + global_x, l0_val);
     }
@@ -144,7 +275,6 @@ pub fn flow_guide_prefilter(
         let block_y = group.y * 4 + (local.y >> 2);
         if block_x < push.l1_width && block_y < push.l1_height {
             let mut luma_sum = 0.0_f32;
-            let mut res_sum = 0.0_f32;
             let mut count = 0.0_f32;
             let mut sub_y = 0_u32;
             while sub_y < 4 {
@@ -156,7 +286,6 @@ pub fn flow_guide_prefilter(
                         let px = global_x + sub_x;
                         if px < push.width {
                             luma_sum += read_unchecked(l0_tile, row + sub_x);
-                            res_sum += read_unchecked(res_tile, row + sub_x);
                             count += 1.0;
                         }
                         sub_x += 1;
@@ -171,13 +300,13 @@ pub fn flow_guide_prefilter(
             write_unchecked(
                 pyramid_sigma,
                 push.sigma_offset + out_idx,
-                res_sum * inv_count * L1_SIGMA_SCALE,
+                read_unchecked(tile_params, 1),
             );
         }
     }
 }
 
-/// Downsamples one coarse pyramid level by 2x2 box averaging for luma and halving noise sigma.
+/// Downsamples one coarse pyramid level by 2x2 box averaging for luma and noise sigma.
 #[spirv(compute(threads(16, 16, 1)))]
 pub fn flow_guide_downsample(
     #[spirv(global_invocation_id)] global: UVec3,
@@ -234,7 +363,15 @@ pub fn flow_census(
 
     let center_idx = push.level_offset + py * push.width + px;
     let center = read_unchecked(pyramid_luma, center_idx);
-    let sigma = read_unchecked(pyramid_sigma, center_idx);
+    let sigma = sample_sigma_median5(
+        pyramid_sigma,
+        push.level_offset,
+        push.width,
+        push.height,
+        px,
+        py,
+        push.sigma_stride as i32,
+    );
     let tau = fmax(push.tau_min, push.tau_scale * sigma);
 
     let max_x = push.width as i32 - 1;
