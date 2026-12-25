@@ -10,6 +10,7 @@ use tracing::{Event, Level, Metadata, Subscriber};
 use crate::engine::planar::{
     FramePass,
     GRAY_WARNING,
+    PlanarEngine,
     build_colour_blocks,
     build_luma_motion_ring,
     build_pass,
@@ -197,7 +198,7 @@ fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes
     let pass = pass.expect("the spec has this pass");
 
     let kernels = EngineKernels::default();
-    let mut pass = build_pass(client, &pass, kernels, None, false).expect("build pass");
+    let mut pass = build_pass(client, &pass, kernels, None, false, false).expect("build pass");
 
     let colour = build_colour_blocks(client, spec).expect("colour blocks");
     if let Some(blocks) = colour.as_ref() {
@@ -323,6 +324,24 @@ impl Stream for Box<dyn Engine> {
     }
 }
 
+impl Stream for PlanarEngine {
+    fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
+        Engine::push(self, planes)
+    }
+
+    fn push_context(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+        Engine::push_context(self, planes)
+    }
+
+    fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error> {
+        Engine::emit_into(self, planes)
+    }
+
+    fn finish(&mut self) -> Result<usize, Error> {
+        Engine::finish(self)
+    }
+}
+
 impl Stream for SeededPass {
     fn push(&mut self, planes: &[DevicePlane<'_>]) -> Result<usize, Error> {
         self.fit()?;
@@ -433,11 +452,49 @@ fn drive(
 fn luma_output_is_unchanged_with_the_ring() {
     let client = client();
     let clip = clip();
+    let neutral_clip: Vec<Planes> = clip
+        .iter()
+        .map(|frame| {
+            vec![
+                frame[0].clone(),
+                vec![128u8; frame[1].len()],
+                vec![128u8; frame[2].len()],
+            ]
+        })
+        .collect();
     let geometry = geometry(ChromaLayout::Yuv420);
 
+    // LumaChroma with neutral chroma (MRSAD_chroma == 0) matches standalone luma-only bit-for-bit.
     for spec in specs(geometry, true, true) {
         assert!(
             build_luma_motion_ring(&client, &spec).expect("ring").is_some(),
+            "{spec:?}"
+        );
+
+        let mut luma_engine = seeded_pass(&client, &spec, true, &neutral_clip);
+        let luma_frames = luma_of(&neutral_clip);
+        let luma_expected = drive(&mut luma_engine, &client, &luma_frames, 0, true);
+
+        let mut engine = PlanarEngine::from_spec(&client, &spec).expect("build");
+        assert!(engine.chroma_assisted_for_test(), "{spec:?}");
+        let merged = drive(&mut engine, &client, &neutral_clip, 0, true);
+        assert_eq!(engine.luma_flow_has_chroma_for_test(), Some(true), "{spec:?}");
+        assert_eq!(engine.luma_flow_cut_count_for_test(&client), 0, "{spec:?}");
+
+        assert_eq!(merged.len(), FRAMES, "{spec:?}");
+        assert_eq!(luma_expected.len(), FRAMES, "{spec:?}");
+        for (index, frame) in merged.iter().enumerate() {
+            assert_eq!(
+                frame[0], luma_expected[index][0],
+                "{spec:?} neutral frame {index} luma"
+            );
+        }
+    }
+
+    // ChannelIntent::Luma on YUV with active chroma keeps FlowPass luma-only and matches standalone bit-for-bit.
+    for spec in specs(geometry, true, false) {
+        assert!(
+            build_luma_motion_ring(&client, &spec).expect("ring").is_none(),
             "{spec:?}"
         );
 
@@ -445,13 +502,18 @@ fn luma_output_is_unchanged_with_the_ring() {
         let luma_frames = luma_of(&clip);
         let luma_expected = drive(&mut luma_engine, &client, &luma_frames, 0, true);
 
-        let mut engine = build(&client, &spec).expect("build");
+        let mut engine = PlanarEngine::from_spec(&client, &spec).expect("build");
+        assert!(!engine.chroma_assisted_for_test(), "{spec:?}");
         let merged = drive(&mut engine, &client, &clip, 0, true);
+        assert_eq!(engine.luma_flow_has_chroma_for_test(), Some(false), "{spec:?}");
 
         assert_eq!(merged.len(), FRAMES, "{spec:?}");
         assert_eq!(luma_expected.len(), FRAMES, "{spec:?}");
         for (index, frame) in merged.iter().enumerate() {
-            assert_eq!(frame[0], luma_expected[index][0], "{spec:?} frame {index} luma");
+            assert_eq!(
+                frame[0], luma_expected[index][0],
+                "{spec:?} luma-only frame {index} luma"
+            );
         }
     }
 }
@@ -870,7 +932,7 @@ fn a_chroma_plane_below_the_patch_size_is_rejected() {
     let (_, chroma_pass) = spec.passes();
     let chroma_pass = chroma_pass.expect("the spec cleans chroma");
     let kernels = EngineKernels::default();
-    let pass_result = build_pass(&client, &chroma_pass, kernels, None, false);
+    let pass_result = build_pass(&client, &chroma_pass, kernels, None, false, false);
     let Err(Error::InvalidGeometry(expected)) = pass_result else {
         panic!("the chroma pass engine accepted a 7 sample wide plane");
     };
@@ -968,22 +1030,33 @@ fn push_from_matches_push_and_uploads_luma_first_when_a_pass_needs_it() {
 fn push_from_rejects_a_plane_of_the_wrong_size_before_any_pass_moves() {
     let client = client();
     let geometry = geometry(ChromaLayout::Yuv420);
-    let [spec, _] = specs(geometry, true, true);
-    let mut engine = build(&client, &spec).expect("build");
-    let short_luma = vec![0u8; 4];
-    let frame = vec![short_luma, vec![0u8; 16], vec![0u8; 16]];
-    let mut source = RecordingSource {
-        client: &client,
-        frame: &frame,
-        requests: Vec::new(),
+    let [nl4d_spec, _] = specs(geometry, true, true);
+    let pinned_spec = EngineSpec::Nlmeans {
+        luma: Some(nlmeans_pinned_algorithm()),
+        chroma: Some(nlmeans_pinned_algorithm()),
+        geometry,
     };
 
-    let result = engine.push_from(&mut source);
+    for spec in [nl4d_spec, pinned_spec] {
+        let mut engine = build(&client, &spec).expect("build");
+        let short_luma = vec![0u8; 4];
+        let frame = vec![short_luma, vec![0u8; 16], vec![0u8; 16]];
+        let mut source = RecordingSource {
+            client: &client,
+            frame: &frame,
+            requests: Vec::new(),
+        };
 
-    assert!(matches!(result, Err(Error::PlaneMismatch(_))), "{result:?}");
-    let luma_only = 0..1;
-    assert_eq!(source.requests.len(), 1, "chroma is never asked for");
-    assert_eq!(source.requests[0], luma_only);
+        let result = engine.push_from(&mut source);
+
+        assert!(
+            matches!(result, Err(Error::PlaneMismatch(_))),
+            "{spec:?}: {result:?}"
+        );
+        let luma_only = 0..1;
+        assert_eq!(source.requests.len(), 1, "{spec:?}: chroma is never asked for");
+        assert_eq!(source.requests[0], luma_only, "{spec:?}");
+    }
 }
 
 /// Counts the warnings logged with one message.

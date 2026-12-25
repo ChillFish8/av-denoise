@@ -20,7 +20,7 @@ use crate::engine::align::StorageAlign;
 use crate::engine::timing::{DeviceTimed, DeviceTimer, timed};
 use crate::engine::{EngineTiming, SampleFormat};
 use crate::error::Error;
-use crate::front::{BufferSize, FrameFront, FrontParams, RingView, front_buffer_sizes};
+use crate::front::{BufferSize, FrameFront, FrontParams, MotionChroma, RingView, front_buffer_sizes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::grain::export::{GrainExport, LastFields};
 use crate::grain::{GrainChunk, GrainGeometry};
@@ -135,10 +135,18 @@ pub(crate) fn buffer_sizes(
     width: u32,
     height: u32,
     reads_luma_motion: bool,
+    chroma_assisted: bool,
 ) -> Vec<BufferSize> {
     let channels = params.channels;
     let front_params = FrontParams::new(channels, params.temporal_radius, Some(params.hq));
-    let front = front_buffer_sizes(client, &front_params, width, height, reads_luma_motion);
+    let front = front_buffer_sizes(
+        client,
+        &front_params,
+        width,
+        height,
+        reads_luma_motion,
+        chroma_assisted,
+    );
     let mut buffers = front.buffers;
 
     if params.grain_data && !reads_luma_motion && params.temporal_radius > 0 {
@@ -461,12 +469,36 @@ impl Nl4dDenoiser {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn push_planes(
         &mut self,
         planes: &[GpuBuffer],
         format: SampleFormat,
     ) -> Result<(), anyhow::Error> {
-        self.front.push_planes(planes, format)
+        self.push_planes_with_chroma(planes, format, None)
+    }
+
+    pub(crate) fn push_planes_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        format: SampleFormat,
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<(), anyhow::Error> {
+        self.front.push_planes_with_chroma(planes, format, chroma)
+    }
+
+    pub(crate) fn set_chroma_assisted(&mut self, enabled: bool) {
+        self.front.set_chroma_assisted(enabled);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_has_chroma_for_test(&self) -> Option<bool> {
+        self.front.flow_has_chroma_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_cut_count_for_test(&self, client: &GpuClient) -> usize {
+        self.front.flow_cut_count_for_test(client)
     }
 
     /// The frames a push waits in the front's noise look-ahead before it enters the ring.

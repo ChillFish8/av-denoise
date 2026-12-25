@@ -13,7 +13,7 @@ use crate::engine::{
     WindowSpan,
 };
 use crate::error::Error;
-use crate::front::{FrontParams, lookahead_frames, reads_scene};
+use crate::front::{FrontParams, MotionChroma, lookahead_frames, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::grain::GrainChunk;
 use crate::motion::luma_ring::LumaMotionRing;
@@ -55,10 +55,32 @@ impl FramePass {
         }
     }
 
+    pub(crate) fn push_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<usize, Error> {
+        match self {
+            FramePass::Nlmeans(engine) => engine.push_with_chroma(planes, chroma),
+            FramePass::Nl4d(engine) => engine.push_with_chroma(planes, chroma),
+        }
+    }
+
     pub(crate) fn push_context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         match self {
             FramePass::Nlmeans(engine) => engine.context(planes),
             FramePass::Nl4d(engine) => engine.push_context(planes),
+        }
+    }
+
+    pub(crate) fn push_context_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<(), Error> {
+        match self {
+            FramePass::Nlmeans(engine) => engine.context_with_chroma(planes, chroma),
+            FramePass::Nl4d(engine) => engine.push_context_with_chroma(planes, chroma),
         }
     }
 
@@ -153,6 +175,22 @@ impl FramePass {
             FramePass::Nl4d(engine) => engine.scene_limits_for_test(),
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn flow_has_chroma_for_test(&self) -> Option<bool> {
+        match self {
+            FramePass::Nlmeans(engine) => engine.flow_has_chroma_for_test(),
+            FramePass::Nl4d(engine) => engine.flow_has_chroma_for_test(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn flow_cut_count_for_test(&self, client: &GpuClient) -> usize {
+        match self {
+            FramePass::Nlmeans(engine) => engine.flow_cut_count_for_test(client),
+            FramePass::Nl4d(engine) => engine.flow_cut_count_for_test(client),
+        }
+    }
 }
 
 pub(super) fn check_planes(
@@ -227,6 +265,15 @@ impl<'s> StagedFrame<'s> {
 
         let buffers = slot.as_deref().expect("the group was just uploaded");
         Ok(buffers)
+    }
+
+    pub(super) fn luma_and_chroma(&mut self) -> Result<(&[GpuBuffer], &[GpuBuffer]), Error> {
+        self.buffers(PlaneGroup::Luma)?;
+        self.buffers(PlaneGroup::Chroma)?;
+
+        let luma = self.luma.as_deref().expect("luma planes were just uploaded");
+        let chroma = self.chroma.as_deref().expect("chroma planes were just uploaded");
+        Ok((luma, chroma))
     }
 }
 
@@ -364,14 +411,31 @@ pub(crate) fn build_pass(
     kernels: EngineKernels,
     motion: Option<SharedMotion>,
     guides_only: bool,
+    chroma_assisted: bool,
 ) -> Result<FramePass, Error> {
     match *pass {
         PassSpec::Nlmeans { algorithm, geometry } => {
-            let engine = Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, guides_only)?;
+            let engine = Nlmeans::with_kernels(
+                client,
+                algorithm,
+                geometry,
+                kernels,
+                motion,
+                guides_only,
+                chroma_assisted,
+            )?;
             Ok(FramePass::Nlmeans(Box::new(engine)))
         },
         PassSpec::Nl4d { options, geometry } => {
-            let engine = Nl4d::with_kernels(client, options, geometry, kernels, motion, guides_only)?;
+            let engine = Nl4d::with_kernels(
+                client,
+                options,
+                geometry,
+                kernels,
+                motion,
+                guides_only,
+                chroma_assisted,
+            )?;
             Ok(FramePass::Nl4d(Box::new(engine)))
         },
     }

@@ -41,6 +41,7 @@ pub(crate) struct FlowPass {
 
 impl FlowPass {
     /// Allocates GPU buffers for a `width x height` luma-only frame stream with `ring_depth` pair slots.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn new(
         client: &GpuClient,
         width: u32,
@@ -112,6 +113,22 @@ impl FlowPass {
         &self.guide_layout
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_chroma_for_test(&self) -> bool {
+        self.has_chroma
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cut_count_for_test(&self, client: &GpuClient) -> usize {
+        let all_flags: Vec<u32> = client.read(&self.flow_ring.flags).expect("read flow ring flags");
+        let stride = self.flow_ring.layout.flags_stride_words() as usize;
+        self.pair_frames
+            .iter()
+            .enumerate()
+            .filter(|(slot, frame)| frame.is_some() && (all_flags[slot * stride] & PAIR_FLAG_CUT) != 0)
+            .count()
+    }
+
     /// Allocates a depth-1, span-4 scratch buffer set for `compose_scene_lags`.
     #[cfg(test)]
     pub(crate) fn alloc_scene_lags(&self, client: &GpuClient) -> Result<ComposedSceneLags, GpuError> {
@@ -126,6 +143,7 @@ impl FlowPass {
 
     /// Ingests frame `frame`'s luma plane, building its Stage 0 guide and solving Stages 1 to 5
     /// for adjacent pair `(frame - 1, frame)` when `frame > 0`.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn add_frame(
         &mut self,
         client: &GpuClient,

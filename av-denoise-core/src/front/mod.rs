@@ -24,6 +24,7 @@ use crate::engine::io::{IngestTarget, ingest};
 use crate::engine::timing::DeviceTimer;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
 use crate::motion::MotionCtx;
+use crate::motion::chroma_map::Subsampling;
 use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
@@ -33,6 +34,15 @@ use crate::noise::state::NoiseState;
 use crate::noise::{DerivedCoefficients, DerivedValues};
 use crate::options::{ChannelMode, HqParams, validate_dimensions};
 use crate::tune::KernelSelector;
+
+/// Native chroma planes forwarded alongside luma into a chroma-assisted motion pass.
+#[derive(Clone, Copy)]
+pub(crate) struct MotionChroma<'a> {
+    pub cb: &'a GpuBuffer,
+    pub cr: &'a GpuBuffer,
+    pub format: SampleFormat,
+    pub subsampling: Subsampling,
+}
 
 /// Configuration shared by every denoiser front-end.
 #[derive(Debug, Clone, Copy)]
@@ -276,6 +286,31 @@ impl FrameFront {
         self.frame_pass.as_ref().is_some_and(|pass| pass.own.is_some())
     }
 
+    #[cfg(test)]
+    pub(crate) fn flow_has_chroma_for_test(&self) -> Option<bool> {
+        let pass = self.frame_pass.as_ref()?;
+        let own = pass.own.as_ref()?;
+        Some(own.pass.has_chroma_for_test())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_cut_count_for_test(&self, client: &GpuClient) -> usize {
+        let Some(pass) = self.frame_pass.as_ref() else {
+            return 0;
+        };
+        let Some(own) = pass.own.as_ref() else {
+            return 0;
+        };
+        own.pass.cut_count_for_test(client)
+    }
+
+    /// Enables or disables chroma-assisted motion estimation on the front's motion pass.
+    pub(crate) fn set_chroma_assisted(&mut self, enabled: bool) {
+        if let Some(pass) = self.frame_pass.as_mut() {
+            pass.set_chroma_assisted(enabled);
+        }
+    }
+
     /// Replaces the kernel selector used for tunable dispatches.
     #[cfg(test)]
     pub(crate) fn set_selector(&mut self, selector: KernelSelector) {
@@ -296,26 +331,38 @@ impl FrameFront {
     }
 
     /// Takes in one pushed frame with no extra per-slot hooks.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn push_planes(
         &mut self,
         planes: &[GpuBuffer],
         format: SampleFormat,
     ) -> Result<(), anyhow::Error> {
-        let mut hooks = NoopRingHooks;
-        self.push_planes_with(planes, format, &mut hooks)
+        self.push_planes_with_chroma(planes, format, None)
     }
 
-    /// Takes in one pushed frame with per-slot `hooks`.
-    pub(crate) fn push_planes_with(
+    /// Takes in one pushed frame with optional native chroma for chroma-assisted motion.
+    pub(crate) fn push_planes_with_chroma(
         &mut self,
         planes: &[GpuBuffer],
         format: SampleFormat,
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<(), anyhow::Error> {
+        let mut hooks = NoopRingHooks;
+        self.push_planes_with_hooks_and_chroma(planes, format, chroma, &mut hooks)
+    }
+
+    /// Takes in one pushed frame with optional native chroma and per-slot `hooks`.
+    pub(crate) fn push_planes_with_hooks_and_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        format: SampleFormat,
+        chroma: Option<MotionChroma<'_>>,
         hooks: &mut impl RingHooks,
     ) -> Result<(), anyhow::Error> {
         self.device_timer.begin_frame();
 
         if self.lookahead.is_some() {
-            return self.push_into_lookahead(planes, format, hooks);
+            return self.push_into_lookahead(planes, format, chroma, hooks);
         }
 
         let total_frames = self.params.total_frames() as usize;
@@ -336,7 +383,7 @@ impl FrameFront {
         self.mirror_search_slot(slot)?;
 
         let input_buf = self.input_buf.clone();
-        self.feed_motion_pass(&input_buf, offset)?;
+        self.feed_motion_pass(&input_buf, offset, chroma)?;
 
         self.run_post_upload_stages(slot, hooks)
     }

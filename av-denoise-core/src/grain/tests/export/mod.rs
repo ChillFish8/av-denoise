@@ -385,7 +385,7 @@ fn chunks_close_when_full_and_at_each_stream_end() {
 /// The names of the buffers a denoiser with `params` counts.
 fn buffer_names(params: &Nl4dParams) -> Vec<&'static str> {
     let client = make_client();
-    let sizes = buffer_sizes(&client, params, WIDTH, HEIGHT, false);
+    let sizes = buffer_sizes(&client, params, WIDTH, HEIGHT, false, false);
 
     sizes.into_iter().map(|(name, _)| name).collect()
 }

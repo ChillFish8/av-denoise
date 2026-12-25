@@ -54,6 +54,7 @@ pub(crate) fn front_buffer_sizes(
     width: u32,
     height: u32,
     reads_luma_motion: bool,
+    chroma_assisted: bool,
 ) -> FrontSizes {
     let align = StorageAlign::from_gpu_client(client);
     let channels = params.channels.count();
@@ -111,7 +112,15 @@ pub(crate) fn front_buffer_sizes(
 
     let radius = params.temporal_radius;
     let lookahead = lookahead_depth_for(params) as u32;
-    let pass_buffers = motion_pass_sizes(client, width, height, radius, lookahead, reads_luma_motion);
+    let pass_buffers = motion_pass_sizes(
+        client,
+        width,
+        height,
+        radius,
+        lookahead,
+        reads_luma_motion,
+        chroma_assisted,
+    );
     buffers.extend(pass_buffers);
 
     FrontSizes { buffers }

@@ -51,6 +51,7 @@ pub(crate) fn motion_pass_sizes(
     temporal_radius: u32,
     lookahead: u32,
     reads_luma_motion: bool,
+    chroma_assisted: bool,
 ) -> Vec<BufferSize> {
     let align = StorageAlign::from_gpu_client(client);
     let grid = fine_motion_ctx(width, height, 0, align);
@@ -66,7 +67,7 @@ pub(crate) fn motion_pass_sizes(
 
     let fine = PassGrid::for_level(width, height, &FINE);
     let depth = ring_depth(temporal_radius, lookahead);
-    let flow_words = FlowPass::memory_bytes(width, height, depth, false, align) / WORD_BYTES;
+    let flow_words = FlowPass::memory_bytes(width, height, depth, chroma_assisted, align) / WORD_BYTES;
     let scene_words = ComposedSceneLags::memory_bytes(&fine, align) / WORD_BYTES;
     let gathered_confidence = neighbours.map(|neighbours| neighbours * u64::from(grid.conf_stride()));
     let confidence = gathered_confidence.map(|elements| ("gathered confidence", Some(elements)));
@@ -138,6 +139,8 @@ pub(crate) struct FramePass {
     ic_subpixel: bool,
     /// Whether this pass allocates and populates its own `BackwardFlow`.
     needs_backward_flow: bool,
+    /// Whether `FlowPass` allocates and consumes coarse chroma guide pyramids.
+    pub(super) chroma_assisted: bool,
     /// Each neighbour's vectors on the fine grid, in window order, absent on a front with no
     /// neighbours.
     vectors: Option<GpuBuffer>,
@@ -187,6 +190,7 @@ impl FramePass {
             next_recorded_centre: 0,
             ic_subpixel: true,
             needs_backward_flow: false,
+            chroma_assisted: false,
             vectors,
             subpixel: None,
             reading_vectors,
@@ -223,6 +227,11 @@ impl FramePass {
         }
     }
 
+    /// Sets whether [FlowPass] allocates and uses coarse chroma pyramids.
+    pub(super) fn set_chroma_assisted(&mut self, enabled: bool) {
+        self.chroma_assisted = enabled;
+    }
+
     /// Allocates or releases the 1-step [BackwardFlow] buffer on this pass.
     pub(super) fn set_backward_flow(&mut self, client: &GpuClient, enabled: bool) -> Result<(), GpuError> {
         self.needs_backward_flow = enabled;
@@ -243,13 +252,14 @@ impl FramePass {
         let lookahead = self.lookahead as u32;
         let depth = ring_depth(radius, lookahead);
         let align = StorageAlign::from_gpu_client(client);
-        let mut pass = FlowPass::new(
+        let mut pass = FlowPass::new_with_chroma(
             client,
             self.width,
             self.height,
             radius,
             depth,
             FlowParams::default(),
+            self.chroma_assisted,
         )?;
         pass.set_subpixel(self.ic_subpixel);
 

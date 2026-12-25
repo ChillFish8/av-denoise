@@ -131,7 +131,7 @@ fn run_gpu_engine(
     selector: Option<KernelSelector>,
 ) -> Vec<Vec<Vec<f32>>> {
     let kernels = crate::tune::EngineKernels::default();
-    let mut engine = Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, false)
+    let mut engine = Nlmeans::with_kernels(client, algorithm, geometry, kernels, motion, false, false)
         .expect("build gpu nlmeans");
     if let Some(selector) = selector {
         engine.set_selector(selector);

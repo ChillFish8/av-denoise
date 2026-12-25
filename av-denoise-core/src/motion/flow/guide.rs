@@ -12,10 +12,6 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
 use crate::motion::chroma_map::Subsampling;
 
 /// Optional chroma input supplied alongside a luma frame when building a Stage 0 guide.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "constructed by FrameFront chroma plumbing")
-)]
 #[derive(Clone, Copy)]
 pub(crate) enum ChromaInput<'a> {
     None,

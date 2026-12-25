@@ -49,7 +49,7 @@ fn assert_sizes_match_allocations(params: NlmParams) {
 fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Option<SharedMotion>) {
     let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
     let front_params = front_params_from_nlm(&params);
-    let sizes = front_buffer_sizes(client, &front_params, WIDTH, HEIGHT, reads_luma_motion);
+    let sizes = front_buffer_sizes(client, &front_params, WIDTH, HEIGHT, reads_luma_motion, false);
     let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("build denoiser");
     if let Some(motion) = motion {
         denoiser.set_shared_motion(motion).expect("set shared motion");

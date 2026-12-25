@@ -6,7 +6,7 @@ use crate::collab::PATCH_SIZE;
 use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
-use crate::front::{FrontParams, check_u32_indexable, lookahead_depth_for, reads_scene};
+use crate::front::{FrontParams, MotionChroma, check_u32_indexable, lookahead_depth_for, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::grain::GrainChunk;
 use crate::motion::shared::SharedMotion;
@@ -95,7 +95,7 @@ impl Nl4d {
         geometry: PassGeometry,
     ) -> Result<Self, Error> {
         let kernels = EngineKernels::default();
-        Self::with_kernels(client, options, geometry, kernels, None, false)
+        Self::with_kernels(client, options, geometry, kernels, None, false, false)
     }
 
     /// Builds the engine with each launch site's candidate picked from `kernels`.
@@ -106,6 +106,7 @@ impl Nl4d {
         kernels: EngineKernels,
         motion: Option<SharedMotion>,
         guides_only: bool,
+        chroma_assisted: bool,
     ) -> Result<Self, Error> {
         if geometry.width < PATCH_SIZE || geometry.height < PATCH_SIZE {
             let message = format!(
@@ -131,6 +132,7 @@ impl Nl4d {
             geometry.width,
             geometry.height,
             reads_luma_motion,
+            chroma_assisted,
         );
         let indexable = check_u32_indexable(&sizes);
         indexable.map_err(Error::InvalidGeometry)?;
@@ -145,6 +147,7 @@ impl Nl4d {
             guides_only,
         )?;
         inner.set_full_range(geometry.full_range);
+        inner.set_chroma_assisted(chroma_assisted);
 
         if let Some(motion) = motion {
             inner.set_shared_motion(motion)?;
@@ -273,11 +276,21 @@ impl Nl4d {
     }
 
     pub(crate) fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
+        self.push_with_chroma(planes, None)
+    }
+
+    pub(crate) fn push_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
 
-        let pushed = self.inner.push_planes(planes, self.geometry.input);
+        let pushed = self
+            .inner
+            .push_planes_with_chroma(planes, self.geometry.input, chroma);
         self.guard(pushed)?;
 
         self.pushed = true;
@@ -295,6 +308,14 @@ impl Nl4d {
     }
 
     pub(crate) fn push_context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
+        self.push_context_with_chroma(planes, None)
+    }
+
+    pub(crate) fn push_context_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<(), Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
@@ -304,7 +325,9 @@ impl Nl4d {
             self.inner.mark_continuation();
         }
 
-        let pushed = self.inner.push_planes(planes, self.geometry.input);
+        let pushed = self
+            .inner
+            .push_planes_with_chroma(planes, self.geometry.input, chroma);
         self.guard(pushed)?;
 
         if self.stabilise {
@@ -436,5 +459,15 @@ impl Nl4d {
     pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
         let scene = self.inner.front.scene()?;
         Some(scene.limits())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_has_chroma_for_test(&self) -> Option<bool> {
+        self.inner.flow_has_chroma_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_cut_count_for_test(&self, client: &GpuClient) -> usize {
+        self.inner.flow_cut_count_for_test(client)
     }
 }

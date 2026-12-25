@@ -142,8 +142,8 @@ fn a_chroma_front_reading_luma_motion_runs_no_pass() {
 fn a_chroma_reader_counts_no_pass_buffers() {
     let client = make_client();
     let params = chroma_params();
-    let reader = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, true);
-    let writer = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, false);
+    let reader = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, true, false);
+    let writer = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, false, false);
     let counts = |sizes: &[(&str, Option<u64>)], name: &str| sizes.iter().any(|(entry, _)| *entry == name);
 
     for name in ["motion pass vectors", "motion pass stats", "gathered confidence"] {

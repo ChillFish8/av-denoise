@@ -1,9 +1,10 @@
-use super::FrameFront;
 use super::pass::FramePass;
+use super::{FrameFront, MotionChroma};
 use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
 use crate::motion::block_match::{MatchTargets, run_seeded_refine};
+use crate::motion::flow::guide::ChromaInput;
 use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
@@ -34,7 +35,12 @@ impl FrameFront {
 
     /// Adds the stream frame `offset` values into `frames` to the motion pass and runs the centres
     /// it completes.
-    pub(super) fn feed_motion_pass(&mut self, frames: &GpuBuffer, offset: u32) -> anyhow::Result<()> {
+    pub(super) fn feed_motion_pass(
+        &mut self,
+        frames: &GpuBuffer,
+        offset: u32,
+        chroma: Option<MotionChroma<'_>>,
+    ) -> anyhow::Result<()> {
         let Some(pass) = self.frame_pass.as_mut() else {
             return Ok(());
         };
@@ -50,9 +56,19 @@ impl FrameFront {
 
         pass.real += 1;
 
+        let chroma_input = match (pass.chroma_assisted, chroma) {
+            (true, Some(motion_chroma)) => ChromaInput::Planes {
+                cb: motion_chroma.cb,
+                cr: motion_chroma.cr,
+                format: motion_chroma.format,
+                subsampling: motion_chroma.subsampling,
+            },
+            _ => ChromaInput::None,
+        };
+
         let copies = if first { pass.lead + 1 } else { 1 };
         for _ in 0..copies {
-            self.add_pass_frame(frames, offset)?;
+            self.add_pass_frame(frames, offset, chroma_input)?;
         }
 
         Ok(())
@@ -66,17 +82,29 @@ impl FrameFront {
             return Ok(());
         }
 
+        let chroma_assisted = self.frame_pass.as_ref().is_some_and(|pass| pass.chroma_assisted);
+        let chroma_input = if chroma_assisted {
+            ChromaInput::DuplicateLast
+        } else {
+            ChromaInput::None
+        };
+
         let channels = self.params.channels.count();
         let frame_len = self.width * self.height * channels;
         let offset = slot as u32 * frame_len;
         let input_buf = self.input_buf.clone();
 
-        self.add_pass_frame(&input_buf, offset)
+        self.add_pass_frame(&input_buf, offset, chroma_input)
     }
 
     /// Adds one frame, at `offset` values into `frames`, to the front's own motion pass and runs
     /// the centres it completes.
-    fn add_pass_frame(&mut self, frames: &GpuBuffer, offset: u32) -> anyhow::Result<()> {
+    fn add_pass_frame(
+        &mut self,
+        frames: &GpuBuffer,
+        offset: u32,
+        chroma: ChromaInput<'_>,
+    ) -> anyhow::Result<()> {
         let channels = self.params.channels.count();
         if !matches!(channels, 1 | 2) {
             anyhow::bail!("the motion pass reads frames of 1 or 2 channels, got {channels}");
@@ -101,7 +129,9 @@ impl FrameFront {
                 .frame_pass
                 .as_mut()
                 .expect("only a front on the motion pass adds to it");
-            pass.own_mut().pass.add_frame(&front.client, frame, &plane)?;
+            pass.own_mut()
+                .pass
+                .add_frame_with_chroma(&front.client, frame, &plane, chroma)?;
             pass.added += 1;
             Ok::<(), GpuError>(())
         })?;

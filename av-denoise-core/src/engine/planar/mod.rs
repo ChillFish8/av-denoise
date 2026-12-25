@@ -21,6 +21,7 @@ use super::{
     WindowSpan,
 };
 use crate::error::Error;
+use crate::front::MotionChroma;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::grain::GrainChunks;
 use crate::motion::luma_ring::LumaMotionRing;
@@ -81,17 +82,25 @@ impl PlanarEngine {
         let (luma, chroma) = spec.passes();
         let guide = guide_pass_for(spec);
         let guides_only = guide.is_some();
+        let chroma_assisted = luma_motion_ring.is_some() && geometry.chroma != ChromaLayout::Gray;
         let luma_pass = luma
             .or(guide)
             .map(|pass| {
                 let pass_kernels = kernels(&pass);
-                build_pass(client, &pass, pass_kernels, luma_motion, guides_only)
+                build_pass(
+                    client,
+                    &pass,
+                    pass_kernels,
+                    luma_motion,
+                    guides_only,
+                    chroma_assisted,
+                )
             })
             .transpose()?;
         let chroma_pass = chroma
             .map(|pass| {
                 let pass_kernels = kernels(&pass);
-                build_pass(client, &pass, pass_kernels, chroma_motion, false)
+                build_pass(client, &pass, pass_kernels, chroma_motion, false, false)
             })
             .transpose()?;
 
@@ -177,15 +186,19 @@ impl PlanarEngine {
     }
 
     fn measure_staged_colour(&mut self, frame: u32, staged: &mut StagedFrame<'_>) -> Result<(), Error> {
-        if self.colour.is_none() {
+        let Some(colour) = self.colour.as_ref() else {
             return Ok(());
+        };
+
+        let (luma, chroma) = staged.luma_and_chroma()?;
+        let trio = [&luma[0], &chroma[0], &chroma[1]];
+        let queued = colour.queue(trio, frame);
+        if let Err(error) = queued {
+            self.poisoned = true;
+            return Err(Error::from(error));
         }
 
-        let mut buffers = staged.buffers(PlaneGroup::Luma)?.to_vec();
-        let chroma = staged.buffers(PlaneGroup::Chroma)?;
-        buffers.extend_from_slice(chroma);
-
-        self.measure_colour(&buffers, frame)
+        Ok(())
     }
 
     fn passthrough_ring(&self, client: &GpuClient) -> Result<PassthroughRing, Error> {
@@ -199,10 +212,33 @@ impl PlanarEngine {
         Ok(ring)
     }
 
+    fn chroma_assisted(&self) -> bool {
+        self.luma_motion.is_some() && self.geometry.chroma != ChromaLayout::Gray
+    }
+
     #[cfg(test)]
     pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
         let luma = self.luma.as_ref()?;
         luma.scene_limits_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chroma_assisted_for_test(&self) -> bool {
+        self.chroma_assisted()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn luma_flow_has_chroma_for_test(&self) -> Option<bool> {
+        let luma = self.luma.as_ref()?;
+        luma.flow_has_chroma_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn luma_flow_cut_count_for_test(&self, client: &GpuClient) -> usize {
+        let Some(luma) = self.luma.as_ref() else {
+            return 0;
+        };
+        luma.flow_cut_count_for_test(client)
     }
 
     fn lead(&self) -> &FramePass {
@@ -347,7 +383,21 @@ impl PlanarEngine {
         let frame = self.lead().next_frame();
         self.measure_colour(planes, frame)?;
 
-        let ready = self.forward_planes(planes, |pass, pass_planes| pass.push(pass_planes))?;
+        let layout = self.geometry.chroma;
+        let motion_chroma = self.chroma_assisted().then(|| MotionChroma {
+            cb: &planes[1],
+            cr: &planes[2],
+            format: self.geometry.input,
+            subsampling: layout.subsampling(),
+        });
+        let ready = self.forward(|pass, group| {
+            let indices = group.indices(layout);
+            if matches!(group, PlaneGroup::Luma) {
+                pass.push_with_chroma(&planes[indices], motion_chroma)
+            } else {
+                pass.push(&planes[indices])
+            }
+        })?;
         self.store_uncleaned(frame, planes)?;
 
         Ok(ready)
@@ -363,9 +413,21 @@ impl PlanarEngine {
 
         self.measure_staged_colour(frame, &mut staged)?;
 
+        let chroma_assisted = self.chroma_assisted();
         let ready = self.forward(|pass, group| {
-            let buffers = staged.buffers(group)?;
-            pass.push(buffers)
+            if chroma_assisted && matches!(group, PlaneGroup::Luma) {
+                let (luma, chroma) = staged.luma_and_chroma()?;
+                let motion_chroma = MotionChroma {
+                    cb: &chroma[0],
+                    cr: &chroma[1],
+                    format: geometry.input,
+                    subsampling: geometry.chroma.subsampling(),
+                };
+                pass.push_with_chroma(luma, Some(motion_chroma))
+            } else {
+                let buffers = staged.buffers(group)?;
+                pass.push(buffers)
+            }
         })?;
 
         if let Err(error) = self.store_staged(frame, &mut staged) {
@@ -384,7 +446,21 @@ impl PlanarEngine {
         let frame = self.lead().next_frame();
         self.measure_colour(planes, frame)?;
 
-        self.forward_planes(planes, |pass, pass_planes| pass.push_context(pass_planes))?;
+        let layout = self.geometry.chroma;
+        let motion_chroma = self.chroma_assisted().then(|| MotionChroma {
+            cb: &planes[1],
+            cr: &planes[2],
+            format: self.geometry.input,
+            subsampling: layout.subsampling(),
+        });
+        self.forward(|pass, group| {
+            let indices = group.indices(layout);
+            if matches!(group, PlaneGroup::Luma) {
+                pass.push_context_with_chroma(&planes[indices], motion_chroma)
+            } else {
+                pass.push_context(&planes[indices])
+            }
+        })?;
         self.store_uncleaned(frame, planes)?;
 
         Ok(())
