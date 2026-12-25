@@ -11,14 +11,18 @@ pub(crate) mod cell_fields {
     /// It is NaN when the cell has fewer than 2 looks.
     pub const LEVEL: u32 = 0;
     /// The mean squared gradient of the temporal mean.
+    #[cfg(test)]
     pub const GRADIENT: u32 = 1;
     /// The mean squared high-pass of the temporal mean, the mean less its 3x3 box blur.
+    #[cfg(test)]
     pub const DETAIL: u32 = 2;
     /// The median member speed, in pixels per frame.
     pub const MOTION: u32 = 3;
     /// Half the mean squared difference of members 1 frame apart.
+    #[cfg(test)]
     pub const LAG1: u32 = 4;
     /// Half the mean squared difference of members 2 frames apart.
+    #[cfg(test)]
     pub const LAG2: u32 = 5;
     /// The mean of the temporal mean.
     pub const LUMA: u32 = 6;
@@ -29,7 +33,6 @@ pub(crate) mod cell_fields {
     /// The cell's mean Cr, 128 until the cell colour pass writes it.
     pub const CR: u32 = 10;
     /// The independent members of the stack, the centre included.
-    #[cfg(test)]
     pub const LOOKS: u32 = 11;
     pub const FIELDS: u32 = 12;
 }

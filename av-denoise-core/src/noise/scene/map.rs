@@ -2,35 +2,32 @@ use super::cells::cell_fields::{FIELDS, LEVEL, LUMA_MAX, LUMA_MIN};
 use super::constants::{
     COEFF_BETA,
     COEFF_FLAT,
-    COEFF_FLAT_LEVEL,
+    COEFF_FLAT_SIGMA,
     COEFF_HUE,
     COEFF_LUMA,
-    COEFF_MAX_LEVEL,
+    COEFF_MAX_SIGMA,
     COEFF_SATURATION,
     COEFF_WORDS,
 };
-use super::fit::SceneFit;
+use super::fit::{CODE_RANGE, SceneFit};
 use super::fit_math::{f32_total_key, median_u32_in_place};
 use super::window::cell_sample;
-
-/// The largest 8-bit code, which turns a level in codes into a normalised sigma.
-const CODE_RANGE: f32 = 255.0;
 
 /// The coefficient buffer words of `fit`.
 pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
     let mut words = [0.0f32; COEFF_WORDS as usize];
     let flag = |on: bool| if on { 1.0 } else { 0.0 };
 
-    if let Some(level) = fit.flat_level {
+    if let Some(sigma) = fit.flat_sigma {
         words[COEFF_FLAT as usize] = 1.0;
-        words[COEFF_FLAT_LEVEL as usize] = level;
+        words[COEFF_FLAT_SIGMA as usize] = sigma;
         return words;
     }
 
     words[COEFF_LUMA as usize] = flag(fit.groups.luma);
     words[COEFF_SATURATION as usize] = flag(fit.groups.saturation);
     words[COEFF_HUE as usize] = flag(fit.groups.hue);
-    words[COEFF_MAX_LEVEL as usize] = fit.max_level.unwrap_or(0.0);
+    words[COEFF_MAX_SIGMA as usize] = fit.max_sigma.unwrap_or(0.0);
 
     let beta_start = COEFF_BETA as usize;
     let beta_end = beta_start + fit.beta.len();
@@ -39,14 +36,14 @@ pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
     words
 }
 
-/// The map value of one cell `reading` under `fit`, its predicted level as a standard deviation in
-/// 8-bit codes, 0 for a level not above 0.
+/// The map value of one cell `reading` under `fit`, its predicted standard deviation in 8-bit
+/// codes, 0 when not above 0 or not finite.
 pub(crate) fn predicted_deviation(fit: &SceneFit, reading: &[f32]) -> f32 {
     let sample = cell_sample(reading);
-    let level = fit.predict(sample.luma, sample.saturation, sample.hue_cos, sample.hue_sin);
-    let usable = level > 0.0 && level.is_finite();
+    let sigma = fit.predict_sigma(sample.luma, sample.saturation, sample.hue_cos, sample.hue_sin);
+    let usable = sigma > 0.0 && sigma.is_finite();
 
-    if usable { level.sqrt() } else { 0.0 }
+    if usable { sigma } else { 0.0 }
 }
 
 /// Whether a cell reading takes part in the fit, a finite level above 0 inside the clip `limits`.

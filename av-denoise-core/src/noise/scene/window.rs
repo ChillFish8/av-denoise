@@ -214,14 +214,11 @@ pub(crate) fn cell_sample(reading: &[f32]) -> CellSample {
 
     let mut sample = CellSample {
         level: field(cell_fields::LEVEL),
-        gradient: field(cell_fields::GRADIENT),
-        detail: field(cell_fields::DETAIL),
         motion: field(cell_fields::MOTION),
-        lag1: field(cell_fields::LAG1),
-        lag2: field(cell_fields::LAG2),
         luma: field(cell_fields::LUMA),
         luma_min: field(cell_fields::LUMA_MIN),
         luma_max: field(cell_fields::LUMA_MAX),
+        looks: field(cell_fields::LOOKS),
         saturation: 0.0,
         hue_cos: 0.0,
         hue_sin: 0.0,

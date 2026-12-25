@@ -56,15 +56,15 @@ fn test_fits() -> Vec<SceneFit> {
             saturation,
             hue,
         };
-        let luma_columns = if luma { 5 } else { 1 };
+        let luma_columns = if luma { 3 } else { 1 };
         let columns = luma_columns + 2 * usize::from(saturation) + 2 * usize::from(hue);
         let beta = hashed_beta(columns, index as u64);
         let fit = SceneFit::with_groups(groups, beta);
         fits.push(fit);
     }
 
-    for level in [9.0, 0.0, f32::INFINITY] {
-        let flat = SceneFit::flat(level);
+    for sigma in [3.0, 0.0, f32::INFINITY] {
+        let flat = SceneFit::flat(sigma);
         fits.push(flat);
     }
 
@@ -73,7 +73,7 @@ fn test_fits() -> Vec<SceneFit> {
         saturation: false,
         hue: false,
     };
-    let overflow_beta = vec![OVERFLOW_ETA; 5];
+    let overflow_beta = vec![OVERFLOW_ETA; 3];
     let overflow = SceneFit::with_groups(luma_only, overflow_beta);
     fits.push(overflow);
     fits

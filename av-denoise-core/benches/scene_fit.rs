@@ -73,14 +73,11 @@ fn synthetic_sample(index: u64) -> CellSample {
 
     CellSample {
         level: level as f32,
-        gradient: gradient as f32,
-        detail: 0.0,
         motion: motion as f32,
-        lag1: level as f32,
-        lag2: level as f32,
         luma: luma as f32,
         luma_min: (luma - 2.0) as f32,
         luma_max: (luma + 2.0) as f32,
+        looks: 5.0,
         saturation: saturation as f32,
         hue_cos: (saturation * hue.cos()) as f32,
         hue_sin: (saturation * hue.sin()) as f32,

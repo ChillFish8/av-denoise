@@ -291,6 +291,7 @@ fn gpu_scene_reading_trace_preserves_distinct_frame_maps() {
     let luma_max_idx = crate::noise::scene::cells::cell_fields::LUMA_MAX as usize;
     let cb_idx = crate::noise::scene::cells::cell_fields::CB as usize;
     let cr_idx = crate::noise::scene::cells::cell_fields::CR as usize;
+    let looks_idx = crate::noise::scene::cells::cell_fields::LOOKS as usize;
     let readings_len = crate::noise::scene::cells::cell_readings_len(shape.width, shape.height);
 
     let make_readings = |level: f32| {
@@ -302,6 +303,7 @@ fn gpu_scene_reading_trace_preserves_distinct_frame_maps() {
             cell[luma_max_idx] = 150.0;
             cell[cb_idx] = 128.0;
             cell[cr_idx] = 128.0;
+            cell[looks_idx] = 5.0;
         }
         readings
     };
@@ -313,8 +315,8 @@ fn gpu_scene_reading_trace_preserves_distinct_frame_maps() {
         .record_for_test(&gpu, 1, &high, Some(true))
         .expect("record 1");
 
-    let _ = scene.fit_centre(&gpu, 0, 1).expect("fit 0");
-    let _ = scene.fit_centre(&gpu, 1, 1).expect("fit 1");
+    let low_sigma = scene.fit_centre(&gpu, 0, 1).expect("fit 0")[0] * 255.0;
+    let high_sigma = scene.fit_centre(&gpu, 1, 1).expect("fit 1")[0] * 255.0;
 
     let trace = scene.take_trace();
     assert_eq!(trace.fits.len(), 2);
@@ -326,14 +328,18 @@ fn gpu_scene_reading_trace_preserves_distinct_frame_maps() {
     let host_map0 = gpu.read::<f32>(map0).expect("read map 0");
     let host_map1 = gpu.read::<f32>(map1).expect("read map 1");
     assert!(
-        host_map0.iter().all(|&value| (value - 2.0).abs() < 1.0e-4),
+        host_map0.iter().all(|&value| (value - low_sigma).abs() < 1.0e-4),
         "first traced map was overwritten: {:?}",
         &host_map0[..4]
     );
     assert!(
-        host_map1.iter().all(|&value| (value - 5.0).abs() < 1.0e-4),
+        host_map1.iter().all(|&value| (value - high_sigma).abs() < 1.0e-4),
         "second traced map unexpected: {:?}",
         &host_map1[..4]
+    );
+    assert!(
+        (high_sigma / low_sigma - 2.5).abs() < 1.0e-4,
+        "expected 2.5x sigma ratio, got {high_sigma} / {low_sigma}"
     );
 }
 
@@ -360,6 +366,7 @@ fn gpu_scene_reading_reuses_map_buffer_when_untraced() {
     let luma_max_idx = crate::noise::scene::cells::cell_fields::LUMA_MAX as usize;
     let cb_idx = crate::noise::scene::cells::cell_fields::CB as usize;
     let cr_idx = crate::noise::scene::cells::cell_fields::CR as usize;
+    let looks_idx = crate::noise::scene::cells::cell_fields::LOOKS as usize;
     let readings_len = crate::noise::scene::cells::cell_readings_len(shape.width, shape.height);
 
     let make_readings = |level: f32| {
@@ -371,6 +378,7 @@ fn gpu_scene_reading_reuses_map_buffer_when_untraced() {
             cell[luma_max_idx] = 150.0;
             cell[cb_idx] = 128.0;
             cell[cr_idx] = 128.0;
+            cell[looks_idx] = 5.0;
         }
         readings
     };
@@ -383,18 +391,23 @@ fn gpu_scene_reading_reuses_map_buffer_when_untraced() {
         .expect("record 1");
 
     let initial_id = format!("{:?}", scene.map());
-    let _ = scene.fit_centre(&gpu, 0, 1).expect("fit 0");
+    let low_sigma = scene.fit_centre(&gpu, 0, 1).expect("fit 0")[0] * 255.0;
     let first_id = format!("{:?}", scene.map());
     let first_map = gpu.read::<f32>(scene.map()).expect("read map 0");
 
-    let _ = scene.fit_centre(&gpu, 1, 1).expect("fit 1");
+    let high_sigma = scene.fit_centre(&gpu, 1, 1).expect("fit 1")[0] * 255.0;
     let second_id = format!("{:?}", scene.map());
     let second_map = gpu.read::<f32>(scene.map()).expect("read map 1");
 
     assert_eq!(initial_id, first_id, "untraced fit should reuse self.map");
     assert_eq!(first_id, second_id, "untraced refit should reuse self.map");
-    assert!(first_map.iter().all(|&value| (value - 2.0).abs() < 1.0e-4));
-    assert!(second_map.iter().all(|&value| (value - 5.0).abs() < 1.0e-4));
+    assert!(first_map.iter().all(|&value| (value - low_sigma).abs() < 1.0e-4));
+    assert!(
+        second_map
+            .iter()
+            .all(|&value| (value - high_sigma).abs() < 1.0e-4)
+    );
+    assert!((high_sigma / low_sigma - 2.5).abs() < 1.0e-4);
 }
 
 #[test]

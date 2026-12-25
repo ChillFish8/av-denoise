@@ -1,123 +1,55 @@
-#[cfg(target_arch = "x86_64")]
-use super::fit_accum::has_avx2_fma;
-use super::fit_accum::run_fit_groups;
+use super::constants::LUMA_PARAMS;
 use super::fit_math::{
+    chi2_quantile_factor,
+    effective_temporal_dof,
     f32_total_key,
-    luma_hat,
-    luma_hat_pair_f32,
+    median_u32_in_place,
     quantile_u32_in_place,
     sat_hat_pair,
-    weighted_median_keys,
+    solve_dense_ridge,
 };
-use super::fit_pool::fit_scene_pooled;
-use super::nnls::MAX_EQUATION_COLUMNS;
 
-/// The fewest usable cells a window needs for a colour fit, below which its level is flat.
-pub(crate) const SCENE_MIN_CELLS: usize = 2048;
+/// Uniform luma bins spanning `0..=255` for lower-envelope noise estimation.
+pub(crate) const LUMA_BINS: usize = 24;
+
+/// Minimum cells required for a luma or chroma bin to enter the fit.
+pub(crate) const MIN_BIN_CELLS: usize = 64;
+
+/// Lower-envelope quantile used to reject positive texture and motion leak.
+pub(crate) const LOWER_ENVELOPE_Q: f64 = 0.15;
+
+/// Minimum populated luma bins required to fit a 3-parameter curve instead of a flat sigma.
+const MIN_POPULATED_LUMA_BINS: usize = 3;
+
+/// Minimum normalized luma span across populated bins required for a 3-parameter curve.
+const MIN_LUMA_SPAN: f64 = 0.15;
 
 /// Maximum standard deviation ratio a colour curve may predict above the scene's flat sigma.
 const MAX_CURVE_SIGMA_RATIO: f64 = 3.0;
 
-/// Maximum level ratio a colour curve may predict above the scene's flat level.
-pub(super) const MAX_CURVE_LEVEL_RATIO: f64 = MAX_CURVE_SIGMA_RATIO * MAX_CURVE_SIGMA_RATIO;
-
 /// Absolute ceiling on predicted grain standard deviation, in 8-bit codes.
 pub(crate) const MAX_SIGMA_CODES: f32 = 48.0;
 
-/// Absolute ceiling on predicted grain level, in 8-bit codes squared.
-pub(crate) const MAX_LEVEL: f32 = MAX_SIGMA_CODES * MAX_SIGMA_CODES;
-
-/// The luma knots of the hat functions, in 8-bit codes.
+/// The AV1 luma knots, in 8-bit codes, at which the 3-parameter luma curve is sampled for export.
 pub(super) const LUMA_KNOTS: [f64; 5] = [0.0, 64.0, 128.0, 192.0, 255.0];
 
-/// Luma prior design rows (`[k0..k4]`) and whether each targets `flat_eta` (`true`) or `0.0` (`false`).
-///
-/// Interior knots (`64`, `128`, `192`) pull towards the scene's flat log level, while boundary
-/// knots (`0`, `255`) use zero-slope smoothness rows (`beta[0] - beta[1] -> 0`,
-/// `beta[4] - beta[3] -> 0`) so unsupported TV-range shadows and highlights extrapolate flat
-/// instead of levering `beta[1]` or `beta[3]`.
-pub(super) const LUMA_PRIOR_ROWS: [([f64; 5], bool); 5] = [
-    ([1.0, -1.0, 0.0, 0.0, 0.0], false),
-    ([0.0, 1.0, 0.0, 0.0, 0.0], true),
-    ([0.0, 0.0, 1.0, 0.0, 0.0], true),
-    ([0.0, 0.0, 0.0, 1.0, 0.0], true),
-    ([0.0, 0.0, 0.0, -1.0, 1.0], false),
-];
+/// The largest 8-bit luma code.
+pub(super) const CODE_RANGE: f32 = 255.0;
 
-/// The design columns of the largest colour group set, 5 luma hats, 2 saturation and 2 hue terms.
-const MAX_COLUMNS: usize = MAX_EQUATION_COLUMNS;
+/// The smallest variance whose log is taken.
+const LEVEL_FLOOR: f64 = 1.0e-6;
 
-/// The frames of a cell stack, whose temporal mean keeps one part in this many of the grain.
-pub(super) const STACK_FRAMES: f64 = 5.0;
+/// Minimum effective sample count used in BIC model selection.
+const MIN_COUNT: f64 = 10.0;
 
-/// The quantile of feature per unit of grain that reads as grain alone, the calmest cells' ratio.
-pub(super) const CALM_QUANTILE: f64 = 0.1;
+/// Added to weighted residual mean square before its log in BIC.
+const RSS_FLOOR: f64 = 1.0e-3;
 
-/// The speed, in pixels per frame, past which motion no longer scales the gradient leak.
-const MOTION_CAP: f64 = 4.0;
+/// Ridge strength on the linear and arch luma terms relative to average bin weight.
+const LUMA_SLOPE_RIDGE: f64 = 0.002;
 
-/// The leak features, gradient, detail, gradient times motion and lag growth.
-pub(super) const LEAK_FEATURES: usize = 4;
-
-/// The rounds of the Huber-weighted colour curve fit.
-pub(super) const ITERATIONS: usize = 6;
-
-/// The rounds of initial Huber-weighted leak estimation against the flat baseline.
-pub(super) const LEAK_IRLS_ROUNDS: usize = 3;
-
-/// The rounds of luma-anchored Huber-weighted leak refinement.
-pub(super) const LUMA_REFINE_ROUNDS: usize = 2;
-
-/// Multiplier above the scene's median lag ratio before excess lag-2 variance counts as temporal drift.
-pub(super) const LAG_GROWTH_DEADZONE: f32 = 1.20;
-
-/// The minimum pseudo-cells the colour fit's prior holds at each luma knot.
-pub(super) const PRIOR_CELLS: f64 = 75.0;
-
-/// The minimum pseudo-cells the colour fit's prior holds across all chroma anchors.
-const PRIOR_CHROMA_CELLS: f64 = 50.0;
-
-/// Share of usable cells assigned to each luma knot prior.
-pub(super) const PRIOR_LUMA_FRACTION: f64 = 0.002;
-
-/// Share of usable cells assigned across all chroma anchor priors.
-const PRIOR_CHROMA_FRACTION: f64 = 0.01;
-
-/// The fully saturated hues of the prior's pseudo-cells, as cosine and sine.
-const ANCHOR_HUES: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
-
-/// The speed, in pixels per frame, that adds 1 to a cell's leak score.
-const LEAK_SCORE_SPEED: f64 = 2.0;
-
-/// The ridge added to the colour fit's gram diagonal.
-pub(super) const RIDGE: f64 = 1.0e-3;
-
-/// The Huber threshold, in robust spreads.
-pub(super) const HUBER: f64 = 1.5;
-
-/// The median absolute deviation's scale to a Gaussian standard deviation.
-pub(super) const MAD_SCALE: f64 = 1.4826;
-
-/// Added to the robust spread so a perfect fit keeps finite weights.
-pub(super) const SPREAD_FLOOR: f64 = 1.0e-6;
-
-/// The share of the predicted grain a leak-corrected level never drops below.
-pub(super) const CORRECTED_FLOOR: f64 = 0.25;
-
-/// The smallest level the fit takes the log of.
-pub(super) const LEVEL_FLOOR: f64 = 1.0e-6;
-
-/// Minimum variance scale for leak-scaled texture flatness.
-pub(super) const CALM_SCALE_FLOOR: f32 = 0.25;
-
-/// The flat-calm cell weight that counts as one independent reading for BIC model selection.
-pub(super) const EFFECTIVE_CELL_GROUP: f64 = 64.0;
-
-/// The smallest effective cell count the BIC uses.
-pub(super) const MIN_COUNT: f64 = 10.0;
-
-/// Added to the residual score before its log in the BIC.
-pub(super) const RSS_FLOOR: f64 = 1.0e-9;
+/// Ridge strength on chroma terms relative to average chroma bin weight.
+const CHROMA_TERM_RIDGE: f64 = 0.02;
 
 /// The Cb and Cr code of a neutral grey.
 const CHROMA_CENTRE: f32 = 128.0;
@@ -125,36 +57,39 @@ const CHROMA_CENTRE: f32 = 128.0;
 /// The Cb and Cr distance from grey that reads as full saturation.
 pub(super) const CHROMA_RANGE: f32 = 112.0;
 
-/// Saturation below which a cell counts as neutral for chroma covariate balance.
-const CHROMA_NEUTRAL_SAT: f32 = 0.1;
+/// Saturation below which a cell enters the neutral chroma bin.
+const CHROMA_NEUTRAL_CUTOFF: f32 = 0.05;
 
-/// Saturation at or above which a cell counts as saturated for chroma covariate balance.
-const CHROMA_SAT_THRESHOLD: f32 = 0.2;
+/// Saturation threshold for chroma covariate balance.
+const CHROMA_BALANCE_SAT: f64 = 0.18;
 
-/// Minimum ratio of saturated to neutral mean solve weight required to allow chroma terms.
-const CHROMA_BALANCE_RATIO: f64 = 0.5;
+/// Upper edges of the saturation bands above [CHROMA_NEUTRAL_CUTOFF].
+const CHROMA_SAT_EDGES: [f32; 5] = [0.15, 0.25, 0.45, 0.70, 1.01];
+
+/// Number of saturation bands above [CHROMA_NEUTRAL_CUTOFF].
+const CHROMA_SAT_BANDS: usize = CHROMA_SAT_EDGES.len();
+
+/// Number of hue quadrants.
+const CHROMA_HUE_QUADRANTS: usize = 4;
+
+/// Total chroma bins: 1 neutral bin plus `4 x 4` saturated bins.
+const CHROMA_BINS: usize = 1 + CHROMA_SAT_BANDS * CHROMA_HUE_QUADRANTS;
 
 /// One cell's grain reading and colour, in 8-bit codes or codes squared.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CellSample {
-    /// The grain level, NaN when the cell has too few looks.
+    /// The grain variance, NaN when the cell has too few looks.
     pub level: f32,
-    /// The mean squared gradient of the centre frame.
-    pub gradient: f32,
-    /// The mean squared high-pass of the centre frame.
-    pub detail: f32,
     /// The median member speed, in pixels per frame.
     pub motion: f32,
-    /// Half the mean squared difference of members 1 frame apart, NaN with no such pair.
-    pub lag1: f32,
-    /// Half the mean squared difference of members 2 frames apart, NaN with no such pair.
-    pub lag2: f32,
     /// The mean of the temporal mean.
     pub luma: f32,
     /// The darkest pixel of the temporal mean.
     pub luma_min: f32,
     /// The brightest pixel of the temporal mean.
     pub luma_max: f32,
+    /// The independent members of the stack, the centre included.
+    pub looks: f32,
     /// The Cb and Cr distance from grey over 112, at most 1.
     pub saturation: f32,
     /// The saturation times the cosine of the hue angle.
@@ -183,20 +118,10 @@ impl CellSample {
     }
 }
 
-/// One pseudo-cell of the colour fit's prior.
-pub(super) struct PriorRow {
-    /// The design row of the pseudo-cell's colour.
-    pub(super) row: [f64; MAX_COLUMNS],
-    /// Whether it reads the flat level, or else 0.
-    pub(super) reads_flat: bool,
-    /// The cells it counts as.
-    pub(super) weight: f64,
-}
-
 /// The colour groups a scene fit keeps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ColourGroups {
-    /// Five luma hat functions instead of one constant.
+    /// Three-parameter physical luma curve instead of one constant.
     pub luma: bool,
     /// Piecewise-linear saturation hats at knots 0.5 and 1.0.
     pub saturation: bool,
@@ -204,207 +129,70 @@ pub(crate) struct ColourGroups {
     pub hue: bool,
 }
 
-impl ColourGroups {
-    /// Every set of groups, smaller sets first.
-    pub(super) const SUBSETS: [Self; 8] = [
-        Self::with(false, false, false),
-        Self::with(true, false, false),
-        Self::with(false, true, false),
-        Self::with(false, false, true),
-        Self::with(true, true, false),
-        Self::with(true, false, true),
-        Self::with(false, true, true),
-        Self::with(true, true, true),
-    ];
-
-    const fn with(luma: bool, saturation: bool, hue: bool) -> Self {
-        Self {
-            luma,
-            saturation,
-            hue,
-        }
-    }
-
-    pub(super) fn columns(self) -> usize {
-        let luma_columns = self.luma_columns();
-        let saturation_columns = if self.saturation { 2 } else { 0 };
-        let hue_columns = if self.hue { 2 } else { 0 };
-
-        luma_columns + saturation_columns + hue_columns
-    }
-
-    /// Writes the design row of `colour` into `row` and returns its column count.
-    fn design_row(self, colour: &Colour, row: &mut [f64; MAX_COLUMNS]) -> usize {
-        let mut columns = 0;
-
-        if self.luma {
-            for index in 0..LUMA_KNOTS.len() {
-                row[columns] = luma_hat(colour.luma, index);
-                columns += 1;
-            }
-        } else {
-            row[0] = 1.0;
-            columns = 1;
-        }
-
-        if self.saturation {
-            let (mid, high) = sat_hat_pair(colour.saturation);
-            row[columns] = mid;
-            row[columns + 1] = high;
-            columns += 2;
-        }
-
-        if self.hue {
-            row[columns] = colour.hue_cos;
-            row[columns + 1] = colour.hue_sin;
-            columns += 2;
-        }
-
-        columns
-    }
-
-    fn luma_columns(self) -> usize {
-        if self.luma { LUMA_KNOTS.len() } else { 1 }
-    }
-
-    /// The prior's pseudo-cells scaled to `usable_cells`.
-    ///
-    /// Grey pseudo-cells at each luma knot pull towards the flat level, and mid- and
-    /// full-saturation anchor pseudo-cells pull unsupported chroma terms towards zero.
-    fn prior_rows(self, usable_cells: f64) -> Vec<PriorRow> {
-        let prior_luma = PRIOR_CELLS.max(PRIOR_LUMA_FRACTION * usable_cells);
-        let prior_chroma = PRIOR_CHROMA_CELLS.max(PRIOR_CHROMA_FRACTION * usable_cells);
-        let mut rows = Vec::with_capacity(LUMA_KNOTS.len() + ANCHOR_HUES.len() * 2);
-
-        if self.luma {
-            for (luma_row, reads_flat) in LUMA_PRIOR_ROWS {
-                let mut row = [0.0; MAX_COLUMNS];
-                row[..5].copy_from_slice(&luma_row);
-
-                let pseudo = PriorRow {
-                    row,
-                    reads_flat,
-                    weight: prior_luma,
-                };
-                rows.push(pseudo);
-            }
-        } else {
-            let mut row = [0.0; MAX_COLUMNS];
-            row[0] = 1.0;
-            let pseudo = PriorRow {
-                row,
-                reads_flat: true,
-                weight: prior_luma,
-            };
-            rows.push(pseudo);
-        }
-
-        if !self.saturation && !self.hue {
-            return rows;
-        }
-
-        let luma_columns = self.luma_columns();
-        let anchor_weight = prior_chroma / (ANCHOR_HUES.len() * 2) as f64;
-        for saturation in [0.5, 1.0] {
-            for (cos_unit, sin_unit) in ANCHOR_HUES {
-                let anchor = Colour {
-                    luma: 0.0,
-                    saturation,
-                    hue_cos: saturation * cos_unit,
-                    hue_sin: saturation * sin_unit,
-                };
-                let mut row = [0.0; MAX_COLUMNS];
-                self.design_row(&anchor, &mut row);
-                row[..luma_columns].fill(0.0);
-
-                let pseudo = PriorRow {
-                    row,
-                    reads_flat: false,
-                    weight: anchor_weight,
-                };
-                rows.push(pseudo);
-            }
-        }
-
-        rows
-    }
-}
-
-/// A cell's colour, the inputs of the colour curve.
-#[derive(Debug, Clone, Copy)]
-struct Colour {
-    luma: f64,
-    saturation: f64,
-    hue_cos: f64,
-    hue_sin: f64,
-}
-
-/// A scene's grain level as a function of colour.
+/// A scene's grain standard deviation as a function of colour.
 ///
-/// The level is `exp(eta)`, with `eta` linear in the kept groups' design columns. A flat fit holds
-/// one level for every colour.
+/// The standard deviation is `exp(eta)`, with `eta` linear in the kept groups' design columns. A
+/// flat fit holds one standard deviation for every colour.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneFit {
     pub(crate) groups: ColourGroups,
-    /// The weight of each design column in `eta`.
+    /// The weight of each design column in `eta = log(sigma)`.
     pub(crate) beta: Vec<f32>,
-    /// The weight of each leak feature, which prediction leaves out.
-    pub(crate) gamma: [f32; LEAK_FEATURES],
-    /// The level of a window with too few usable cells for a colour fit.
-    pub(crate) flat_level: Option<f32>,
-    /// Upper bound on predicted level, or `None` when uncapped.
-    pub(crate) max_level: Option<f32>,
-    /// Marginal luma-only grain levels at [LUMA_KNOTS] (codes squared), capped by `max_level`,
-    /// for `.avds` curve export. `None` falls back to `predict(luma, 0.0, 0.0, 0.0)`.
-    pub(crate) luma_curve_levels: Option<[f32; 5]>,
+    /// The standard deviation in 8-bit codes of a flat fit.
+    pub(crate) flat_sigma: Option<f32>,
+    /// Upper bound on predicted standard deviation in 8-bit codes, or `None` when uncapped.
+    pub(crate) max_sigma: Option<f32>,
+    /// Marginal luma-only grain standard deviations at [LUMA_KNOTS] in 8-bit codes, capped by
+    /// `max_sigma`, for `.avds` curve export. `None` falls back to `predict_sigma(luma, 0, 0, 0)`.
+    pub(crate) luma_curve_sigmas_codes: Option<[f32; 5]>,
 }
 
 impl SceneFit {
-    /// A fit with `groups` and design column weights `beta`, and no leak.
+    /// A fit with `groups` and design column weights `beta` in log-sigma units.
     #[cfg(test)]
     pub(crate) fn with_groups(groups: ColourGroups, beta: Vec<f32>) -> Self {
         Self {
             groups,
             beta,
-            gamma: [0.0; LEAK_FEATURES],
-            flat_level: None,
-            max_level: None,
-            luma_curve_levels: None,
+            flat_sigma: None,
+            max_sigma: None,
+            luma_curve_sigmas_codes: None,
         }
     }
 
-    pub(crate) fn flat(level: f32) -> Self {
+    /// A flat fit predicting `sigma` (in 8-bit codes) for every colour.
+    pub(crate) fn flat(sigma: f32) -> Self {
         Self {
             groups: ColourGroups::default(),
             beta: Vec::new(),
-            gamma: [0.0; LEAK_FEATURES],
-            flat_level: Some(level),
-            max_level: None,
-            luma_curve_levels: None,
+            flat_sigma: Some(sigma),
+            max_sigma: None,
+            luma_curve_sigmas_codes: None,
         }
     }
 
     /// Marginal luma-only grain standard deviations at [LUMA_KNOTS], normalised so 1 is 255 codes.
     pub(crate) fn luma_curve_sigmas(&self) -> [f32; 5] {
-        if let Some(levels) = self.luma_curve_levels {
-            return levels.map(|level| level.max(0.0).sqrt() / 255.0);
+        if let Some(sigmas) = self.luma_curve_sigmas_codes {
+            return sigmas.map(|sigma| sigma.max(0.0) / CODE_RANGE);
         }
 
-        LUMA_KNOTS.map(|luma| self.predict(luma as f32, 0.0, 0.0, 0.0).max(0.0).sqrt() / 255.0)
+        LUMA_KNOTS.map(|luma| self.predict_sigma(luma as f32, 0.0, 0.0, 0.0).max(0.0) / CODE_RANGE)
     }
 
-    /// The grain level of a cell of this colour with no leak, in 8-bit codes squared.
-    pub fn predict(&self, luma: f32, saturation: f32, hue_cos: f32, hue_sin: f32) -> f32 {
-        if let Some(level) = self.flat_level {
-            return level;
+    /// The grain standard deviation of a cell of this colour, in 8-bit codes.
+    pub fn predict_sigma(&self, luma: f32, saturation: f32, hue_cos: f32, hue_sin: f32) -> f32 {
+        if let Some(sigma) = self.flat_sigma {
+            return sigma;
         }
 
+        let luma_norm = (f64::from(luma) / f64::from(CODE_RANGE)).clamp(0.0, 1.0);
         let (mut eta, mut column) = if self.groups.luma {
-            let (seg, w0, w1) = luma_hat_pair_f32(luma);
-            let seg = usize::from(seg);
-            let luma_eta =
-                f64::from(w0) * f64::from(self.beta[seg]) + f64::from(w1) * f64::from(self.beta[seg + 1]);
-            (luma_eta, LUMA_KNOTS.len())
+            let c0 = f64::from(self.beta[0]);
+            let c1 = f64::from(self.beta[1]);
+            let c2 = f64::from(self.beta[2]);
+            let luma_eta = c0 + c1 * luma_norm + c2 * luma_norm * (1.0 - luma_norm);
+            (luma_eta, LUMA_PARAMS as usize)
         } else {
             (f64::from(self.beta[0]), 1)
         };
@@ -420,439 +208,492 @@ impl SceneFit {
                 + f64::from(hue_sin) * f64::from(self.beta[column + 1]);
         }
 
-        let mut level = eta.exp() as f32;
-        if let Some(cap) = self.max_level {
-            level = level.min(cap);
+        let mut sigma = eta.exp() as f32;
+        if let Some(cap) = self.max_sigma {
+            sigma = sigma.min(cap);
         }
 
-        level
+        sigma
+    }
+
+    /// The grain variance of a cell of this colour, in 8-bit codes squared.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub fn predict(&self, luma: f32, saturation: f32, hue_cos: f32, hue_sin: f32) -> f32 {
+        let sigma = self.predict_sigma(luma, saturation, hue_cos, hue_sin);
+        sigma * sigma
     }
 }
 
-/// Fits a scene's grain level to the cells of its window.
-///
-/// Cells with a NaN or infinite level are dropped. Cells touching `limits`, the clip limits in 8-bit codes,
-/// take no part in the colour fit. Cells count in the colour fit by how calm they are, and
-/// pseudo-cells at the calm cells' level pull every colour towards it, so a colour that few calm
-/// cells support predicts that level. Each colour group is kept only when it lowers the BIC. A window
-/// with fewer than [SCENE_MIN_CELLS] usable cells is flat at its median level, and an empty one
-/// reads 0.
+/// Summary of one populated luma bin.
+struct LumaBinPoint {
+    luma_norm: f64,
+    eta: f64,
+    weight: f64,
+}
+
+/// Summary of one populated chroma bin.
+struct ChromaBinPoint {
+    sat: f64,
+    hue_cos: f64,
+    hue_sin: f64,
+    residual_eta: f64,
+    weight: f64,
+    count: usize,
+}
+
+/// Accumulator for one uniform luma bin.
+#[derive(Default)]
+struct LumaBinAccum {
+    level_keys: Vec<u32>,
+    looks_keys: Vec<u32>,
+    luma_sum: f64,
+}
+
+/// Accumulator for one chroma bin.
+#[derive(Default)]
+struct ChromaBinAccum {
+    norm_level_keys: Vec<u32>,
+    looks_keys: Vec<u32>,
+    sat_sum: f64,
+    cos_sum: f64,
+    sin_sum: f64,
+}
+
+/// Fits a scene's grain standard deviation to the cells of its window using lower-envelope
+/// luma-binned quantiles and a 3-parameter physical luma curve with optional BIC chroma terms.
 pub fn fit_scene(samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
-    fit_scene_pooled(samples, limits)
-}
+    let (low, high) = limits;
+    let mut bins: [LumaBinAccum; LUMA_BINS] = std::array::from_fn(|_| LumaBinAccum::default());
+    let mut all_usable_levels: Vec<u32> = Vec::new();
+    let mut all_usable_looks: Vec<u32> = Vec::new();
+    let mut all_finite_levels: Vec<u32> = Vec::new();
+    let mut any_unclipped_finite = false;
 
-/// Reusable per-worker scratch buffers for fitting one colour group subset.
-#[derive(Default)]
-pub(super) struct GroupScratch {
-    pub(super) eta: Vec<f32>,
-    pub(super) grain: Vec<f32>,
-    pub(super) inv_grain: Vec<f32>,
-    pub(super) targets: Vec<f32>,
-    pub(super) solve_weights: Vec<f32>,
-    pub(super) weights: Vec<f32>,
-    pub(super) deviations: Vec<f32>,
-    pub(super) median_buf: Vec<u32>,
-    pub(super) pairs: Vec<(u32, f32)>,
-}
+    for sample in samples {
+        if !sample.level.is_finite() {
+            continue;
+        }
 
-impl GroupScratch {
-    pub(super) fn prepare(&mut self, len: usize, usable: usize) {
-        self.eta.resize(usable, 0.0);
-        self.grain.resize(len, 0.0);
-        self.inv_grain.resize(usable, 0.0);
-        self.targets.resize(len, 0.0);
-        self.solve_weights.resize(usable, 0.0);
-        self.weights.resize(usable, 0.0);
-        self.deviations.resize(usable, 0.0);
-        self.median_buf.resize(len, 0);
-    }
-}
+        all_finite_levels.push(f32_total_key(sample.level));
+        let inside = sample.luma_min > low && sample.luma_max < high;
+        if !inside {
+            continue;
+        }
 
-/// Reusable scratch buffers for preparing [SceneCells] without per-frame allocations.
-#[derive(Default)]
-pub(super) struct PrepScratch {
-    seg_indices: [Vec<u32>; 4],
-    untrusted_indices: Vec<u32>,
-    pub(super) scores: Vec<f32>,
-    pub(super) scratch_u32: Vec<u32>,
-    pub(super) pairs: Vec<(u32, f32)>,
-}
+        any_unclipped_finite = true;
+        if sample.level <= 0.0 {
+            continue;
+        }
 
-/// Outcome of preparing [SceneCells] from raw window samples.
-pub(super) enum PreparedOutcome {
-    Empty,
-    Flat(f32),
-    Ready,
-}
+        let bin_idx = luma_bin_index(sample.luma);
+        let level_key = f32_total_key(sample.level);
+        let looks_key = f32_total_key(sample.looks);
+        bins[bin_idx].level_keys.push(level_key);
+        bins[bin_idx].looks_keys.push(looks_key);
+        bins[bin_idx].luma_sum += f64::from(sample.luma);
 
-/// The finite cells of a window in compacted SoA layout, usable cells bucketed by luma segment.
-#[derive(Default)]
-pub(super) struct SceneCells {
-    /// Each level, floored so its log is finite.
-    pub(super) values: Vec<f32>,
-    /// Contiguous segment boundaries within `0..usable`, where `seg_offsets[4] == usable`.
-    pub(super) seg_offsets: [usize; 5],
-    pub(super) luma_w0: Vec<f32>,
-    pub(super) luma_w1: Vec<f32>,
-    pub(super) sat: Vec<f32>,
-    pub(super) hue_cos: Vec<f32>,
-    pub(super) hue_sin: Vec<f32>,
-    pub(super) grain_in_mean: Vec<f32>,
-    pub(super) gradients: Vec<f32>,
-    pub(super) details: Vec<f32>,
-    pub(super) lag1: Vec<f32>,
-    pub(super) lag2: Vec<f32>,
-    pub(super) motion_capped: Vec<f32>,
-    pub(super) speeds: Vec<f32>,
-    pub(super) leak0: Vec<f32>,
-    pub(super) leak1: Vec<f32>,
-    pub(super) leak2: Vec<f32>,
-    pub(super) leak3: Vec<f32>,
-    /// Number of usable cells stored at indices `0..usable`.
-    pub(super) usable: usize,
-    /// Calm weights for usable cells `0..usable`.
-    pub(super) calm: Vec<f32>,
-    /// The log level of the leak-corrected flat-calm cells, which unsupported colours predict.
-    pub(super) flat_eta: f64,
-    /// Leak-corrected median grain level of calm usable cells.
-    pub(super) corrected_flat_level: f64,
-    /// Total base weight across usable cells after calm and leak down-weighting.
-    pub(super) total_base_weight: f64,
-    /// Shared robust spread of log targets around `flat_eta` for BIC Huber loss.
-    pub(super) base_spread: f64,
-    /// Frozen robust leak weights shared across all colour group subsets.
-    pub(super) gamma_0: [f64; LEAK_FEATURES],
-    /// Frozen leak-corrected log targets for usable cells `0..usable`.
-    pub(super) targets_0: Vec<f32>,
-    /// Frozen base solve weights for usable cells `0..usable`.
-    pub(super) solve_weights_0: Vec<f32>,
-}
-
-impl SceneCells {
-    fn resize_cell_arrays(&mut self, len: usize) {
-        self.values.resize(len, 0.0);
-        self.luma_w0.resize(len, 0.0);
-        self.luma_w1.resize(len, 0.0);
-        self.sat.resize(len, 0.0);
-        self.hue_cos.resize(len, 0.0);
-        self.hue_sin.resize(len, 0.0);
-        self.grain_in_mean.resize(len, 0.0);
-        self.gradients.resize(len, 0.0);
-        self.details.resize(len, 0.0);
-        self.lag1.resize(len, 0.0);
-        self.lag2.resize(len, 0.0);
-        self.motion_capped.resize(len, 0.0);
-        self.speeds.resize(len, 0.0);
+        all_usable_levels.push(level_key);
+        all_usable_looks.push(looks_key);
     }
 
-    #[inline(always)]
-    fn write_sample(&mut self, dst: usize, sample: &CellSample) {
-        let floored = sample.level.max(LEVEL_FLOOR as f32);
-        self.values[dst] = floored;
+    if all_finite_levels.is_empty() {
+        return SceneFit::flat(0.0);
+    }
 
-        let (_, w0, w1) = luma_hat_pair_f32(sample.luma);
-        self.luma_w0[dst] = w0;
-        self.luma_w1[dst] = w1;
-        self.sat[dst] = sample.saturation;
-        self.hue_cos[dst] = sample.hue_cos;
-        self.hue_sin[dst] = sample.hue_sin;
+    let usable_count = all_usable_levels.len();
+    if usable_count == 0 {
+        if any_unclipped_finite {
+            return SceneFit::flat(0.0);
+        }
 
-        self.grain_in_mean[dst] = floored * (1.0 / STACK_FRAMES as f32);
-        self.gradients[dst] = sample.gradient;
-        self.details[dst] = sample.detail;
-        self.lag1[dst] = sample.lag1;
-        self.lag2[dst] = sample.lag2;
+        let median_level = quantile_u32_in_place(&mut all_finite_levels, 0.5);
+        let sigma = (median_level.max(0.0).sqrt() as f32).min(MAX_SIGMA_CODES);
+        return SceneFit::flat(sigma);
+    }
 
-        let motion = sample.motion;
-        self.motion_capped[dst] = motion.min(MOTION_CAP as f32);
-        self.speeds[dst] = if motion.is_finite() {
-            motion * (1.0 / LEAK_SCORE_SPEED as f32)
+    if usable_count < MIN_BIN_CELLS {
+        let median_level = quantile_u32_in_place(&mut all_usable_levels, 0.5);
+        let sigma = (median_level.max(0.0).sqrt() as f32).min(MAX_SIGMA_CODES);
+        return SceneFit::flat(sigma);
+    }
+
+    let mut points: Vec<LumaBinPoint> = Vec::with_capacity(LUMA_BINS);
+    for bin in &mut bins {
+        let count = bin.level_keys.len();
+        if count < MIN_BIN_CELLS {
+            continue;
+        }
+
+        let quantile = quantile_u32_in_place(&mut bin.level_keys, LOWER_ENVELOPE_Q);
+        let median_looks = median_u32_in_place(&mut bin.looks_keys);
+        let dof = effective_temporal_dof(f64::from(median_looks), 1.0);
+        let factor = chi2_quantile_factor(dof, LOWER_ENVELOPE_Q);
+        let sigma = (quantile / factor).max(LEVEL_FLOOR).sqrt();
+        let mean_luma = bin.luma_sum / count as f64;
+        let luma_norm = (mean_luma / f64::from(CODE_RANGE)).clamp(0.0, 1.0);
+
+        points.push(LumaBinPoint {
+            luma_norm,
+            eta: sigma.ln(),
+            weight: (count as f64).sqrt(),
+        });
+    }
+
+    let luma_span = if points.len() >= 2 {
+        let min_y = points
+            .iter()
+            .map(|point| point.luma_norm)
+            .fold(f64::INFINITY, f64::min);
+        let max_y = points
+            .iter()
+            .map(|point| point.luma_norm)
+            .fold(f64::NEG_INFINITY, f64::max);
+        max_y - min_y
+    } else {
+        0.0
+    };
+
+    if points.len() < MIN_POPULATED_LUMA_BINS || luma_span < MIN_LUMA_SPAN {
+        let quantile = quantile_u32_in_place(&mut all_usable_levels, LOWER_ENVELOPE_Q);
+        let median_looks = median_u32_in_place(&mut all_usable_looks);
+        let dof = effective_temporal_dof(f64::from(median_looks), 1.0);
+        let factor = chi2_quantile_factor(dof, LOWER_ENVELOPE_Q);
+        let sigma = ((quantile / factor).max(0.0).sqrt() as f32).min(MAX_SIGMA_CODES);
+        return SceneFit::flat(sigma);
+    }
+
+    let luma_n_eff = (points.len() as f64).max(MIN_COUNT);
+    let (luma_on, luma_beta, flat_eta) = fit_luma_curve(&points, luma_n_eff);
+    let flat_sigma = flat_eta.exp();
+    let max_sigma = (flat_sigma * MAX_CURVE_SIGMA_RATIO).min(f64::from(MAX_SIGMA_CODES)) as f32;
+
+    let eval_luma_eta = |luma_norm: f64| -> f64 {
+        if luma_on {
+            luma_beta[0] + luma_beta[1] * luma_norm + luma_beta[2] * luma_norm * (1.0 - luma_norm)
         } else {
-            f32::INFINITY
-        };
+            luma_beta[0]
+        }
+    };
+
+    let chroma_fit = fit_chroma_stage(samples, limits, eval_luma_eta);
+    let (sat_on, hue_on, dc0, chroma_weights, marginal_scale) = match chroma_fit {
+        Some(fitted) => fitted,
+        None => (false, false, 0.0, Vec::new(), 1.0),
+    };
+
+    let mut beta = Vec::with_capacity(LUMA_PARAMS as usize + 4);
+    if luma_on {
+        beta.push((luma_beta[0] + dc0) as f32);
+        beta.push(luma_beta[1] as f32);
+        beta.push(luma_beta[2] as f32);
+    } else {
+        beta.push((luma_beta[0] + dc0) as f32);
+    }
+    beta.extend(chroma_weights.into_iter().map(|weight| weight as f32));
+
+    let groups = ColourGroups {
+        luma: luma_on,
+        saturation: sat_on,
+        hue: hue_on,
+    };
+
+    let luma_curve_sigmas_codes = if sat_on || hue_on {
+        let curve = LUMA_KNOTS.map(|knot| {
+            let luma_norm = knot / f64::from(CODE_RANGE);
+            let sigma = (eval_luma_eta(luma_norm).exp() * marginal_scale) as f32;
+            sigma.min(max_sigma)
+        });
+        Some(curve)
+    } else {
+        None
+    };
+
+    SceneFit {
+        groups,
+        beta,
+        flat_sigma: None,
+        max_sigma: Some(max_sigma),
+        luma_curve_sigmas_codes,
+    }
+}
+
+fn luma_bin_index(luma: f32) -> usize {
+    let normalized = (luma / CODE_RANGE).clamp(0.0, 1.0);
+    let scaled = (normalized * LUMA_BINS as f32).floor() as usize;
+
+    scaled.min(LUMA_BINS - 1)
+}
+
+fn bic_score(rss: f64, params: usize, n_eff: f64) -> f64 {
+    n_eff * (rss + RSS_FLOOR).ln() + (params as f64) * n_eff.ln()
+}
+
+/// Fits flat (`[1]`) and 3-parameter (`[1, y, y*(1-y)]`) luma models and selects by BIC.
+fn fit_luma_curve(points: &[LumaBinPoint], n_eff: f64) -> (bool, [f64; 3], f64) {
+    let mut weight_sum = 0.0;
+    let mut weighted_eta = 0.0;
+    for point in points {
+        weight_sum += point.weight;
+        weighted_eta += point.weight * point.eta;
     }
 
-    /// Ingests finite `samples` into compacted segment-bucketed SoA arrays.
-    pub(super) fn ingest_samples(
-        &mut self,
-        samples: &[CellSample],
-        limits: (f32, f32),
-        prep: &mut PrepScratch,
-    ) -> PreparedOutcome {
-        let (low, high) = limits;
-        for bucket in &mut prep.seg_indices {
-            bucket.clear();
-        }
-        prep.untrusted_indices.clear();
+    let flat_eta = weighted_eta / weight_sum;
+    let mut rss_flat = 0.0;
+    for point in points {
+        let diff = point.eta - flat_eta;
+        rss_flat += point.weight * diff * diff;
+    }
+    rss_flat /= weight_sum;
 
-        for (index, sample) in samples.iter().enumerate() {
-            if !sample.level.is_finite() {
-                continue;
+    let mut gram = [[0.0f64; 3]; 3];
+    let mut rhs = [0.0f64; 3];
+    for point in points {
+        let y = point.luma_norm;
+        let basis = [1.0, y, y * (1.0 - y)];
+        for row in 0..3 {
+            rhs[row] += point.weight * basis[row] * point.eta;
+            for col in 0..3 {
+                gram[row][col] += point.weight * basis[row] * basis[col];
             }
+        }
+    }
 
-            let inside = sample.luma_min > low && sample.luma_max < high;
-            if inside && sample.level > 0.0 {
-                let seg = if sample.luma <= 0.0 {
-                    0
-                } else if sample.luma >= 255.0 {
-                    3
-                } else {
-                    ((sample.luma * (1.0 / 64.0)) as usize).min(3)
+    let ridge_slope = LUMA_SLOPE_RIDGE * weight_sum / points.len() as f64;
+    let solved = solve_dense_ridge(gram, rhs, [0.0, ridge_slope, ridge_slope]);
+    let Some(beta_3) = solved else {
+        return (false, [flat_eta, 0.0, 0.0], flat_eta);
+    };
+
+    let mut rss_3 = 0.0;
+    for point in points {
+        let y = point.luma_norm;
+        let pred = beta_3[0] + beta_3[1] * y + beta_3[2] * y * (1.0 - y);
+        let diff = point.eta - pred;
+        rss_3 += point.weight * diff * diff;
+    }
+    rss_3 /= weight_sum;
+
+    let use_luma = bic_score(rss_3, 3, n_eff) < bic_score(rss_flat, 1, n_eff);
+    if use_luma {
+        (true, beta_3, flat_eta)
+    } else {
+        (false, [flat_eta, 0.0, 0.0], flat_eta)
+    }
+}
+
+fn chroma_bin_index(sample: &CellSample) -> usize {
+    if sample.saturation < CHROMA_NEUTRAL_CUTOFF {
+        return 0;
+    }
+
+    let sat_band = CHROMA_SAT_EDGES
+        .iter()
+        .position(|&edge| sample.saturation < edge)
+        .unwrap_or(CHROMA_SAT_BANDS - 1);
+    let quadrant = match (sample.hue_cos >= 0.0, sample.hue_sin >= 0.0) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+        (true, false) => 3,
+    };
+
+    1 + sat_band * CHROMA_HUE_QUADRANTS + quadrant
+}
+
+/// Fits optional BIC-selected saturation and hue residuals relative to the luma curve.
+///
+/// Returns `(sat_on, hue_on, dc0, chroma_weights, marginal_scale)` when chroma terms improve BIC.
+fn fit_chroma_stage(
+    samples: &[CellSample],
+    limits: (f32, f32),
+    eval_luma_eta: impl Fn(f64) -> f64,
+) -> Option<(bool, bool, f64, Vec<f64>, f64)> {
+    let (low, high) = limits;
+    let mut bins: [ChromaBinAccum; CHROMA_BINS] = std::array::from_fn(|_| ChromaBinAccum::default());
+
+    for sample in samples {
+        if !sample.level.is_finite() || sample.level <= 0.0 {
+            continue;
+        }
+
+        let inside = sample.luma_min > low && sample.luma_max < high;
+        if !inside {
+            continue;
+        }
+
+        let luma_norm = (f64::from(sample.luma) / f64::from(CODE_RANGE)).clamp(0.0, 1.0);
+        let sigma_luma = eval_luma_eta(luma_norm).exp();
+        let norm_level = (f64::from(sample.level) / (sigma_luma * sigma_luma)) as f32;
+        if !norm_level.is_finite() || norm_level <= 0.0 {
+            continue;
+        }
+
+        let bin_idx = chroma_bin_index(sample);
+        bins[bin_idx].norm_level_keys.push(f32_total_key(norm_level));
+        bins[bin_idx].looks_keys.push(f32_total_key(sample.looks));
+        bins[bin_idx].sat_sum += f64::from(sample.saturation);
+        bins[bin_idx].cos_sum += f64::from(sample.hue_cos);
+        bins[bin_idx].sin_sum += f64::from(sample.hue_sin);
+    }
+
+    let mut points: Vec<ChromaBinPoint> = Vec::with_capacity(CHROMA_BINS);
+    let mut high_sat_bins = 0usize;
+    for bin in &mut bins {
+        let count = bin.norm_level_keys.len();
+        if count < MIN_BIN_CELLS {
+            continue;
+        }
+
+        let quantile = quantile_u32_in_place(&mut bin.norm_level_keys, LOWER_ENVELOPE_Q);
+        let median_looks = median_u32_in_place(&mut bin.looks_keys);
+        let dof = effective_temporal_dof(f64::from(median_looks), 1.0);
+        let factor = chi2_quantile_factor(dof, LOWER_ENVELOPE_Q);
+        let residual_eta = 0.5 * (quantile / factor).max(LEVEL_FLOOR).ln();
+        let inv_count = 1.0 / count as f64;
+        let sat = bin.sat_sum * inv_count;
+        let hue_cos = bin.cos_sum * inv_count;
+        let hue_sin = bin.sin_sum * inv_count;
+        if sat >= CHROMA_BALANCE_SAT {
+            high_sat_bins += 1;
+        }
+
+        points.push(ChromaBinPoint {
+            sat,
+            hue_cos,
+            hue_sin,
+            residual_eta,
+            weight: (count as f64).sqrt(),
+            count,
+        });
+    }
+
+    if points.len() < 2 || high_sat_bins < 2 {
+        return None;
+    }
+
+    let weight_sum: f64 = points.iter().map(|point| point.weight).sum();
+    let ridge_chroma = CHROMA_TERM_RIDGE * weight_sum / points.len() as f64;
+    let chroma_n_eff = (points.len() as f64).max(MIN_COUNT);
+
+    let mut best_bic = f64::INFINITY;
+    let mut best: Option<(bool, bool, f64, Vec<f64>)> = None;
+
+    for (sat_on, hue_on) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (dc0, weights, rss) = match (sat_on, hue_on) {
+            (false, false) => {
+                let dc0 = points
+                    .iter()
+                    .map(|point| point.weight * point.residual_eta)
+                    .sum::<f64>()
+                    / weight_sum;
+                let rss = points
+                    .iter()
+                    .map(|point| {
+                        let diff = point.residual_eta - dc0;
+                        point.weight * diff * diff
+                    })
+                    .sum::<f64>()
+                    / weight_sum;
+                (dc0, Vec::new(), rss)
+            },
+            (true, false) => {
+                let Some((sol, rss)) = solve_chroma_subset::<3>(&points, weight_sum, ridge_chroma, |point| {
+                    let (mid, high) = sat_hat_pair(point.sat);
+                    [1.0, mid, high]
+                }) else {
+                    continue;
                 };
-                prep.seg_indices[seg].push(index as u32);
-            } else {
-                prep.untrusted_indices.push(index as u32);
-            }
-        }
+                (sol[0], vec![sol[1], sol[2]], rss)
+            },
+            (false, true) => {
+                let Some((sol, rss)) = solve_chroma_subset::<3>(&points, weight_sum, ridge_chroma, |point| {
+                    [1.0, point.hue_cos, point.hue_sin]
+                }) else {
+                    continue;
+                };
+                (sol[0], vec![sol[1], sol[2]], rss)
+            },
+            (true, true) => {
+                let Some((sol, rss)) = solve_chroma_subset::<5>(&points, weight_sum, ridge_chroma, |point| {
+                    let (mid, high) = sat_hat_pair(point.sat);
+                    [1.0, mid, high, point.hue_cos, point.hue_sin]
+                }) else {
+                    continue;
+                };
+                (sol[0], vec![sol[1], sol[2], sol[3], sol[4]], rss)
+            },
+        };
 
-        let c0 = prep.seg_indices[0].len();
-        let c1 = prep.seg_indices[1].len();
-        let c2 = prep.seg_indices[2].len();
-        let c3 = prep.seg_indices[3].len();
-        let usable = c0 + c1 + c2 + c3;
-        let total = usable + prep.untrusted_indices.len();
-        if total == 0 {
-            return PreparedOutcome::Empty;
-        }
-
-        if usable < SCENE_MIN_CELLS {
-            prep.scratch_u32.clear();
-            for sample in samples {
-                if sample.level.is_finite() {
-                    prep.scratch_u32.push(f32_total_key(sample.level));
-                }
-            }
-
-            let level = quantile_u32_in_place(&mut prep.scratch_u32, 0.5);
-            return PreparedOutcome::Flat(level as f32);
-        }
-
-        self.usable = usable;
-        self.seg_offsets = [0, c0, c0 + c1, c0 + c1 + c2, usable];
-        self.resize_cell_arrays(total);
-
-        let mut dst = 0usize;
-        for bucket in &prep.seg_indices {
-            for &raw_index in bucket {
-                let sample_index = raw_index as usize;
-                self.write_sample(dst, &samples[sample_index]);
-                dst += 1;
-            }
-        }
-
-        for (offset, &raw_index) in prep.untrusted_indices.iter().enumerate() {
-            let sample_index = raw_index as usize;
-            self.write_sample(usable + offset, &samples[sample_index]);
-        }
-
-        PreparedOutcome::Ready
-    }
-}
-
-/// One colour group set's fit.
-pub(super) struct GroupFit {
-    pub(super) beta: [f64; MAX_COLUMNS],
-    pub(super) columns: usize,
-    pub(super) gamma: [f64; LEAK_FEATURES],
-    /// The weighted mean Huber log residual.
-    pub(super) rss: f64,
-}
-
-pub(super) struct ChromaBalance {
-    pub(super) allow_chroma: bool,
-    pub(super) sat_mean: f64,
-    pub(super) neutral_mean: f64,
-}
-
-pub(super) fn chroma_balance(cells: &SceneCells) -> ChromaBalance {
-    let mut neutral_weight_sum = 0.0f64;
-    let mut neutral_count = 0usize;
-    let mut sat_weight_sum = 0.0f64;
-    let mut sat_count = 0usize;
-
-    for i in 0..cells.usable {
-        let saturation = cells.sat[i];
-        let weight = f64::from(cells.solve_weights_0[i]);
-
-        if saturation < CHROMA_NEUTRAL_SAT {
-            neutral_weight_sum += weight;
-            neutral_count += 1;
-        } else if saturation >= CHROMA_SAT_THRESHOLD {
-            sat_weight_sum += weight;
-            sat_count += 1;
+        let params = 1 + weights.len();
+        let score = bic_score(rss, params, chroma_n_eff);
+        if score < best_bic {
+            best_bic = score;
+            best = Some((sat_on, hue_on, dc0, weights));
         }
     }
 
-    let sat_mean = if sat_count > 0 {
-        sat_weight_sum / sat_count as f64
+    let (sat_on, hue_on, dc0, weights) = best?;
+    if !sat_on && !hue_on {
+        return None;
+    }
+
+    let mut total_cells = 0usize;
+    let mut weighted_scale = 0.0f64;
+    for point in &points {
+        let mut offset = dc0;
+        let mut col = 0;
+        if sat_on {
+            let (mid, high) = sat_hat_pair(point.sat);
+            offset += mid * weights[col] + high * weights[col + 1];
+            col += 2;
+        }
+        if hue_on {
+            offset += point.hue_cos * weights[col] + point.hue_sin * weights[col + 1];
+        }
+        weighted_scale += point.count as f64 * offset.exp();
+        total_cells += point.count;
+    }
+    let marginal_scale = if total_cells > 0 {
+        weighted_scale / total_cells as f64
     } else {
-        0.0
-    };
-    let neutral_mean = if neutral_count > 0 {
-        neutral_weight_sum / neutral_count as f64
-    } else {
-        0.0
-    };
-
-    let allow_chroma = if sat_count == 0 {
-        false
-    } else if neutral_count == 0 {
-        true
-    } else {
-        sat_mean >= CHROMA_BALANCE_RATIO * neutral_mean
-    };
-
-    ChromaBalance {
-        allow_chroma,
-        sat_mean,
-        neutral_mean,
-    }
-}
-
-/// Fits the Huber-weighted colour curve over frozen leak-corrected targets.
-pub(super) fn fit_groups(cells: &SceneCells, groups: ColourGroups, scratch: &mut GroupScratch) -> GroupFit {
-    let columns = groups.columns();
-    let prior = groups.prior_rows(cells.usable as f64);
-
-    match (groups.luma, groups.saturation, groups.hue) {
-        (false, false, false) => run_fit_groups::<false, false, false>(cells, columns, &prior, scratch),
-        (true, false, false) => run_fit_groups::<true, false, false>(cells, columns, &prior, scratch),
-        (false, true, false) => run_fit_groups::<false, true, false>(cells, columns, &prior, scratch),
-        (false, false, true) => run_fit_groups::<false, false, true>(cells, columns, &prior, scratch),
-        (true, true, false) => run_fit_groups::<true, true, false>(cells, columns, &prior, scratch),
-        (true, false, true) => run_fit_groups::<true, false, true>(cells, columns, &prior, scratch),
-        (false, true, true) => run_fit_groups::<false, true, true>(cells, columns, &prior, scratch),
-        (true, true, true) => run_fit_groups::<true, true, true>(cells, columns, &prior, scratch),
-    }
-}
-
-/// Computes the `quantile` of `feature[i] / grain[i]` using reusable `keys` scratch.
-pub(super) fn ratio_quantile(feature: &[f32], grain: &[f32], quantile: f64, keys: &mut Vec<u32>) -> f32 {
-    keys.resize(feature.len(), 0);
-
-    #[cfg(target_arch = "x86_64")]
-    if has_avx2_fma() {
-        // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support on this CPU.
-        unsafe { fill_ratio_keys_avx2(feature, grain, keys) };
-        return quantile_u32_in_place(keys, quantile) as f32;
-    }
-
-    for i in 0..feature.len() {
-        keys[i] = f32_total_key(feature[i] / grain[i]);
-    }
-    quantile_u32_in_place(keys, quantile) as f32
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-fn fill_ratio_keys_avx2(feature: &[f32], grain: &[f32], out: &mut [u32]) {
-    let len = feature.len();
-    let f_s = &feature[..len];
-    let g_s = &grain[..len];
-    let o_s = &mut out[..len];
-
-    for i in 0..len {
-        o_s[i] = f32_total_key(f_s[i] / g_s[i]);
-    }
-}
-
-/// Computes the median of `lag2[i] / lag1[i]` over finite usable cells with positive `lag1`, clamped to `1.0..=2.0`.
-pub(super) fn lag_ratio_median(lag1: &[f32], lag2: &[f32], keys: &mut Vec<u32>) -> f32 {
-    let min_lag1 = LEVEL_FLOOR as f32;
-    keys.clear();
-    keys.reserve(lag1.len().saturating_sub(keys.capacity()));
-    for (&first, &second) in lag1.iter().zip(lag2.iter()) {
-        if first.is_finite() && second.is_finite() && first > min_lag1 {
-            let ratio = second / first;
-            if ratio.is_finite() {
-                keys.push(f32_total_key(ratio));
-            }
-        }
-    }
-
-    if keys.is_empty() {
         1.0
-    } else {
-        let median = quantile_u32_in_place(keys, 0.5) as f32;
-        median.clamp(1.0, 2.0)
-    }
+    };
+
+    Some((sat_on, hue_on, dc0, weights, marginal_scale))
 }
 
-/// Computes the still-weighted median level and overall starting median in one worker pass.
-pub(super) fn compute_level_and_start_median(
-    values: &[f32],
-    speeds: &[f32],
-    usable: usize,
-    scratch: &mut GroupScratch,
-) -> (f32, f64) {
-    scratch.median_buf.resize(values.len(), 0);
-    scratch.weights.resize(usable, 0.0);
-
-    #[cfg(target_arch = "x86_64")]
-    if has_avx2_fma() {
-        // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support on this CPU.
-        unsafe {
-            fill_value_keys_and_still_avx2(
-                values,
-                speeds,
-                usable,
-                &mut scratch.median_buf,
-                &mut scratch.weights,
-            );
+fn solve_chroma_subset<const N: usize>(
+    points: &[ChromaBinPoint],
+    weight_sum: f64,
+    ridge_chroma: f64,
+    basis_of: impl Fn(&ChromaBinPoint) -> [f64; N],
+) -> Option<([f64; N], f64)> {
+    let mut gram = [[0.0f64; N]; N];
+    let mut rhs = [0.0f64; N];
+    for point in points {
+        let basis = basis_of(point);
+        for row in 0..N {
+            rhs[row] += point.weight * basis[row] * point.residual_eta;
+            for col in 0..N {
+                gram[row][col] += point.weight * basis[row] * basis[col];
+            }
         }
-    } else {
-        fill_value_keys_and_still_scalar(
-            values,
-            speeds,
-            usable,
-            &mut scratch.median_buf,
-            &mut scratch.weights,
-        );
     }
 
-    #[cfg(not(target_arch = "x86_64"))]
-    fill_value_keys_and_still_scalar(
-        values,
-        speeds,
-        usable,
-        &mut scratch.median_buf,
-        &mut scratch.weights,
-    );
+    let mut ridge = [ridge_chroma; N];
+    ridge[0] = 0.0;
+    let solution = solve_dense_ridge(gram, rhs, ridge)?;
 
-    let level = weighted_median_keys(
-        &scratch.median_buf[..usable],
-        &scratch.weights[..usable],
-        &mut scratch.pairs,
-    ) as f32;
-    let start_median = quantile_u32_in_place(&mut scratch.median_buf, 0.5);
-
-    (level, start_median)
-}
-
-fn fill_value_keys_and_still_scalar(
-    values: &[f32],
-    speeds: &[f32],
-    usable: usize,
-    keys_out: &mut [u32],
-    still_out: &mut [f32],
-) {
-    for i in 0..values.len() {
-        keys_out[i] = f32_total_key(values[i]);
+    let mut rss = 0.0;
+    for point in points {
+        let basis = basis_of(point);
+        let mut pred = 0.0;
+        for col in 0..N {
+            pred += basis[col] * solution[col];
+        }
+        let diff = point.residual_eta - pred;
+        rss += point.weight * diff * diff;
     }
-    for i in 0..usable {
-        let speed = speeds[i];
-        still_out[i] = 1.0 / (1.0 + speed * speed);
-    }
-}
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-fn fill_value_keys_and_still_avx2(
-    values: &[f32],
-    speeds: &[f32],
-    usable: usize,
-    keys_out: &mut [u32],
-    still_out: &mut [f32],
-) {
-    fill_value_keys_and_still_scalar(values, speeds, usable, keys_out, still_out);
+    Some((solution, rss / weight_sum))
 }

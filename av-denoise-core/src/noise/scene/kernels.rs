@@ -1,6 +1,6 @@
 use super::cells::cell_readings_len;
 use super::constants::{CELL_UNITS, COEFF_WORDS, COLOUR_UNITS, MEMBER_WORDS, PREDICT_UNITS, STACK_MEMBERS};
-use super::fit::{CHROMA_RANGE, LUMA_KNOTS};
+use super::fit::{CHROMA_RANGE, CODE_RANGE};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::gpu::shader_index::{SCENE_CELL_COLOUR, SCENE_CELL_READINGS, SCENE_MAP_PREDICT};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
@@ -10,9 +10,6 @@ use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{RingLayout, lag_slice};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
 use crate::noise::{FrameGeometry, WORD_BYTES, temporal_stats_blocks};
-
-/// The distance between the last two luma knots.
-const TOP_SPAN: f32 = (LUMA_KNOTS[4] - LUMA_KNOTS[3]) as f32;
 
 /// The side of a cell reading's shift tile, the period of its phase shift.
 const SHIFT_SIDE: u32 = 25;
@@ -349,7 +346,7 @@ pub(crate) fn run_map_predict_at(
     let map_words = u64::from(map_offset) + u64::from(cells);
     let map_bytes = map_words * WORD_BYTES;
 
-    let spec = [CHROMA_RANGE.to_bits(), TOP_SPAN.to_bits()];
+    let spec = [CHROMA_RANGE.to_bits(), CODE_RANGE.to_bits()];
     let push = [cells, map_offset];
     let bindings = [
         readings.range(0, readings_bytes),

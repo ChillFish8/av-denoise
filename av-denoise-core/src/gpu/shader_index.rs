@@ -10568,7 +10568,7 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf13db7d110b9e307,
+    source_hash: 0x75273790adf0d6b7,
 };
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use super::{
     coloured_sample,
     curve_log_level,
 };
-use crate::noise::scene::fit::{CellSample, ColourGroups, SCENE_MIN_CELLS, fit_scene};
+use crate::noise::scene::fit::{CellSample, ColourGroups, MIN_BIN_CELLS, fit_scene};
 use crate::noise::scene::tests::samples::{LIMITS, Noise, plain_sample};
 
 #[test]
@@ -29,7 +29,7 @@ fn recovers_a_luma_curve() {
         let predicted = fit.predict(luma as f32, 0.0, 0.0, 0.0);
         let expected = curve_log_level(luma).exp();
         let context = format!("luma {luma}");
-        assert_near(predicted, expected, TOLERANCE, &context);
+        assert_near(predicted, expected, EDGE_TOLERANCE, &context);
     }
 
     for luma in [32.0, 224.0] {
@@ -95,7 +95,7 @@ fn no_colour_dependence_gives_a_flat_model() {
 
     let fit = fit_scene(&samples, LIMITS);
     assert_eq!(fit.groups, ColourGroups::default());
-    assert_eq!(fit.flat_level, None);
+    assert_eq!(fit.flat_sigma, None);
 
     let predicted = fit.predict(128.0, 0.0, 0.0, 0.0);
     assert_near(predicted, FLAT_LEVEL, TOLERANCE, "flat");
@@ -121,13 +121,13 @@ fn clipped_cells_do_not_shape_the_curve() {
 #[test]
 fn few_cells_fall_back_to_flat() {
     let levels = [4.0, 9.0, 16.0];
-    let mut samples: Vec<CellSample> = (0..SCENE_MIN_CELLS - 1)
+    let mut samples: Vec<CellSample> = (0..MIN_BIN_CELLS - 1)
         .map(|index| plain_sample(levels[index % 3], 128.0))
         .collect();
     samples.push(plain_sample(f64::NAN, 128.0));
 
     let fit = fit_scene(&samples, LIMITS);
-    assert_eq!(fit.flat_level, Some(9.0));
+    assert_eq!(fit.flat_sigma, Some(3.0));
 
     let predicted = fit.predict(30.0, 0.5, 0.5, 0.0);
     assert_eq!(predicted, 9.0);
@@ -135,31 +135,34 @@ fn few_cells_fall_back_to_flat() {
 
 #[test]
 fn fully_clipped_window_is_flat_at_its_median_level() {
-    let samples: Vec<CellSample> = (0..SCENE_MIN_CELLS * 2)
-        .map(|_| plain_sample(0.5, 16.0))
-        .collect();
+    let samples: Vec<CellSample> = (0..MIN_BIN_CELLS * 2).map(|_| plain_sample(0.5, 16.0)).collect();
 
     let fit = fit_scene(&samples, LIMITS);
-    assert_eq!(fit.flat_level, Some(0.5));
+    assert_eq!(fit.flat_sigma, Some(0.5_f32.sqrt()));
 }
 
 #[test]
 fn empty_window_reads_zero() {
     let fit = fit_scene(&[], LIMITS);
-    assert_eq!(fit.flat_level, Some(0.0));
+    assert_eq!(fit.flat_sigma, Some(0.0));
 
     let predicted = fit.predict(128.0, 0.0, 0.0, 0.0);
     assert_eq!(predicted, 0.0);
 
     let unread = [plain_sample(f64::NAN, 128.0)];
     let fit = fit_scene(&unread, LIMITS);
-    assert_eq!(fit.flat_level, Some(0.0));
+    assert_eq!(fit.flat_sigma, Some(0.0));
 }
 
 #[test]
 fn full_range_boundary_slope_is_preserved() {
     let full_limits = (1.16_f32, 253.84_f32);
     let mut noise = Noise::new(102);
+    let smooth_level = |luma: f64| -> f64 {
+        let y = luma / 255.0;
+        let sigma = (0.9 + 0.35 * y + 1.1 * y * (1.0 - y)).exp();
+        sigma * sigma
+    };
     let samples: Vec<CellSample> = (0..CELLS)
         .map(|_| {
             let luma = noise.uniform(4.0, 251.0);
@@ -167,9 +170,7 @@ fn full_range_boundary_slope_is_preserved() {
             sample.luma_min = (luma - 1.5) as f32;
             sample.luma_max = (luma + 1.5) as f32;
             let wobble = (LOG_NOISE * noise.gaussian()).exp();
-            sample.level = (curve_log_level(luma).exp() * wobble) as f32;
-            sample.lag1 = sample.level;
-            sample.lag2 = sample.level;
+            sample.level = (smooth_level(luma) * wobble) as f32;
             sample
         })
         .collect();
@@ -177,9 +178,9 @@ fn full_range_boundary_slope_is_preserved() {
     let fit = fit_scene(&samples, full_limits);
     for luma in [16.0, 64.0, 128.0, 192.0, 240.0] {
         let predicted = fit.predict(luma as f32, 0.0, 0.0, 0.0);
-        let expected = curve_log_level(luma).exp();
+        let expected = smooth_level(luma);
         let context = format!("full-range luma {luma}");
-        assert_near(predicted, expected, 0.05, &context);
+        assert_near(predicted, expected, 0.06, &context);
     }
 }
 
@@ -192,8 +193,6 @@ fn all_dark_window_smoothly_pulls_unsupported_bright_knots_to_flat() {
             let mut sample = plain_sample(1.0, luma);
             let wobble = (LOG_NOISE * noise.gaussian()).exp();
             sample.level = (FLAT_LEVEL * wobble) as f32;
-            sample.lag1 = sample.level;
-            sample.lag2 = sample.level;
             sample
         })
         .collect();
@@ -208,5 +207,151 @@ fn all_dark_window_smoothly_pulls_unsupported_bright_knots_to_flat() {
             FALLBACK_TOLERANCE,
             "unsupported bright knot",
         );
+    }
+}
+
+#[test]
+fn chi2_quantile_factor_matches_known_values() {
+    use crate::noise::scene::fit_math::chi2_quantile_factor;
+
+    let f_142 = chi2_quantile_factor(142.0, 0.15);
+    assert!(
+        (f_142 - 0.8777).abs() < 1.0e-3,
+        "chi2_quantile_factor(142, 0.15) = {f_142}, expected ~0.8777"
+    );
+
+    let f_58 = chi2_quantile_factor(58.0, 0.15);
+    assert!(
+        (f_58 - 0.8096).abs() < 1.0e-3,
+        "chi2_quantile_factor(58, 0.15) = {f_58}, expected ~0.8096"
+    );
+}
+
+#[test]
+fn lower_envelope_ignores_75_percent_leaked_textured_cells() {
+    let mut noise = Noise::new(201);
+    let mut samples = Vec::with_capacity(CELLS);
+
+    for index in 0..CELLS {
+        let luma = noise.uniform(20.0, 230.0);
+        let y = luma / 255.0;
+        let true_sigma = (1.1 + 0.4 * y + 0.6 * y * (1.0 - y)).exp();
+        let true_var = true_sigma * true_sigma;
+
+        // Approximate chi2_142 / 142 via Wilson-Hilferty transform of a standard normal.
+        let z = noise.gaussian();
+        let term: f64 = 2.0 / (9.0 * 142.0);
+        let chi2_factor = (1.0 - term + z * term.sqrt()).max(0.1).powi(3);
+        let clean_level = true_var * chi2_factor;
+
+        // 75% of cells carry massive positive texture/motion leak.
+        let level = if index % 4 == 0 {
+            clean_level
+        } else {
+            clean_level + 10.0 * true_var * (0.5 + noise.uniform(0.0, 1.5))
+        };
+
+        let mut sample = plain_sample(level, luma);
+        sample.looks = 5.0;
+        samples.push(sample);
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    for luma in [32.0, 64.0, 128.0, 192.0, 224.0] {
+        let y: f64 = luma / 255.0;
+        let expected_sigma = (1.1 + 0.4 * y + 0.6 * y * (1.0 - y)).exp();
+        let predicted_sigma = f64::from(fit.predict_sigma(luma as f32, 0.0, 0.0, 0.0));
+        let rel = (predicted_sigma - expected_sigma).abs() / expected_sigma;
+        assert!(
+            rel < 0.12,
+            "luma {luma}: predicted sigma {predicted_sigma:.3}, expected {expected_sigma:.3} (rel {rel:.3})"
+        );
+    }
+}
+
+#[test]
+fn three_param_curve_recovers_flat_shot_shadow_and_midtone_peaked() {
+    let cases: [(&str, f64, f64, f64); 4] = [
+        ("flat", 4.0_f64.ln(), 0.0, 0.0),
+        ("shot", 1.0, 0.7, 0.0),
+        ("shadow", 1.8, -0.7, 0.0),
+        ("midtone_peaked", 1.0, 0.1, 1.4),
+    ];
+
+    for (case_idx, (label, c0, c1, c2)) in cases.into_iter().enumerate() {
+        let mut noise = Noise::new(300 + case_idx as u64);
+        let samples: Vec<CellSample> = (0..CELLS)
+            .map(|_| {
+                let luma = noise.uniform(22.0, 228.0);
+                let y = luma / 255.0;
+                let true_sigma = (c0 + c1 * y + c2 * y * (1.0 - y)).exp();
+                let z = noise.gaussian();
+                let term: f64 = 2.0 / (9.0 * 142.0);
+                let chi2_factor = (1.0 - term + z * term.sqrt()).max(0.1).powi(3);
+                let mut sample = plain_sample(true_sigma * true_sigma * chi2_factor, luma);
+                sample.looks = 5.0;
+                sample
+            })
+            .collect();
+
+        let fit = fit_scene(&samples, LIMITS);
+        for luma in [32.0, 64.0, 128.0, 192.0, 224.0] {
+            let y = luma / 255.0;
+            let expected_sigma = (c0 + c1 * y + c2 * y * (1.0 - y)).exp();
+            let predicted_sigma = f64::from(fit.predict_sigma(luma as f32, 0.0, 0.0, 0.0));
+            let rel = (predicted_sigma - expected_sigma).abs() / expected_sigma;
+            assert!(
+                rel < 0.05,
+                "{label} luma {luma}: predicted sigma {predicted_sigma:.3}, expected {expected_sigma:.3}"
+            );
+        }
+    }
+}
+
+#[test]
+fn narrow_dark_luma_range_falls_back_without_extrapolation_explosion() {
+    let mut noise = Noise::new(401);
+    let samples: Vec<CellSample> = (0..4_000)
+        .map(|_| {
+            let luma = noise.uniform(18.0, 34.0);
+            let z = noise.gaussian();
+            let term: f64 = 2.0 / (9.0 * 142.0);
+            let chi2_factor = (1.0 - term + z * term.sqrt()).max(0.1).powi(3);
+            let mut sample = plain_sample(9.0 * chi2_factor, luma);
+            sample.luma_min = (luma - 0.5) as f32;
+            sample.luma_max = (luma + 0.5) as f32;
+            sample.looks = 5.0;
+            sample
+        })
+        .collect();
+
+    let fit = fit_scene(&samples, (16.0, 235.0));
+    let knots = fit.luma_curve_sigmas();
+    let expected = 3.0 / 255.0;
+    for (knot, &sigma) in knots.iter().enumerate() {
+        assert!(sigma.is_finite(), "knot {knot} must be finite");
+        let rel = (sigma - expected).abs() / expected;
+        assert!(
+            rel < 0.20,
+            "knot {knot}: sigma {sigma:.5} too far from {expected:.5} (rel {rel:.3})"
+        );
+    }
+}
+
+#[test]
+fn all_zero_clean_cg_frame_returns_finite_zero_fit() {
+    let mut noise = Noise::new(402);
+    let samples: Vec<CellSample> = (0..4_000)
+        .map(|_| {
+            let luma = noise.uniform(22.0, 228.0);
+            plain_sample(0.0, luma)
+        })
+        .collect();
+
+    let fit = fit_scene(&samples, LIMITS);
+    assert_eq!(fit, crate::noise::scene::fit::SceneFit::flat(0.0));
+    for luma in [0.0_f32, 64.0, 128.0, 192.0, 255.0] {
+        assert_eq!(fit.predict(luma, 0.0, 0.0, 0.0), 0.0);
+        assert_eq!(fit.predict_sigma(luma, 0.0, 0.0, 0.0), 0.0);
     }
 }

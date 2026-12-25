@@ -55,14 +55,11 @@ pub(super) fn plain_sample(level: f64, luma: f64) -> CellSample {
 
     CellSample {
         level,
-        gradient: 0.0,
-        detail: 0.0,
         motion: 0.0,
-        lag1: level,
-        lag2: level,
         luma,
         luma_min: luma - LUMA_SPREAD,
         luma_max: luma + LUMA_SPREAD,
+        looks: 5.0,
         saturation: 0.0,
         hue_cos: 0.0,
         hue_sin: 0.0,

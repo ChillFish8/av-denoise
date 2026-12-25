@@ -8,7 +8,18 @@ use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::RingLayout;
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
 use crate::noise::scene::SceneShape;
-use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LAG1, LAG2, LEVEL, LUMA, LUMA_MAX, LUMA_MIN};
+use crate::noise::scene::cells::cell_fields::{
+    CB,
+    CR,
+    FIELDS,
+    LAG1,
+    LAG2,
+    LEVEL,
+    LOOKS,
+    LUMA,
+    LUMA_MAX,
+    LUMA_MIN,
+};
 use crate::noise::scene::cells::{cell_readings_len, chroma_clip_limits, clip_limits};
 use crate::noise::scene::fit::{CellSample, ColourGroups, MAX_SIGMA_CODES, SceneFit, fit_scene};
 use crate::noise::scene::kernels::{
@@ -91,6 +102,7 @@ pub(super) fn sized_frame_readings(width: u32, height: u32, frame: u64) -> Vec<f
         reading[LUMA_MAX as usize] = if clipped { 250.0 } else { luma + 2.0 };
         reading[CB as usize] = cb;
         reading[CR as usize] = cr;
+        reading[LOOKS as usize] = 5.0;
     }
 
     readings
@@ -144,7 +156,7 @@ fn map_matches_the_fit_prediction() {
             saturation,
             hue,
         };
-        let luma_columns = if luma { 5 } else { 1 };
+        let luma_columns = if luma { 3 } else { 1 };
         let columns = luma_columns + 2 * usize::from(saturation) + 2 * usize::from(hue);
         let beta = hashed_beta(columns, index as u64);
         let fit = SceneFit::with_groups(groups, beta);
@@ -154,7 +166,7 @@ fn map_matches_the_fit_prediction() {
         assert_map_matches(&map, &readings, &fit, &case);
     }
 
-    let flat = SceneFit::flat(9.0);
+    let flat = SceneFit::flat(3.0);
     let flat_map = read_map(&client, &readings, &flat);
     assert!(
         flat_map.iter().all(|&value| value == 3.0),
@@ -252,7 +264,7 @@ fn frame_sigma_is_the_map_median() {
 #[test]
 fn frame_sigma_follows_the_fit_on_the_host() {
     let readings = frame_readings(3);
-    let flat = SceneFit::flat(16.0);
+    let flat = SceneFit::flat(4.0);
     let sigma = frame_sigma(&flat, &readings, LIMITS);
 
     assert_eq!(sigma, 4.0 / 255.0);
@@ -452,25 +464,24 @@ fn gpu_map_respects_scene_fit_max_level_cap_including_overflow() {
     }
 
     let fitted = fit_scene(&samples, LIMITS);
-    let cap = fitted.max_level.expect("fitted scene has max_level");
+    let cap = fitted.max_sigma.expect("fitted scene has max_sigma");
     let fitted_map = read_map(&client, &readings, &fitted);
     assert_map_matches(&fitted_map, &readings, &fitted, "fitted outlier cap");
 
-    let max_sigma = cap.sqrt();
-    assert!(max_sigma <= MAX_SIGMA_CODES);
+    assert!(cap <= MAX_SIGMA_CODES);
     assert!(
-        fitted_map.iter().all(|&value| value <= max_sigma + 1.0e-4),
-        "fitted GPU map exceeded cap sigma {max_sigma}"
+        fitted_map.iter().all(|&value| value <= cap + 1.0e-4),
+        "fitted GPU map exceeded cap sigma {cap}"
     );
 
-    // Overflowing eta (+inf from exp(100)) with max_level set clamps to sqrt(max_level) on GPU and CPU.
+    // Overflowing eta (+inf from exp(100)) with max_sigma set clamps to max_sigma on GPU and CPU.
     let luma_only = ColourGroups {
         luma: true,
         saturation: false,
         hue: false,
     };
-    let mut capped_overflow = SceneFit::with_groups(luma_only, vec![100.0; 5]);
-    capped_overflow.max_level = Some(36.0);
+    let mut capped_overflow = SceneFit::with_groups(luma_only, vec![100.0; 3]);
+    capped_overflow.max_sigma = Some(6.0);
     let overflow_map = read_map(&client, &readings, &capped_overflow);
     assert_map_matches(&overflow_map, &readings, &capped_overflow, "capped overflow");
     assert!(

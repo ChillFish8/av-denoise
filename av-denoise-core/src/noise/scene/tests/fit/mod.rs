@@ -1,8 +1,6 @@
 mod basic;
 mod colour;
-mod leak;
 mod math;
-mod stage1;
 
 use super::samples::{Noise, plain_sample};
 use crate::noise::scene::fit::CellSample;
@@ -79,8 +77,6 @@ pub(super) fn coloured_sample(noise: &mut Noise, level: impl Fn(f64, &CellSample
     let wobble = (LOG_NOISE * noise.gaussian()).exp();
     let true_level = level(luma, &sample);
     sample.level = (true_level * wobble) as f32;
-    sample.lag1 = sample.level;
-    sample.lag2 = sample.level;
 
     sample
 }
