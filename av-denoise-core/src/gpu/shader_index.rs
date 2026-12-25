@@ -10621,6 +10621,56 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     source_hash: 0xccc2848019f8a5d9,
 };
 
+pub(crate) const SCENE_MAP_EB_APPLY: KernelEntry = KernelEntry {
+    name: "scene_map_eb_apply",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::scene::eb_map::scene_map_eb_apply",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise/scene_map_eb_apply.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_scene_eb_map_scene_map_eb_apply",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise/scene_map_eb_apply.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    writable_bindings: 0x00000002,
+    push_bytes: 20,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x59a878714bc859a0,
+};
+
+pub(crate) const SCENE_MAP_EB_BLOCKS: KernelEntry = KernelEntry {
+    name: "scene_map_eb_blocks",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::scene::eb_map::scene_map_eb_blocks",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise/scene_map_eb_blocks.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_scene_eb_map_scene_map_eb_blocks",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise/scene_map_eb_blocks.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1],
+    writable_bindings: 0x00000002,
+    push_bytes: 24,
+    workgroup: [16, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x2362e14bcbc37858,
+};
+
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     name: "scene_map_predict",
     #[cfg(feature = "vulkan")]
@@ -11219,6 +11269,8 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &PASS_FRAME_PLANE,
     &SCENE_CELL_COLOUR,
     &SCENE_CELL_READINGS,
+    &SCENE_MAP_EB_APPLY,
+    &SCENE_MAP_EB_BLOCKS,
     &SCENE_MAP_PREDICT,
     #[cfg(test)]
     &SIZED_PROBE_NARROW,

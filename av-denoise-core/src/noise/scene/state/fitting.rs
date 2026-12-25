@@ -10,7 +10,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
 use crate::noise::scene::calibrate::{CalibrationSnapshot, estimate_r_coarse};
 use crate::noise::scene::cells::{chroma_clip_limits, clip_limits};
 use crate::noise::scene::fit::SceneFit;
-use crate::noise::scene::kernels::run_map_predict_at;
+use crate::noise::scene::kernels::{eb_blocks_len, run_map_eb_refine, run_map_predict_at};
 use crate::noise::scene::map::coefficient_words;
 use crate::noise::scene::prefetch::{
     ChannelJob,
@@ -125,7 +125,7 @@ impl SceneReading {
         self.sigma.update(client, sigma_bytes)?;
 
         let map = if self.writes_map {
-            let map = self.predict_map(client, &fits, centre)?;
+            let map = self.predict_map(client, &fits, &current_snapshots, centre)?;
             Some(map)
         } else {
             None
@@ -358,6 +358,7 @@ impl SceneReading {
         &mut self,
         client: &GpuClient,
         fits: &[SceneFit],
+        calibrations: &[CalibrationSnapshot],
         centre: u64,
     ) -> Result<GpuBuffer, anyhow::Error> {
         let index = self.reading_slot(centre);
@@ -406,6 +407,30 @@ impl SceneReading {
                 map_offset,
                 frame_geometry,
             )?;
+
+            if self.local_eb_map {
+                let scratch = match self.eb_scratch.as_ref() {
+                    Some(buffer) => buffer,
+                    None => {
+                        let bytes = eb_blocks_len(self.shape.width, self.shape.height) as u64 * WORD_BYTES;
+                        let buffer = client.alloc(bytes)?;
+                        self.eb_scratch.insert(buffer)
+                    },
+                };
+                let alpha_spatial = calibrations
+                    .get(channel)
+                    .map_or(1.0_f32, |snapshot| snapshot.alpha_spatial as f32);
+                run_map_eb_refine(
+                    client,
+                    readings,
+                    scratch,
+                    &map,
+                    map_offset,
+                    frame_geometry,
+                    alpha_spatial,
+                    self.limits,
+                )?;
+            }
         }
 
         if tracing_active {

@@ -43,6 +43,7 @@ pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
         pooled_threshold: false,
         grain_data: false,
         stabilize: None,
+        local_eb_map: false,
     }
 }
 

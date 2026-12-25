@@ -74,6 +74,10 @@ pub struct Nl4dParams {
     pub grain_data: bool,
     /// Post-denoising temporal stabilization strength, or `None` when disabled.
     pub stabilize: Option<StabilizeStrength>,
+    /// Enables optional downward-safe `32x32` Empirical-Bayes local refinement of the scene noise
+    /// map to reduce denoising on verified clean CG overlays without ever raising sigma above the
+    /// scene curve. Off by default.
+    pub local_eb_map: bool,
 }
 
 impl Default for Nl4dParams {
@@ -90,6 +94,7 @@ impl Default for Nl4dParams {
             pooled_threshold: true,
             grain_data: false,
             stabilize: None,
+            local_eb_map: false,
         }
     }
 }

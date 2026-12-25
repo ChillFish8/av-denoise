@@ -2,7 +2,13 @@ use super::cells::cell_readings_len;
 use super::constants::{CELL_UNITS, COEFF_WORDS, COLOUR_UNITS, MEMBER_WORDS, PREDICT_UNITS, STACK_MEMBERS};
 use super::fit::{CHROMA_RANGE, CODE_RANGE};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
-use crate::gpu::shader_index::{SCENE_CELL_COLOUR, SCENE_CELL_READINGS, SCENE_MAP_PREDICT};
+use crate::gpu::shader_index::{
+    SCENE_CELL_COLOUR,
+    SCENE_CELL_READINGS,
+    SCENE_MAP_EB_APPLY,
+    SCENE_MAP_EB_BLOCKS,
+    SCENE_MAP_PREDICT,
+};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
 use crate::motion::pass::grid::PassGrid;
 #[cfg(any(test, feature = "bench-api"))]
@@ -355,4 +361,74 @@ pub(crate) fn run_map_predict_at(
         groups: [cells.div_ceil(PREDICT_UNITS), 1, 1],
     };
     client.dispatch(&launch)
+}
+
+/// Number of `f32` words needed in the `32x32` super-block scratch buffer for [run_map_eb_refine].
+pub(crate) fn eb_blocks_len(width: u32, height: u32) -> usize {
+    let cells_x = width.div_ceil(CELL_SIZE);
+    let cells_y = height.div_ceil(CELL_SIZE);
+    let sb_x = cells_x.div_ceil(4);
+    let sb_y = cells_y.div_ceil(4);
+
+    (sb_x as usize * sb_y as usize * 2).max(2)
+}
+
+/// Applies downward-safe `32x32` Empirical-Bayes local refinement in-place to `map` starting at
+/// `map_offset`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "dispatches both Empirical-Bayes super-block reduction and bilinear apply passes"
+)]
+pub(crate) fn run_map_eb_refine(
+    client: &GpuClient,
+    readings: &GpuBuffer,
+    scratch: &GpuBuffer,
+    map: &GpuBuffer,
+    map_offset: u32,
+    frame: FrameGeometry,
+    alpha_spatial: f32,
+    limits: (f32, f32),
+) -> Result<(), GpuError> {
+    let cells_x = frame.width.div_ceil(CELL_SIZE);
+    let cells_y = frame.height.div_ceil(CELL_SIZE);
+    let cells = cells_x * cells_y;
+    if cells == 0 {
+        return Ok(());
+    }
+
+    let sb_x = cells_x.div_ceil(4);
+    let sb_y = cells_y.div_ceil(4);
+    let readings_bytes = cell_readings_len(frame.width, frame.height) as u64 * WORD_BYTES;
+    let scratch_bytes = eb_blocks_len(frame.width, frame.height) as u64 * WORD_BYTES;
+    let map_bytes = (u64::from(map_offset) + u64::from(cells)) * WORD_BYTES;
+
+    let alpha_sq = alpha_spatial * alpha_spatial;
+    let blocks_push = [
+        cells_x,
+        cells_y,
+        sb_x,
+        alpha_sq.to_bits(),
+        limits.0.to_bits(),
+        limits.1.to_bits(),
+    ];
+    let blocks_bindings = [readings.range(0, readings_bytes), scratch.range(0, scratch_bytes)];
+    let blocks_launch = Launch {
+        kernel: &SCENE_MAP_EB_BLOCKS,
+        spec: &[],
+        push: bytemuck::cast_slice(&blocks_push),
+        bindings: &blocks_bindings,
+        groups: [sb_x, sb_y, 1],
+    };
+    client.dispatch(&blocks_launch)?;
+
+    let apply_push = [cells_x, cells_y, sb_x, sb_y, map_offset];
+    let apply_bindings = [scratch.range(0, scratch_bytes), map.range(0, map_bytes)];
+    let apply_launch = Launch {
+        kernel: &SCENE_MAP_EB_APPLY,
+        spec: &[],
+        push: bytemuck::cast_slice(&apply_push),
+        bindings: &apply_bindings,
+        groups: [cells.div_ceil(64), 1, 1],
+    };
+    client.dispatch(&apply_launch)
 }

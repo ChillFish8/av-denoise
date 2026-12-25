@@ -114,6 +114,14 @@ impl FrameFront {
         })
     }
 
+    /// Enables or disables downward-safe `32x32` Empirical-Bayes local refinement on the scene
+    /// noise map, before the first push.
+    pub(crate) fn set_local_eb_map(&mut self, enabled: bool) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_local_eb_map(enabled);
+        }
+    }
+
     #[cfg(test)]
     fn snapshot_for_test(&self) -> NoiseSnapshot {
         self.noise.snapshot().expect("the GPU noise state reads back")

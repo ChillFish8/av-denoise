@@ -146,6 +146,10 @@ pub(crate) struct SceneReading {
     map: GpuBuffer,
     /// Whether each fit predicts a map, which only a consumer of the map needs.
     writes_map: bool,
+    /// Whether to apply the downward-safe `32x32` Empirical-Bayes local refinement pass.
+    local_eb_map: bool,
+    /// Lazy scratch buffer for `32x32` super-block Empirical-Bayes refinement.
+    eb_scratch: Option<GpuBuffer>,
     /// The last frame sigmas, normalised, in two device words.
     sigma: MirroredBuffer,
     #[cfg(any(test, feature = "bench-api"))]
@@ -236,6 +240,8 @@ impl SceneReading {
             coefficients,
             map,
             writes_map: false,
+            local_eb_map: false,
+            eb_scratch: None,
             sigma,
             #[cfg(any(test, feature = "bench-api"))]
             trace: None,
@@ -254,6 +260,11 @@ impl SceneReading {
     /// Makes each fit predict the noise map, before the first push.
     pub(crate) fn write_map(&mut self) {
         self.writes_map = true;
+    }
+
+    /// Enables or disables downward-safe `32x32` Empirical-Bayes local map refinement.
+    pub(crate) fn set_local_eb_map(&mut self, enabled: bool) {
+        self.local_eb_map = enabled;
     }
 
     /// Reads each frame's colour means from the block means `source` holds, before the first push.

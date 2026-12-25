@@ -3,6 +3,8 @@ mod calibrate;
 mod cells;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod colour;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod eb_map;
 mod fit;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod kernels;

@@ -294,6 +294,7 @@ impl Nl4dDenoiser {
         let filters_plane = !guides_only;
         let luma_map = if (filters_plane || measured_planes.is_some()) && reads_scene {
             front.set_scene_map();
+            front.set_local_eb_map(params.local_eb_map);
             LumaNoiseMap::Scene
         } else {
             let empty = nan_cell_map(client, width, height, channel_count)?;

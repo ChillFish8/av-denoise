@@ -1,6 +1,7 @@
 mod cell_stats;
 pub mod cells;
 pub mod colour;
+pub mod eb_map;
 pub mod predict;
 
 /// The cell reading field holding the spatial-MAD temporal variance.
