@@ -190,9 +190,10 @@ fn median_f64(values: &mut [f64]) -> f64 {
     }
 }
 
-/// Clip-level rolling calibration of `alpha_spatial = sigma_temporal / sigma_spatial`.
+/// Clip-level rolling calibration of `alpha_spatial = sigma_temporal / sigma_spatial` and
+/// calm-frame temporal sigma keyed by frame index.
 pub(crate) struct SpatialCalibrator {
-    entries: VecDeque<(u64, f64)>,
+    entries: VecDeque<(u64, f64, f64)>,
     reset_frames: VecDeque<u64>,
     last_r_coarse: Option<f64>,
 }
@@ -279,6 +280,7 @@ impl SpatialCalibrator {
 
         let sp_factor = chi2_quantile_factor(spatial_dof(r_coarse), LOWER_ENVELOPE_Q);
         let mut ratios: Vec<f64> = Vec::with_capacity(LUMA_BINS);
+        let mut temporal_sigmas: Vec<f64> = Vec::with_capacity(LUMA_BINS);
         for bin in 0..LUMA_BINS {
             if temporal_bins[bin].len() < MIN_BIN_CELLS || spatial_bins[bin].len() < MIN_BIN_CELLS {
                 continue;
@@ -295,6 +297,7 @@ impl SpatialCalibrator {
 
             if sigma_t > 0.0 && sigma_s > 0.0 {
                 ratios.push((sigma_t / sigma_s).clamp(0.5, 2.5));
+                temporal_sigmas.push(sigma_t);
             }
         }
 
@@ -303,29 +306,36 @@ impl SpatialCalibrator {
         }
 
         let alpha = median_f64(&mut ratios);
+        let calm_sigma = median_f64(&mut temporal_sigmas);
         if self.entries.len() == 2 * RING_CAPACITY {
             self.entries.pop_front();
         }
-        self.entries.push_back((frame, alpha));
+        self.entries.push_back((frame, alpha, calm_sigma));
     }
 
-    /// Returns the rolling median `alpha_spatial` over the newest [RING_CAPACITY] entries in the
-    /// active stock segment up to `max_frame`, falling back to [cold_start_alpha] when none exist.
-    pub(crate) fn alpha_spatial_at(&self, max_frame: u64, fallback_r_coarse: f64) -> f64 {
-        let min_frame = self
+    /// Returns the rolling median `alpha_spatial` over entries in `first_frame..=last_frame`
+    /// within the active stock segment, falling back to [cold_start_alpha] when none exist.
+    pub(crate) fn alpha_spatial_in_window(
+        &self,
+        first_frame: u64,
+        last_frame: u64,
+        fallback_r_coarse: f64,
+    ) -> f64 {
+        let reset_min = self
             .reset_frames
             .iter()
             .copied()
-            .filter(|&reset_frame| reset_frame <= max_frame)
+            .filter(|&reset_frame| reset_frame <= last_frame)
             .max()
             .unwrap_or(0);
+        let min_frame = reset_min.max(first_frame);
         let mut eligible: Vec<f64> = self
             .entries
             .iter()
             .rev()
-            .filter(|(entry_frame, _)| *entry_frame >= min_frame && *entry_frame <= max_frame)
+            .filter(|(entry_frame, _, _)| *entry_frame >= min_frame && *entry_frame <= last_frame)
             .take(RING_CAPACITY)
-            .map(|(_, alpha)| *alpha)
+            .map(|(_, alpha, _)| *alpha)
             .collect();
 
         if eligible.is_empty() {
@@ -334,22 +344,54 @@ impl SpatialCalibrator {
             median_f64(&mut eligible)
         }
     }
+
+    /// Returns the rolling median calm-frame temporal sigma (in 8-bit codes) over entries in
+    /// `first_frame..=last_frame` within the active stock segment.
+    pub(crate) fn calm_sigma_in_window(&self, first_frame: u64, last_frame: u64) -> Option<f64> {
+        let reset_min = self
+            .reset_frames
+            .iter()
+            .copied()
+            .filter(|&reset_frame| reset_frame <= last_frame)
+            .max()
+            .unwrap_or(0);
+        let min_frame = reset_min.max(first_frame);
+        let mut eligible: Vec<f64> = self
+            .entries
+            .iter()
+            .rev()
+            .filter(|(entry_frame, _, _)| *entry_frame >= min_frame && *entry_frame <= last_frame)
+            .take(RING_CAPACITY)
+            .map(|(_, _, sigma_t)| *sigma_t)
+            .collect();
+
+        if eligible.is_empty() {
+            None
+        } else {
+            Some(median_f64(&mut eligible))
+        }
+    }
+
+    /// Returns the rolling median `alpha_spatial` over the newest [RING_CAPACITY] entries in the
+    /// active stock segment up to `max_frame`, falling back to [cold_start_alpha] when none exist.
+    #[cfg(test)]
+    pub(crate) fn alpha_spatial_at(&self, max_frame: u64, fallback_r_coarse: f64) -> f64 {
+        self.alpha_spatial_in_window(0, max_frame, fallback_r_coarse)
+    }
 }
 
 /// Rolling intra-scene calm sigma baseline, reset on scene cuts.
+#[cfg(test)]
 pub(crate) struct SceneCalmTracker {
     sigmas: VecDeque<f64>,
 }
 
+#[cfg(test)]
 impl SceneCalmTracker {
     pub(crate) fn new() -> Self {
         Self {
             sigmas: VecDeque::with_capacity(RING_CAPACITY),
         }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.sigmas.clear();
     }
 
     /// Records a fitted frame sigma (in 8-bit codes), resetting on a cut and keeping calm frames.

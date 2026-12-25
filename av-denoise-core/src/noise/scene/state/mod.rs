@@ -12,7 +12,7 @@ use anyhow::Context;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use self::fitting::{channel_histories, nan_cell_map, scene_limits};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::calibrate::{SceneCalmTracker, SpatialCalibrator};
+use super::calibrate::SpatialCalibrator;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::cells::{cell_readings_len, stack_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -138,7 +138,6 @@ pub(crate) struct SceneReading {
     cells: Vec<CellHistory>,
     cuts: CutHistory,
     calibrators: Vec<SpatialCalibrator>,
-    calm_trackers: Vec<SceneCalmTracker>,
     history_frames: usize,
     colour: Option<ColourSource>,
     coefficients: Vec<Option<MirroredBuffer>>,
@@ -215,7 +214,6 @@ impl SceneReading {
         let cells = channel_histories(shape, history_frames);
         let cuts = CutHistory::new(history_frames);
         let calibrators = (0..channels).map(|_| SpatialCalibrator::new()).collect();
-        let calm_trackers = (0..channels).map(|_| SceneCalmTracker::new()).collect();
         let limits = scene_limits(shape);
         let map = nan_cell_map(client, shape.width, shape.height, shape.channels)?;
         let sigma_words = [0.0_f32; 2];
@@ -234,7 +232,6 @@ impl SceneReading {
             cells,
             cuts,
             calibrators,
-            calm_trackers,
             history_frames,
             colour: None,
             coefficients,
@@ -332,9 +329,6 @@ impl SceneReading {
         self.cuts = CutHistory::new(self.history_frames);
         for calibrator in &mut self.calibrators {
             calibrator.reset();
-        }
-        for tracker in &mut self.calm_trackers {
-            tracker.reset();
         }
 
         #[cfg(test)]

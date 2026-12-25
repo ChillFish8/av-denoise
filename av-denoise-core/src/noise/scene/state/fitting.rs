@@ -114,13 +114,6 @@ impl SceneReading {
             warn_unreadable_window();
         }
 
-        let cut_since_last = self
-            .fitted
-            .is_some_and(|prev| centre > prev.centre && self.cuts.has_cut_in(prev.centre + 1..=centre));
-        for (channel, tracker) in self.calm_trackers.iter_mut().enumerate() {
-            tracker.observe_fit(f64::from(sigmas[channel] * 255.0), calm_weight, cut_since_last);
-        }
-
         let sigma_bytes = bytemuck::cast_slice(&sigmas);
         self.sigma.update(client, sigma_bytes)?;
 
@@ -213,24 +206,22 @@ impl SceneReading {
         let _ = self.prefetch(candidate, newest_recorded);
     }
 
-    /// Snapshots per-channel calibration strictly within `centre`'s scene up to `last`.
+    /// Snapshots per-channel calibration strictly within `centre`'s scene window
+    /// (`[centre - NOISE_WINDOW_RADIUS ..= last]` clipped by scene cuts) so every fit is a pure
+    /// function of its window and matches mid-clip `reseed` bit-for-bit.
     fn calibration_snapshots(&self, centre: u64, last: u64) -> Vec<CalibrationSnapshot> {
+        let first = centre.saturating_sub(u64::from(NOISE_WINDOW_RADIUS));
+        let scene_first = self.cuts.first_frame_after_cut(centre, first);
         let scene_last = self.cuts.last_frame_before_cut(centre, last);
-        let cut_before_centre = self
-            .fitted
-            .is_some_and(|prev| centre > prev.centre && self.cuts.has_cut_in(prev.centre + 1..=centre));
 
         let mut snapshots = Vec::with_capacity(self.cells.len());
         for (channel, history) in self.cells.iter().enumerate() {
             let fallback_r_coarse = history
                 .sampled_arc(centre)
                 .map_or(1.0, |samples| estimate_r_coarse(&samples, self.limits));
-            let alpha_spatial = self.calibrators[channel].alpha_spatial_at(scene_last, fallback_r_coarse);
-            let scene_calm_sigma = if cut_before_centre {
-                None
-            } else {
-                self.calm_trackers[channel].baseline_sigma()
-            };
+            let alpha_spatial =
+                self.calibrators[channel].alpha_spatial_in_window(scene_first, scene_last, fallback_r_coarse);
+            let scene_calm_sigma = self.calibrators[channel].calm_sigma_in_window(scene_first, scene_last);
             snapshots.push(CalibrationSnapshot {
                 alpha_spatial,
                 scene_calm_sigma,

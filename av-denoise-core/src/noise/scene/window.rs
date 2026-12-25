@@ -137,16 +137,18 @@ impl CutHistory {
         self.pairs.get(later) == Some(&false)
     }
 
-    /// Whether any recorded pair in `range` was flagged as a scene cut.
+    /// Returns the first frame in `first..=centre` reachable from `centre` without crossing a cut.
     #[cfg(any(feature = "vulkan", feature = "metal"))]
-    pub(crate) fn has_cut_in(&self, range: std::ops::RangeInclusive<u64>) -> bool {
-        for frame in range {
-            if self.pairs.get(frame) == Some(&true) {
-                return true;
+    pub(crate) fn first_frame_after_cut(&self, centre: u64, first: u64) -> u64 {
+        let mut scene_first = centre;
+        while scene_first > first {
+            if !self.joins(scene_first) {
+                break;
             }
+            scene_first -= 1;
         }
 
-        false
+        scene_first
     }
 
     /// Returns the last frame in `centre..=last` reachable from `centre` without crossing a cut.
@@ -154,7 +156,7 @@ impl CutHistory {
     pub(crate) fn last_frame_before_cut(&self, centre: u64, last: u64) -> u64 {
         let mut scene_last = centre;
         for frame in centre + 1..=last {
-            if self.pairs.get(frame) == Some(&true) {
+            if !self.joins(frame) {
                 break;
             }
             scene_last = frame;
