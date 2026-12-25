@@ -37,8 +37,7 @@ impl ClosedLoopFitter {
                 }
             }
             let med_base_y = slice_median(&parsed.luma_sigmas).unwrap_or(0.0);
-            let base_luma_autocov = slice_median(&parsed.luma_sigmas)
-                .and_then(|med| pooled_record(&parsed.luma_table, med, &self.edges))
+            let base_luma_autocov = pooled_record(&parsed.luma_table, &self.edges)
                 .and_then(|rec| unbiased_autocov(&rec))
                 .unwrap_or_else(|| {
                     let mut cov = [0.0f64; LAG_COUNT];
@@ -77,9 +76,7 @@ impl ClosedLoopFitter {
                         .chroma_tables
                         .as_ref()
                         .and_then(|tables| {
-                            slice_median(&parsed.chroma_sigmas[p])
-                                .and_then(|med| pooled_record(&tables[p], med, &self.edges))
-                                .and_then(|rec| unbiased_autocov(&rec))
+                            pooled_record(&tables[p], &self.edges).and_then(|rec| unbiased_autocov(&rec))
                         })
                         .unwrap_or_else(|| {
                             let mut c = [0.0f64; LAG_COUNT];

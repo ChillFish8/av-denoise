@@ -13,7 +13,7 @@ use crate::grain::chunk::TableSums;
 use crate::grain::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, MIN_AR_PIXELS};
 use crate::grain::guard::reconcile_ar_and_shift;
 use crate::grain::repeat::SeedScorer;
-use crate::grain::segment::{pooled_record, slice_median};
+use crate::grain::segment::pooled_record;
 
 impl ClosedLoopFitter {
     pub(super) fn update_fresh_unit_ar(
@@ -136,6 +136,8 @@ impl ClosedLoopFitter {
         let mut any_chroma_active = [false; CHROMA_PLANES];
         let mut min_step_scale = 1.0f64;
 
+        let mut pooled_luma_acc: Option<Vec<f64>> = None;
+        let mut pooled_chroma_acc: [Option<Vec<f64>>; CHROMA_PLANES] = [None, None];
         for unit in &self.units {
             if unit.frozen_run_id != Some(run_id) {
                 continue;
@@ -149,6 +151,16 @@ impl ClosedLoopFitter {
             }
             if let Some(tbl) = &unit.latest_luma_table {
                 pooled_luma.add(tbl);
+                if let Some(rec) = pooled_record(tbl, &self.edges) {
+                    match &mut pooled_luma_acc {
+                        Some(acc) => {
+                            for (dst, src) in acc.iter_mut().zip(&rec) {
+                                *dst += *src;
+                            }
+                        },
+                        None => pooled_luma_acc = Some(rec),
+                    }
+                }
             }
             pooled_luma_sigmas.extend_from_slice(&unit.latest_luma_sigmas);
 
@@ -170,6 +182,16 @@ impl ClosedLoopFitter {
                 for p in 0..CHROMA_PLANES {
                     pooled_chroma[p].add(&ct[p]);
                     pooled_chroma_sigmas[p].extend_from_slice(&unit.latest_chroma_sigmas[p]);
+                    if let Some(rec) = pooled_record(&ct[p], &self.edges) {
+                        match &mut pooled_chroma_acc[p] {
+                            Some(acc) => {
+                                for (dst, src) in acc.iter_mut().zip(&rec) {
+                                    *dst += *src;
+                                }
+                            },
+                            None => pooled_chroma_acc[p] = Some(rec),
+                        }
+                    }
                 }
             }
         }
@@ -181,8 +203,7 @@ impl ClosedLoopFitter {
         let mut seed_blacklisted = false;
         let mut new_blacklist = run_state.blacklisted_seeds.clone();
 
-        let pooled_luma_record =
-            slice_median(&pooled_luma_sigmas).and_then(|med| pooled_record(&pooled_luma, med, &self.edges));
+        let pooled_luma_record = pooled_luma_acc.or_else(|| pooled_record(&pooled_luma, &self.edges));
 
         // Closed-loop directional anomaly check on pooled luma autocovariance.
         if any_luma_active && let Some(ref rec) = pooled_luma_record {
@@ -221,8 +242,10 @@ impl ClosedLoopFitter {
             let mut updated = cur_cw;
             for p in 0..CHROMA_PLANES {
                 if any_chroma_active[p]
-                    && let Some(med) = slice_median(&pooled_chroma_sigmas[p])
-                    && let Some(rec) = pooled_record(&pooled_chroma[p], med, &self.edges)
+                    && let Some(rec) = pooled_chroma_acc[p]
+                        .as_ref()
+                        .cloned()
+                        .or_else(|| pooled_record(&pooled_chroma[p], &self.edges))
                     && let Some(meas_spec) = spectrum_from_record(&rec)
                     && log_spectral_distance(&meas_spec, &target_cs[p]) > AR_LSD_TOL
                     && let Some(w) = spectral_ratio_ar_update(&cur_cw[p], &target_cs[p], &meas_spec, eta)

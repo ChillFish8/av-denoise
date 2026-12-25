@@ -24,7 +24,7 @@ fn chroma_texture_matches_the_luma_fit_of_the_same_sums() {
 
     let corrected = undo_mean_removal(&record);
     let expected = yule_walker(&corrected).expect("a well-conditioned system");
-    let texture = chroma_texture_of(&stats, median, &edges).expect("the chunk has a texture");
+    let texture = chroma_texture_of(&stats, &edges).expect("the chunk has a texture");
 
     assert_eq!(texture.weights, expected);
 }
@@ -32,10 +32,9 @@ fn chroma_texture_matches_the_luma_fit_of_the_same_sums() {
 #[test]
 fn chroma_scaling_scales_its_five_knot_curve() {
     let edges = bucket_edges();
-    let median = 2.0 / 255.0;
     let chunk = chunk_at(2.0, 300, None);
     let stats = chunk.summed_table();
-    let texture = chroma_texture_of(&stats, median, &edges).expect("the chunk has a texture");
+    let texture = chroma_texture_of(&stats, &edges).expect("the chunk has a texture");
     let target_sigma = 1.0 / 255.0;
     let fit = ChromaFit {
         texture,

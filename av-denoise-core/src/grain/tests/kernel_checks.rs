@@ -287,10 +287,18 @@ pub(crate) fn check_a_low_confidence_cell_is_rejected(run: MeasureRunner) {
     let mut scene = flat_scene((0, 0), &[]);
     let before = pixels_of(&run(&scene, true));
     let block = PLAIN.block_at(3, 3);
-    scene.source_conf[block] = 0.5;
-    let after = pixels_of(&run(&scene, true));
 
-    assert_eq!(after + CELL_PIXELS, before);
+    scene.source_conf[block] = 0.55;
+    let accepted = pixels_of(&run(&scene, true));
+    assert_eq!(accepted, before, "conf_fb = 0.55 must be accepted (>= 0.5)");
+
+    scene.source_conf[block] = 0.45;
+    let after = pixels_of(&run(&scene, true));
+    assert_eq!(
+        after + CELL_PIXELS,
+        before,
+        "conf_fb = 0.45 must be rejected (< 0.5)"
+    );
 }
 
 pub(crate) fn check_missing_pairs_give_zero_counts(run: MeasureRunner) {

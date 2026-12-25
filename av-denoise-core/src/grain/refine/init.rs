@@ -29,7 +29,7 @@ use crate::grain::guard::{ReconciledAr, reconcile_ar_and_shift, solve_safe_luma_
 use crate::grain::modes::{GrainMode, GrainRun, grain_runs};
 use crate::grain::repeat::{ChromaTemplateCache, SeedScorer, SeedScores};
 use crate::grain::seeds::{FGSE_SEEDS, SeedSigmas};
-use crate::grain::segment::{BAND_HIGH, BAND_LOW, SceneGrain, pooled_record, segment_scene, slice_median};
+use crate::grain::segment::{BAND_HIGH, BAND_LOW, SceneGrain, anchor_std_of, pooled_record, segment_scene};
 use crate::grain::table::FitOptions;
 use crate::grain::template::ChromaPlane;
 
@@ -38,7 +38,6 @@ struct InitPart {
     last_frame: u64,
     scene: usize,
     table: TableSums,
-    sigmas: Vec<f64>,
     strength: Option<[f64; CURVE_KNOTS]>,
     luma_weights: Option<[f64; AR_COEFFS]>,
     chroma: [ChromaParts; CHROMA_PLANES],
@@ -351,9 +350,7 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
     for (scene_idx, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
             let strength = guarded_curve_median(&segment.curves, &segment.sigmas);
-            let median = slice_median(&segment.sigmas);
-            let luma_weights = median.and_then(|med| {
-                let rec = pooled_record(&segment.table, med, edges)?;
+            let luma_weights = pooled_record(&segment.table, edges).and_then(|rec| {
                 let corrected = undo_mean_removal(&rec);
                 solve_safe_luma_ar(&corrected, options.fine_noise)
             });
@@ -371,7 +368,6 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
                 last_frame: segment.last_frame,
                 scene: scene_idx,
                 table: segment.table,
-                sigmas: segment.sigmas,
                 strength,
                 luma_weights,
                 chroma,
@@ -430,26 +426,21 @@ fn pool_run_weights(
 ) -> RunPooledWeights {
     let in_run = |p: &InitPart| p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
-    let mut luma_sigmas = Vec::new();
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
-    let mut chroma_sigmas: [Vec<f64>; CHROMA_PLANES] = [Vec::new(), Vec::new()];
 
     for part in parts.iter().filter(|p| in_run(p)) {
         luma.add(&part.table);
-        luma_sigmas.extend_from_slice(&part.sigmas);
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
-            chroma_sigmas[slot].extend_from_slice(&plane.sigmas);
         }
     }
 
-    let pooled_luma_w = slice_median(&luma_sigmas).and_then(|med| {
-        let rec = pooled_record(&luma, med, edges)?;
+    let pooled_luma_w = pooled_record(&luma, edges).and_then(|rec| {
         let corrected = undo_mean_removal(&rec);
         solve_safe_luma_ar(&corrected, options.fine_noise)
     });
-    let cb = slice_median(&chroma_sigmas[0]).and_then(|med| chroma_texture_of(&chroma_sums[0], med, edges));
-    let cr = slice_median(&chroma_sigmas[1]).and_then(|med| chroma_texture_of(&chroma_sums[1], med, edges));
+    let cb = chroma_texture_of(&chroma_sums[0], edges);
+    let cr = chroma_texture_of(&chroma_sums[1], edges);
 
     RunPooledWeights {
         luma: pooled_luma_w,
@@ -477,9 +468,7 @@ fn build_frozen_run_state(
     let in_group =
         |p: &InitPart| p.scene == scene && p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
-    let mut luma_sigmas = Vec::new();
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
-    let mut chroma_sigmas: [Vec<f64>; CHROMA_PLANES] = [Vec::new(), Vec::new()];
     let mut max_luma = [0.0f64; CURVE_KNOTS];
     let mut max_cb = [0.0f64; CURVE_KNOTS];
     let mut max_cr = [0.0f64; CURVE_KNOTS];
@@ -490,10 +479,8 @@ fn build_frozen_run_state(
             continue;
         }
         luma.add(&part.table);
-        luma_sigmas.extend_from_slice(&part.sigmas);
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
-            chroma_sigmas[slot].extend_from_slice(&plane.sigmas);
         }
         if let Some(curve) = borrow_part(parts, index, |part| part.strength) {
             for (slot, &v) in max_luma.iter_mut().zip(&curve) {
@@ -515,8 +502,7 @@ fn build_frozen_run_state(
     }
 
     let first_part = parts.iter().position(in_group);
-    let scene_luma_w = slice_median(&luma_sigmas).and_then(|med| {
-        let rec = pooled_record(&luma, med, edges)?;
+    let scene_luma_w = pooled_record(&luma, edges).and_then(|rec| {
         let corrected = undo_mean_removal(&rec);
         solve_safe_luma_ar(&corrected, options.fine_noise)
     });
@@ -527,12 +513,10 @@ fn build_frozen_run_state(
         return Ok(None);
     };
 
-    let cb_tex = slice_median(&chroma_sigmas[0])
-        .and_then(|med| chroma_texture_of(&chroma_sums[0], med, edges))
+    let cb_tex = chroma_texture_of(&chroma_sums[0], edges)
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[0]))
         .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[0].texture)));
-    let cr_tex = slice_median(&chroma_sigmas[1])
-        .and_then(|med| chroma_texture_of(&chroma_sums[1], med, edges))
+    let cr_tex = chroma_texture_of(&chroma_sums[1], edges)
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[1]))
         .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[1].texture)));
 
@@ -659,7 +643,7 @@ fn build_frame_flat_pixels(scenes: &[&SceneGrain], parts: &[InitPart], edges: &[
                 let median = parts
                     .iter()
                     .find(|part| part.first_frame <= frame && part.last_frame >= frame)
-                    .and_then(|p| slice_median(&p.sigmas));
+                    .and_then(|p| anchor_std_of(&p.table, edges));
                 let mut px = 0.0f64;
                 let (records, _) = frame_table.as_chunks::<AUTOCOV_LEN>();
                 for (group, record) in records.iter().enumerate().take(STRENGTH_GROUPS) {

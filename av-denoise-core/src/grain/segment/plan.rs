@@ -10,7 +10,6 @@ use super::{
     SceneGrain,
     Segment,
     Texture,
-    slice_median,
     texture_of,
 };
 use crate::grain::chroma::{
@@ -70,22 +69,17 @@ fn pool_run_textures(
 ) -> RunPooledTextures {
     let in_run = |part: &Parts| part.first_frame <= run.last_frame && part.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
-    let mut luma_sigmas = Vec::new();
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
-    let mut chroma_sigmas: [Vec<f64>; CHROMA_PLANES] = [Vec::new(), Vec::new()];
     for part in parts.iter().filter(|part| in_run(part)) {
         luma.add(&part.table);
-        luma_sigmas.extend_from_slice(&part.sigmas);
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
-            chroma_sigmas[slot].extend_from_slice(&plane.sigmas);
         }
     }
 
-    let luma_texture =
-        slice_median(&luma_sigmas).and_then(|median| texture_of(&luma, median, edges, options.fine_noise));
-    let cb = slice_median(&chroma_sigmas[0]).and_then(|median| chroma_texture_of(&chroma[0], median, edges));
-    let cr = slice_median(&chroma_sigmas[1]).and_then(|median| chroma_texture_of(&chroma[1], median, edges));
+    let luma_texture = texture_of(&luma, edges, options.fine_noise);
+    let cb = chroma_texture_of(&chroma[0], edges);
+    let cr = chroma_texture_of(&chroma[1], edges);
 
     RunPooledTextures {
         luma: luma_texture,
@@ -109,33 +103,26 @@ fn frozen_scene_texture(
         part.scene == scene && part.first_frame <= run.last_frame && part.last_frame >= run.first_frame
     };
     let mut luma = TableSums::zeroed();
-    let mut luma_sigmas = Vec::new();
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
-    let mut chroma_sigmas: [Vec<f64>; CHROMA_PLANES] = [Vec::new(), Vec::new()];
     for part in parts.iter().filter(|part| in_group(part)) {
         luma.add(&part.table);
-        luma_sigmas.extend_from_slice(&part.sigmas);
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
-            chroma_sigmas[slot].extend_from_slice(&plane.sigmas);
         }
     }
 
     let first_part = parts.iter().position(in_group);
-    let scene_luma =
-        slice_median(&luma_sigmas).and_then(|median| texture_of(&luma, median, edges, options.fine_noise));
+    let scene_luma = texture_of(&luma, edges, options.fine_noise);
     let luma_texture = scene_luma
         .or(run_pooled.luma)
         .or_else(|| first_part.and_then(|first| borrow(parts, first, |part| part.texture)));
 
     let [cb_sums, cr_sums] = &chroma;
-    let [cb_sigmas, cr_sigmas] = &chroma_sigmas;
     let cb = frozen_scene_plane_texture(
         parts,
         first_part,
         ChromaPlane::Cb,
         cb_sums,
-        cb_sigmas,
         run_pooled.chroma[0],
         edges,
     );
@@ -144,7 +131,6 @@ fn frozen_scene_texture(
         first_part,
         ChromaPlane::Cr,
         cr_sums,
-        cr_sigmas,
         run_pooled.chroma[1],
         edges,
     );
@@ -211,13 +197,11 @@ fn frozen_scene_plane_texture(
     first_part: Option<usize>,
     plane: ChromaPlane,
     sums: &TableSums,
-    sigmas: &[f64],
     run_fallback: Option<ChromaTexture>,
     edges: &[f32],
 ) -> Option<ChromaTexture> {
     let slot = plane.index();
-    let median = slice_median(sigmas);
-    let pooled = median.and_then(|value| chroma_texture_of(sums, value, edges));
+    let pooled = chroma_texture_of(sums, edges);
 
     pooled
         .or(run_fallback)

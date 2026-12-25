@@ -355,15 +355,26 @@ fn a_group_overlapping_the_band_edge_gives_the_texture() {
 }
 
 #[test]
-fn a_group_past_the_band_gives_no_texture() {
+fn a_group_past_the_band_is_excluded_from_the_pooled_texture() {
+    use crate::grain::consts::LAG_COUNT;
+
     let (mut chunk, edge_group) = edge_chunk();
-    let record = grain_record();
-    add_group_record(&mut chunk, edge_group + 1, &record);
+    let base_record = grain_record();
+    let mut outlier_record = vec![0.0f64; LAG_COUNT + 1];
+    outlier_record[0] = 1_000_000.0;
+    outlier_record[1] = 0.0;
+    outlier_record[LAG_COUNT] = 20_000.0;
 
-    let scene = scene_of(0, vec![chunk]);
-    let entries = fit_measured(&[scene]);
+    let anchor_group = bucket_of(2.0 / 255.0, &bucket_edges()) / BUCKETS_PER_GROUP;
+    add_group_record(&mut chunk, anchor_group, &base_record);
+    let mut chunk_with_outlier = chunk.clone();
+    add_group_record(&mut chunk_with_outlier, edge_group + 1, &outlier_record);
 
-    assert!(entries.is_empty());
+    let clean_entries = fit_measured(&[scene_of(0, vec![chunk])]);
+    let outlier_entries = fit_measured(&[scene_of(0, vec![chunk_with_outlier])]);
+
+    assert!(!clean_entries.is_empty());
+    assert_eq!(clean_entries[0].ar_coeffs, outlier_entries[0].ar_coeffs);
 }
 
 #[test]
@@ -499,4 +510,70 @@ fn faint_grain_gives_finite_small_points() {
     for point in points {
         assert!(point.is_finite() && point > 0.0, "{point}");
     }
+}
+
+#[test]
+fn pooled_record_anchors_to_table_histogram_ignoring_spiked_scene_sigma() {
+    use crate::grain::chunk::TableSums;
+    use crate::grain::consts::{BUCKETS_PER_GROUP, LAG_COUNT};
+    use crate::grain::fit::bucket_edges;
+    use crate::grain::segment::{anchor_std_of, pooled_record};
+
+    let edges = bucket_edges();
+    let mut stats = TableSums::zeroed();
+    let clean_group = 6usize;
+    let spike_group = 14usize;
+
+    // 100k clean pixels in group 6 with lag-0 = 1.0, lag-1 = 0.6; 15k spike outliers in group 14.
+    stats.pixels[clean_group] = 100_000.0;
+    stats.autocov[clean_group * LAG_COUNT] = 100_000.0;
+    stats.autocov[clean_group * LAG_COUNT + 1] = 60_000.0;
+
+    stats.pixels[spike_group] = 15_000.0;
+    stats.autocov[spike_group * LAG_COUNT] = 15_000.0 * 100.0;
+    stats.autocov[spike_group * LAG_COUNT + 1] = 0.0;
+
+    let anchor = anchor_std_of(&stats, &edges).expect("anchor std");
+    let g6_lo = f64::from(edges[clean_group * BUCKETS_PER_GROUP]);
+    let g6_hi = f64::from(edges[(clean_group + 1) * BUCKETS_PER_GROUP]);
+    assert!(
+        anchor >= g6_lo && anchor <= g6_hi,
+        "anchor {anchor} outside group 6 ({g6_lo}..={g6_hi})"
+    );
+
+    let pooled = pooled_record(&stats, &edges).expect("pooled record");
+    assert_eq!(pooled[LAG_COUNT], 100_000.0, "spike group 14 must be excluded");
+    assert!((pooled[1] / pooled[0] - 0.6).abs() < 1.0e-12);
+
+    // Spiking SceneGrain frame_sigma 10x does not perturb AR coefficients at all.
+    let normal_chunk = chunk_at(1.5, 300, Some(1.5));
+    let spiked_chunk = chunk_at(15.0, 300, Some(1.5));
+    let normal_entry = fit_chunk(normal_chunk);
+    let spiked_entry = fit_chunk(spiked_chunk);
+    assert_eq!(normal_entry.ar_coeffs, spiked_entry.ar_coeffs);
+}
+
+#[test]
+fn anchor_std_of_interpolates_across_adjacent_straddling_groups() {
+    use crate::grain::chunk::TableSums;
+    use crate::grain::consts::{BUCKETS_PER_GROUP, LAG_COUNT};
+    use crate::grain::fit::bucket_edges;
+    use crate::grain::segment::{anchor_std_of, pooled_record};
+
+    let edges = bucket_edges();
+    let mut stats = TableSums::zeroed();
+    stats.pixels[8] = 50_000.0;
+    stats.autocov[8 * LAG_COUNT] = 50_000.0;
+    stats.pixels[9] = 50_000.0;
+    stats.autocov[9 * LAG_COUNT] = 50_000.0;
+
+    let anchor = anchor_std_of(&stats, &edges).expect("straddling anchor");
+    let boundary = f64::from(edges[9 * BUCKETS_PER_GROUP]);
+    assert!(
+        (anchor - boundary).abs() / boundary < 0.01,
+        "anchor {anchor} not within 1% of boundary {boundary}"
+    );
+
+    let pooled = pooled_record(&stats, &edges).expect("pooled straddling groups");
+    assert_eq!(pooled[LAG_COUNT], 100_000.0);
 }

@@ -110,8 +110,8 @@ const STRENGTH_GROUPS: u32 = STD_BUCKETS / BUCKETS_PER_GROUP;
 /// Halving rounds that reduce [REDUCE_THREADS] values to one.
 const CHUNK_ROUNDS: u32 = REDUCE_THREADS.ilog2();
 
-/// The lowest motion confidence a source cell needs.
-const CONF_MIN: f32 = 0.8;
+/// The lowest forward-backward motion confidence a source cell needs.
+const CONF_MIN: f32 = 0.5;
 
 /// The lowest grain std a source cell needs.
 const STD_MIN: f32 = 0.05 / 255.0;

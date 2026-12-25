@@ -20,7 +20,7 @@ use crate::grain::chunk::TableSums;
 use crate::grain::consts::{CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
 use crate::grain::curve_guard::guarded_curve_median;
 use crate::grain::repeat::SeedScorer;
-use crate::grain::segment::{chunk_luma_sigmas, pooled_record, slice_median};
+use crate::grain::segment::{chunk_luma_sigmas, pooled_record};
 
 pub(super) struct ParsedMeasurement {
     pub(super) luma_table: TableSums,
@@ -331,9 +331,7 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
     }
 
     let meas_luma = guarded_curve_median(&luma_curves, &luma_sigmas);
-    let luma_meas_spec = slice_median(&luma_sigmas)
-        .and_then(|med| pooled_record(&luma_table, med, edges))
-        .and_then(|rec| spectrum_from_record(&rec));
+    let luma_meas_spec = pooled_record(&luma_table, edges).and_then(|rec| spectrum_from_record(&rec));
 
     let hist_total: u64 = m.luma_histogram.iter().sum();
     let mut knot_hist_ok = [false; CURVE_KNOTS];
@@ -395,9 +393,7 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
             }
             let mut specs = [None, None];
             for p in 0..CHROMA_PLANES {
-                specs[p] = slice_median(&sigmas[p])
-                    .and_then(|med| pooled_record(&tables[p], med, edges))
-                    .and_then(|rec| spectrum_from_record(&rec));
+                specs[p] = pooled_record(&tables[p], edges).and_then(|rec| spectrum_from_record(&rec));
             }
             (Some(tables), sigmas, meas_c, pop_c, specs)
         } else {

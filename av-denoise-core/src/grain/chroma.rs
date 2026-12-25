@@ -6,7 +6,7 @@ use super::fit::quantise_at;
 use super::fit::{scaling_peak, scaling_points_at, undo_mean_removal};
 use super::guard::solve_safe_chroma_ar;
 use super::seeds::SeedSigmas;
-use super::segment::{PlaneEntry, pooled_record, slice_median};
+use super::segment::{PlaneEntry, pooled_record};
 use super::template::{ChromaPlane, TemplatePlane};
 
 /// A chroma plane's fitted texture.
@@ -21,8 +21,6 @@ pub(crate) struct ChromaTexture {
 pub(crate) struct ChromaParts {
     /// The plane's summed table statistics.
     pub table: TableSums,
-    /// Positive frame sigmas collected for this chroma plane.
-    pub sigmas: Vec<f64>,
     pub texture: Option<ChromaTexture>,
     /// The plane's per-knot median 5-knot curve, in normalised units.
     pub target: Option<[f64; CURVE_KNOTS]>,
@@ -88,13 +86,11 @@ fn plane_parts(chunks: &[GrainChunk], plane: ChromaPlane, edges: &[f32]) -> Chro
         }
     }
 
-    let median = slice_median(&sigmas);
-    let texture = median.and_then(|value| chroma_texture_of(&stats, value, edges));
+    let texture = chroma_texture_of(&stats, edges);
     let target = guarded_curve_median(&curves, &sigmas);
 
     ChromaParts {
         table: stats,
-        sigmas,
         texture,
         target,
     }
@@ -173,11 +169,11 @@ impl ChromaScaling {
     }
 }
 
-/// The texture solved from the strength groups near `median`, as luma's is.
+/// The texture solved from the strength groups anchored to `stats`'s own pixel histogram.
 ///
 /// The pooled record has its cell-mean bias undone before the solve.
-pub(crate) fn chroma_texture_of(stats: &TableSums, median: f64, edges: &[f32]) -> Option<ChromaTexture> {
-    let record = pooled_record(stats, median, edges)?;
+pub(crate) fn chroma_texture_of(stats: &TableSums, edges: &[f32]) -> Option<ChromaTexture> {
+    let record = pooled_record(stats, edges)?;
     let corrected = undo_mean_removal(&record);
     let weights = solve_safe_chroma_ar(&corrected)?;
 

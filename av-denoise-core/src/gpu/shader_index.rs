@@ -2990,7 +2990,7 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6471ea7267ac4e82,
+    source_hash: 0x65152dae62241f27,
 };
 
 pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {

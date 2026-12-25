@@ -48,7 +48,7 @@ pub(crate) const CLIP_LOW: f32 = 4.0 / 255.0;
 #[cfg(test)]
 pub(crate) const CLIP_HIGH: f32 = 251.0 / 255.0;
 #[cfg(test)]
-pub(crate) const CONF_MIN: f32 = 0.8;
+pub(crate) const CONF_MIN: f32 = 0.5;
 pub(crate) const STD_MIN: f32 = 0.05 / 255.0;
 /// The top std bucket edge.
 pub(crate) const STD_MAX: f32 = 32.0 / 255.0;

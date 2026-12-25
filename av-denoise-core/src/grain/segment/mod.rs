@@ -105,8 +105,6 @@ pub(super) struct Parts {
     pub(super) scene: usize,
     /// The segment's summed luma table statistics.
     pub(super) table: TableSums,
-    /// Positive luma frame sigmas in this segment.
-    pub(super) sigmas: Vec<f64>,
     /// Per-knot median luma curve, `None` when the segment has no positive sigma readings.
     pub(super) strength: Option<[f64; CURVE_KNOTS]>,
     pub(super) texture: Option<Texture>,
@@ -261,12 +259,12 @@ fn drifted(open_sigmas: &[f64], chunk_sigmas: &[f64]) -> bool {
     !(1.0 / DRIFT..=DRIFT).contains(&ratio)
 }
 
-/// The texture solved from the strength groups near `median`.
+/// The texture solved from the strength groups anchored to `stats`'s own pixel histogram.
 ///
 /// The pooled record has its cell-mean bias undone before the solve. The table's weights are solved
 /// with spectral safeguards and fine-noise backoff when `fine_noise > 0`.
-pub(super) fn texture_of(stats: &TableSums, median: f64, edges: &[f32], fine_noise: f64) -> Option<Texture> {
-    let record = pooled_record(stats, median, edges)?;
+pub(super) fn texture_of(stats: &TableSums, edges: &[f32], fine_noise: f64) -> Option<Texture> {
+    let record = pooled_record(stats, edges)?;
     let corrected = undo_mean_removal(&record);
     let weights = solve_safe_luma_ar(&corrected, fine_noise)?;
 
@@ -275,18 +273,57 @@ pub(super) fn texture_of(stats: &TableSums, median: f64, edges: &[f32], fine_noi
     })
 }
 
-/// The summed lag record of the strength groups near `median`.
+/// Pixel-weighted median std interpolated in log-std directly from `stats`'s group pixel counts.
 ///
-/// A group joins when its std range overlaps the band between [BAND_LOW] and [BAND_HIGH] times the
-/// median, so blocks far from the typical grain strength never shape the texture. `None` when
-/// `median` is not positive or the pooled groups cover fewer than [MIN_AR_PIXELS] pixels.
-pub(crate) fn pooled_record(stats: &TableSums, median: f64, edges: &[f32]) -> Option<Vec<f64>> {
-    if !median.is_finite() || median <= 0.0 {
+/// Returns `None` when total accepted pixels are below [MIN_AR_PIXELS].
+pub(crate) fn anchor_std_of(stats: &TableSums, edges: &[f32]) -> Option<f64> {
+    let total: f64 = stats
+        .pixels
+        .iter()
+        .copied()
+        .filter(|pixels| pixels.is_finite() && *pixels > 0.0)
+        .sum();
+    if total < MIN_AR_PIXELS {
         return None;
     }
 
-    let band_low = BAND_LOW * median;
-    let band_high = BAND_HIGH * median;
+    let half = 0.5 * total;
+    let mut cumulative = 0.0;
+    for group in 0..STRENGTH_GROUPS {
+        let pixels = stats.pixels[group];
+        if !pixels.is_finite() || pixels <= 0.0 {
+            continue;
+        }
+
+        let prev = cumulative;
+        cumulative += pixels;
+        if cumulative >= half {
+            let frac = ((half - prev) / pixels).clamp(0.0, 1.0);
+            let lo = f64::from(edges[group * BUCKETS_PER_GROUP]);
+            let hi = f64::from(edges[(group + 1) * BUCKETS_PER_GROUP]);
+            if lo > 0.0 && hi > lo {
+                return Some(lo * (hi / lo).powf(frac));
+            }
+            return Some(lo + (hi - lo) * frac);
+        }
+    }
+
+    None
+}
+
+/// The summed lag record of the strength groups near the accepted cells' own median std.
+///
+/// A group joins when its std range overlaps the band between [BAND_LOW] and [BAND_HIGH] times the
+/// histogram anchor from [anchor_std_of], so blocks far from the typical grain strength never shape
+/// the texture. `None` when the pooled groups cover fewer than [MIN_AR_PIXELS] pixels.
+pub(crate) fn pooled_record(stats: &TableSums, edges: &[f32]) -> Option<Vec<f64>> {
+    let anchor = anchor_std_of(stats, edges)?;
+    if !anchor.is_finite() || anchor <= 0.0 {
+        return None;
+    }
+
+    let band_low = BAND_LOW * anchor;
+    let band_high = BAND_HIGH * anchor;
     let mut record = vec![0.0f64; LAG_COUNT + 1];
 
     for group in 0..STRENGTH_GROUPS {
@@ -451,9 +488,7 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
     for (scene_index, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
             let strength = guarded_curve_median(&segment.curves, &segment.sigmas);
-            let median = slice_median(&segment.sigmas);
-            let texture =
-                median.and_then(|value| texture_of(&segment.table, value, edges, options.fine_noise));
+            let texture = texture_of(&segment.table, edges, options.fine_noise);
             let chroma = if options.chroma {
                 segment_chroma(scene, &segment, edges)
             } else {
@@ -465,7 +500,6 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
                 last_frame: segment.last_frame,
                 scene: scene_index,
                 table: segment.table,
-                sigmas: segment.sigmas,
                 strength,
                 texture,
                 chroma,
