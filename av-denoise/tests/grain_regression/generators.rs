@@ -1,4 +1,4 @@
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use av_denoise::Planes;
 
@@ -183,5 +183,233 @@ pub(super) fn quantize_planes(y: &[f64], u: &[f64], v: &[f64], full_range: bool)
         y: y.iter().map(|&val| val.round().clamp(y_lo, y_hi) as u8).collect(),
         u: u.iter().map(|&val| val.round().clamp(c_lo, c_hi) as u8).collect(),
         v: v.iter().map(|&val| val.round().clamp(c_lo, c_hi) as u8).collect(),
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "block-aligned overlay painter helper")]
+fn paint_overlay_cells(
+    y_plane: &mut [f64],
+    u_plane: &mut [f64],
+    v_plane: &mut [f64],
+    cell_row: usize,
+    cell_col_start: usize,
+    cell_count: usize,
+    luma: f64,
+    cb: f64,
+    cr: f64,
+    dither_sigma: f64,
+    rng: &mut Rng,
+) {
+    let y0 = cell_row * 8;
+    let x0 = cell_col_start * 8;
+    let x1 = (cell_col_start + cell_count) * 8;
+    for row in y0..(y0 + 8) {
+        for col in x0..x1 {
+            let jitter = if dither_sigma > 0.0 {
+                dither_sigma * rng.normal()
+            } else {
+                0.0
+            };
+            y_plane[row * WIDTH + col] = luma + jitter;
+        }
+    }
+
+    let cy0 = cell_row * 4;
+    let cx0 = cell_col_start * 4;
+    let cx1 = (cell_col_start + cell_count) * 4;
+    for row in cy0..(cy0 + 4) {
+        for col in cx0..cx1 {
+            u_plane[row * CW + col] = cb;
+            v_plane[row * CW + col] = cr;
+        }
+    }
+}
+
+/// Builds a 40-frame panning noisy clip with a static clean digital title overlay on frames
+/// `overlay_start..total_frames`, returning `(noisy_clip, clean_y_frames)`.
+pub(super) fn build_clean_text_overlay_clip(
+    total_frames: usize,
+    overlay_start: usize,
+    seed: u64,
+) -> (Vec<Planes>, Vec<Vec<f64>>) {
+    let mut rng = Rng::new(seed);
+    let mut clip = Vec::with_capacity(total_frames);
+    let mut clean_y_frames = Vec::with_capacity(total_frames);
+
+    for frame in 0..total_frames {
+        let shift = 2.0 * frame as f64;
+        let mut clean_y = vec![0.0_f64; WIDTH * HEIGHT];
+        let mut noisy_y = vec![0.0_f64; WIDTH * HEIGHT];
+        let mut u_plane = vec![128.0_f64; CW * CH];
+        let mut v_plane = vec![128.0_f64; CW * CH];
+        let grain = ar1_2d_field(WIDTH, HEIGHT, 0.0, &mut rng);
+
+        // Top blue-sky band (y in 0..80): Bin 18 luma + Q3 blue sky + sigma 7.0 grain.
+        for row in 0..80 {
+            for col in 0..WIDTH {
+                let phase = (col as f64 + shift) * TAU / WIDTH as f64;
+                let base = 196.0 + 3.0 * phase.sin();
+                let idx = row * WIDTH + col;
+                clean_y[idx] = base;
+                noisy_y[idx] = base + 7.0 * grain[idx];
+            }
+        }
+        for row in 0..40 {
+            for col in 0..CW {
+                let idx = row * CW + col;
+                u_plane[idx] = 202.0;
+                v_plane[idx] = 80.0;
+            }
+        }
+
+        // Lower body (y in 80..256): seamless triangle ramp Y=36..=224 with midtone-peaked grain.
+        for row in 80..HEIGHT {
+            for col in 0..WIDTH {
+                let phase = (col as f64 + shift).rem_euclid(WIDTH as f64) / WIDTH as f64;
+                let tri = if phase < 0.5 {
+                    2.0 * phase
+                } else {
+                    2.0 * (1.0 - phase)
+                };
+                let base = 36.0 + 188.0 * tri;
+                let norm = (base - 36.0) / 188.0;
+                let sigma = 3.5 + 4.0 * (4.0 * norm * (1.0 - norm));
+                let idx = row * WIDTH + col;
+                clean_y[idx] = base;
+                noisy_y[idx] = base + sigma * grain[idx];
+            }
+        }
+        for row in 40..CH {
+            for col in 0..CW {
+                let phase = (col as f64 * 2.0 + shift) * TAU / WIDTH as f64;
+                let idx = row * CW + col;
+                u_plane[idx] = 128.0 + 24.0 * phase.sin();
+                v_plane[idx] = 128.0 + 24.0 * phase.cos();
+            }
+        }
+
+        if frame >= overlay_start {
+            // Neutral-chroma glyph strips targeting Bins 14, 16 (lossless) and 20 (dithered).
+            paint_overlay_cells(
+                &mut noisy_y,
+                &mut u_plane,
+                &mut v_plane,
+                14,
+                4,
+                16,
+                154.0,
+                128.0,
+                128.0,
+                0.0,
+                &mut rng,
+            );
+            paint_overlay_cells(
+                &mut noisy_y,
+                &mut u_plane,
+                &mut v_plane,
+                16,
+                4,
+                16,
+                175.0,
+                128.0,
+                128.0,
+                0.0,
+                &mut rng,
+            );
+            paint_overlay_cells(
+                &mut noisy_y,
+                &mut u_plane,
+                &mut v_plane,
+                18,
+                4,
+                14,
+                218.0,
+                128.0,
+                128.0,
+                0.15,
+                &mut rng,
+            );
+
+            // Two codec-dithered high-sat patches (20 cells each, 4 cells across 5 non-targeted bins).
+            for (group, &luma) in [58.4, 79.7, 100.9, 122.2, 143.4].iter().enumerate() {
+                paint_overlay_cells(
+                    &mut noisy_y,
+                    &mut u_plane,
+                    &mut v_plane,
+                    20,
+                    4 + group * 4,
+                    4,
+                    luma,
+                    58.0,
+                    196.0,
+                    0.15,
+                    &mut rng,
+                );
+            }
+            for (group, &luma) in [69.1, 90.3, 111.6, 132.8, 164.7].iter().enumerate() {
+                paint_overlay_cells(
+                    &mut noisy_y,
+                    &mut u_plane,
+                    &mut v_plane,
+                    22,
+                    4 + group * 4,
+                    4,
+                    luma,
+                    192.0,
+                    196.0,
+                    0.15,
+                    &mut rng,
+                );
+            }
+
+            if frame == overlay_start {
+                assert_overlay_bin_occupancies(&noisy_y);
+            }
+        }
+
+        clip.push(quantize_planes(&noisy_y, &u_plane, &v_plane, false));
+        clean_y_frames.push(clean_y);
+    }
+
+    (clip, clean_y_frames)
+}
+
+fn assert_overlay_bin_occupancies(noisy_y: &[f64]) {
+    let mut total_per_bin = [0usize; 24];
+    let mut overlay_per_bin = [0usize; 24];
+    for cell_row in 0..(HEIGHT / 8) {
+        for cell_col in 0..(WIDTH / 8) {
+            let mut sum = 0.0_f64;
+            for dy in 0..8 {
+                for dx in 0..8 {
+                    sum += noisy_y[(cell_row * 8 + dy) * WIDTH + (cell_col * 8 + dx)];
+                }
+            }
+            let mean_y = sum / 64.0;
+            let bin = (((mean_y / 255.0).clamp(0.0, 1.0) * 24.0).floor() as usize).min(23);
+            total_per_bin[bin] += 1;
+            let is_overlay = (matches!(cell_row, 14 | 16) && (4..20).contains(&cell_col))
+                || (cell_row == 18 && (4..18).contains(&cell_col))
+                || (matches!(cell_row, 20 | 22) && (4..24).contains(&cell_col));
+            if is_overlay {
+                overlay_per_bin[bin] += 1;
+            }
+        }
+    }
+    for target_bin in [14usize, 16, 20] {
+        let frac = overlay_per_bin[target_bin] as f64 / total_per_bin[target_bin] as f64;
+        assert!(
+            (0.18..=0.22).contains(&frac),
+            "target bin {target_bin} overlay occupancy {frac:.3} must be in 0.18..=0.22"
+        );
+    }
+    for bin in 0..24 {
+        if !matches!(bin, 14 | 16 | 20) && total_per_bin[bin] > 0 {
+            let frac = overlay_per_bin[bin] as f64 / total_per_bin[bin] as f64;
+            assert!(
+                frac <= 0.10,
+                "non-target bin {bin} overlay occupancy {frac:.3} exceeded 0.10"
+            );
+        }
     }
 }

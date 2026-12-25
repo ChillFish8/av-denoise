@@ -30,6 +30,7 @@ pub(super) use super::generators::{
     Rng,
     WIDTH,
     ar1_2d_field,
+    build_clean_text_overlay_clip,
     cel_plate,
     flat_plate,
     held_sequence,
@@ -152,6 +153,15 @@ impl RunResult {
 
 /// Runs `frames` through production `PlanarDenoiser` (`Nl4d`, `temporal_radius = 2`, `grain_data = true`).
 pub(super) fn run_scene(frames: &[Planes], full_range: bool) -> RunResult {
+    run_scene_inner(frames, full_range, false).0
+}
+
+/// Runs `frames` through production `PlanarDenoiser` and captures every denoised output frame.
+pub(super) fn run_scene_with_outputs(frames: &[Planes], full_range: bool) -> (RunResult, Vec<Planes>) {
+    run_scene_inner(frames, full_range, true)
+}
+
+fn run_scene_inner(frames: &[Planes], full_range: bool, capture_outputs: bool) -> (RunResult, Vec<Planes>) {
     let layout = FrameLayout {
         width: WIDTH as u32,
         height: HEIGHT as u32,
@@ -182,15 +192,31 @@ pub(super) fn run_scene(frames: &[Planes], full_range: bool) -> RunResult {
         deterministic: true,
     };
 
+    let mut outputs = if capture_outputs {
+        Vec::with_capacity(frames.len())
+    } else {
+        Vec::new()
+    };
+
     let mut denoiser = PlanarDenoiser::create(&options, layout).expect("denoiser builds");
     for frame in frames {
         let pushed = denoiser.push(frame);
         if push_needs_retry(pushed).expect("push ok") {
-            let _ = denoiser.recv().expect("recv ok");
+            if let Some(out) = denoiser.recv().expect("recv ok")
+                && capture_outputs
+            {
+                outputs.push(out);
+            }
             denoiser.push(frame).expect("retry push ok");
         }
     }
-    denoiser.flush(|_| {}).expect("flush ok");
+    denoiser
+        .flush(|out| {
+            if capture_outputs {
+                outputs.push(out);
+            }
+        })
+        .expect("flush ok");
     let drained = denoiser.drain_grain_chunks().expect("drain grain chunks");
 
     let mut luma_curves = Vec::new();
@@ -220,13 +246,16 @@ pub(super) fn run_scene(frames: &[Planes], full_range: bool) -> RunResult {
     let table = build_table(std::slice::from_ref(&scene), (24000, 1001), &fit_opts).expect("table builds");
     let entries = parse_filmgrn1(&table.text);
 
-    RunResult {
-        rows,
-        luma_curves,
-        calm_weights,
-        table,
-        entries,
-    }
+    (
+        RunResult {
+            rows,
+            luma_curves,
+            calm_weights,
+            table,
+            entries,
+        },
+        outputs,
+    )
 }
 
 fn parse_filmgrn1(text: &str) -> Vec<ParsedEntry> {
@@ -330,4 +359,28 @@ pub(super) fn median(values: &[f64]) -> f64 {
 
 pub(super) fn rel_err(est: f64, truth: f64) -> f64 {
     (est - truth) / truth
+}
+
+/// Mean squared error of an 8-bit plane against a `f64` reference over `x0..x1`, `y0..y1`.
+pub(super) fn plane_mse_rect(
+    actual: &[u8],
+    reference: &[f64],
+    width: usize,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+) -> f64 {
+    let mut sum_sq = 0.0_f64;
+    let mut count = 0usize;
+    for row in y0..y1 {
+        for col in x0..x1 {
+            let idx = row * width + col;
+            let diff = f64::from(actual[idx]) - reference[idx];
+            sum_sq += diff * diff;
+            count += 1;
+        }
+    }
+
+    sum_sq / count.max(1) as f64
 }

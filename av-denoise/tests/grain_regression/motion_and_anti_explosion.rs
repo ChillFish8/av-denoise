@@ -5,14 +5,17 @@ use super::harness::{
     Rng,
     WIDTH,
     ar1_2d_field,
+    build_clean_text_overlay_clip,
     cel_plate,
     flat_plate,
     held_sequence,
     median,
+    plane_mse_rect,
     quantize_planes,
     rel_err,
     richtex_plate,
     run_scene,
+    run_scene_with_outputs,
 };
 
 fn parallax_plate(frame: usize) -> Vec<f64> {
@@ -268,4 +271,71 @@ fn anti_explosion_clean_moving_fine_richtex_stays_near_zero() {
     let res = run_scene(&clip, false);
     let est = res.settled_luma_sigma(6);
     assert!(est <= 0.4, "clean moving richtex est={est:.3} > 0.4");
+}
+
+#[test]
+fn burned_in_clean_text_overlay_preserves_sigma_curve_and_stability() {
+    let total_frames = 40usize;
+    let (clip, clean_y_frames) = build_clean_text_overlay_clip(total_frames, 16, 804);
+    let (res, outputs) = run_scene_with_outputs(&clip, false);
+    assert_eq!(outputs.len(), total_frames, "captured all denoised frames");
+
+    let pre_sigmas: Vec<f64> = (2..=7).map(|f| res.rows[f].strength.unwrap_or(0.0)).collect();
+    let post_sigmas: Vec<f64> = (24..=37).map(|f| res.rows[f].strength.unwrap_or(0.0)).collect();
+    let pre_sigma = median(&pre_sigmas);
+    let post_sigma = median(&post_sigmas);
+    assert!(
+        post_sigma >= 4.0 && (post_sigma - pre_sigma).abs() / pre_sigma <= 0.15,
+        "overlay collapsed sigma: pre={pre_sigma:.3}, post={post_sigma:.3}"
+    );
+
+    let knot0 = median(&(24..=37).map(|f| res.luma_curves[f][0]).collect::<Vec<_>>());
+    let knot2 = median(&(24..=37).map(|f| res.luma_curves[f][2]).collect::<Vec<_>>());
+    let knot4 = median(&(24..=37).map(|f| res.luma_curves[f][4]).collect::<Vec<_>>());
+    assert!(
+        (knot2 - 7.5).abs() / 7.5 <= 0.20,
+        "midtone knot2={knot2:.3} drifted outside +/-20% of 7.5 (knot0={knot0:.3}, knot4={knot4:.3})"
+    );
+    assert!(
+        knot2 >= 1.2 * knot0 && knot2 >= 1.2 * knot4,
+        "luma curve collapsed flat: knot0={knot0:.3}, knot2={knot2:.3}, knot4={knot4:.3}"
+    );
+
+    let pre_sky_out: f64 = (2..=7)
+        .map(|f| plane_mse_rect(&outputs[f].y, &clean_y_frames[f], WIDTH, 16, 368, 8, 64))
+        .sum::<f64>()
+        / 6.0;
+    let post_sky_in: f64 = (24..=37)
+        .map(|f| plane_mse_rect(&clip[f].y, &clean_y_frames[f], WIDTH, 16, 368, 8, 64))
+        .sum::<f64>()
+        / 14.0;
+    let post_sky_out: f64 = (24..=37)
+        .map(|f| plane_mse_rect(&outputs[f].y, &clean_y_frames[f], WIDTH, 16, 368, 8, 64))
+        .sum::<f64>()
+        / 14.0;
+    assert!(
+        post_sky_out <= 0.35 * post_sky_in,
+        "blue-sky denoising backed off: out_mse={post_sky_out:.3}, in_mse={post_sky_in:.3}"
+    );
+    assert!(
+        post_sky_out <= 1.5 * pre_sky_out,
+        "blue-sky denoising degraded after overlay: post={post_sky_out:.3}, pre={pre_sky_out:.3}"
+    );
+
+    let mut max_rel_jump = 0.0_f64;
+    for pair in post_sigmas.windows(2) {
+        let jump = (pair[1] - pair[0]).abs() / pair[0].max(1.0e-6);
+        max_rel_jump = max_rel_jump.max(jump);
+    }
+    let min_post = post_sigmas.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_post = post_sigmas.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let spread = (max_post - min_post) / post_sigma.max(1.0e-6);
+    assert!(
+        max_rel_jump <= 0.08,
+        "frame-to-frame pulsing too high: max_rel_jump={max_rel_jump:.3}, sigmas={post_sigmas:?}"
+    );
+    assert!(
+        spread <= 0.12,
+        "peak-to-trough spread too high: spread={spread:.3}, sigmas={post_sigmas:?}"
+    );
 }
