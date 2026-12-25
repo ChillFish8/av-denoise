@@ -15,17 +15,25 @@ use super::calibrate::{
 use super::calibrate::{cold_start_alpha, frame_calm_weight};
 use super::constants::LUMA_PARAMS;
 use super::fit_math::{
+    BIC_TUKEY_CUTOFF,
+    IrlsMode,
+    MAX_IRLS_POINTS,
     chi2_quantile_factor,
     effective_temporal_dof,
     f32_total_key,
     median_u32_in_place,
     quantile_u32_in_place,
+    robust_rss,
     sat_hat_pair,
     solve_dense_ridge,
+    solve_irls_ridge,
+    weighted_median,
 };
 
 /// Uniform luma bins spanning `0..=255` for lower-envelope noise estimation.
 pub(crate) const LUMA_BINS: usize = 24;
+
+const _: () = assert!(LUMA_BINS <= MAX_IRLS_POINTS);
 
 /// Minimum cells required for a luma or chroma bin to enter the fit.
 pub(crate) const MIN_BIN_CELLS: usize = 64;
@@ -62,6 +70,12 @@ const RSS_FLOOR: f64 = 1.0e-3;
 
 /// Ridge strength on the linear and arch luma terms relative to average bin weight.
 const LUMA_SLOPE_RIDGE: f64 = 0.002;
+
+/// Maximum downward log-sigma distance below the weighted median before a luma bin is screened.
+const LUMA_DOWNWARD_POLE_MARGIN: f64 = 1.50;
+
+/// Maximum upward log-sigma distance above the weighted median before a luma bin is screened.
+const LUMA_UPWARD_POLE_MARGIN: f64 = 1.80;
 
 /// Ridge strength on chroma terms relative to average chroma bin weight.
 const CHROMA_TERM_RIDGE: f64 = 0.02;
@@ -246,6 +260,7 @@ impl SceneFit {
 }
 
 /// Summary of one populated luma bin.
+#[derive(Clone, Copy)]
 struct LumaBinPoint {
     luma_norm: f64,
     eta: f64,
@@ -566,8 +581,7 @@ pub(crate) fn fit_scene_calibrated(
         return SceneFit::flat(sigma);
     }
 
-    let luma_n_eff = (points.len() as f64).max(MIN_COUNT);
-    let (luma_on, luma_beta, flat_eta) = fit_luma_curve(&points, luma_n_eff);
+    let (luma_on, luma_beta, flat_eta) = fit_luma_curve(&points);
     let flat_sigma = flat_eta.exp();
     let clamp_scale = calm_clamp_scale(flat_sigma, calm_weight, cal.scene_calm_sigma);
     let clamp_shift = if clamp_scale < 1.0 { clamp_scale.ln() } else { 0.0 };
@@ -646,56 +660,100 @@ fn bic_score(rss: f64, params: usize, n_eff: f64) -> f64 {
     n_eff * (rss + RSS_FLOOR).ln() + (params as f64) * n_eff.ln()
 }
 
-/// Fits flat (`[1]`) and 3-parameter (`[1, y, y*(1-y)]`) luma models and selects by BIC.
-fn fit_luma_curve(points: &[LumaBinPoint], n_eff: f64) -> (bool, [f64; 3], f64) {
-    let mut weight_sum = 0.0;
-    let mut weighted_eta = 0.0;
-    for point in points {
-        weight_sum += point.weight;
-        weighted_eta += point.weight * point.eta;
+/// Fits flat (`[1]`) and 3-parameter (`[1, y, y*(1-y)]`) luma models with pole screening and
+/// Huber-to-Tukey IRLS, selecting by shared-cutoff robust BIC.
+fn fit_luma_curve(points: &[LumaBinPoint]) -> (bool, [f64; 3], f64) {
+    let mut median_pairs = [(0.0_f64, 0.0_f64); MAX_IRLS_POINTS];
+    for (slot, point) in median_pairs.iter_mut().zip(points.iter()) {
+        *slot = (point.eta, point.weight);
     }
+    let flat_eta = weighted_median(&mut median_pairs[..points.len()]);
 
-    let flat_eta = weighted_eta / weight_sum;
-    let mut rss_flat = 0.0;
-    for point in points {
-        let diff = point.eta - flat_eta;
-        rss_flat += point.weight * diff * diff;
-    }
-    rss_flat /= weight_sum;
-
-    let mut gram = [[0.0f64; 3]; 3];
-    let mut rhs = [0.0f64; 3];
-    for point in points {
-        let y = point.luma_norm;
-        let basis = [1.0, y, y * (1.0 - y)];
-        for row in 0..3 {
-            rhs[row] += point.weight * basis[row] * point.eta;
-            for col in 0..3 {
-                gram[row][col] += point.weight * basis[row] * basis[col];
-            }
+    let low_cut = flat_eta - LUMA_DOWNWARD_POLE_MARGIN;
+    let high_cut = flat_eta + LUMA_UPWARD_POLE_MARGIN;
+    let mut kept = [LumaBinPoint {
+        luma_norm: 0.0,
+        eta: 0.0,
+        weight: 0.0,
+    }; MAX_IRLS_POINTS];
+    let mut kept_len = 0usize;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &point in points {
+        if point.eta >= low_cut && point.eta <= high_cut {
+            kept[kept_len] = point;
+            kept_len += 1;
+            min_y = min_y.min(point.luma_norm);
+            max_y = max_y.max(point.luma_norm);
         }
     }
 
-    let ridge_slope = LUMA_SLOPE_RIDGE * weight_sum / points.len() as f64;
-    let solved = solve_dense_ridge(gram, rhs, [0.0, ridge_slope, ridge_slope]);
-    let Some(beta_3) = solved else {
+    let kept_luma_span = if kept_len >= 2 { max_y - min_y } else { 0.0 };
+    if kept_len < MIN_POPULATED_LUMA_BINS || kept_luma_span < MIN_LUMA_SPAN {
         return (false, [flat_eta, 0.0, 0.0], flat_eta);
+    }
+
+    let mut basis_1 = [[1.0_f64]; MAX_IRLS_POINTS];
+    let mut basis_3 = [[0.0_f64; 3]; MAX_IRLS_POINTS];
+    let mut etas = [0.0_f64; MAX_IRLS_POINTS];
+    let mut weights = [0.0_f64; MAX_IRLS_POINTS];
+    let mut weight_sum = 0.0;
+    for i in 0..kept_len {
+        let point = kept[i];
+        let luma_norm = point.luma_norm;
+        basis_1[i] = [1.0];
+        basis_3[i] = [1.0, luma_norm, luma_norm * (1.0 - luma_norm)];
+        etas[i] = point.eta;
+        weights[i] = point.weight;
+        weight_sum += point.weight;
+    }
+
+    let flat_m = solve_irls_ridge(
+        &basis_1[..kept_len],
+        &etas[..kept_len],
+        &weights[..kept_len],
+        [0.0],
+        [flat_eta],
+        IrlsMode::Symmetric,
+    )
+    .map_or(flat_eta, |sol| sol[0]);
+
+    let ridge_slope = LUMA_SLOPE_RIDGE * weight_sum / kept_len as f64;
+    let solved = solve_irls_ridge(
+        &basis_3[..kept_len],
+        &etas[..kept_len],
+        &weights[..kept_len],
+        [0.0, ridge_slope, ridge_slope],
+        [flat_m, 0.0, 0.0],
+        IrlsMode::DownwardProtected,
+    );
+    let Some(beta_3) = solved else {
+        return (false, [flat_m, 0.0, 0.0], flat_m);
     };
 
-    let mut rss_3 = 0.0;
-    for point in points {
-        let y = point.luma_norm;
-        let pred = beta_3[0] + beta_3[1] * y + beta_3[2] * y * (1.0 - y);
-        let diff = point.eta - pred;
-        rss_3 += point.weight * diff * diff;
-    }
-    rss_3 /= weight_sum;
+    let rss_flat = robust_rss(
+        &basis_1[..kept_len],
+        &etas[..kept_len],
+        &weights[..kept_len],
+        weight_sum,
+        [flat_m],
+        BIC_TUKEY_CUTOFF,
+    );
+    let rss_3 = robust_rss(
+        &basis_3[..kept_len],
+        &etas[..kept_len],
+        &weights[..kept_len],
+        weight_sum,
+        beta_3,
+        BIC_TUKEY_CUTOFF,
+    );
+    let n_eff = (kept_len as f64).max(MIN_COUNT);
 
     let use_luma = bic_score(rss_3, 3, n_eff) < bic_score(rss_flat, 1, n_eff);
     if use_luma {
-        (true, beta_3, flat_eta)
+        (true, beta_3, flat_m)
     } else {
-        (false, [flat_eta, 0.0, 0.0], flat_eta)
+        (false, [flat_m, 0.0, 0.0], flat_m)
     }
 }
 

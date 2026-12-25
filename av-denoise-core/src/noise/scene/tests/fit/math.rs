@@ -1,12 +1,19 @@
 use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LEVEL, LUMA, LUMA_MAX, LUMA_MIN};
 use crate::noise::scene::fit::{CellSample, ColourGroups, fit_scene};
 use crate::noise::scene::fit_math::{
+    BIC_TUKEY_CUTOFF,
+    IrlsMode,
     f32_from_total_key,
     f32_total_key,
     f64_from_total_key,
     f64_total_key,
     quantile_in_place,
     quantile_u64_in_place,
+    robust_rss,
+    solve_dense_ridge,
+    solve_irls_ridge,
+    tukey_biweight_rho,
+    weighted_median,
 };
 use crate::noise::scene::map::{frame_sigma, predicted_deviation};
 use crate::noise::scene::tests::samples::{LIMITS, plain_sample};
@@ -233,4 +240,168 @@ fn total_order_key_matches_total_cmp_for_all_edge_cases() {
     let got_key = quantile_u64_in_place(&mut keys, 0.5);
     let got_ref = quantile_in_place(&mut floats, 0.5);
     assert_eq!(got_key.to_bits(), got_ref.to_bits());
+}
+
+#[test]
+fn weighted_median_handles_odd_even_ties_and_skewed_weights() {
+    assert_eq!(weighted_median(&mut []), 0.0);
+
+    let mut single = [(3.5, 2.0)];
+    assert_eq!(weighted_median(&mut single), 3.5);
+
+    let mut odd = [(10.0, 1.0), (2.0, 1.0), (6.0, 1.0)];
+    assert_eq!(weighted_median(&mut odd), 6.0);
+
+    let mut even = [(8.0, 1.0), (2.0, 1.0), (6.0, 1.0), (4.0, 1.0)];
+    assert_eq!(weighted_median(&mut even), 5.0);
+
+    let mut ties = [(5.0, 1.0), (5.0, 1.0), (5.0, 1.0), (1.0, 1.0)];
+    assert_eq!(weighted_median(&mut ties), 5.0);
+
+    let mut skewed = [(1.0, 1.0), (2.0, 1.0), (100.0, 10.0)];
+    assert_eq!(weighted_median(&mut skewed), 100.0);
+}
+
+#[test]
+fn tukey_biweight_rho_matches_quadratic_near_zero_and_saturates() {
+    let cutoff = BIC_TUKEY_CUTOFF;
+    assert_eq!(tukey_biweight_rho(0.0, cutoff), 0.0);
+
+    let small = tukey_biweight_rho(0.01, cutoff);
+    assert!(
+        (small - 1.0e-4).abs() < 1.0e-6,
+        "rho(0.01) = {small} should match 1e-4 near zero"
+    );
+
+    let pos = tukey_biweight_rho(0.35, cutoff);
+    let neg = tukey_biweight_rho(-0.35, cutoff);
+    assert_eq!(pos.to_bits(), neg.to_bits());
+
+    let sat_limit = (cutoff * cutoff) / 3.0;
+    assert_eq!(tukey_biweight_rho(cutoff, cutoff), sat_limit);
+    assert_eq!(tukey_biweight_rho(-cutoff, cutoff), sat_limit);
+    assert_eq!(tukey_biweight_rho(5.0, cutoff), sat_limit);
+    assert_eq!(tukey_biweight_rho(-6.91, cutoff), sat_limit);
+}
+
+#[test]
+fn solve_irls_ridge_rejects_gross_outliers_while_matching_wls_on_inliers() {
+    let true_beta = [0.7, 0.5, 1.2];
+    let ridge = [0.0, 0.002, 0.002];
+    let mut basis = [[0.0_f64; 3]; 10];
+    let mut targets = [0.0_f64; 10];
+    let weights = [10.0_f64; 10];
+
+    for i in 0..10 {
+        let luma_norm = 0.08 + 0.09 * i as f64;
+        basis[i] = [1.0, luma_norm, luma_norm * (1.0 - luma_norm)];
+        targets[i] = true_beta[0] * basis[i][0] + true_beta[1] * basis[i][1] + true_beta[2] * basis[i][2];
+    }
+
+    let mut gram = [[0.0_f64; 3]; 3];
+    let mut rhs = [0.0_f64; 3];
+    for i in 0..10 {
+        for row in 0..3 {
+            rhs[row] += weights[i] * basis[i][row] * targets[i];
+            for col in 0..3 {
+                gram[row][col] += weights[i] * basis[i][row] * basis[i][col];
+            }
+        }
+    }
+    let wls_clean = solve_dense_ridge(gram, rhs, ridge).expect("clean WLS solves");
+    let irls_clean = solve_irls_ridge(
+        &basis,
+        &targets,
+        &weights,
+        ridge,
+        [1.0, 0.0, 0.0],
+        IrlsMode::DownwardProtected,
+    )
+    .expect("clean IRLS solves");
+    for col in 0..3 {
+        assert!(
+            (irls_clean[col] - wls_clean[col]).abs() < 1.0e-3,
+            "clean IRLS[{col}] = {} vs WLS = {}",
+            irls_clean[col],
+            wls_clean[col]
+        );
+    }
+
+    // Inject 2 gross downward poles and 1 upward spike.
+    let mut contaminated = targets;
+    contaminated[2] = -6.91;
+    contaminated[7] = -6.91;
+    contaminated[4] = 4.0;
+    let irls_robust = solve_irls_ridge(
+        &basis,
+        &contaminated,
+        &weights,
+        ridge,
+        [1.0, 0.0, 0.0],
+        IrlsMode::DownwardProtected,
+    )
+    .expect("contaminated IRLS solves");
+    for col in 0..3 {
+        assert!(
+            (irls_robust[col] - true_beta[col]).abs() < 5.0e-2,
+            "contaminated IRLS[{col}] = {} vs truth {}",
+            irls_robust[col],
+            true_beta[col]
+        );
+    }
+
+    let weight_sum: f64 = weights.iter().sum();
+    let basis_flat = [[1.0_f64]; 10];
+    let rss_curve = robust_rss(
+        &basis,
+        &contaminated,
+        &weights,
+        weight_sum,
+        irls_robust,
+        BIC_TUKEY_CUTOFF,
+    );
+    let rss_flat = robust_rss(
+        &basis_flat,
+        &contaminated,
+        &weights,
+        weight_sum,
+        [1.0],
+        BIC_TUKEY_CUTOFF,
+    );
+    assert!(
+        rss_curve < rss_flat * 0.85,
+        "robust_rss curve {rss_curve:.4} should be well below flat {rss_flat:.4}"
+    );
+
+    // Zero-MAD stability and far-away init stability.
+    let constant_targets = [2.0_f64; 10];
+    let zero_mad = solve_irls_ridge(
+        &basis_flat,
+        &constant_targets,
+        &weights,
+        [0.0],
+        [2.0],
+        IrlsMode::Symmetric,
+    )
+    .expect("zero-MAD IRLS returns finite solution");
+    assert!(
+        zero_mad[0].is_finite() && (zero_mad[0] - 2.0).abs() < 1.0e-9,
+        "zero-MAD expected 2.0, got {}",
+        zero_mad[0]
+    );
+
+    let far_init = solve_irls_ridge(
+        &basis_flat,
+        &constant_targets,
+        &weights,
+        [0.0],
+        [102.0],
+        IrlsMode::Symmetric,
+    )
+    .expect("far-init IRLS returns finite solution");
+    assert!(
+        far_init[0].is_finite(),
+        "far-init IRLS returned non-finite {}",
+        far_init[0]
+    );
 }

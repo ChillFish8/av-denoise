@@ -13,6 +13,54 @@ const RADIX_MASK: usize = RADIX_BINS - 1;
 /// Base white-noise spatial-MAD effective degrees of freedom for `looks = 2..=5`.
 const TEMPORAL_DOF_TABLE: [f64; 4] = [31.0, 61.5, 101.0, 142.0];
 
+/// Compile-time capacity for stack-allocated IRLS regression buffers.
+pub(super) const MAX_IRLS_POINTS: usize = 24;
+
+/// Maximum Phase 1 Huber IRLS iterations.
+const HUBER_ITERS: usize = 5;
+
+/// Maximum Phase 2 Tukey biweight IRLS iterations.
+const TUKEY_ITERS: usize = 6;
+
+/// Huber transition threshold (log-sigma) for positive residuals.
+const HUBER_DELTA_POS: f64 = 0.45;
+
+/// Tighter Huber transition threshold (log-sigma) for negative residuals.
+const HUBER_DELTA_NEG: f64 = 0.30;
+
+/// Normal `Phi^-1(0.75)` scale factor converting MAD to Gaussian standard deviation.
+const MAD_TO_SIGMA: f64 = 0.674_489_75;
+
+/// Lower floor on estimated residual scale to prevent zero-MAD collapse on clean synthetic bins.
+const TUKEY_SCALE_FLOOR: f64 = 0.16;
+
+/// Standard 95%-Gaussian-efficiency Tukey biweight tuning constant.
+const TUKEY_C_EFF95: f64 = 4.685;
+
+/// Minimum adaptive Tukey biweight cutoff in log-sigma units.
+const TUKEY_C_MIN: f64 = 0.75;
+
+/// Maximum adaptive Tukey biweight cutoff in log-sigma units.
+const TUKEY_C_MAX: f64 = 1.35;
+
+/// Asymmetric tightening multiplier applied to the Tukey cutoff on negative residuals.
+const TUKEY_NEG_SCALE: f64 = 0.85;
+
+/// Early-exit infinity-norm convergence tolerance for IRLS parameter updates.
+const IRLS_TOL: f64 = 1.0e-6;
+
+/// Shared fixed Tukey biweight loss cutoff used for all candidate models in BIC comparison.
+pub(super) const BIC_TUKEY_CUTOFF: f64 = 0.80;
+
+/// Weighting schedule for [solve_irls_ridge].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum IrlsMode {
+    /// Symmetric Huber into symmetric Tukey biweight, avoiding directional bias on 1-param fits.
+    Symmetric,
+    /// Asymmetric Huber into asymmetric Tukey biweight with tighter downward outlier rejection.
+    DownwardProtected,
+}
+
 /// Returns the piecewise-linear saturation hat weights at knots `0.5` and `1.0`.
 #[inline(always)]
 pub(super) fn sat_hat_pair(saturation: f64) -> (f64, f64) {
@@ -178,6 +226,208 @@ pub(super) fn solve_dense_ridge<const N: usize>(
     }
 
     Some(solution)
+}
+
+/// Computes the weighted median of `(value, weight)` pairs in place, returning `0.0` when empty.
+pub(super) fn weighted_median(pairs: &mut [(f64, f64)]) -> f64 {
+    if pairs.is_empty() {
+        return 0.0;
+    }
+
+    let total_weight: f64 = pairs.iter().map(|pair| pair.1).sum();
+    if total_weight <= 0.0 || !total_weight.is_finite() {
+        return 0.0;
+    }
+
+    pairs.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let half = 0.5 * total_weight;
+    let mut cumulative = 0.0;
+
+    for (idx, pair) in pairs.iter().enumerate() {
+        cumulative += pair.1;
+        if cumulative > half {
+            return pair.0;
+        }
+        if cumulative == half {
+            if idx + 1 < pairs.len() {
+                return 0.5 * (pair.0 + pairs[idx + 1].0);
+            }
+            return pair.0;
+        }
+    }
+
+    pairs[pairs.len() - 1].0
+}
+
+/// Bounded C1-continuous Tukey biweight loss normalized so `rho(r) = r^2 + O(r^4)` near zero.
+#[inline]
+pub(super) fn tukey_biweight_rho(residual: f64, cutoff: f64) -> f64 {
+    let ratio = residual.abs() / cutoff;
+    if ratio >= 1.0 {
+        return (cutoff * cutoff) / 3.0;
+    }
+
+    let one_minus = 1.0 - ratio * ratio;
+
+    ((cutoff * cutoff) / 3.0) * (1.0 - one_minus * one_minus * one_minus)
+}
+
+#[inline]
+fn dot_product<const N: usize>(left: [f64; N], right: [f64; N]) -> f64 {
+    let mut acc = 0.0;
+    for i in 0..N {
+        acc += left[i] * right[i];
+    }
+
+    acc
+}
+
+#[inline]
+fn huber_weight(residual: f64, delta_pos: f64, delta_neg: f64) -> f64 {
+    let delta = if residual >= 0.0 { delta_pos } else { delta_neg };
+    let abs_res = residual.abs();
+    if abs_res <= delta { 1.0 } else { delta / abs_res }
+}
+
+#[inline]
+fn tukey_weight(residual: f64, cutoff: f64) -> f64 {
+    let ratio = residual.abs() / cutoff;
+    if ratio >= 1.0 {
+        0.0
+    } else {
+        let one_minus = 1.0 - ratio * ratio;
+        one_minus * one_minus
+    }
+}
+
+#[inline]
+fn max_abs_diff<const N: usize>(left: [f64; N], right: [f64; N]) -> f64 {
+    let mut max_diff = 0.0_f64;
+    for i in 0..N {
+        max_diff = max_diff.max((left[i] - right[i]).abs());
+    }
+
+    max_diff
+}
+
+/// Fits a regularized linear model via stack-allocated Huber-to-Tukey biweight IRLS.
+pub(super) fn solve_irls_ridge<const N: usize>(
+    basis: &[[f64; N]],
+    targets: &[f64],
+    weights: &[f64],
+    ridge: [f64; N],
+    init: [f64; N],
+    mode: IrlsMode,
+) -> Option<[f64; N]> {
+    debug_assert!(basis.len() <= MAX_IRLS_POINTS);
+    debug_assert!(basis.len() == targets.len() && basis.len() == weights.len());
+
+    let len = basis.len();
+    if len == 0 || len > MAX_IRLS_POINTS {
+        return None;
+    }
+
+    let delta_neg = if matches!(mode, IrlsMode::Symmetric) {
+        HUBER_DELTA_POS
+    } else {
+        HUBER_DELTA_NEG
+    };
+    let neg_scale = if matches!(mode, IrlsMode::Symmetric) {
+        1.0
+    } else {
+        TUKEY_NEG_SCALE
+    };
+
+    let mut beta = init;
+
+    for _ in 0..HUBER_ITERS {
+        let mut gram = [[0.0_f64; N]; N];
+        let mut rhs = [0.0_f64; N];
+        for i in 0..len {
+            let residual = targets[i] - dot_product(beta, basis[i]);
+            let robust_weight = weights[i] * huber_weight(residual, HUBER_DELTA_POS, delta_neg);
+            for row in 0..N {
+                rhs[row] += robust_weight * basis[i][row] * targets[i];
+                for col in 0..N {
+                    gram[row][col] += robust_weight * basis[i][row] * basis[i][col];
+                }
+            }
+        }
+
+        let solution = solve_dense_ridge(gram, rhs, ridge)?;
+        let diff = max_abs_diff(solution, beta);
+        beta = solution;
+        if diff < IRLS_TOL {
+            break;
+        }
+    }
+
+    let mut abs_residuals = [(0.0_f64, 0.0_f64); MAX_IRLS_POINTS];
+    for i in 0..len {
+        let abs_res = (targets[i] - dot_product(beta, basis[i])).abs();
+        abs_residuals[i] = (abs_res, weights[i]);
+    }
+    let mad = weighted_median(&mut abs_residuals[..len]);
+    let scale = (mad / MAD_TO_SIGMA).max(TUKEY_SCALE_FLOOR);
+    let cutoff = (TUKEY_C_EFF95 * scale).clamp(TUKEY_C_MIN, TUKEY_C_MAX);
+
+    for _ in 0..TUKEY_ITERS {
+        let mut gram = [[0.0_f64; N]; N];
+        let mut rhs = [0.0_f64; N];
+        let mut eff_weight = 0.0;
+        for i in 0..len {
+            let residual = targets[i] - dot_product(beta, basis[i]);
+            let dir_cutoff = if residual >= 0.0 {
+                cutoff
+            } else {
+                neg_scale * cutoff
+            };
+            let robust_weight = weights[i] * tukey_weight(residual, dir_cutoff);
+            eff_weight += robust_weight;
+            if robust_weight == 0.0 {
+                continue;
+            }
+            for row in 0..N {
+                rhs[row] += robust_weight * basis[i][row] * targets[i];
+                for col in 0..N {
+                    gram[row][col] += robust_weight * basis[i][row] * basis[i][col];
+                }
+            }
+        }
+
+        if eff_weight <= 1.0e-9 {
+            break;
+        }
+
+        let Some(solution) = solve_dense_ridge(gram, rhs, ridge) else {
+            break;
+        };
+        let diff = max_abs_diff(solution, beta);
+        beta = solution;
+        if diff < IRLS_TOL {
+            break;
+        }
+    }
+
+    Some(beta)
+}
+
+/// Weighted mean Tukey biweight loss across `basis` and `targets` at a shared `cutoff`.
+pub(super) fn robust_rss<const N: usize>(
+    basis: &[[f64; N]],
+    targets: &[f64],
+    weights: &[f64],
+    weight_sum: f64,
+    beta: [f64; N],
+    cutoff: f64,
+) -> f64 {
+    let mut sum = 0.0;
+    for i in 0..basis.len() {
+        let residual = targets[i] - dot_product(beta, basis[i]);
+        sum += weights[i] * tukey_biweight_rho(residual, cutoff);
+    }
+
+    sum / weight_sum
 }
 
 /// Maps `f64` to an unsigned key whose integer order matches `f64::total_cmp`.

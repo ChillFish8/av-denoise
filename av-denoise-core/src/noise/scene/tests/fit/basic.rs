@@ -394,3 +394,150 @@ fn constant_graphic_blocks_with_dct_roundoff_below_floor_do_not_collapse_spatial
         "spatial quantile collapsed under DCT round-off: predicted {predicted:.4}, expected 4.0 (+/-8%)"
     );
 }
+
+#[test]
+fn clean_overlay_log_poles_in_three_luma_bins_do_not_collapse_flat_or_luma_curve() {
+    let mut noise = Noise::new(404);
+    let bin_lumas: Vec<f64> = (2..22).map(|bin| (bin as f64 + 0.5) * (255.0 / 24.0)).collect();
+    let true_sigma_fn = |luma: f64| -> f64 {
+        let luma_norm = luma / 255.0;
+        (0.75 + 0.10 * luma_norm + 3.20 * luma_norm * (1.0 - luma_norm)).exp()
+    };
+
+    let mut clean_samples = Vec::with_capacity(bin_lumas.len() * 250);
+    for &luma in &bin_lumas {
+        let sigma = true_sigma_fn(luma);
+        let variance = sigma * sigma;
+        for _ in 0..250 {
+            let mut sample = plain_sample(variance * chi2_ratio(&mut noise, 142.0), luma);
+            sample.spatial_mid = (variance * chi2_ratio(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (variance * chi2_ratio(&mut noise, 40.0)) as f32;
+            clean_samples.push(sample);
+        }
+    }
+
+    let baseline = fit_scene(&clean_samples, LIMITS);
+    assert!(baseline.groups.luma, "baseline must select luma curve");
+    let baseline_max_sigma = baseline.max_sigma.expect("baseline has max_sigma");
+    let baseline_knots = baseline.luma_curve_sigmas();
+
+    let target_lumas = [154.0_f64, 175.0_f64, 218.0_f64];
+    for (label, overlay_var) in [("lossless_pole", 1.0e-6_f32), ("h264_dither", 0.0196_f32)] {
+        let mut contaminated = clean_samples.clone();
+        for &target_luma in &target_lumas {
+            let mut replaced = 0usize;
+            for sample in &mut contaminated {
+                if (f64::from(sample.luma) - target_luma).abs() < 6.0 && replaced < 50 {
+                    sample.level = overlay_var;
+                    sample.spatial_mid = overlay_var;
+                    sample.spatial_fine = overlay_var;
+                    replaced += 1;
+                }
+            }
+            assert_eq!(
+                replaced, 50,
+                "{label}: expected 50 overlay cells near Y={target_luma}"
+            );
+        }
+
+        let fit = fit_scene(&contaminated, LIMITS);
+        assert!(fit.groups.luma, "{label}: luma_on must stay true");
+        let max_sigma = fit.max_sigma.expect("contaminated fit has max_sigma");
+        assert!(
+            max_sigma >= 0.85 * baseline_max_sigma,
+            "{label}: max_sigma {max_sigma:.3} collapsed below 85% of baseline {baseline_max_sigma:.3}"
+        );
+
+        let knots = fit.luma_curve_sigmas();
+        for (knot_idx, (&got, &expected)) in knots.iter().zip(baseline_knots.iter()).enumerate() {
+            let rel = (got - expected).abs() / expected;
+            assert!(
+                rel <= 0.08,
+                "{label} knot {knot_idx}: got {got:.5} vs baseline {expected:.5} (rel {rel:.3})"
+            );
+        }
+    }
+}
+
+#[test]
+fn single_clean_cloud_bin_at_bright_edge_does_not_force_wild_arch() {
+    let mut noise = Noise::new(405);
+    let mut samples = Vec::with_capacity(20 * 200);
+    for bin in 2..22 {
+        let luma = (bin as f64 + 0.5) * (255.0 / 24.0);
+        for index in 0..200 {
+            let mut sample = plain_sample(9.0 * chi2_ratio(&mut noise, 142.0), luma);
+            sample.spatial_mid = (9.0 * chi2_ratio(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (9.0 * chi2_ratio(&mut noise, 40.0)) as f32;
+            if bin == 21 && index < 50 {
+                sample.level = 1.0e-6;
+                sample.spatial_mid = 1.0e-6;
+                sample.spatial_fine = 1.0e-6;
+            }
+            samples.push(sample);
+        }
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    let expected = 3.0_f32 / 255.0;
+    for (knot_idx, &sigma) in fit.luma_curve_sigmas().iter().enumerate() {
+        let rel = (sigma - expected).abs() / expected;
+        assert!(
+            rel <= 0.15,
+            "cloud edge knot {knot_idx}: sigma {sigma:.5} too far from {expected:.5} (rel {rel:.3})"
+        );
+    }
+}
+
+#[test]
+fn three_luma_bins_with_one_clean_pole_falls_back_to_uncontaminated_flat() {
+    let mut noise = Noise::new(406);
+    let mut samples = Vec::with_capacity(600);
+    for &(luma, sigma) in &[(40.0_f64, 4.0_f64), (128.0, 4.0), (210.0, 0.01)] {
+        let variance = sigma * sigma;
+        for _ in 0..200 {
+            let mut sample = plain_sample(variance * chi2_ratio(&mut noise, 142.0), luma);
+            sample.spatial_mid = (variance * chi2_ratio(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (variance * chi2_ratio(&mut noise, 40.0)) as f32;
+            samples.push(sample);
+        }
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    assert!(!fit.groups.luma, "post-screen < 3 bins must fall back to flat");
+    let predicted = f64::from(fit.predict_sigma(128.0, 0.0, 0.0, 0.0));
+    let rel = (predicted - 4.0).abs() / 4.0;
+    assert!(
+        rel <= 0.08,
+        "flat fallback predicted {predicted:.4}, expected 4.0 (+/-8%)"
+    );
+}
+
+#[test]
+fn post_screen_narrow_luma_span_falls_back_to_flat() {
+    let mut noise = Noise::new(407);
+    let mut samples = Vec::with_capacity(800);
+    for &(luma, sigma) in &[(96.0_f64, 4.0_f64), (108.0, 4.0), (118.0, 4.0), (218.0, 0.01)] {
+        let variance = sigma * sigma;
+        for _ in 0..200 {
+            let mut sample = plain_sample(variance * chi2_ratio(&mut noise, 142.0), luma);
+            sample.spatial_mid = (variance * chi2_ratio(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (variance * chi2_ratio(&mut noise, 40.0)) as f32;
+            samples.push(sample);
+        }
+    }
+
+    let fit = fit_scene(&samples, LIMITS);
+    assert!(
+        !fit.groups.luma,
+        "post-screen luma span < MIN_LUMA_SPAN must fall back to flat"
+    );
+    for probe in [20.0_f32, 240.0_f32] {
+        let predicted = f64::from(fit.predict_sigma(probe, 0.0, 0.0, 0.0));
+        let rel = (predicted - 4.0).abs() / 4.0;
+        assert!(
+            rel <= 0.08,
+            "narrow-span fallback at luma {probe} predicted {predicted:.4}, expected 4.0 (+/-8%)"
+        );
+    }
+}
