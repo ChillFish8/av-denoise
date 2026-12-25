@@ -39,16 +39,16 @@ impl PassSpec {
 
     /// The frames before and after a target frame the engine this describes reads.
     pub fn window_span(&self) -> WindowSpan {
-        let held = self.max_held_frames();
-        let edges = match self {
-            PassSpec::Nlmeans { .. } => EdgePadding::Repeat,
-            PassSpec::Nl4d { .. } => EdgePadding::Shifted,
-        };
-
-        WindowSpan {
-            behind: held,
-            ahead: held,
-            edges,
+        match self {
+            PassSpec::Nlmeans { .. } => {
+                let held = self.max_held_frames();
+                WindowSpan {
+                    behind: held,
+                    ahead: held,
+                    edges: EdgePadding::Repeat,
+                }
+            },
+            PassSpec::Nl4d { options, geometry } => Nl4d::window_span_for(options, geometry.channels),
         }
     }
 
@@ -206,15 +206,18 @@ impl EngineSpec {
 
     /// The frames before and after a target frame the engine this describes reads.
     pub fn window_span(&self) -> WindowSpan {
-        let held = self.max_held_frames();
+        if let Some(pass) = self.first_pass() {
+            return pass.window_span();
+        }
+
         let edges = match self {
             EngineSpec::Nlmeans { .. } => EdgePadding::Repeat,
             EngineSpec::Nl4d { .. } => EdgePadding::Shifted,
         };
 
         WindowSpan {
-            behind: held,
-            ahead: held,
+            behind: 0,
+            ahead: 0,
             edges,
         }
     }

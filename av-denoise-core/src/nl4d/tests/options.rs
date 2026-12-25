@@ -232,26 +232,61 @@ fn resolve_params_propagates_stabilize_for_both_planes() {
 #[test]
 fn stabilize_strength_presets_match_spec() {
     let expected = [
-        (StabilizeStrength::VeryLow, 60.0 / 16320.0, 0.25, 0.50),
-        (StabilizeStrength::Low, 100.0 / 16320.0, 0.40, 0.40),
-        (StabilizeStrength::Medium, 150.0 / 16320.0, 0.55, 0.30),
-        (StabilizeStrength::High, 220.0 / 16320.0, 0.70, 0.25),
-        (StabilizeStrength::VeryHigh, 320.0 / 16320.0, 0.85, 0.20),
+        (
+            StabilizeStrength::VeryLow,
+            0.30_f32,
+            0.15_f32 / 0.30_f32,
+            1.0_f32 / 255.0_f32,
+            0.60_f32,
+        ),
+        (
+            StabilizeStrength::Low,
+            0.45_f32,
+            0.22_f32 / 0.45_f32,
+            1.5_f32 / 255.0_f32,
+            0.50_f32,
+        ),
+        (
+            StabilizeStrength::Medium,
+            0.60_f32,
+            0.28_f32 / 0.60_f32,
+            2.0_f32 / 255.0_f32,
+            0.40_f32,
+        ),
+        (
+            StabilizeStrength::High,
+            0.72_f32,
+            0.32_f32 / 0.72_f32,
+            2.75_f32 / 255.0_f32,
+            0.30_f32,
+        ),
+        (
+            StabilizeStrength::VeryHigh,
+            0.82_f32,
+            0.35_f32 / 0.82_f32,
+            3.5_f32 / 255.0_f32,
+            0.25_f32,
+        ),
     ];
 
     let presets: Vec<_> = expected
         .iter()
-        .map(|(strength, th_mad, max_blend, conf_floor)| {
+        .map(|&(strength, alpha_max, detail_min_weight, tau_pix, conf_floor)| {
             let preset = strength.preset();
             assert!(
-                (preset.th_mad - th_mad).abs() < f32::EPSILON,
-                "{strength:?} th_mad: got {}, want {th_mad}",
-                preset.th_mad
+                (preset.alpha_max - alpha_max).abs() < f32::EPSILON,
+                "{strength:?} alpha_max: got {}, want {alpha_max}",
+                preset.alpha_max
             );
             assert!(
-                (preset.max_blend - max_blend).abs() < f32::EPSILON,
-                "{strength:?} max_blend: got {}, want {max_blend}",
-                preset.max_blend
+                (preset.detail_min_weight - detail_min_weight).abs() < 1e-6,
+                "{strength:?} detail_min_weight: got {}, want {detail_min_weight}",
+                preset.detail_min_weight
+            );
+            assert!(
+                (preset.tau_pix - tau_pix).abs() < f32::EPSILON,
+                "{strength:?} tau_pix: got {}, want {tau_pix}",
+                preset.tau_pix
             );
             assert!(
                 (preset.conf_floor - conf_floor).abs() < f32::EPSILON,
@@ -263,8 +298,11 @@ fn stabilize_strength_presets_match_spec() {
         .collect();
 
     for pair in presets.windows(2) {
-        assert!(pair[0].th_mad < pair[1].th_mad);
-        assert!(pair[0].max_blend < pair[1].max_blend);
+        assert!(pair[0].alpha_max < pair[1].alpha_max);
+        assert!(
+            pair[0].alpha_max * pair[0].detail_min_weight < pair[1].alpha_max * pair[1].detail_min_weight
+        );
+        assert!(pair[0].tau_pix < pair[1].tau_pix);
         assert!(pair[0].conf_floor > pair[1].conf_floor);
     }
 }

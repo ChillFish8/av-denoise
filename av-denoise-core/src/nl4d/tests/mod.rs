@@ -16,4 +16,5 @@ mod pass_grouping;
 mod pipeline;
 mod pooled;
 mod search_ring;
+mod stabilise;
 mod timing;

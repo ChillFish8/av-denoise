@@ -16,7 +16,6 @@ pub(crate) struct RingView {
     /// Per-block sub-pixel motion fields, one per neighbour, when enabled.
     pub subpixel_mv: Option<GpuBuffer>,
     /// Direct 1-step backward flow `B_{t->t-1}`, when enabled via `set_backward_flow(true)`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by Phase 3 IIR stabiliser"))]
     pub backward_flow: Option<crate::motion::flow::ring::BackwardFlow>,
     /// Per-block confidence, one plane per neighbour.
     pub confidence: GpuBuffer,
