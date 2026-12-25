@@ -28,9 +28,9 @@ const TGT_LEN: usize = (TGT_SIDE * TGT_SIDE) as usize;
 /// Normalization factor for 3x3 Ternary Census distance (`9 * 32 = 288`).
 const INV_CENSUS_3X3: f32 = 1.0 / 288.0;
 
-/// Small per-coarse-pixel L1 magnitude tie-breaker in `flow_pm_init_coarse` so flat/periodic
-/// and 1D-aperture regions prefer small displacements over random far-away noise dips.
-const COARSE_MAG_PENALTY: f32 = 0.0003;
+/// Small per-coarse-pixel L1 magnitude tie-breaker in `flow_pm_init_coarse` so flat/periodic,
+/// dark heavy-grain, and coarse AR(1) regions prefer small displacements over random noise dips.
+const COARSE_MAG_PENALTY: f32 = 0.0030;
 
 /// Reciprocal of 9 for 3x3 patch averages.
 const INV_9: f32 = 1.0 / 9.0;

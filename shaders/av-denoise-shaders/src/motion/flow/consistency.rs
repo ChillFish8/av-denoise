@@ -3,10 +3,20 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::repeat::{STATE_CUT_COUNTERS, STATE_HAS_NON_REPEAT, STATE_LAST_NON_REPEAT_SLOT};
-use super::{PAIR_FLAG_CUT, active_trit_count, bilinear_sample_vec2, ternary_census_dist};
+use super::{
+    PAIR_FLAG_CUT,
+    active_trit_count,
+    bilinear_sample_f32,
+    bilinear_sample_vec2,
+    sample_chroma_sigma_median5,
+    sample_sigma_median5,
+    ternary_census_dist,
+    unpack_chroma_u16x2,
+};
 use crate::helpers::{
     atomic_add_relaxed_u32,
-    fround,
+    ffloor,
+    fmax,
     fsqrt,
     read_unchecked,
     sclamp,
@@ -21,7 +31,13 @@ const GUARD_MIN_ACTIVE_TRITS: u32 = 12;
 const GUARD_CENSUS_MISMATCH: f32 = 0.75;
 
 /// Normalized Census mismatch threshold below which a block counts as valid for cut detection.
-const CUT_CENSUS_VALID: f32 = 0.5;
+const CUT_CENSUS_VALID: f32 = 0.65;
+
+/// Minimum `L1`/`L2` perceptual luma RMS threshold above which photometric guards engage.
+const PHOTO_LUMA_MIN: f32 = 0.012;
+
+/// Minimum `L1` chroma RMS threshold above which the optional chroma cut guard engages.
+const PHOTO_CHROMA_MIN: f32 = 0.030;
 
 /// Push constants for `flow_fb_consistency`.
 #[derive(Clone, Copy)]
@@ -33,6 +49,11 @@ pub struct FbConsistencyPush {
     pub conf_base_words: u32,
     pub fb_tau0: f32,
     pub fb_alpha: f32,
+    pub l2_width: u32,
+    pub l2_height: u32,
+    pub l2_offset: u32,
+    pub has_chroma: u32,
+    pub chroma_sigma_offset: u32,
 }
 
 /// Push constants for `flow_cut_decide`.
@@ -46,8 +67,40 @@ pub struct CutDecidePush {
     pub cut_edge_ratio: f32,
 }
 
+/// Computes mean-removed `(var_a, var_b, var_diff)` for a 9-tap patch pair.
+#[inline(always)]
+fn patch_variances_3x3(src: &[f32; 9], dst: &[f32; 9]) -> (f32, f32, f32) {
+    let mut sum_a = 0.0_f32;
+    let mut sum_b = 0.0_f32;
+    let mut i = 0_u32;
+    while i < 9 {
+        sum_a += read_unchecked(src, i);
+        sum_b += read_unchecked(dst, i);
+        i += 1;
+    }
+
+    let mean_a = sum_a * (1.0 / 9.0);
+    let mean_b = sum_b * (1.0 / 9.0);
+    let mut var_a = 0.0_f32;
+    let mut var_b = 0.0_f32;
+    let mut var_d = 0.0_f32;
+    let mut j = 0_u32;
+    while j < 9 {
+        let da = read_unchecked(src, j) - mean_a;
+        let db = read_unchecked(dst, j) - mean_b;
+        let dd = da - db;
+        var_a += da * da;
+        var_b += db * db;
+        var_d += dd * dd;
+        j += 1;
+    }
+
+    (var_a * (1.0 / 9.0), var_b * (1.0 / 9.0), var_d * (1.0 / 9.0))
+}
+
 /// Computes noise-independent forward-backward consistency confidence in `-1.0..=1.0`, applies
-/// the gross photometric Census guard, and accumulates cut-detection counters for `dir == 0`.
+/// the noise-normalized `L1`/`L2`/chroma photometric and Census cut guards, and accumulates
+/// cut-detection counters for `dir == 0`.
 #[expect(
     clippy::too_many_arguments,
     reason = "SPIR-V compute entry point binds builtins, push constants, and ring/guide buffers"
@@ -63,6 +116,12 @@ pub fn flow_fb_consistency(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] conf_fwd: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] conf_bwd: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] repeat_state: &mut [u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] prev_luma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] curr_luma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] prev_sigma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 10)] curr_sigma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 11)] prev_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 12)] curr_chroma: &[u32],
 ) {
     let bx = global.x;
     let by = global.y;
@@ -122,15 +181,22 @@ pub fn flow_fb_consistency(
         -1.0
     };
 
-    // Evaluate 3x3 Ternary Census agreement for the gross photometric guard and cut counters.
     let l1_max_x = push.l1_width as i32 - 1;
     let l1_max_y = push.l1_height as i32 - 1;
-    let txi = sclamp(to_i32_fast(fround(tx)), 0, l1_max_x);
-    let tyi = sclamp(to_i32_fast(fround(ty)), 0, l1_max_y);
+    let txi = sclamp(bx as i32 + to_i32_fast(ffloor(vx * 0.25 + 0.5)), 0, l1_max_x);
+    let tyi = sclamp(by as i32 + to_i32_fast(ffloor(vy * 0.25 + 0.5)), 0, l1_max_y);
 
     let mut src_active = 0_u32;
     let mut dst_active = 0_u32;
     let mut census_dist = 0_u32;
+    let mut src_luma = [0.0_f32; 9];
+    let mut dst_luma = [0.0_f32; 9];
+    let mut src_cb = [0.0_f32; 9];
+    let mut src_cr = [0.0_f32; 9];
+    let mut dst_cb = [0.0_f32; 9];
+    let mut dst_cr = [0.0_f32; 9];
+
+    let mut tap = 0_u32;
     let mut dy = -1_i32;
     while dy <= 1 {
         let sy = sclamp(by as i32 + dy, 0, l1_max_y) as u32;
@@ -141,20 +207,65 @@ pub fn flow_fb_consistency(
         while dx <= 1 {
             let sx = sclamp(bx as i32 + dx, 0, l1_max_x) as u32;
             let d_x = sclamp(txi + dx, 0, l1_max_x) as u32;
-            let (sc, dc) = if dir == 0 {
+            let s_idx = s_row + sx;
+            let d_idx = d_row + d_x;
+
+            let (sc, dc, sl, dl) = if dir == 0 {
                 (
-                    read_unchecked(prev_census, s_row + sx),
-                    read_unchecked(curr_census, d_row + d_x),
+                    read_unchecked(prev_census, s_idx),
+                    read_unchecked(curr_census, d_idx),
+                    read_unchecked(prev_luma, s_idx),
+                    bilinear_sample_f32(
+                        curr_luma,
+                        0,
+                        push.l1_width,
+                        push.l1_height,
+                        tx + dx as f32,
+                        ty + dy as f32,
+                    ),
                 )
             } else {
                 (
-                    read_unchecked(curr_census, s_row + sx),
-                    read_unchecked(prev_census, d_row + d_x),
+                    read_unchecked(curr_census, s_idx),
+                    read_unchecked(prev_census, d_idx),
+                    read_unchecked(curr_luma, s_idx),
+                    bilinear_sample_f32(
+                        prev_luma,
+                        0,
+                        push.l1_width,
+                        push.l1_height,
+                        tx + dx as f32,
+                        ty + dy as f32,
+                    ),
                 )
             };
             src_active += active_trit_count(sc);
             dst_active += active_trit_count(dc);
             census_dist += ternary_census_dist(sc, dc);
+            write_unchecked(&mut src_luma, tap, sl);
+            write_unchecked(&mut dst_luma, tap, dl);
+
+            if push.has_chroma != 0 {
+                let (s_packed, d_packed) = if dir == 0 {
+                    (
+                        read_unchecked(prev_chroma, s_idx),
+                        read_unchecked(curr_chroma, d_idx),
+                    )
+                } else {
+                    (
+                        read_unchecked(curr_chroma, s_idx),
+                        read_unchecked(prev_chroma, d_idx),
+                    )
+                };
+                let (scb, scr) = unpack_chroma_u16x2(s_packed);
+                let (dcb, dcr) = unpack_chroma_u16x2(d_packed);
+                write_unchecked(&mut src_cb, tap, scb);
+                write_unchecked(&mut src_cr, tap, scr);
+                write_unchecked(&mut dst_cb, tap, dcb);
+                write_unchecked(&mut dst_cr, tap, dcr);
+            }
+
+            tap += 1;
             dx += 1;
         }
         dy += 1;
@@ -167,7 +278,225 @@ pub fn flow_fb_consistency(
         0.0
     };
 
-    if conf > 0.0 && max_active >= GUARD_MIN_ACTIVE_TRITS && norm_mismatch > GUARD_CENSUS_MISMATCH {
+    let (var_a_l1, var_b_l1, var_d_l1) = patch_variances_3x3(&src_luma, &dst_luma);
+    let rms_sig_l1 = fsqrt(fmax(var_a_l1, var_b_l1));
+    let rms_diff_l1 = fsqrt(var_d_l1);
+    let (sigma_l1_src, sigma_l1_dst) = if dir == 0 {
+        (
+            sample_sigma_median5(prev_sigma, 0, push.l1_width, push.l1_height, bx, by, 4),
+            sample_sigma_median5(
+                curr_sigma,
+                0,
+                push.l1_width,
+                push.l1_height,
+                txi as u32,
+                tyi as u32,
+                4,
+            ),
+        )
+    } else {
+        (
+            sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4),
+            sample_sigma_median5(
+                prev_sigma,
+                0,
+                push.l1_width,
+                push.l1_height,
+                txi as u32,
+                tyi as u32,
+                4,
+            ),
+        )
+    };
+    let sigma_l1 = 0.5 * (sigma_l1_src + sigma_l1_dst);
+    let noise_guard_l1 = fmax(PHOTO_LUMA_MIN, 2.2 * sigma_l1);
+    let l1_photo_textured = rms_sig_l1 > noise_guard_l1;
+    let l1_photo_mismatch = rms_diff_l1 > noise_guard_l1 && rms_diff_l1 > 0.75 * rms_sig_l1;
+    let l1_photo_cut_bad = rms_diff_l1 > noise_guard_l1 && rms_diff_l1 > 0.65 * rms_sig_l1;
+
+    let mut l2_photo_textured = false;
+    let mut l2_photo_mismatch = false;
+    let mut l2_photo_cut_bad = false;
+    if !l1_photo_textured {
+        let l2_max_x = push.l2_width as i32 - 1;
+        let l2_max_y = push.l2_height as i32 - 1;
+        let sx2 = (bx >> 1) as i32;
+        let sy2 = (by >> 1) as i32;
+        let tx2_f = sx2 as f32 + vx * 0.125;
+        let ty2_f = sy2 as f32 + vy * 0.125;
+        let tx2 = sclamp(sx2 + to_i32_fast(ffloor(vx * 0.125 + 0.5)), 0, l2_max_x);
+        let ty2 = sclamp(sy2 + to_i32_fast(ffloor(vy * 0.125 + 0.5)), 0, l2_max_y);
+
+        let mut src_l2 = [0.0_f32; 9];
+        let mut dst_l2 = [0.0_f32; 9];
+        let mut tap2 = 0_u32;
+        let mut dy2 = -1_i32;
+        while dy2 <= 1 {
+            let s_y2 = sclamp(sy2 + dy2, 0, l2_max_y) as u32;
+            let s_row2 = push.l2_offset + s_y2 * push.l2_width;
+            let mut dx2 = -1_i32;
+            while dx2 <= 1 {
+                let s_x2 = sclamp(sx2 + dx2, 0, l2_max_x) as u32;
+                let (sl2, dl2) = if dir == 0 {
+                    (
+                        read_unchecked(prev_luma, s_row2 + s_x2),
+                        bilinear_sample_f32(
+                            curr_luma,
+                            push.l2_offset,
+                            push.l2_width,
+                            push.l2_height,
+                            tx2_f + dx2 as f32,
+                            ty2_f + dy2 as f32,
+                        ),
+                    )
+                } else {
+                    (
+                        read_unchecked(curr_luma, s_row2 + s_x2),
+                        bilinear_sample_f32(
+                            prev_luma,
+                            push.l2_offset,
+                            push.l2_width,
+                            push.l2_height,
+                            tx2_f + dx2 as f32,
+                            ty2_f + dy2 as f32,
+                        ),
+                    )
+                };
+                write_unchecked(&mut src_l2, tap2, sl2);
+                write_unchecked(&mut dst_l2, tap2, dl2);
+                tap2 += 1;
+                dx2 += 1;
+            }
+            dy2 += 1;
+        }
+
+        let (var_a_l2, var_b_l2, var_d_l2) = patch_variances_3x3(&src_l2, &dst_l2);
+        let rms_sig_l2 = fsqrt(fmax(var_a_l2, var_b_l2));
+        let rms_diff_l2 = fsqrt(var_d_l2);
+        let (sigma_l2_src, sigma_l2_dst) = if dir == 0 {
+            (
+                sample_sigma_median5(
+                    prev_sigma,
+                    push.l2_offset,
+                    push.l2_width,
+                    push.l2_height,
+                    sx2 as u32,
+                    sy2 as u32,
+                    2,
+                ),
+                sample_sigma_median5(
+                    curr_sigma,
+                    push.l2_offset,
+                    push.l2_width,
+                    push.l2_height,
+                    tx2 as u32,
+                    ty2 as u32,
+                    2,
+                ),
+            )
+        } else {
+            (
+                sample_sigma_median5(
+                    curr_sigma,
+                    push.l2_offset,
+                    push.l2_width,
+                    push.l2_height,
+                    sx2 as u32,
+                    sy2 as u32,
+                    2,
+                ),
+                sample_sigma_median5(
+                    prev_sigma,
+                    push.l2_offset,
+                    push.l2_width,
+                    push.l2_height,
+                    tx2 as u32,
+                    ty2 as u32,
+                    2,
+                ),
+            )
+        };
+        let sigma_l2 = 0.5 * (sigma_l2_src + sigma_l2_dst);
+        let noise_guard_l2 = fmax(PHOTO_LUMA_MIN, 2.2 * sigma_l2);
+        l2_photo_textured = rms_sig_l2 > noise_guard_l2;
+        l2_photo_mismatch =
+            l2_photo_textured && rms_diff_l2 > noise_guard_l2 && rms_diff_l2 > 0.75 * rms_sig_l2;
+        l2_photo_cut_bad =
+            l2_photo_textured && rms_diff_l2 > noise_guard_l2 && rms_diff_l2 > 0.65 * rms_sig_l2;
+    }
+
+    let mut chroma_photo_textured = false;
+    let mut chroma_photo_mismatch = false;
+    if push.has_chroma != 0 {
+        let (var_cb_a, var_cb_b, var_cb_d) = patch_variances_3x3(&src_cb, &dst_cb);
+        let (var_cr_a, var_cr_b, var_cr_d) = patch_variances_3x3(&src_cr, &dst_cr);
+        let var_a_c = 0.5 * (var_cb_a + var_cr_a);
+        let var_b_c = 0.5 * (var_cb_b + var_cr_b);
+        let var_d_c = 0.5 * (var_cb_d + var_cr_d);
+        let rms_sig_c = fsqrt(fmax(var_a_c, var_b_c));
+        let rms_diff_c = fsqrt(var_d_c);
+
+        let tiles_x = (push.l1_width + 15) >> 4;
+        let tiles_y = (push.l1_height + 15) >> 4;
+        let src_tile_x = bx >> 4;
+        let src_tile_y = by >> 4;
+        let dst_tile_x = (txi as u32) >> 4;
+        let dst_tile_y = (tyi as u32) >> 4;
+        let (sigma_c_src, sigma_c_dst) = if dir == 0 {
+            (
+                sample_chroma_sigma_median5(
+                    prev_chroma,
+                    push.chroma_sigma_offset,
+                    tiles_x,
+                    tiles_y,
+                    src_tile_x,
+                    src_tile_y,
+                ),
+                sample_chroma_sigma_median5(
+                    curr_chroma,
+                    push.chroma_sigma_offset,
+                    tiles_x,
+                    tiles_y,
+                    dst_tile_x,
+                    dst_tile_y,
+                ),
+            )
+        } else {
+            (
+                sample_chroma_sigma_median5(
+                    curr_chroma,
+                    push.chroma_sigma_offset,
+                    tiles_x,
+                    tiles_y,
+                    src_tile_x,
+                    src_tile_y,
+                ),
+                sample_chroma_sigma_median5(
+                    prev_chroma,
+                    push.chroma_sigma_offset,
+                    tiles_x,
+                    tiles_y,
+                    dst_tile_x,
+                    dst_tile_y,
+                ),
+            )
+        };
+        let sigma_c = 0.5 * (sigma_c_src + sigma_c_dst);
+        let chroma_thresh = fmax(PHOTO_CHROMA_MIN, 2.2 * sigma_c);
+        chroma_photo_textured = rms_sig_c > chroma_thresh;
+        chroma_photo_mismatch =
+            chroma_photo_textured && rms_diff_c > chroma_thresh && rms_diff_c > 0.85 * rms_sig_c;
+    }
+
+    let census_demote = l1_photo_textured
+        && max_active >= GUARD_MIN_ACTIVE_TRITS
+        && norm_mismatch > GUARD_CENSUS_MISMATCH
+        && rms_diff_l1 > noise_guard_l1;
+    let photo_demote = (l1_photo_textured && l1_photo_mismatch)
+        || (!l1_photo_textured && l2_photo_mismatch)
+        || (push.has_chroma != 0 && chroma_photo_mismatch);
+
+    if conf > 0.0 && (census_demote || photo_demote) {
         conf = -1.0;
     }
 
@@ -175,8 +504,16 @@ pub fn flow_fb_consistency(
     if dir == 0 {
         write_unchecked(conf_fwd, c_idx, conf);
 
-        let is_textured = max_active >= GUARD_MIN_ACTIVE_TRITS;
-        let is_valid = conf > 0.0 && (!is_textured || norm_mismatch < CUT_CENSUS_VALID);
+        let is_textured =
+            l1_photo_textured || l2_photo_textured || (push.has_chroma != 0 && chroma_photo_textured);
+        let photo_ok =
+            !l1_photo_cut_bad && !l2_photo_cut_bad && !(push.has_chroma != 0 && chroma_photo_mismatch);
+        let census_ok = !l1_photo_textured
+            || max_active < GUARD_MIN_ACTIVE_TRITS
+            || norm_mismatch < CUT_CENSUS_VALID
+            || rms_diff_l1 <= noise_guard_l1;
+        let is_valid = conf > 0.0 && photo_ok && census_ok;
+
         if is_valid {
             // SAFETY: `STATE_CUT_COUNTERS` is within the 16-word `repeat_state` buffer.
             let counter = unsafe { repeat_state.index_unchecked_mut(STATE_CUT_COUNTERS as usize) };

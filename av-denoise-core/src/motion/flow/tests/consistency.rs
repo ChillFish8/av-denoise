@@ -1,5 +1,6 @@
 use super::gaussian_noise;
 use crate::engine::align::StorageAlign;
+use crate::gpu::WORD_BYTES;
 use crate::motion::flow::consistency::run_fb_consistency_and_cut;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, PAIR_FLAG_CUT};
 use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
@@ -93,6 +94,7 @@ fn fb_confidence_stays_high_across_heavy_grain_and_drops_on_occlusion_and_oob() 
         client.upload_into(&ring.flow_fwd, &fwd).expect("upload fwd");
         client.upload_into(&ring.flow_bwd, &bwd).expect("upload bwd");
 
+        let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
         run_fb_consistency_and_cut(
             &client,
             guides.slot(0),
@@ -102,6 +104,8 @@ fn fb_confidence_stays_high_across_heavy_grain_and_drops_on_occlusion_and_oob() 
             0,
             &repeat_scratch,
             &params,
+            false,
+            &placeholder,
         )
         .expect("fb consistency");
 
@@ -185,6 +189,7 @@ fn gross_census_guard_catches_hard_cut_with_zero_flow_and_sets_pair_cut() {
     client.upload_into(&ring.flow_fwd, &zeros).expect("zero fwd");
     client.upload_into(&ring.flow_bwd, &zeros).expect("zero bwd");
 
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     run_fb_consistency_and_cut(
         &client,
         guides.slot(0),
@@ -194,6 +199,8 @@ fn gross_census_guard_catches_hard_cut_with_zero_flow_and_sets_pair_cut() {
         0,
         &repeat_scratch,
         &params,
+        false,
+        &placeholder,
     )
     .expect("fb cut");
 
@@ -290,6 +297,7 @@ fn consistent_large_cel_jump_does_not_trigger_false_cut_and_updates_predictor_sl
     client.upload_into(&ring.flow_fwd, &fwd).expect("upload fwd");
     client.upload_into(&ring.flow_bwd, &bwd).expect("upload bwd");
 
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
     run_fb_consistency_and_cut(
         &client,
         guides.slot(0),
@@ -299,6 +307,8 @@ fn consistent_large_cel_jump_does_not_trigger_false_cut_and_updates_predictor_sl
         pair_slot,
         &repeat_scratch,
         &params,
+        false,
+        &placeholder,
     )
     .expect("fb cut");
 

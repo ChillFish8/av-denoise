@@ -5,7 +5,7 @@ use super::params::FlowParams;
 use super::repeat::{IndirectSlot, RepeatScratch};
 use super::ring::FlowRing;
 use crate::gpu::shader_index::{FLOW_CUT_DECIDE, FLOW_FB_CONSISTENCY};
-use crate::gpu::{GpuClient, GpuError, IndirectLaunch};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, IndirectLaunch};
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -16,6 +16,11 @@ struct FbConsistencyPush {
     conf_base_words: u32,
     fb_tau0: f32,
     fb_alpha: f32,
+    l2_width: u32,
+    l2_height: u32,
+    l2_offset: u32,
+    has_chroma: u32,
+    chroma_sigma_offset: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -46,8 +51,11 @@ pub(crate) fn run_fb_consistency_and_cut(
     pair_slot: u32,
     repeat_scratch: &RepeatScratch,
     params: &FlowParams,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let l1 = layout.l1();
+    let l2 = layout.coarse_levels()[1];
     let fb_push = FbConsistencyPush {
         l1_width: l1.width,
         l1_height: l1.height,
@@ -55,6 +63,11 @@ pub(crate) fn run_fb_consistency_and_cut(
         conf_base_words: pair_slot * flow_ring.layout.conf_stride_words(),
         fb_tau0: params.fb_tau0,
         fb_alpha: params.fb_alpha,
+        l2_width: l2.width,
+        l2_height: l2.height,
+        l2_offset: l2.offset_words,
+        has_chroma: u32::from(has_chroma),
+        chroma_sigma_offset: 0,
     };
     let fb_bindings = [
         flow_ring.flow_fwd.whole(),
@@ -64,6 +77,12 @@ pub(crate) fn run_fb_consistency_and_cut(
         flow_ring.conf_fwd.whole(),
         flow_ring.conf_bwd.whole(),
         repeat_scratch.state.whole(),
+        prev_guide.pyramid_luma.whole(),
+        curr_guide.pyramid_luma.whole(),
+        prev_guide.pyramid_sigma.whole(),
+        curr_guide.pyramid_sigma.whole(),
+        placeholder.whole(),
+        placeholder.whole(),
     ];
     client.dispatch_indirect(&IndirectLaunch {
         kernel: &FLOW_FB_CONSISTENCY,

@@ -35,6 +35,7 @@ pub(crate) struct FlowPass {
     last_frame: Option<u64>,
     pair_frames: Vec<Option<u64>>,
     neg_one_conf: GpuBuffer,
+    placeholder: GpuBuffer,
 }
 
 impl FlowPass {
@@ -66,6 +67,7 @@ impl FlowPass {
 
         let conf_words = (grid.confidence_bytes_per_neighbour() / WORD_BYTES) as usize;
         let neg_one_conf = client.upload_read_only(&vec![-1.0_f32; conf_words])?;
+        let placeholder = client.alloc(WORD_BYTES)?;
 
         Ok(Self {
             guide_layout,
@@ -80,6 +82,7 @@ impl FlowPass {
             last_frame: None,
             pair_frames: vec![None; ring_depth as usize],
             neg_one_conf,
+            placeholder,
         })
     }
 
@@ -200,6 +203,8 @@ impl FlowPass {
                 pair_slot,
                 &self.repeat_scratch,
                 &self.params,
+                false,
+                &self.placeholder,
             )?;
 
             self.pair_frames[pair_slot as usize] = Some(frame);

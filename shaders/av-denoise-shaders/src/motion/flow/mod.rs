@@ -203,3 +203,42 @@ pub(crate) fn sample_sigma_median5(
 
     median5(center, left, right, up, down)
 }
+
+/// Unpacks one `unorm16x2` `u32` word into `(cb, cr)` in `0.0..=1.0`.
+#[inline(always)]
+pub(crate) fn unpack_chroma_u16x2(packed: u32) -> (f32, f32) {
+    let cb = (packed & 0xFFFF) as f32 * (1.0 / 65535.0);
+    let cr = (packed >> 16) as f32 * (1.0 / 65535.0);
+
+    (cb, cr)
+}
+
+/// Edge-preserving 5-tap cross median of per-tile `f32::to_bits()` chroma `L1` noise stored at
+/// `sigma_offset` in `pyramid_chroma`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn sample_chroma_sigma_median5(
+    chroma_buf: &[u32],
+    sigma_offset: u32,
+    tiles_x: u32,
+    tiles_y: u32,
+    tx: u32,
+    ty: u32,
+) -> f32 {
+    let max_x = tiles_x as i32 - 1;
+    let max_y = tiles_y as i32 - 1;
+    let ix = tx as i32;
+    let iy = ty as i32;
+    let lx = sclamp(ix - 1, 0, max_x) as u32;
+    let rx = sclamp(ix + 1, 0, max_x) as u32;
+    let uy = sclamp(iy - 1, 0, max_y) as u32;
+    let dy = sclamp(iy + 1, 0, max_y) as u32;
+
+    let center = f32::from_bits(read_unchecked(chroma_buf, sigma_offset + ty * tiles_x + tx));
+    let left = f32::from_bits(read_unchecked(chroma_buf, sigma_offset + ty * tiles_x + lx));
+    let right = f32::from_bits(read_unchecked(chroma_buf, sigma_offset + ty * tiles_x + rx));
+    let up = f32::from_bits(read_unchecked(chroma_buf, sigma_offset + uy * tiles_x + tx));
+    let down = f32::from_bits(read_unchecked(chroma_buf, sigma_offset + dy * tiles_x + tx));
+
+    median5(center, left, right, up, down)
+}

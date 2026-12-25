@@ -1,3 +1,4 @@
+use super::{ar1_noise, gaussian_noise};
 use crate::engine::align::StorageAlign;
 use crate::motion::flow::constants::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
 use crate::motion::flow::params::FlowParams;
@@ -326,4 +327,232 @@ fn flow_pass_static_flat_high_grain_does_not_false_cut() {
         pos_share > 0.50,
         "static flat high-grain clip must keep high confident share, got {pos_share}"
     );
+}
+
+fn dark_still_from_seed(width: u32, height: u32, variant: u32) -> Still {
+    let base = rich_still(width, height);
+    let mut luma = vec![0.0_f32; (width * height) as usize];
+    for row in 0..height {
+        for col in 0..width {
+            let value = match variant {
+                0 => base.luma[(row * width + col) as usize],
+                1 => {
+                    let fx = (width - 1 - col) as f32 * 0.31 + 1.3;
+                    let fy = (height - 1 - row) as f32 * 0.27 + 0.7;
+                    0.5 + 0.45 * (fx.cos() * fy.sin())
+                },
+                _ => {
+                    let flipped_row = height - 1 - row;
+                    let flipped_col = width - 1 - col;
+                    1.0 - base.luma[(flipped_row * width + flipped_col) as usize]
+                },
+            };
+            luma[(row * width + col) as usize] = (18.0 + value * 17.0).clamp(18.0, 35.0) / 255.0;
+        }
+    }
+
+    Still { width, height, luma }
+}
+
+fn interior_median_conf(pass: &FlowPass, conf: &[f32], pair_frame: u64) -> f32 {
+    let slot = pass.pair_slot(pair_frame).expect("pair slot") as usize;
+    let conf_stride = pass.pair_ring().layout.conf_stride_words() as usize;
+    let l1_w = pass.guide_layout().l1().width as usize;
+    let l1_h = pass.guide_layout().l1().height as usize;
+    let slice = &conf[slot * conf_stride..(slot + 1) * conf_stride];
+
+    let mut interior = Vec::new();
+    for row in 3..(l1_h - 3) {
+        for col in 3..(l1_w - 3) {
+            interior.push(slice[row * l1_w + col]);
+        }
+    }
+    interior.sort_by(f32::total_cmp);
+    interior[interior.len() / 2]
+}
+
+#[test]
+fn dark_low_and_dark_fade_under_heavy_grain_produce_zero_false_cuts() {
+    let client = test_gpu_client();
+    let (width, height) = (192u32, 128u32);
+    let rich = rich_still(width, height);
+    let dark_low = dark_still_from_seed(width, height, 0);
+    let dark_fade = Still {
+        width,
+        height,
+        luma: rich.luma.iter().map(|&v| 0.08 + v * 0.14).collect(),
+    };
+
+    for &(fade, label, ref still) in &[
+        (1.0_f32, "dark_low", dark_low),
+        (0.85_f32, "dark_fade", dark_fade),
+    ] {
+        for (grain_idx, &grain) in [2.0_f32, 6.0, 12.0, 20.0].iter().enumerate() {
+            let mut pass = FlowPass::new(&client, width, height, 2, 8, FlowParams::default()).expect("new");
+            let mut gain = 1.0_f32;
+            for frame in 0..5u64 {
+                let shifted = bilinear_shift(still, 3.0 * frame as f32, frame as f32);
+                let noise = gaussian_noise(
+                    (width * height) as usize,
+                    grain / 255.0,
+                    700 + grain_idx as u32 * 16 + frame as u32,
+                );
+                let plane: Vec<f32> = shifted
+                    .into_iter()
+                    .zip(noise)
+                    .map(|(pixel, n)| (pixel * gain + n).clamp(0.0, 1.0))
+                    .collect();
+                let buf = client.upload(&plane).expect("upload frame");
+                pass.add_frame(&client, frame, &buf).expect("add frame");
+                gain *= fade;
+            }
+
+            let flags: Vec<u32> = client.read(pass.pair_ring().flags).expect("read flags");
+            let conf: Vec<f32> = client.read(pass.pair_ring().conf_fwd).expect("read conf");
+            let flag_stride = pass.pair_ring().layout.flags_stride_words() as usize;
+
+            let mut conf_sum = 0.0_f32;
+            for pair_frame in 1..5u64 {
+                let slot = pass.pair_slot(pair_frame).expect("pair slot") as usize;
+                assert_eq!(
+                    flags[slot * flag_stride] & PAIR_FLAG_CUT,
+                    0,
+                    "{label} grain={grain}/255 pair {pair_frame}: unexpected false cut"
+                );
+                conf_sum += interior_median_conf(&pass, &conf, pair_frame);
+            }
+            let mean_conf = conf_sum * 0.25;
+            if grain <= 12.0 {
+                assert!(
+                    mean_conf > 0.5,
+                    "{label} grain={grain}/255: mean median conf_fwd {mean_conf:.3} <= 0.5"
+                );
+            } else {
+                assert!(
+                    mean_conf > 0.0,
+                    "{label} grain={grain}/255: mean median conf_fwd {mean_conf:.3} <= 0.0"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dark_cut_retains_full_hit_rate_with_zero_false_cuts_across_grain() {
+    let client = test_gpu_client();
+    let (width, height) = (192u32, 128u32);
+    let scene_a = dark_still_from_seed(width, height, 0);
+    let scene_b = dark_still_from_seed(width, height, 1);
+    let scene_c = dark_still_from_seed(width, height, 2);
+
+    for (grain_idx, &grain) in [2.0_f32, 6.0, 12.0, 20.0].iter().enumerate() {
+        let mut pass = FlowPass::new(&client, width, height, 2, 8, FlowParams::default()).expect("new");
+        let clean_frames = [
+            scene_a.luma.clone(),
+            bilinear_shift(&scene_a, 3.0, 1.0),
+            scene_b.luma.clone(),
+            bilinear_shift(&scene_b, -2.0, 1.0),
+            scene_c.luma.clone(),
+        ];
+
+        for (frame, clean) in clean_frames.into_iter().enumerate() {
+            let noise = gaussian_noise(
+                (width * height) as usize,
+                grain / 255.0,
+                800 + grain_idx as u32 * 16 + frame as u32,
+            );
+            let plane: Vec<f32> = clean
+                .into_iter()
+                .zip(noise)
+                .map(|(pixel, n)| (pixel + n).clamp(0.0, 1.0))
+                .collect();
+            let buf = client.upload(&plane).expect("upload frame");
+            pass.add_frame(&client, frame as u64, &buf).expect("add frame");
+        }
+
+        let flags: Vec<u32> = client.read(pass.pair_ring().flags).expect("read flags");
+        let flag_stride = pass.pair_ring().layout.flags_stride_words() as usize;
+
+        for &non_cut in &[1u64, 3] {
+            let slot = pass.pair_slot(non_cut).expect("non-cut slot") as usize;
+            assert_eq!(
+                flags[slot * flag_stride] & PAIR_FLAG_CUT,
+                0,
+                "dark_cut grain={grain}/255 pair {non_cut}: unexpected false cut"
+            );
+        }
+
+        for &true_cut in &[2u64, 4] {
+            let slot = pass.pair_slot(true_cut).expect("cut slot") as usize;
+            assert_eq!(
+                flags[slot * flag_stride] & PAIR_FLAG_CUT,
+                PAIR_FLAG_CUT,
+                "dark_cut grain={grain}/255 pair {true_cut}: missed true scene cut"
+            );
+        }
+    }
+}
+
+#[test]
+fn coarse_ar1_and_heavy_white_grain_produce_zero_false_cuts() {
+    let client = test_gpu_client();
+    let (width, height) = (192u32, 128u32);
+    let textured = rich_still(width, height);
+    let flat = vec![0.5_f32; (width * height) as usize];
+
+    let regimes: [(&str, f32, f32); 5] = [
+        ("ar1_0.04", 0.04, 0.5),
+        ("ar1_0.08", 0.08, 0.5),
+        ("ar1_0.12", 0.12, 0.5),
+        ("white_0.08", 0.08, 0.0),
+        ("white_0.12", 0.12, 0.0),
+    ];
+
+    for (regime_idx, &(label, sigma, rho)) in regimes.iter().enumerate() {
+        for &(is_textured, mode_label) in &[(true, "pan"), (false, "flat")] {
+            let mut pass = FlowPass::new(&client, width, height, 2, 8, FlowParams::default()).expect("new");
+            for frame in 0..4u64 {
+                let clean = if is_textured {
+                    bilinear_shift(&textured, 4.0 * frame as f32, -2.0 * frame as f32)
+                } else {
+                    flat.clone()
+                };
+                let seed = 900 + regime_idx as u32 * 32 + u32::from(is_textured) * 16 + frame as u32;
+                let noise = if rho > 0.0 {
+                    ar1_noise(width, height, sigma, rho, seed)
+                } else {
+                    gaussian_noise((width * height) as usize, sigma, seed)
+                };
+                let plane: Vec<f32> = clean
+                    .into_iter()
+                    .zip(noise)
+                    .map(|(pixel, n)| (pixel + n).clamp(0.0, 1.0))
+                    .collect();
+                let buf = client.upload(&plane).expect("upload frame");
+                pass.add_frame(&client, frame, &buf).expect("add frame");
+            }
+
+            let flags: Vec<u32> = client.read(pass.pair_ring().flags).expect("read flags");
+            let conf: Vec<f32> = client.read(pass.pair_ring().conf_fwd).expect("read conf");
+            let flag_stride = pass.pair_ring().layout.flags_stride_words() as usize;
+
+            let mut conf_sum = 0.0_f32;
+            for pair_frame in 1..4u64 {
+                let slot = pass.pair_slot(pair_frame).expect("pair slot") as usize;
+                assert_eq!(
+                    flags[slot * flag_stride] & PAIR_FLAG_CUT,
+                    0,
+                    "{label} {mode_label} pair {pair_frame}: unexpected false cut"
+                );
+                conf_sum += interior_median_conf(&pass, &conf, pair_frame);
+            }
+            if (is_textured && sigma <= 0.08) || rho == 0.0 {
+                let mean_conf = conf_sum / 3.0;
+                assert!(
+                    mean_conf > 0.5,
+                    "{label} {mode_label}: mean median conf_fwd {mean_conf:.3} <= 0.5"
+                );
+            }
+        }
+    }
 }
