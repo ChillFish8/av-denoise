@@ -3,7 +3,7 @@ use super::runner::Readings;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, Plane, add, fbm_frames, fbm_frames_at, grain};
-use crate::noise::scene::cells::cell_fields::{FIELDS, LAG1, LAG2, LEVEL, LOOKS};
+use crate::noise::scene::cells::cell_fields::{FIELDS, LEVEL, LOOKS};
 use crate::tune::tests::fixtures::hashed_unit;
 
 /// The side of the level tests' frames, 32 cells.
@@ -383,14 +383,10 @@ pub(super) fn check_uniform_brightness_fade_reads_near_zero_and_keeps_grain(
     let fade_readings = run(&fade_stack);
     for (cell, reading) in fade_readings.iter().enumerate() {
         let level = reading[LEVEL as usize];
-        let lag1 = reading[LAG1 as usize];
-        let lag2 = reading[LAG2 as usize];
         assert!(
             level.is_nan() || level < 1.0e-3,
             "cell {cell}: pure fade read level {level}"
         );
-        assert!(lag1 < 1.0e-3, "cell {cell}: pure fade read lag1 {lag1}");
-        assert!(lag2 < 1.0e-3, "cell {cell}: pure fade read lag2 {lag2}");
     }
 
     // Same brightness fade plus i.i.d. white grain recovers the unbiased grain variance.
@@ -418,4 +414,112 @@ pub(super) fn check_uniform_brightness_fade_reads_near_zero_and_keeps_grain(
         "faded grain median level {level} is not within 5% of {GRAIN_LEVEL}"
     );
     assert_eq!(looks, 5.0);
+}
+
+pub(super) fn check_spatial_mad_rejects_moving_edge_outliers_in_cell(run: impl Fn(&HostStack) -> Readings) {
+    let mut stack = still_stack(701);
+    let side = SIDE as usize;
+    let cells_per_side = side / 8;
+
+    // Corrupt 8 of 64 pixels (12.5% edge corner) in member[0] with +/-80/255 jumps (raw MSE > 10x).
+    for cell_y in 0..cells_per_side {
+        for cell_x in 0..cells_per_side {
+            for local_y in 0..2 {
+                for local_x in 0..4 {
+                    let y = cell_y * 8 + local_y;
+                    let x = cell_x * 8 + local_x;
+                    let sign = if (local_y + local_x) % 2 == 0 { 1.0 } else { -1.0 };
+                    stack.members[0].plane[y * side + x] += sign * (80.0 / 255.0);
+                }
+            }
+        }
+    }
+
+    let readings = run(&stack);
+    let level = field_median(&readings, LEVEL, |_| true);
+    assert!(
+        relative_error(level, GRAIN_LEVEL) < 0.20,
+        "spatial MAD level {level} should stay within 20% of {GRAIN_LEVEL} despite 12.5% +/-80 outliers"
+    );
+
+    // Corrupt 20 of 64 pixels (31% edge corner) with +/-80/255 jumps (raw MSE > 25x): MAD stays bounded.
+    for cell_y in 0..cells_per_side {
+        for cell_x in 0..cells_per_side {
+            for local_y in 2..5 {
+                for local_x in 0..4 {
+                    let y = cell_y * 8 + local_y;
+                    let x = cell_x * 8 + local_x;
+                    let sign = if (local_y + local_x) % 2 == 0 { 1.0 } else { -1.0 };
+                    stack.members[0].plane[y * side + x] += sign * (80.0 / 255.0);
+                }
+            }
+        }
+    }
+
+    let heavy_readings = run(&stack);
+    let heavy_level = field_median(&heavy_readings, LEVEL, |_| true);
+    assert!(
+        heavy_level < GRAIN_LEVEL * 1.75,
+        "spatial MAD level {heavy_level} should stay bounded (< 1.75x) despite 31% +/-80 outliers"
+    );
+}
+
+pub(super) fn check_spatial_dct_bands_separate_white_and_coarse_grain(run: impl Fn(&HostStack) -> Readings) {
+    use crate::noise::scene::cells::cell_fields::{SPATIAL_FINE, SPATIAL_MID};
+
+    let flat_plate = Plane::new(SIDE, SIDE, vec![0.5; (SIDE * SIDE) as usize]);
+    let white_centre = grained(&flat_plate, 801);
+    let white_stack = HostStack {
+        width: SIDE,
+        height: SIDE,
+        centre: white_centre.clone(),
+        members: vec![uniform_member(SIDE, SIDE, -1, white_centre, (0.0, 0.0))],
+    };
+
+    let white_readings = run(&white_stack);
+    let white_mid = field_median(&white_readings, SPATIAL_MID, |_| true);
+    let white_fine = field_median(&white_readings, SPATIAL_FINE, |_| true);
+    assert!(
+        white_readings[0][LEVEL as usize].is_nan(),
+        "held stack must still produce NaN temporal level"
+    );
+    assert!(
+        relative_error(white_mid, GRAIN_LEVEL) < 0.08,
+        "white mid {white_mid} not within 8% of {GRAIN_LEVEL}"
+    );
+    assert!(
+        relative_error(white_fine, GRAIN_LEVEL) < 0.08,
+        "white fine {white_fine} not within 8% of {GRAIN_LEVEL}"
+    );
+    let white_ratio = white_mid / white_fine;
+    assert!(
+        (0.85..=1.15).contains(&white_ratio),
+        "white mid/fine ratio {white_ratio} outside 0.85..=1.15"
+    );
+
+    // 2x2 box-smoothed coarse grain concentrates energy in mid-band relative to fine-band.
+    let raw = grained(&flat_plate, 802);
+    let side = SIDE as usize;
+    let mut coarse = vec![0.5_f32; side * side];
+    for y in 0..side {
+        let y1 = (y + 1).min(side - 1);
+        for x in 0..side {
+            let x1 = (x + 1).min(side - 1);
+            coarse[y * side + x] =
+                0.25 * (raw[y * side + x] + raw[y * side + x1] + raw[y1 * side + x] + raw[y1 * side + x1]);
+        }
+    }
+    let coarse_stack = HostStack {
+        width: SIDE,
+        height: SIDE,
+        centre: coarse.clone(),
+        members: vec![uniform_member(SIDE, SIDE, -1, coarse, (0.0, 0.0))],
+    };
+    let coarse_readings = run(&coarse_stack);
+    let coarse_mid = field_median(&coarse_readings, SPATIAL_MID, |_| true);
+    let coarse_fine = field_median(&coarse_readings, SPATIAL_FINE, |_| true);
+    assert!(
+        coarse_mid > 2.5 * coarse_fine,
+        "coarse mid {coarse_mid} should exceed 2.5 * fine {coarse_fine}"
+    );
 }

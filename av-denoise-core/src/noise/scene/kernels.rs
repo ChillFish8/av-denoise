@@ -17,12 +17,6 @@ const SHIFT_SIDE: u32 = 25;
 /// [SHIFT_SIDE] as the shader divides by it.
 const SHIFT_TILE: f32 = SHIFT_SIDE as f32;
 
-/// The side of a cell reading's box mean.
-const BOX_SIDE: u32 = 3;
-
-/// The taps of a cell reading's box mean.
-const BOX_TAPS: f32 = (BOX_SIDE * BOX_SIDE) as f32;
-
 /// The push constant words of a cell reading that precede its lag table.
 const CELL_SHAPE_WORDS: usize = 8;
 
@@ -224,7 +218,7 @@ pub(crate) fn run_scene_cells_sampled(
     }
 
     let push = cell_push(layout, centre_slot, members, frame, vector_grid, sampling);
-    let spec = [SHIFT_TILE.to_bits(), BOX_TAPS.to_bits()];
+    let spec = [SHIFT_TILE.to_bits()];
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
     let plane_bytes = plane_pixels * u64::from(sampling.channel_stride) * WORD_BYTES;

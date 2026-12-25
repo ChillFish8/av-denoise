@@ -10,15 +10,16 @@ use crate::noise::colour::COLOUR_MEAN_FIELDS;
 use crate::noise::scene::SceneShape;
 use crate::noise::scene::cells::cell_fields::{
     CB,
+    CONF_MEAN,
     CR,
     FIELDS,
-    LAG1,
-    LAG2,
     LEVEL,
     LOOKS,
     LUMA,
     LUMA_MAX,
     LUMA_MIN,
+    SPATIAL_FINE,
+    SPATIAL_MID,
 };
 use crate::noise::scene::cells::{cell_readings_len, chroma_clip_limits, clip_limits};
 use crate::noise::scene::fit::{CellSample, ColourGroups, MAX_SIGMA_CODES, SceneFit, fit_scene};
@@ -95,8 +96,9 @@ pub(super) fn sized_frame_readings(width: u32, height: u32, frame: u64) -> Vec<f
         let unread = cell % 53 == 0;
 
         reading[LEVEL as usize] = if unread { f32::NAN } else { level };
-        reading[LAG1 as usize] = level;
-        reading[LAG2 as usize] = level;
+        reading[SPATIAL_MID as usize] = level;
+        reading[SPATIAL_FINE as usize] = level;
+        reading[CONF_MEAN as usize] = 1.0;
         reading[LUMA as usize] = luma;
         reading[LUMA_MIN as usize] = luma - 2.0;
         reading[LUMA_MAX as usize] = if clipped { 250.0 } else { luma + 2.0 };

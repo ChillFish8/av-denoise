@@ -5,6 +5,8 @@ use super::cells::{
     check_fractional_pan_keeps_the_level,
     check_held_frames_on_twos_read_the_true_level,
     check_level_reads_injected_white_grain,
+    check_spatial_dct_bands_separate_white_and_coarse_grain,
+    check_spatial_mad_rejects_moving_edge_outliers_in_cell,
     check_uniform_brightness_fade_reads_near_zero_and_keeps_grain,
 };
 use super::colour::{HEIGHT as COLOUR_HEIGHT, WIDTH as COLOUR_WIDTH, assert_cell_colours, hashed_means};
@@ -249,6 +251,18 @@ fn uniform_brightness_fade_reads_near_zero_and_keeps_grain_on_rust_gpu() {
     });
 }
 
+#[test]
+fn spatial_mad_rejects_moving_edge_outliers_in_cell_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_spatial_mad_rejects_moving_edge_outliers_in_cell(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
+#[test]
+fn spatial_dct_bands_separate_white_and_coarse_grain_on_rust_gpu() {
+    let gpu = test_gpu_client();
+    check_spatial_dct_bands_separate_white_and_coarse_grain(|stack| rust_gpu_cell_readings(&gpu, stack));
+}
+
 /// A zeroed pass ring, a flat plane and a readings buffer for the launch checks.
 struct LaunchRig {
     layout: RingLayout,
@@ -447,7 +461,12 @@ fn scene_cell_readings_excludes_low_conf_fb_members_and_keeps_high_grain_confide
     let readings: Vec<f32> = gpu.read(&out).expect("read readings");
     let looks = readings[cell_fields::LOOKS as usize];
     let level = readings[cell_fields::LEVEL as usize];
+    let conf_mean = readings[cell_fields::CONF_MEAN as usize];
     assert_eq!(looks, 2.0, "low-conf member must be excluded from looks");
+    assert!(
+        (conf_mean - 0.45).abs() < 1.0e-5,
+        "conf_mean across present uncut members should be 0.45, got {conf_mean}"
+    );
     assert!(
         level.is_finite() && level > 50.0 && level < 150.0,
         "confident high-grain member must produce finite reasonable variance, got {level}"

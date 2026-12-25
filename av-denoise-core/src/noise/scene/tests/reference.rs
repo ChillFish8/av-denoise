@@ -5,18 +5,17 @@ use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::noise::scene::cells::cell_fields::{
     CB,
+    CONF_MEAN,
     CR,
-    DETAIL,
     FIELDS,
-    GRADIENT,
-    LAG1,
-    LAG2,
     LEVEL,
     LOOKS,
     LUMA,
     LUMA_MAX,
     LUMA_MIN,
     MOTION,
+    SPATIAL_FINE,
+    SPATIAL_MID,
 };
 
 /// Pixels either side of a cell on its shift tile.
@@ -233,26 +232,6 @@ fn towards_centre(frames: &[Frame], index: usize) -> usize {
     best
 }
 
-/// Half the mean squared difference of the frames `gap` apart, NaN with no such pair.
-fn lag_energy(frames: &[Frame], gap: u32) -> f64 {
-    let mut total = 0.0;
-    let mut pairs = 0;
-    for (index, first) in frames.iter().enumerate() {
-        for second in &frames[index + 1..] {
-            if first.lag.abs_diff(second.lag) == gap {
-                total += mean_squared_difference(&first.samples, &second.samples) / 2.0;
-                pairs += 1;
-            }
-        }
-    }
-
-    if pairs == 0 {
-        return f64::NAN;
-    }
-
-    total / f64::from(pairs)
-}
-
 /// The group of each frame, merging a repeat into the frame it repeats, and the group count.
 fn merge_repeats(frames: &[Frame]) -> (Vec<usize>, usize) {
     let centre = &frames[0].samples;
@@ -284,13 +263,16 @@ fn merge_repeats(frames: &[Frame]) -> (Vec<usize>, usize) {
     (groups, count)
 }
 
-/// The per-pixel variance of the group means, `ddof = 1`, averaged over the cell.
+/// Median-to-variance + Bessel `(64 / 63)` scale factors for `looks = 2..=5`.
+const MAD_SCALES: [f64; 4] = [2.232_999_7, 1.465_595_0, 1.288_103_4, 1.210_563_7];
+
+/// The per-pixel spatial-MAD temporal variance of the group means, `ddof = 1`.
 fn group_level(frames: &[Frame], groups: &[usize], count: usize) -> f64 {
     if count < 2 {
         return f64::NAN;
     }
 
-    let mut total = 0.0;
+    let mut stds = Vec::with_capacity(CELL_PIXELS);
     for pixel in 0..CELL_PIXELS {
         let mut sums = vec![0.0; count];
         let mut members = vec![0.0; count];
@@ -302,54 +284,54 @@ fn group_level(frames: &[Frame], groups: &[usize], count: usize) -> f64 {
         let means: Vec<f64> = sums.iter().zip(&members).map(|(sum, size)| sum / size).collect();
         let average = means.iter().sum::<f64>() / count as f64;
         let spread: f64 = means.iter().map(|mean| (mean - average).powi(2)).sum();
-        total += spread / (count - 1) as f64;
+        let var = spread / (count - 1) as f64;
+        stds.push(var.max(0.0).sqrt());
     }
 
-    total / (CELL_PIXELS - 1) as f64
+    stds.sort_by(f64::total_cmp);
+    let median_std = 0.5 * (stds[31] + stds[32]);
+    let scale = MAD_SCALES[(count - 2).min(3)];
+
+    median_std * median_std * scale
 }
 
-/// The gradient of `samples` along one axis at `position`, as numpy's `gradient`.
-fn axis_gradient(at: impl Fn(usize) -> f64, position: usize) -> f64 {
-    if position == 0 {
-        return at(1) - at(0);
-    }
-
-    if position == CELL - 1 {
-        return at(CELL - 1) - at(CELL - 2);
-    }
-
-    (at(position + 1) - at(position - 1)) / 2.0
-}
-
-/// The mean squared gradient and the mean squared high pass of a cell's centre frame.
-fn texture(pixels: &[f64]) -> (f64, f64) {
-    let at = |x: i64, y: i64| {
-        let clamped_x = x.clamp(0, CELL as i64 - 1) as usize;
-        let clamped_y = y.clamp(0, CELL as i64 - 1) as usize;
-        pixels[clamped_y * CELL + clamped_x]
+/// Mean orthonormal `8x8` 2D DCT mid-band (`u + v` in `2..=5`) and fine-band (`6..=12`) energies.
+fn dct8_bands(pixels: &[f64]) -> (f64, f64) {
+    let basis = |freq: usize, pos: usize| -> f64 {
+        let scale = if freq == 0 { (1.0 / 8.0_f64).sqrt() } else { 0.5 };
+        scale * (PI * (2 * pos + 1) as f64 * freq as f64 / 16.0).cos()
     };
 
-    let mut gradient = 0.0;
-    let mut detail = 0.0;
-    for y in 0..CELL {
-        for x in 0..CELL {
-            let along_x = axis_gradient(|column| pixels[y * CELL + column], x);
-            let along_y = axis_gradient(|row| pixels[row * CELL + x], y);
-            gradient += along_x * along_x + along_y * along_y;
-
-            let mut box_total = 0.0;
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    box_total += at(x as i64 + dx, y as i64 + dy);
-                }
+    let mut row_dct = [0.0_f64; CELL_PIXELS];
+    for row in 0..CELL {
+        for freq_u in 0..CELL {
+            let mut sum = 0.0;
+            for col in 0..CELL {
+                sum += pixels[row * CELL + col] * basis(freq_u, col);
             }
-
-            let high_pass = pixels[y * CELL + x] - box_total / 9.0;
-            detail += high_pass * high_pass;
+            row_dct[row * CELL + freq_u] = sum;
         }
     }
 
-    (gradient / CELL_PIXELS as f64, detail / CELL_PIXELS as f64)
+    let mut mid_sum = 0.0;
+    let mut fine_sum = 0.0;
+    for freq_v in 0..CELL {
+        for freq_u in 0..CELL {
+            let mut coeff = 0.0;
+            for row in 0..CELL {
+                coeff += row_dct[row * CELL + freq_u] * basis(freq_v, row);
+            }
+            let energy = coeff * coeff;
+            let band = freq_u + freq_v;
+            if (2..=5).contains(&band) {
+                mid_sum += energy;
+            } else if (6..=12).contains(&band) {
+                fine_sum += energy;
+            }
+        }
+    }
+
+    (mid_sum / 18.0, fine_sum / 40.0)
 }
 
 /// Reads one cell with `sampling`, [FIELDS] values.
@@ -427,15 +409,15 @@ fn read_cell_sampled(
             total / frames.len() as f64
         })
         .collect();
-    let (gradient, detail) = texture(&frames[0].samples);
+    let (spatial_mid, spatial_fine) = dct8_bands(&frames[0].samples);
+    let conf_mean = if speeds.is_empty() { -1.0_f32 } else { 1.0_f32 };
 
     let mut reading = [0.0f32; FIELDS as usize];
     reading[LEVEL as usize] = level as f32;
-    reading[GRADIENT as usize] = gradient as f32;
-    reading[DETAIL as usize] = detail as f32;
+    reading[SPATIAL_MID as usize] = spatial_mid as f32;
+    reading[SPATIAL_FINE as usize] = spatial_fine as f32;
     reading[MOTION as usize] = median(&speeds) as f32;
-    reading[LAG1 as usize] = lag_energy(&demeaned_frames, 1) as f32;
-    reading[LAG2 as usize] = lag_energy(&demeaned_frames, 2) as f32;
+    reading[CONF_MEAN as usize] = conf_mean;
     reading[LUMA as usize] = (mean.iter().sum::<f64>() / CELL_PIXELS as f64) as f32;
     reading[LUMA_MIN as usize] = mean.iter().copied().fold(f64::INFINITY, f64::min) as f32;
     reading[LUMA_MAX as usize] = mean.iter().copied().fold(f64::NEG_INFINITY, f64::max) as f32;

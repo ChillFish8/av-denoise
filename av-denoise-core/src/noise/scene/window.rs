@@ -214,7 +214,10 @@ pub(crate) fn cell_sample(reading: &[f32]) -> CellSample {
 
     let mut sample = CellSample {
         level: field(cell_fields::LEVEL),
+        spatial_mid: field(cell_fields::SPATIAL_MID),
+        spatial_fine: field(cell_fields::SPATIAL_FINE),
         motion: field(cell_fields::MOTION),
+        conf_mean: field(cell_fields::CONF_MEAN),
         luma: field(cell_fields::LUMA),
         luma_min: field(cell_fields::LUMA_MIN),
         luma_max: field(cell_fields::LUMA_MAX),

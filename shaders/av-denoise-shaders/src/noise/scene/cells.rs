@@ -3,7 +3,21 @@ use core::f32::consts::PI;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{CB, CR, DETAIL, FIELDS, GRADIENT, LAG1, LAG2, LEVEL, LOOKS, LUMA, LUMA_MAX, LUMA_MIN, MOTION};
+use super::cell_stats::{FINE_BAND_COEFFS, MID_BAND_COEFFS, dct8_band_energies, spatial_mad_variance};
+use super::{
+    CB,
+    CONF_MEAN,
+    CR,
+    FIELDS,
+    LEVEL,
+    LOOKS,
+    LUMA,
+    LUMA_MAX,
+    LUMA_MIN,
+    MOTION,
+    SPATIAL_FINE,
+    SPATIAL_MID,
+};
 use crate::helpers::{
     ffma,
     fmax,
@@ -48,9 +62,6 @@ const TILE_PIXELS: u32 = SHIFT_TILE * SHIFT_TILE;
 const ROW_PIXELS: u32 = SHIFT_TILE * CELL_SIZE;
 
 /// The first word of the shift filter's taps, which follow the shifted rows in one array.
-///
-/// RADV turns a 64 word array that each thread writes at its own index into subgroup shuffles,
-/// which run slower here than shared loads, so the taps have no array of their own.
 const TAPS_BASE: u32 = ROW_PIXELS;
 
 /// The shared words of the shifted rows and the taps.
@@ -75,17 +86,11 @@ const _: () = assert!(
     "the reduction scratch fits 16-wide subgroups"
 );
 
-/// Sums of the first reduction.
-///
-/// These are each member's difference to the centre and to its neighbour towards the centre, then
-/// the lag 1 and lag 2 energies.
-const STACK_SUMS: u32 = 2 * STACK_MEMBERS + 2;
+/// Sums of the first reduction: each member's difference to centre and to neighbour.
+const STACK_SUMS: u32 = 2 * STACK_MEMBERS;
 
-/// The first reduction's slot of the lag 1 energy, the lag 2 energy follows.
-const LAG_SUMS: u32 = 2 * STACK_MEMBERS;
-
-/// Sums of the second reduction.
-const CELL_SUMS: u32 = 4;
+/// Sums of the second reduction: mid-band DCT, fine-band DCT, temporal mean.
+const CELL_SUMS: u32 = 3;
 
 /// The second reduction's minimum slot.
 const CELL_MIN: u32 = CELL_SUMS;
@@ -93,17 +98,14 @@ const CELL_MIN: u32 = CELL_SUMS;
 /// The second reduction's maximum slot.
 const CELL_MAX: u32 = CELL_SUMS + 1;
 
-/// The second reduction's slot of the grain level.
-const SUM_LEVEL: u32 = 0;
+/// The second reduction's slot of the mid-band spatial DCT energy.
+const SUM_SPATIAL_MID: u32 = 0;
 
-/// The second reduction's slot of the squared gradient.
-const SUM_GRADIENT: u32 = 1;
-
-/// The second reduction's slot of the squared high-pass.
-const SUM_DETAIL: u32 = 2;
+/// The second reduction's slot of the fine-band spatial DCT energy.
+const SUM_SPATIAL_FINE: u32 = 1;
 
 /// The second reduction's slot of the temporal mean.
-const SUM_LUMA: u32 = 3;
+const SUM_LUMA: u32 = 2;
 
 /// The shared sums both reductions use, [MAX_SUBGROUPS] values per slot.
 const REDUCE_SLOTS: u32 = STACK_SUMS;
@@ -121,7 +123,7 @@ const _: () = assert!(
     "the member, frame and tap loops unroll these counts"
 );
 const _: () = assert!(
-    CELL_SIZE == 8 && SHIFT_TAPS == 32 && REDUCE_SLOTS == 10,
+    CELL_SIZE == 8 && SHIFT_TAPS == 32 && REDUCE_SLOTS == 8,
     "the bit shifts and reduction loops assume these sizes"
 );
 
@@ -144,8 +146,6 @@ const TAP_EPSILON: f32 = 1.0e-6;
 const NAN_BITS: u32 = 0x7FC0_0000;
 
 /// The share of `2 * level` a repeated member's residual reaches.
-///
-/// It is `F * ln(1 / F) / (1 - F)` for the repeat floor `F` of 0.1, rounded to `f32`.
 const REPEAT_SHARE: f32 = 0.255_842_8;
 
 /// One member's entry in the lag table.
@@ -196,13 +196,9 @@ const _: () = assert!(
 /// Where a member's shift tile starts and the sub-pixel offset it is shifted by.
 #[derive(Copy, Clone)]
 struct MemberPlace {
-    /// The tile's left column, which may lie outside the frame.
     tile_x: i32,
-    /// The tile's top row, which may lie outside the frame.
     tile_y: i32,
-    /// The sub-pixel shift along x.
     offset_x: f32,
-    /// The sub-pixel shift along y.
     offset_y: f32,
 }
 
@@ -217,43 +213,22 @@ impl MemberPlace {
 
 /// The shared memory one member's phase shift works in.
 struct ShiftScratch<'a> {
-    /// The member's tile, in 8-bit codes.
     tile: &'a mut [f32; TILE_PIXELS as usize],
-    /// The tile's rows once shifted along x, then from [TAPS_BASE] the filter taps along x and y.
     rows: &'a mut [f32; ROW_WORDS],
 }
 
 /// The size of a plane and the side of its shift tile.
 #[derive(Copy, Clone)]
 struct ShiftFrame {
-    /// The plane's width in pixels.
     width: u32,
-    /// The plane's height in pixels.
     height: u32,
-    /// Words between consecutive pixels in the plane buffer.
     channel_stride: u32,
-    /// Word offset of the sampled channel within each pixel.
     channel_offset: u32,
-    /// [SHIFT_TILE] as an `f32`, the period of the shift filter.
     tile_size: f32,
 }
 
-/// Reads each 8x8 cell's grain from its five frame stack, writing [FIELDS] values per cell.
-///
-/// Each member moves by the whole-pixel vector of the fine block at the cell's origin, then by its
-/// sub-pixel offset through a DFT phase shift on a tile [SHIFT_MARGIN] pixels wider on each side.
-/// The phase shift is a periodic sinc filter, separable along x and y. Samples past the plane's
-/// edges repeat the edge.
-///
-/// A member repeats its neighbour towards the centre when their mean squared difference is at most
-/// `2 * level * F * ln(1 / F) / (1 - F)`, with `F` the repeat floor and `level` half the median
-/// member to centre difference. Repeats merge with the frame they repeat before the variance, and
-/// members whose lag is cut are left out. Cb and Cr hold [CHROMA_NEUTRAL].
-///
-/// One workgroup runs per cell, one thread per pixel. Every member read comes from a clamped index
-/// ahead of any branch, and every barrier sits under a branch that is uniform across the
-/// workgroup. `tile_size_bits` holds [SHIFT_TILE] and `box_taps_bits` the 9 taps of the box mean,
-/// both as `f32` bits, so each stays a true division.
+/// Reads each 8x8 cell's temporal spatial-MAD variance and multi-scale DCT spatial energies from
+/// its five-frame stack, writing [FIELDS] values per cell.
 #[spirv(compute(threads(64)))]
 #[expect(
     clippy::too_many_arguments,
@@ -266,7 +241,6 @@ pub fn scene_cell_readings(
     #[spirv(subgroup_size)] plane_dim: u32,
     #[spirv(subgroup_local_invocation_id)] plane_lane: u32,
     #[spirv(spec_constant(id = 0))] tile_size_bits: u32,
-    #[spirv(spec_constant(id = 1))] box_taps_bits: u32,
     #[spirv(push_constant)] params: &CellReadingsParams,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] centre: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] member_0: &[f32],
@@ -283,7 +257,6 @@ pub fn scene_cell_readings(
     #[spirv(workgroup)] sums: &mut [f32; SUM_WORDS],
 ) {
     let tile_size = f32::from_bits(tile_size_bits);
-    let box_taps = f32::from_bits(box_taps_bits);
     let width = params.width;
     let height = params.height;
 
@@ -316,6 +289,8 @@ pub fn scene_cell_readings(
     let mut places = [MemberPlace::ZERO; STACK_MEMBERS as usize];
     let mut speeds = [0.0_f32; STACK_MEMBERS as usize];
     let mut speed_count = 0_u32;
+    let mut conf_sum = 0.0_f32;
+    let mut conf_count = 0_u32;
 
     unroll!(MEMBER in 0..4 => {
         let index = MEMBER as usize;
@@ -328,8 +303,13 @@ pub fn scene_cell_readings(
         let offset_y = read_unchecked(offsets, source + 1);
 
         let present = entry.present != 0;
+        let uncut = present & (cut_word == 0);
         let conf = read_unchecked(confidence, entry.conf_base + block);
-        let joins = present & (cut_word == 0) & (conf >= CONF_SCENE_MIN);
+        if uncut {
+            conf_sum += conf;
+            conf_count += 1;
+        }
+        let joins = uncut & (conf >= CONF_SCENE_MIN);
         lags[index] = entry.lag;
         member_live[index] = u32::from(joins);
 
@@ -356,6 +336,11 @@ pub fn scene_cell_readings(
         }
     });
 
+    let conf_mean = if conf_count > 0 {
+        conf_sum / conf_count as f32
+    } else {
+        -1.0
+    };
     let live = [member_live[0], member_live[1], member_live[2], member_live[3], 1];
 
     let frame = ShiftFrame {
@@ -367,8 +352,8 @@ pub fn scene_cell_readings(
     };
     let mut scratch = ShiftScratch { tile, rows };
     let mut aligned = [0.0_f32; STACK_FRAMES as usize];
-    let centre_pixel = pixel_y * width + pixel_x;
-    let centre_index = centre_pixel * params.channel_stride + params.channel_offset;
+    let centre_pixel_idx = pixel_y * width + pixel_x;
+    let centre_index = centre_pixel_idx * params.channel_stride + params.channel_offset;
     let centre_value = read_unchecked(centre, centre_index);
     aligned[CENTRE as usize] = centre_value * CODE_SCALE;
 
@@ -415,7 +400,6 @@ pub fn scene_cell_readings(
         demeaned[index] = aligned[index] - frame_mean;
     });
 
-    // Every thread has read the spatial mean totals before the stack reduction reuses `sums`.
     sync_cube();
 
     let mut neighbours = [0_u32; STACK_MEMBERS as usize];
@@ -423,7 +407,6 @@ pub fn scene_cell_readings(
         neighbours[MEMBER as usize] = towards_centre(&lags, &live, MEMBER);
     });
 
-    // Each member's squared differences to the centre and to its neighbour, then the lag energies.
     let centre_sample = demeaned[CENTRE as usize];
     let mut stack_partials = [0.0_f32; STACK_SUMS as usize];
     unroll!(MEMBER in 0..4 => {
@@ -434,19 +417,12 @@ pub fn scene_cell_readings(
         let counted = if live[index] != 0 { 1.0_f32 } else { 0.0 };
         let centre_square = to_centre * to_centre;
         let neighbour_square = to_neighbour * to_neighbour;
-        let centre_masked = centre_square * counted;
-        let neighbour_masked = neighbour_square * counted;
-        stack_partials[index] = plane_sum(centre_masked);
-        stack_partials[(MEMBER + STACK_MEMBERS) as usize] = plane_sum(neighbour_masked);
+        stack_partials[index] = plane_sum(centre_square * counted);
+        stack_partials[(MEMBER + STACK_MEMBERS) as usize] = plane_sum(neighbour_square * counted);
     });
 
-    let lag1_energy = lag_energy(&demeaned, &lags, &live, 1);
-    let lag2_energy = lag_energy(&demeaned, &lags, &live, 2);
-    stack_partials[LAG_SUMS as usize] = plane_sum(lag1_energy);
-    stack_partials[(LAG_SUMS + 1) as usize] = plane_sum(lag2_energy);
-
     if plane_lane == 0 {
-        unroll!(SLOT in 0..10 => {
+        unroll!(SLOT in 0..8 => {
             write_unchecked(
                 sums,
                 SLOT * MAX_SUBGROUPS + subgroup,
@@ -473,17 +449,9 @@ pub fn scene_cell_readings(
         }
     });
 
-    let lag1_total = sum_subgroups(sums, LAG_SUMS, planes);
-    let lag2_total = sum_subgroups(sums, LAG_SUMS + 1, planes);
-    let lag1_pairs = lag_pairs(&lags, &live, 1);
-    let lag2_pairs = lag_pairs(&lags, &live, 2);
-    let lag1 = lag_reading(lag1_total, lag1_pairs);
-    let lag2 = lag_reading(lag2_total, lag2_pairs);
-
     let median_difference = median_of(&mut live_differences, live_count);
     let level_guess = median_difference * 0.5;
-    let doubled_guess = 2.0 * level_guess;
-    let threshold = doubled_guess * REPEAT_SHARE;
+    let threshold = 2.0 * level_guess * REPEAT_SHARE;
     let neighbourhood = Neighbourhood {
         lags: &lags,
         live: &live,
@@ -502,34 +470,26 @@ pub fn scene_cell_readings(
             frame_count += 1.0;
         }
     });
-
     let temporal_mean = frame_total / frame_count;
+
+    // Unfiltered spatial MAD over per-pixel temporal standard deviations.
+    let mad_level = spatial_mad_variance(scratch.rows, unit, pixel_level, looks);
+
+    // Multi-scale 8x8 orthonormal DCT on the centre frame cell.
     let centre_pixel = aligned[CENTRE as usize];
     write_unchecked(scratch.rows, unit, centre_pixel);
-
-    // Every thread has read the first reduction's totals and written its centre pixel.
     sync_cube();
+    let (mid_energy, fine_energy) = dct8_band_energies(scratch.rows, unit);
 
-    let centre_pixels = &*scratch.rows;
-    let gradient_x = cell_gradient(centre_pixels, local_x, local_y, 1, 0);
-    let gradient_y = cell_gradient(centre_pixels, local_x, local_y, 0, 1);
-    let box_mean = cell_box_mean(centre_pixels, local_x, local_y, box_taps);
-    let high_pass = centre_pixel - box_mean;
-
-    let gradient_y_square = gradient_y * gradient_y;
-    let gradient_square = ffma(gradient_x, gradient_x, gradient_y_square);
-    let detail_square = high_pass * high_pass;
-    let level_plane = plane_sum(pixel_level);
-    let gradient_plane = plane_sum(gradient_square);
-    let detail_plane = plane_sum(detail_square);
+    let mid_plane = plane_sum(mid_energy);
+    let fine_plane = plane_sum(fine_energy);
     let luma_plane = plane_sum(temporal_mean);
     let min_plane = plane_min_f32(temporal_mean);
     let max_plane = plane_max(temporal_mean);
 
     if plane_lane == 0 {
-        write_unchecked(sums, SUM_LEVEL * MAX_SUBGROUPS + subgroup, level_plane);
-        write_unchecked(sums, SUM_GRADIENT * MAX_SUBGROUPS + subgroup, gradient_plane);
-        write_unchecked(sums, SUM_DETAIL * MAX_SUBGROUPS + subgroup, detail_plane);
+        write_unchecked(sums, SUM_SPATIAL_MID * MAX_SUBGROUPS + subgroup, mid_plane);
+        write_unchecked(sums, SUM_SPATIAL_FINE * MAX_SUBGROUPS + subgroup, fine_plane);
         write_unchecked(sums, SUM_LUMA * MAX_SUBGROUPS + subgroup, luma_plane);
         write_unchecked(sums, CELL_MIN * MAX_SUBGROUPS + subgroup, min_plane);
         write_unchecked(sums, CELL_MAX * MAX_SUBGROUPS + subgroup, max_plane);
@@ -539,25 +499,24 @@ pub fn scene_cell_readings(
 
     if unit == 0 {
         let base = cell * FIELDS;
-        let level_total = sum_subgroups(sums, SUM_LEVEL, planes);
-        let gradient_total = sum_subgroups(sums, SUM_GRADIENT, planes);
-        let detail_total = sum_subgroups(sums, SUM_DETAIL, planes);
+        let mid_total = sum_subgroups(sums, SUM_SPATIAL_MID, planes);
+        let fine_total = sum_subgroups(sums, SUM_SPATIAL_FINE, planes);
         let luma_total = sum_subgroups(sums, SUM_LUMA, planes);
         let luma_min = min_subgroups(sums, CELL_MIN, planes);
         let luma_max = max_subgroups(sums, CELL_MAX, planes);
 
-        let mut level = level_total / bessel_count;
-        if looks < 2 {
-            level = f32::from_bits(NAN_BITS);
-        }
+        let level = if looks >= 2 {
+            mad_level
+        } else {
+            f32::from_bits(NAN_BITS)
+        };
 
         let motion = median_of(&mut speeds, speed_count);
         write_unchecked(out, base + LEVEL, level);
-        write_unchecked(out, base + GRADIENT, gradient_total / pixel_count);
-        write_unchecked(out, base + DETAIL, detail_total / pixel_count);
+        write_unchecked(out, base + SPATIAL_MID, mid_total / MID_BAND_COEFFS);
+        write_unchecked(out, base + SPATIAL_FINE, fine_total / FINE_BAND_COEFFS);
         write_unchecked(out, base + MOTION, motion);
-        write_unchecked(out, base + LAG1, lag1);
-        write_unchecked(out, base + LAG2, lag2);
+        write_unchecked(out, base + CONF_MEAN, conf_mean);
         write_unchecked(out, base + LUMA, luma_total / pixel_count);
         write_unchecked(out, base + LUMA_MIN, luma_min);
         write_unchecked(out, base + LUMA_MAX, luma_max);
@@ -577,8 +536,6 @@ fn clamp_to(value: i32, limit: u32) -> u32 {
 }
 
 /// The weight of a periodic sinc on a tile of `tile_size` pixels at `distance`.
-///
-/// It is the inverse DFT of a phase shift, so it equals 1 at a distance of 0.
 #[inline(always)]
 fn periodic_sinc(distance: f32, tile_size: f32) -> f32 {
     let angle = PI * distance;
@@ -594,8 +551,6 @@ fn periodic_sinc(distance: f32, tile_size: f32) -> f32 {
 }
 
 /// The sample at this thread's pixel of a member's cell, moved to `place` and phase shifted.
-///
-/// Every thread of the workgroup must call it, since it syncs the workgroup.
 #[inline(always)]
 fn shifted_sample(
     plane: &[f32],
@@ -625,7 +580,6 @@ fn shifted_sample(
     let weight = periodic_sinc(distance, frame.tile_size);
     write_unchecked(scratch.rows, TAPS_BASE + unit, weight);
 
-    // Every thread loads at least one tile pixel, so the first read sits ahead of the loop.
     let ge_one = u32::from(unit >= SHIFT_TILE);
     let ge_two = u32::from(unit >= 2 * SHIFT_TILE);
     let mut tile_row = ge_one + ge_two;
@@ -688,13 +642,11 @@ fn shifted_sample(
         total = ffma(value, weight, total);
     });
 
-    // Every thread has read the tile and taps before the next member overwrites them.
     sync_cube();
 
     total
 }
 
-/// The word of the plane sample at tile position `(tile_column, tile_row)` of `place`.
 #[inline(always)]
 fn tile_source(place: MemberPlace, tile_column: u32, tile_row: u32, frame: ShiftFrame) -> u32 {
     let sample_x = clamp_to(place.tile_x + tile_column as i32, frame.width);
@@ -704,16 +656,12 @@ fn tile_source(place: MemberPlace, tile_column: u32, tile_row: u32, frame: Shift
     pixel_index * frame.channel_stride + frame.channel_offset
 }
 
-/// A frame and its distance from the centre in frames.
 #[derive(Copy, Clone)]
 struct Nearest {
-    /// The frame's index among the stack's frames.
     frame: u32,
-    /// The frame's distance from the centre, in frames.
     distance: i32,
 }
 
-/// The live frame next to `member` towards the centre, the centre when none sits between.
 #[inline(always)]
 fn towards_centre(lags: &[i32; 5], live: &[u32; 5], member: u32) -> u32 {
     let lag = lags[member as usize];
@@ -740,22 +688,13 @@ fn towards_centre(lags: &[i32; 5], live: &[u32; 5], member: u32) -> u32 {
     nearest.frame
 }
 
-/// What [merge_repeats] reads of each member.
 struct Neighbourhood<'a> {
-    /// Each frame's lag, the centre's 0.
     lags: &'a [i32; 5],
-    /// Non-zero when each frame joins the stack.
     live: &'a [u32; 5],
-    /// Each member's neighbour towards the centre.
     neighbours: &'a [u32; 4],
-    /// Each member's mean squared difference to its neighbour.
     differences: &'a [f32; 4],
 }
 
-/// Assigns each live frame a group, a repeat joining the group of the frame it repeats.
-///
-/// Members are placed outwards from the centre, so a neighbour's group is always set first. It
-/// returns the group count.
 #[inline(always)]
 fn merge_repeats(neighbourhood: &Neighbourhood, threshold: f32, groups: &mut [u32; 5]) -> u32 {
     let mut furthest = 0_u32;
@@ -803,10 +742,6 @@ fn has_group(group: u32, looks: u32) -> bool {
     group < looks
 }
 
-/// This pixel's variance of the group means, `ddof = 1`, or 0 with fewer than 2 groups.
-///
-/// It sums squared deviations about the average group mean, which keeps faint grain on bright
-/// content accurate in f32.
 #[inline(always)]
 fn group_variance(aligned: &[f32; 5], live: &[u32; 5], groups: &[u32; 5], looks: u32) -> f32 {
     let mut group_sums = [0.0_f32; STACK_FRAMES as usize];
@@ -847,44 +782,6 @@ fn group_variance(aligned: &[f32; 5], live: &[u32; 5], groups: &[u32; 5], looks:
     if looks >= 2 { variance } else { 0.0 }
 }
 
-/// The gradient of the cell's centre frame at `(x, y)` along `(step_x, step_y)`.
-///
-/// It takes central differences inside the cell and one-sided ones on its edges.
-#[inline(always)]
-fn cell_gradient(pixels: &[f32; ROW_WORDS], x: u32, y: u32, step_x: u32, step_y: u32) -> f32 {
-    let position = x * step_x + y * step_y;
-    let last = CELL_SIZE - 1;
-    let before = if position == 0 { position } else { position - 1 };
-    let after = if position == last { position } else { position + 1 };
-    let span = (after - before) as f32;
-
-    let before_x = if step_x == 1 { before } else { x };
-    let before_y = if step_y == 1 { before } else { y };
-    let after_x = if step_x == 1 { after } else { x };
-    let after_y = if step_y == 1 { after } else { y };
-    let lower = read_unchecked(pixels, before_y * CELL_SIZE + before_x);
-    let upper = read_unchecked(pixels, after_y * CELL_SIZE + after_x);
-
-    (upper - lower) / span
-}
-
-/// The 3x3 box mean of the cell's centre frame at `(x, y)`, repeating the cell's edges.
-///
-/// `box_taps` is 9, the taps the total divides by.
-#[inline(always)]
-fn cell_box_mean(pixels: &[f32; ROW_WORDS], x: u32, y: u32, box_taps: f32) -> f32 {
-    let mut total = 0.0_f32;
-
-    unroll!(TAP in 0..9 => {
-        let column = clamp_to(x as i32 + (TAP % 3) as i32 - 1, CELL_SIZE);
-        let row = clamp_to(y as i32 + (TAP / 3) as i32 - 1, CELL_SIZE);
-        total += read_unchecked(pixels, row * CELL_SIZE + column);
-    });
-
-    total / box_taps
-}
-
-/// Sums the `planes` subgroup partials stored in `slot` of `sums`.
 #[inline(always)]
 fn sum_subgroups(sums: &[f32; SUM_WORDS], slot: u32, planes: u32) -> f32 {
     let base = slot * MAX_SUBGROUPS;
@@ -902,7 +799,6 @@ fn sum_subgroups(sums: &[f32; SUM_WORDS], slot: u32, planes: u32) -> f32 {
     total
 }
 
-/// Returns the minimum of the `planes` subgroup partials stored in `slot` of `sums`.
 #[inline(always)]
 fn min_subgroups(sums: &[f32; SUM_WORDS], slot: u32, planes: u32) -> f32 {
     let base = slot * MAX_SUBGROUPS;
@@ -923,7 +819,6 @@ fn min_subgroups(sums: &[f32; SUM_WORDS], slot: u32, planes: u32) -> f32 {
     low
 }
 
-/// Returns the maximum of the `planes` subgroup partials stored in `slot` of `sums`.
 #[inline(always)]
 fn max_subgroups(sums: &[f32; SUM_WORDS], slot: u32, planes: u32) -> f32 {
     let base = slot * MAX_SUBGROUPS;
@@ -944,65 +839,6 @@ fn max_subgroups(sums: &[f32; SUM_WORDS], slot: u32, planes: u32) -> f32 {
     high
 }
 
-/// Whether frame `second` comes after frame `first`, so each pair is visited once.
-const fn is_later(first: u32, second: u32) -> bool {
-    second > first
-}
-
-/// This pixel's half squared differences, summed over the live frame pairs `gap` frames apart.
-#[inline(always)]
-fn lag_energy(aligned: &[f32; 5], lags: &[i32; 5], live: &[u32; 5], gap: i32) -> f32 {
-    let mut energy = 0.0_f32;
-
-    unroll!(FIRST in 0..5 => {
-        unroll!(SECOND in 0..5 => {
-            if is_later(FIRST, SECOND) {
-                let both = (live[FIRST as usize] & live[SECOND as usize]) != 0;
-                let lag_gap = lags[FIRST as usize] - lags[SECOND as usize];
-                let apart = lag_gap.abs();
-                let difference = aligned[FIRST as usize] - aligned[SECOND as usize];
-                let square = difference * difference;
-                let half_square = square * 0.5;
-                energy += if both & (apart == gap) { half_square } else { 0.0 };
-            }
-        });
-    });
-
-    energy
-}
-
-/// The live frame pairs `gap` frames apart.
-#[inline(always)]
-fn lag_pairs(lags: &[i32; 5], live: &[u32; 5], gap: i32) -> u32 {
-    let mut pairs = 0_u32;
-
-    unroll!(FIRST in 0..5 => {
-        unroll!(SECOND in 0..5 => {
-            if is_later(FIRST, SECOND) {
-                let both = (live[FIRST as usize] & live[SECOND as usize]) != 0;
-                let lag_gap = lags[FIRST as usize] - lags[SECOND as usize];
-                let apart = lag_gap.abs();
-                pairs += if both & (apart == gap) { 1 } else { 0 };
-            }
-        });
-    });
-
-    pairs
-}
-
-/// Half the mean squared difference per pixel of `pairs` frame pairs, NaN with no pair.
-#[inline(always)]
-fn lag_reading(total: f32, pairs: u32) -> f32 {
-    let mut reading = f32::from_bits(NAN_BITS);
-    if pairs > 0 {
-        let samples = (pairs * (CELL_UNITS - 1)) as f32;
-        reading = total / samples;
-    }
-
-    reading
-}
-
-/// The median of the first `count` values, sorting them in place, NaN when `count` is 0.
 #[inline(always)]
 fn median_of(values: &mut [f32; 4], count: u32) -> f32 {
     unroll!(PASS in 0..4 => {

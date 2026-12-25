@@ -78,10 +78,16 @@ const CHROMA_BINS: usize = 1 + CHROMA_SAT_BANDS * CHROMA_HUE_QUADRANTS;
 /// One cell's grain reading and colour, in 8-bit codes or codes squared.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CellSample {
-    /// The grain variance, NaN when the cell has too few looks.
+    /// The spatial-MAD temporal grain variance, NaN when the cell has too few looks.
     pub level: f32,
+    /// Mean orthonormal `8x8` DCT mid-band (`u + v` in `2..=5`) energy, in 8-bit codes squared.
+    pub spatial_mid: f32,
+    /// Mean orthonormal `8x8` DCT fine-band (`u + v` in `6..=12`) energy, in 8-bit codes squared.
+    pub spatial_fine: f32,
     /// The median member speed, in pixels per frame.
     pub motion: f32,
+    /// Mean forward-backward confidence across present uncut members, `-1.0` when none.
+    pub conf_mean: f32,
     /// The mean of the temporal mean.
     pub luma: f32,
     /// The darkest pixel of the temporal mean.

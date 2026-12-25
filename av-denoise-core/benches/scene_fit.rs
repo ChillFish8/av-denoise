@@ -73,7 +73,10 @@ fn synthetic_sample(index: u64) -> CellSample {
 
     CellSample {
         level: level as f32,
+        spatial_mid: level as f32,
+        spatial_fine: level as f32,
         motion: motion as f32,
+        conf_mean: 1.0,
         luma: luma as f32,
         luma_min: (luma - 2.0) as f32,
         luma_max: (luma + 2.0) as f32,

@@ -6,42 +6,36 @@ use crate::collab::geometry::cell_map_len;
 /// A reading holds [FIELDS](crate::noise::scene::cells::cell_fields::FIELDS) values, one per field
 /// index below.
 pub(crate) mod cell_fields {
-    /// The grain level, the per-pixel temporal variance of the merged stack averaged over the cell.
+    /// The grain level, unfiltered spatial-MAD temporal variance of the merged stack.
     ///
     /// It is NaN when the cell has fewer than 2 looks.
     pub const LEVEL: u32 = 0;
-    /// The mean squared gradient of the temporal mean.
-    #[cfg(test)]
-    pub const GRADIENT: u32 = 1;
-    /// The mean squared high-pass of the temporal mean, the mean less its 3x3 box blur.
-    #[cfg(test)]
-    pub const DETAIL: u32 = 2;
+    /// Mean orthonormal `8x8` DCT energy over mid-band frequencies `u + v` in `2..=5`.
+    pub const SPATIAL_MID: u32 = 1;
+    /// Mean orthonormal `8x8` DCT energy over fine-band frequencies `u + v` in `6..=12`.
+    pub const SPATIAL_FINE: u32 = 2;
     /// The median member speed, in pixels per frame.
     pub const MOTION: u32 = 3;
-    /// Half the mean squared difference of members 1 frame apart.
-    #[cfg(test)]
-    pub const LAG1: u32 = 4;
-    /// Half the mean squared difference of members 2 frames apart.
-    #[cfg(test)]
-    pub const LAG2: u32 = 5;
+    /// Mean forward-backward confidence across present uncut members, `-1.0` when none.
+    pub const CONF_MEAN: u32 = 4;
     /// The mean of the temporal mean.
-    pub const LUMA: u32 = 6;
-    pub const LUMA_MIN: u32 = 7;
-    pub const LUMA_MAX: u32 = 8;
+    pub const LUMA: u32 = 5;
+    pub const LUMA_MIN: u32 = 6;
+    pub const LUMA_MAX: u32 = 7;
     /// The cell's mean Cb, 128 until the cell colour pass writes it.
-    pub const CB: u32 = 9;
+    pub const CB: u32 = 8;
     /// The cell's mean Cr, 128 until the cell colour pass writes it.
-    pub const CR: u32 = 10;
+    pub const CR: u32 = 9;
     /// The independent members of the stack, the centre included.
-    pub const LOOKS: u32 = 11;
-    pub const FIELDS: u32 = 12;
+    pub const LOOKS: u32 = 10;
+    pub const FIELDS: u32 = 11;
 }
 
-/// The lowest 8-bit TV code a cell may touch and still join the fit.
-const CLIP_LOW_CODE: f64 = 17.0;
+/// The lowest 8-bit TV luma code (true black clip level).
+const CLIP_LOW_CODE: f64 = 16.0;
 
-/// The highest 8-bit TV code a cell may touch and still join the fit.
-const CLIP_HIGH_CODE: f64 = 234.0;
+/// The highest 8-bit TV luma code (true white clip level).
+const CLIP_HIGH_CODE: f64 = 235.0;
 
 /// The lowest 8-bit TV chroma code.
 const CHROMA_CLIP_LOW_CODE: f64 = 16.0;
@@ -49,22 +43,20 @@ const CHROMA_CLIP_LOW_CODE: f64 = 16.0;
 /// The highest 8-bit TV chroma code.
 const CHROMA_CLIP_HIGH_CODE: f64 = 240.0;
 
-/// The 8-bit TV black level.
-const TV_BLACK: f64 = 16.0;
-
-/// The 8-bit TV luma span, from black to white.
-const TV_SPAN: f64 = 219.0;
-
 /// The largest 8-bit code, the scale cell readings use.
 const CODE_MAX: f64 = 255.0;
 
 /// The clip limits of a `bit_depth`-bit video, in the 8-bit codes cell readings use.
 ///
-/// They are 17 and 234 in 8-bit TV range, the same levels in TV range at other depths, and those
-/// levels mapped from TV to full range for full-range video.
+/// They are 16 and 235 in 8-bit TV range, scaled by bit depth at other TV depths, and 0 and 255
+/// for full-range video.
 pub(crate) fn clip_limits(bit_depth: u32, full_range: bool) -> (f32, f32) {
-    let low = clip_level(CLIP_LOW_CODE, bit_depth, full_range);
-    let high = clip_level(CLIP_HIGH_CODE, bit_depth, full_range);
+    if full_range {
+        return (0.0, CODE_MAX as f32);
+    }
+
+    let low = tv_code_level(CLIP_LOW_CODE, bit_depth);
+    let high = tv_code_level(CLIP_HIGH_CODE, bit_depth);
 
     (low as f32, high as f32)
 }
@@ -82,14 +74,6 @@ pub(crate) fn chroma_clip_limits(bit_depth: u32, full_range: bool) -> (f32, f32)
     let high = tv_code_level(CHROMA_CLIP_HIGH_CODE, bit_depth);
 
     (low as f32, high as f32)
-}
-
-fn clip_level(code: f64, bit_depth: u32, full_range: bool) -> f64 {
-    if full_range {
-        return (code - TV_BLACK) * CODE_MAX / TV_SPAN;
-    }
-
-    tv_code_level(code, bit_depth)
 }
 
 fn tv_code_level(code: f64, bit_depth: u32) -> f64 {

@@ -10518,7 +10518,7 @@ pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd530be7fd6242ebe,
+    source_hash: 0xed49266db14b90c1,
 };
 
 pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
@@ -10535,7 +10535,7 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/noise/scene_cell_readings.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(NOISE_MSL_DICTIONARY),
-    spec_ids: &[0, 1],
+    spec_ids: &[0],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000100,
     push_bytes: 112,
@@ -10543,7 +10543,7 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x29a1bc61cd5b6266,
+    source_hash: 0xccc2848019f8a5d9,
 };
 
 pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
@@ -10568,7 +10568,7 @@ pub(crate) const SCENE_MAP_PREDICT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x75273790adf0d6b7,
+    source_hash: 0x6632d287c480a204,
 };
 
 #[cfg(test)]
