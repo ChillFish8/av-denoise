@@ -32,6 +32,16 @@ pub(crate) const REMOVED_BIN_WORDS: usize = 3;
 pub(crate) const FRAME_REMOVED_LEN: usize = REMOVED_BINS * REMOVED_BIN_WORDS;
 /// Values in one cell's removed-grain partial (`[count, sum, sum_sq, bin]`).
 pub(crate) const REMOVED_PARTIAL_LEN: usize = 4;
+/// Minimum chunk mean calm weight required to split a scene segment on sigma drift.
+pub(crate) const MIN_SPLIT_CALM: f64 = 0.50;
+/// Lower clamp on per-frame calm weights in weighted medians.
+pub(crate) const MIN_FRAME_CALM_WEIGHT: f64 = 0.05;
+/// Headroom multiplier for the smooth-cell removed-grain variance ceiling.
+pub(crate) const REMOVED_CEILING_KAPPA: f64 = 1.08;
+/// Minimum smooth pixels in a luma bin for it to contribute to a knot's removed-grain ceiling.
+pub(crate) const MIN_REMOVED_BIN_PIXELS: f64 = 1_024.0;
+/// Minimum total smooth pixels supporting a knot (or chroma bin 0) before applying the ceiling.
+pub(crate) const MIN_REMOVED_KNOT_PIXELS: f64 = 4_096.0;
 /// Threads per cube that reduce one lane of every cell's partial.
 pub(crate) const REDUCE_THREADS: u32 = 128;
 pub(crate) const MAX_LAG_Y: i32 = 3;

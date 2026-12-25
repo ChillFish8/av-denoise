@@ -16,11 +16,10 @@ use super::{
     REGRESSION_FACTOR,
     UnitMeasurement,
 };
-use crate::grain::chunk::TableSums;
+use crate::grain::chunk::{GrainChunk, TableSums};
 use crate::grain::consts::{CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
-use crate::grain::curve_guard::guarded_curve_median;
 use crate::grain::repeat::SeedScorer;
-use crate::grain::segment::{chunk_luma_sigmas, pooled_record};
+use crate::grain::segment::{chunk_luma_sigmas_with_calm, pooled_record, weighted_curve_median};
 
 pub(super) struct ParsedMeasurement {
     pub(super) luma_table: TableSums,
@@ -322,15 +321,24 @@ impl ClosedLoopFitter {
 pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> ParsedMeasurement {
     let mut luma_table = TableSums::zeroed();
     let mut luma_sigmas = Vec::new();
+    let mut luma_sigma_weights = Vec::new();
     let mut luma_curves = Vec::new();
+    let mut luma_curve_weights = Vec::new();
     for chunk in &m.luma_chunks {
         luma_table.add(&chunk.summed_table());
-        let (s, c) = chunk_luma_sigmas(chunk);
+        let (s, sw, c, cw) = chunk_luma_sigmas_with_calm(chunk);
         luma_sigmas.extend(s);
+        luma_sigma_weights.extend(sw);
         luma_curves.extend(c);
+        luma_curve_weights.extend(cw);
     }
 
-    let meas_luma = guarded_curve_median(&luma_curves, &luma_sigmas);
+    let meas_luma = weighted_curve_median(
+        &luma_curves,
+        &luma_curve_weights,
+        &luma_sigmas,
+        &luma_sigma_weights,
+    );
     let luma_meas_spec = pooled_record(&luma_table, edges).and_then(|rec| spectrum_from_record(&rec));
 
     let hist_total: u64 = m.luma_histogram.iter().sum();
@@ -355,13 +363,21 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
         if !m.chroma_chunks.is_empty() {
             let mut tables = [TableSums::zeroed(), TableSums::zeroed()];
             let mut sigmas = [Vec::new(), Vec::new()];
+            let mut sigma_weights = [Vec::new(), Vec::new()];
             let mut curves = [Vec::new(), Vec::new()];
-            for chunk in &m.chroma_chunks {
+            let mut curve_weights = [Vec::new(), Vec::new()];
+            for (chunk_idx, chunk) in m.chroma_chunks.iter().enumerate() {
                 for (p, table) in tables.iter_mut().enumerate() {
                     table.add(&chunk.summed_chroma_table(p));
                 }
+                let calm = m
+                    .luma_chunks
+                    .get(chunk_idx)
+                    .map(GrainChunk::frame_calm_weights)
+                    .unwrap_or_default();
                 let (frames, _) = chunk.frame_sigma.as_chunks::<CHROMA_SIGMA_LEN>();
-                for frame in frames {
+                for (frame_idx, frame) in frames.iter().enumerate() {
+                    let weight = calm.get(frame_idx).copied().unwrap_or(1.0);
                     for p in 0..CHROMA_PLANES {
                         let s = f64::from(frame[p]);
                         let start = CHROMA_PLANES + p * CURVE_KNOTS;
@@ -373,15 +389,17 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
                         let c_pos = c.iter().all(|v| v.is_finite()) && c.iter().any(|&v| v > 0.0);
                         if s_pos {
                             sigmas[p].push(s);
+                            sigma_weights[p].push(weight);
                         }
                         if s_pos || c_pos {
                             curves[p].push(c);
+                            curve_weights[p].push(weight);
                         }
                     }
                 }
             }
-            let cb_med = guarded_curve_median(&curves[0], &sigmas[0]);
-            let cr_med = guarded_curve_median(&curves[1], &sigmas[1]);
+            let cb_med = weighted_curve_median(&curves[0], &curve_weights[0], &sigmas[0], &sigma_weights[0]);
+            let cr_med = weighted_curve_median(&curves[1], &curve_weights[1], &sigmas[1], &sigma_weights[1]);
             let meas_c = cb_med.zip(cr_med).map(|(cb, cr)| [cb, cr]);
             let mut pop_c = [[false; CURVE_KNOTS]; CHROMA_PLANES];
             if let Some(mc) = meas_c {

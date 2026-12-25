@@ -11,7 +11,7 @@ use super::{
     TargetUnit,
     UnitSnapshot,
 };
-use crate::grain::chroma::{ChromaParts, ChromaTexture, chroma_parts, chroma_texture_of};
+use crate::grain::chroma::{ChromaParts, ChromaTexture, chroma_parts_with_calm, chroma_texture_with_source};
 use crate::grain::chunk::TableSums;
 use crate::grain::consts::{
     AR_COEFFS,
@@ -23,13 +23,21 @@ use crate::grain::consts::{
     LAG_COUNT,
     STRENGTH_GROUPS,
 };
-use crate::grain::curve_guard::guarded_curve_median;
-use crate::grain::fit::{bucket_edges, undo_mean_removal};
-use crate::grain::guard::{ReconciledAr, reconcile_ar_and_shift, solve_safe_luma_ar};
+use crate::grain::fit::bucket_edges;
+use crate::grain::guard::{ReconciledAr, reconcile_ar_and_shift};
 use crate::grain::modes::{GrainMode, GrainRun, grain_runs};
 use crate::grain::repeat::{ChromaTemplateCache, SeedScorer, SeedScores};
 use crate::grain::seeds::{FGSE_SEEDS, SeedSigmas};
-use crate::grain::segment::{BAND_HIGH, BAND_LOW, SceneGrain, anchor_std_of, pooled_record, segment_scene};
+use crate::grain::segment::{
+    BAND_HIGH,
+    BAND_LOW,
+    SceneGrain,
+    anchor_std_of,
+    apply_removed_ceiling_luma,
+    segment_scene,
+    solve_luma_weights_with_source,
+    weighted_curve_median,
+};
 use crate::grain::table::FitOptions;
 use crate::grain::template::ChromaPlane;
 
@@ -38,6 +46,7 @@ struct InitPart {
     last_frame: u64,
     scene: usize,
     table: TableSums,
+    spatial_table: TableSums,
     strength: Option<[f64; CURVE_KNOTS]>,
     luma_weights: Option<[f64; AR_COEFFS]>,
     chroma: [ChromaParts; CHROMA_PLANES],
@@ -349,17 +358,27 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
     let mut parts = Vec::new();
     for (scene_idx, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
-            let strength = guarded_curve_median(&segment.curves, &segment.sigmas);
-            let luma_weights = pooled_record(&segment.table, edges).and_then(|rec| {
-                let corrected = undo_mean_removal(&rec);
-                solve_safe_luma_ar(&corrected, options.fine_noise)
-            });
+            let strength = weighted_curve_median(
+                &segment.curves,
+                &segment.curve_calm_weights,
+                &segment.sigmas,
+                &segment.calm_weights,
+            )
+            .map(|curve| apply_removed_ceiling_luma(curve, &segment.removed));
+            let luma_weights = solve_luma_weights_with_source(
+                &segment.table,
+                &segment.spatial_table,
+                false,
+                edges,
+                options.fine_noise,
+            );
             let chroma = if options.chroma {
                 let covered = scene
                     .chroma_chunks
                     .get(segment.chunks.clone())
                     .unwrap_or_default();
-                chroma_parts(covered, edges)
+                let luma_covered = scene.chunks.get(segment.chunks.clone()).unwrap_or_default();
+                chroma_parts_with_calm(covered, luma_covered, edges)
             } else {
                 Default::default()
             };
@@ -368,6 +387,7 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
                 last_frame: segment.last_frame,
                 scene: scene_idx,
                 table: segment.table,
+                spatial_table: segment.spatial_table,
                 strength,
                 luma_weights,
                 chroma,
@@ -426,21 +446,22 @@ fn pool_run_weights(
 ) -> RunPooledWeights {
     let in_run = |p: &InitPart| p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
+    let mut luma_spatial = TableSums::zeroed();
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
 
     for part in parts.iter().filter(|p| in_run(p)) {
         luma.add(&part.table);
+        luma_spatial.add(&part.spatial_table);
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
+            chroma_spatial[slot].add(&plane.spatial_table);
         }
     }
 
-    let pooled_luma_w = pooled_record(&luma, edges).and_then(|rec| {
-        let corrected = undo_mean_removal(&rec);
-        solve_safe_luma_ar(&corrected, options.fine_noise)
-    });
-    let cb = chroma_texture_of(&chroma_sums[0], edges);
-    let cr = chroma_texture_of(&chroma_sums[1], edges);
+    let pooled_luma_w = solve_luma_weights_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
+    let cb = chroma_texture_with_source(&chroma_sums[0], &chroma_spatial[0], true, edges);
+    let cr = chroma_texture_with_source(&chroma_sums[1], &chroma_spatial[1], true, edges);
 
     RunPooledWeights {
         luma: pooled_luma_w,
@@ -468,7 +489,9 @@ fn build_frozen_run_state(
     let in_group =
         |p: &InitPart| p.scene == scene && p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
+    let mut luma_spatial = TableSums::zeroed();
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
     let mut max_luma = [0.0f64; CURVE_KNOTS];
     let mut max_cb = [0.0f64; CURVE_KNOTS];
     let mut max_cr = [0.0f64; CURVE_KNOTS];
@@ -479,8 +502,10 @@ fn build_frozen_run_state(
             continue;
         }
         luma.add(&part.table);
+        luma_spatial.add(&part.spatial_table);
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
+            chroma_spatial[slot].add(&plane.spatial_table);
         }
         if let Some(curve) = borrow_part(parts, index, |part| part.strength) {
             for (slot, &v) in max_luma.iter_mut().zip(&curve) {
@@ -502,10 +527,7 @@ fn build_frozen_run_state(
     }
 
     let first_part = parts.iter().position(in_group);
-    let scene_luma_w = pooled_record(&luma, edges).and_then(|rec| {
-        let corrected = undo_mean_removal(&rec);
-        solve_safe_luma_ar(&corrected, options.fine_noise)
-    });
+    let scene_luma_w = solve_luma_weights_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
     let luma_w = scene_luma_w
         .or_else(|| run_pooled.and_then(|rp| rp.luma))
         .or_else(|| first_part.and_then(|first| borrow_part(parts, first, |part| part.luma_weights)));
@@ -513,10 +535,10 @@ fn build_frozen_run_state(
         return Ok(None);
     };
 
-    let cb_tex = chroma_texture_of(&chroma_sums[0], edges)
+    let cb_tex = chroma_texture_with_source(&chroma_sums[0], &chroma_spatial[0], true, edges)
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[0]))
         .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[0].texture)));
-    let cr_tex = chroma_texture_of(&chroma_sums[1], edges)
+    let cr_tex = chroma_texture_with_source(&chroma_sums[1], &chroma_spatial[1], true, edges)
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[1]))
         .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[1].texture)));
 

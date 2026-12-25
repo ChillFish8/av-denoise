@@ -13,20 +13,27 @@ use self::plan::{
     segment_chroma,
 };
 use super::chroma::{ChromaParts, ChromaScaling, ChromaTexture};
-use super::chunk::{GrainChunk, TableSums};
+use super::chunk::{GrainChunk, RemovedSums, TableSums};
 use super::consts::{
     AR_COEFFS,
     BUCKETS_PER_GROUP,
     CHROMA_PLANES,
     CURVE_KNOTS,
+    CURVE_LUMA_KNOTS,
     DRIFT,
     LAG_COUNT,
     LUMA_SIGMA_LEN,
     MIN_AR_PIXELS,
+    MIN_FRAME_CALM_WEIGHT,
+    MIN_REMOVED_BIN_PIXELS,
+    MIN_REMOVED_KNOT_PIXELS,
+    MIN_SPLIT_CALM,
+    REMOVED_BINS,
+    REMOVED_CEILING_KAPPA,
     STRENGTH_GROUPS,
 };
-use super::curve_guard::guarded_curve_median;
-use super::fit::{bucket_edges, undo_mean_removal};
+use super::curve_guard::guard_leveraged_curve;
+use super::fit::{bucket_edges, undo_mean_removal, undo_plane_removal_16};
 use super::guard::{ReconciledAr, solve_safe_luma_ar};
 use super::modes::GrainRun;
 #[cfg(test)]
@@ -53,12 +60,20 @@ pub(crate) struct Segment {
     pub last_frame: u64,
     /// The indices of the scene's chunks the segment covers.
     pub chunks: Range<usize>,
-    /// The table statistics of every chunk in the segment, summed.
+    /// The temporal table statistics of every chunk in the segment, summed.
     pub table: TableSums,
+    /// The `16x16` spatial AR table statistics of every chunk in the segment, summed.
+    pub spatial_table: TableSums,
+    /// The smooth-cell removed-grain bin sums of every chunk in the segment, summed.
+    pub removed: RemovedSums,
     /// Positive luma frame sigmas collected from the segment's chunks.
     pub sigmas: Vec<f64>,
+    /// Calm weights aligned with `sigmas`.
+    pub calm_weights: Vec<f64>,
     /// Per-frame 5-knot luma curves collected from the segment's chunks.
     pub curves: Vec<[f64; CURVE_KNOTS]>,
+    /// Calm weights aligned with `curves`.
+    pub curve_calm_weights: Vec<f64>,
 }
 
 /// One table entry's parameters.
@@ -103,9 +118,12 @@ pub(super) struct Parts {
     pub(super) first_frame: u64,
     pub(super) last_frame: u64,
     pub(super) scene: usize,
-    /// The segment's summed luma table statistics.
+    /// The segment's summed luma temporal table statistics.
     pub(super) table: TableSums,
-    /// Per-knot median luma curve, `None` when the segment has no positive sigma readings.
+    /// The segment's summed luma `16x16` spatial AR table statistics.
+    pub(super) spatial_table: TableSums,
+    /// Per-knot calm-weighted median luma curve (capped by removed grain), `None` when the segment
+    /// has no positive sigma readings.
     pub(super) strength: Option<[f64; CURVE_KNOTS]>,
     pub(super) texture: Option<Texture>,
     /// The Cb and then the Cr plane's own measurements, all missing when chroma is off.
@@ -151,12 +169,19 @@ pub(crate) struct EntryPlan {
     chroma: Option<[ChromaScaling; CHROMA_PLANES]>,
 }
 
-/// Extracts positive luma frame sigmas and 5-knot curves from one luma chunk.
-pub(crate) fn chunk_luma_sigmas(chunk: &GrainChunk) -> (Vec<f64>, Vec<[f64; CURVE_KNOTS]>) {
+/// Extracts positive luma frame sigmas, 5-knot curves, and aligned calm weights from one luma
+/// chunk.
+pub(crate) fn chunk_luma_sigmas_with_calm(
+    chunk: &GrainChunk,
+) -> (Vec<f64>, Vec<f64>, Vec<[f64; CURVE_KNOTS]>, Vec<f64>) {
     let mut sigmas = Vec::new();
+    let mut sigma_weights = Vec::new();
     let mut curves = Vec::new();
+    let mut curve_weights = Vec::new();
+    let calm = chunk.frame_calm_weights();
     let (frames, _) = chunk.frame_sigma.as_chunks::<LUMA_SIGMA_LEN>();
-    for frame in frames {
+    for (frame_index, frame) in frames.iter().enumerate() {
+        let weight = calm.get(frame_index).copied().unwrap_or(1.0);
         let sigma = f64::from(frame[0]);
         let mut curve = [0.0_f64; CURVE_KNOTS];
         for (slot, &value) in curve.iter_mut().zip(&frame[1..]) {
@@ -168,14 +193,161 @@ pub(crate) fn chunk_luma_sigmas(chunk: &GrainChunk) -> (Vec<f64>, Vec<[f64; CURV
             curve.iter().all(|value| value.is_finite()) && curve.iter().any(|&value| value > 0.0);
         if sigma_positive {
             sigmas.push(sigma);
+            sigma_weights.push(weight);
         }
 
         if sigma_positive || curve_positive {
             curves.push(curve);
+            curve_weights.push(weight);
         }
     }
 
-    (sigmas, curves)
+    (sigmas, sigma_weights, curves, curve_weights)
+}
+
+/// Weighted median of `values` using per-entry `weights` clamped to `MIN_FRAME_CALM_WEIGHT..=1.0`.
+pub(crate) fn weighted_median(values: &[f64], weights: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+
+    let mut pairs: Vec<(f64, f64)> = values
+        .iter()
+        .enumerate()
+        .map(|(index, &value)| {
+            let raw_weight = weights.get(index).copied().unwrap_or(1.0);
+            let weight = if raw_weight.is_finite() {
+                raw_weight.clamp(MIN_FRAME_CALM_WEIGHT, 1.0)
+            } else {
+                1.0
+            };
+            (value, weight)
+        })
+        .collect();
+    pairs.sort_by(|left, right| left.0.total_cmp(&right.0));
+
+    let total_weight: f64 = pairs.iter().map(|&(_, weight)| weight).sum();
+    let half = 0.5 * total_weight;
+    let tie_eps = 1.0e-12 * total_weight;
+    let mut cumulative = 0.0;
+    for (index, &(value, weight)) in pairs.iter().enumerate() {
+        cumulative += weight;
+        if (cumulative - half).abs() <= tie_eps {
+            if let Some(&(next_value, _)) = pairs.get(index + 1) {
+                return Some(0.5 * (value + next_value));
+            }
+            return Some(value);
+        }
+        if cumulative > half {
+            return Some(value);
+        }
+    }
+
+    pairs.last().map(|&(value, _)| value)
+}
+
+/// Per-knot calm-weighted median of `curves`, followed by [guard_leveraged_curve] as a harmless
+/// safeguard for legacy `.avds` v2.0 files.
+pub(crate) fn weighted_curve_median(
+    curves: &[[f64; CURVE_KNOTS]],
+    curve_weights: &[f64],
+    sigmas: &[f64],
+    sigma_weights: &[f64],
+) -> Option<[f64; CURVE_KNOTS]> {
+    if curves.is_empty() {
+        return None;
+    }
+
+    let mut result = [0.0_f64; CURVE_KNOTS];
+    let mut scratch = Vec::with_capacity(curves.len());
+    for (knot, slot) in result.iter_mut().enumerate() {
+        scratch.clear();
+        for curve in curves {
+            scratch.push(curve[knot]);
+        }
+        *slot = weighted_median(&scratch, curve_weights)?;
+    }
+
+    let frame_sigma = weighted_median(sigmas, sigma_weights);
+    Some(guard_leveraged_curve(result, frame_sigma))
+}
+
+/// Tent weight in `0.0..=1.0` of 8-bit luma `luma_code` at knot `knot` of [CURVE_LUMA_KNOTS].
+fn knot_weight(luma_code: f64, knot: usize) -> f64 {
+    let center = f64::from(CURVE_LUMA_KNOTS[knot]);
+    if luma_code <= center {
+        if knot == 0 {
+            return 1.0;
+        }
+        let left = f64::from(CURVE_LUMA_KNOTS[knot - 1]);
+        ((luma_code - left) / (center - left)).clamp(0.0, 1.0)
+    } else {
+        if knot + 1 >= CURVE_KNOTS {
+            return 1.0;
+        }
+        let right = f64::from(CURVE_LUMA_KNOTS[knot + 1]);
+        ((right - luma_code) / (right - center)).clamp(0.0, 1.0)
+    }
+}
+
+/// Caps each luma curve knot by `REMOVED_CEILING_KAPPA` times the smooth-cell removed-grain std
+/// whenever supporting luma bins meet the pixel floors.
+pub(crate) fn apply_removed_ceiling_luma(
+    mut curve: [f64; CURVE_KNOTS],
+    removed: &RemovedSums,
+) -> [f64; CURVE_KNOTS] {
+    for (knot, slot) in curve.iter_mut().enumerate() {
+        let mut total_count = 0.0;
+        let mut weighted_var = 0.0;
+        for bin in 0..REMOVED_BINS {
+            let luma_center = (bin as f64 + 0.5) * 255.0 / REMOVED_BINS as f64;
+            if knot_weight(luma_center, knot) < 0.25 {
+                continue;
+            }
+            let count = removed.count[bin];
+            if !count.is_finite() || count < MIN_REMOVED_BIN_PIXELS {
+                continue;
+            }
+            let sum = removed.sum[bin];
+            let sum_sq = removed.sum_sq[bin];
+            let variance = ((sum_sq - sum * sum / count).max(0.0)) / (count - 1.0);
+            if variance.is_finite() {
+                total_count += count;
+                weighted_var += count * variance;
+            }
+        }
+
+        if total_count >= MIN_REMOVED_KNOT_PIXELS {
+            let ceiling = REMOVED_CEILING_KAPPA * (weighted_var / total_count).sqrt();
+            if ceiling.is_finite() && ceiling > 0.0 {
+                *slot = slot.min(ceiling);
+            }
+        }
+    }
+
+    curve
+}
+
+/// Caps all five chroma curve knots by `REMOVED_CEILING_KAPPA` times the pooled bin-0 smooth-cell
+/// removed-grain std whenever bin 0 meets [MIN_REMOVED_KNOT_PIXELS].
+pub(crate) fn apply_removed_ceiling_chroma(
+    mut curve: [f64; CURVE_KNOTS],
+    removed: &RemovedSums,
+) -> [f64; CURVE_KNOTS] {
+    let count = removed.count[0];
+    if count.is_finite() && count >= MIN_REMOVED_KNOT_PIXELS {
+        let sum = removed.sum[0];
+        let sum_sq = removed.sum_sq[0];
+        let variance = ((sum_sq - sum * sum / count).max(0.0)) / (count - 1.0);
+        let ceiling = REMOVED_CEILING_KAPPA * variance.sqrt();
+        if ceiling.is_finite() && ceiling > 0.0 {
+            for slot in &mut curve {
+                *slot = slot.min(ceiling);
+            }
+        }
+    }
+
+    curve
 }
 
 /// Median of a slice of values, `None` when empty.
@@ -190,6 +362,7 @@ pub(crate) fn slice_median(values: &[f64]) -> Option<f64> {
 }
 
 /// Per-knot median of a list of 5-knot curves, `None` when empty.
+#[cfg(test)]
 pub(crate) fn curve_median(curves: &[[f64; CURVE_KNOTS]]) -> Option<[f64; CURVE_KNOTS]> {
     if curves.is_empty() {
         return None;
@@ -209,7 +382,7 @@ pub(crate) fn curve_median(curves: &[[f64; CURVE_KNOTS]]) -> Option<[f64; CURVE_
     Some(result)
 }
 
-/// Splits a scene into segments, closing one when a chunk's grain drifts past [DRIFT].
+/// Splits a scene into segments, closing one when a calm chunk's grain drifts past [DRIFT].
 pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
     let mut segments: Vec<Segment> = Vec::new();
     let mut next_frame = scene.first_frame;
@@ -220,10 +393,21 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
         next_frame = chunk_last + 1;
 
         let table = chunk.summed_table();
-        let (sigmas, curves) = chunk_luma_sigmas(chunk);
+        let spatial_table = chunk.summed_spatial_table();
+        let removed = chunk.summed_removed();
+        let chunk_calm = chunk.frame_calm_weights();
+        let chunk_mean_calm = if chunk_calm.is_empty() {
+            1.0
+        } else {
+            chunk_calm.iter().sum::<f64>() / chunk_calm.len() as f64
+        };
+        let (sigmas, calm_weights, curves, curve_calm_weights) = chunk_luma_sigmas_with_calm(chunk);
         let starts_new = match segments.last() {
             None => true,
-            Some(open) => drifted(&open.sigmas, &sigmas),
+            Some(open) => {
+                chunk_mean_calm >= MIN_SPLIT_CALM
+                    && drifted(&open.sigmas, &open.calm_weights, &sigmas, &calm_weights)
+            },
         };
         if starts_new {
             segments.push(Segment {
@@ -231,8 +415,12 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
                 last_frame: chunk_last,
                 chunks: index..index + 1,
                 table,
+                spatial_table,
+                removed,
                 sigmas,
+                calm_weights,
                 curves,
+                curve_calm_weights,
             });
             continue;
         }
@@ -241,16 +429,20 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
         open.last_frame = chunk_last;
         open.chunks.end = index + 1;
         open.table.add(&table);
+        open.spatial_table.add(&spatial_table);
+        open.removed.add(&removed);
         open.sigmas.extend(sigmas);
+        open.calm_weights.extend(calm_weights);
         open.curves.extend(curves);
+        open.curve_calm_weights.extend(curve_calm_weights);
     }
 
     segments
 }
 
-fn drifted(open_sigmas: &[f64], chunk_sigmas: &[f64]) -> bool {
-    let open_median = slice_median(open_sigmas);
-    let chunk_median = slice_median(chunk_sigmas);
+fn drifted(open_sigmas: &[f64], open_weights: &[f64], chunk_sigmas: &[f64], chunk_weights: &[f64]) -> bool {
+    let open_median = weighted_median(open_sigmas, open_weights);
+    let chunk_median = weighted_median(chunk_sigmas, chunk_weights);
     let (Some(open_median), Some(chunk_median)) = (open_median, chunk_median) else {
         return false;
     };
@@ -259,18 +451,44 @@ fn drifted(open_sigmas: &[f64], chunk_sigmas: &[f64]) -> bool {
     !(1.0 / DRIFT..=DRIFT).contains(&ratio)
 }
 
-/// The texture solved from the strength groups anchored to `stats`'s own pixel histogram.
-///
-/// The pooled record has its cell-mean bias undone before the solve. The table's weights are solved
-/// with spectral safeguards and fine-noise backoff when `fine_noise > 0`.
-pub(super) fn texture_of(stats: &TableSums, edges: &[f32], fine_noise: f64) -> Option<Texture> {
-    let record = pooled_record(stats, edges)?;
-    let corrected = undo_mean_removal(&record);
-    let weights = solve_safe_luma_ar(&corrected, fine_noise)?;
+/// Solves luma AR weights from either `spatial` (`16x16` plane-detrended) or `temporal` (`8x8`
+/// mean-removed) autocovariance tables, preferring `spatial` when `prefer_spatial` is true and
+/// falling back to the other source on `None`.
+pub(crate) fn solve_luma_weights_with_source(
+    temporal: &TableSums,
+    spatial: &TableSums,
+    prefer_spatial: bool,
+    edges: &[f32],
+    fine_noise: f64,
+) -> Option<[f64; AR_COEFFS]> {
+    let solve_spatial = || {
+        let record = pooled_record(spatial, edges)?;
+        let corrected = undo_plane_removal_16(&record);
+        solve_safe_luma_ar(&corrected, fine_noise)
+    };
+    let solve_temporal = || {
+        let record = pooled_record(temporal, edges)?;
+        let corrected = undo_mean_removal(&record);
+        solve_safe_luma_ar(&corrected, fine_noise)
+    };
 
-    Some(Texture {
-        table_weights: weights,
-    })
+    if prefer_spatial {
+        solve_spatial().or_else(solve_temporal)
+    } else {
+        solve_temporal().or_else(solve_spatial)
+    }
+}
+
+/// Dual-source wrapper returning a [Texture] for `segment/plan.rs`.
+pub(super) fn solve_texture_with_source(
+    temporal: &TableSums,
+    spatial: &TableSums,
+    prefer_spatial: bool,
+    edges: &[f32],
+    fine_noise: f64,
+) -> Option<Texture> {
+    let table_weights = solve_luma_weights_with_source(temporal, spatial, prefer_spatial, edges, fine_noise)?;
+    Some(Texture { table_weights })
 }
 
 /// Pixel-weighted median std interpolated in log-std directly from `stats`'s group pixel counts.
@@ -487,8 +705,20 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
     let mut parts = Vec::new();
     for (scene_index, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
-            let strength = guarded_curve_median(&segment.curves, &segment.sigmas);
-            let texture = texture_of(&segment.table, edges, options.fine_noise);
+            let strength = weighted_curve_median(
+                &segment.curves,
+                &segment.curve_calm_weights,
+                &segment.sigmas,
+                &segment.calm_weights,
+            )
+            .map(|curve| apply_removed_ceiling_luma(curve, &segment.removed));
+            let texture = solve_texture_with_source(
+                &segment.table,
+                &segment.spatial_table,
+                false,
+                edges,
+                options.fine_noise,
+            );
             let chroma = if options.chroma {
                 segment_chroma(scene, &segment, edges)
             } else {
@@ -500,6 +730,7 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
                 last_frame: segment.last_frame,
                 scene: scene_index,
                 table: segment.table,
+                spatial_table: segment.spatial_table,
                 strength,
                 texture,
                 chroma,

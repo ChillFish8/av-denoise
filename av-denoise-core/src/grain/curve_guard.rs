@@ -1,4 +1,5 @@
 use super::consts::CURVE_KNOTS;
+#[cfg(test)]
 use super::segment::{curve_median, slice_median};
 
 /// Minimum boundary-to-adjacent log-sigma jump before the lever-arm guard engages (`1.5x`).
@@ -80,6 +81,7 @@ pub(crate) fn guard_leveraged_curve(
 
 /// Computes the per-knot median of `curves` and applies [guard_leveraged_curve] anchored by the
 /// median of `sigmas`.
+#[cfg(test)]
 pub(crate) fn guarded_curve_median(
     curves: &[[f64; CURVE_KNOTS]],
     sigmas: &[f64],

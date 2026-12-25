@@ -10,15 +10,15 @@ use super::{
     SceneGrain,
     Segment,
     Texture,
-    texture_of,
+    solve_texture_with_source,
 };
 use crate::grain::chroma::{
     ChromaFit,
     ChromaParts,
     ChromaTexture,
-    chroma_parts,
+    chroma_parts_with_calm,
     chroma_scaling_with_coeffs,
-    chroma_texture_of,
+    chroma_texture_with_source,
 };
 use crate::grain::chunk::TableSums;
 use crate::grain::consts::{CHROMA_PLANES, CURVE_KNOTS, CURVE_LUMA_KNOTS};
@@ -69,17 +69,21 @@ fn pool_run_textures(
 ) -> RunPooledTextures {
     let in_run = |part: &Parts| part.first_frame <= run.last_frame && part.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
+    let mut luma_spatial = TableSums::zeroed();
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
     for part in parts.iter().filter(|part| in_run(part)) {
         luma.add(&part.table);
+        luma_spatial.add(&part.spatial_table);
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
+            chroma_spatial[slot].add(&plane.spatial_table);
         }
     }
 
-    let luma_texture = texture_of(&luma, edges, options.fine_noise);
-    let cb = chroma_texture_of(&chroma[0], edges);
-    let cr = chroma_texture_of(&chroma[1], edges);
+    let luma_texture = solve_texture_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
+    let cb = chroma_texture_with_source(&chroma[0], &chroma_spatial[0], true, edges);
+    let cr = chroma_texture_with_source(&chroma[1], &chroma_spatial[1], true, edges);
 
     RunPooledTextures {
         luma: luma_texture,
@@ -103,26 +107,32 @@ fn frozen_scene_texture(
         part.scene == scene && part.first_frame <= run.last_frame && part.last_frame >= run.first_frame
     };
     let mut luma = TableSums::zeroed();
+    let mut luma_spatial = TableSums::zeroed();
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
     for part in parts.iter().filter(|part| in_group(part)) {
         luma.add(&part.table);
+        luma_spatial.add(&part.spatial_table);
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
+            chroma_spatial[slot].add(&plane.spatial_table);
         }
     }
 
     let first_part = parts.iter().position(in_group);
-    let scene_luma = texture_of(&luma, edges, options.fine_noise);
+    let scene_luma = solve_texture_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
     let luma_texture = scene_luma
         .or(run_pooled.luma)
         .or_else(|| first_part.and_then(|first| borrow(parts, first, |part| part.texture)));
 
     let [cb_sums, cr_sums] = &chroma;
+    let [cb_spatial, cr_spatial] = &chroma_spatial;
     let cb = frozen_scene_plane_texture(
         parts,
         first_part,
         ChromaPlane::Cb,
         cb_sums,
+        cb_spatial,
         run_pooled.chroma[0],
         edges,
     );
@@ -131,6 +141,7 @@ fn frozen_scene_texture(
         first_part,
         ChromaPlane::Cr,
         cr_sums,
+        cr_spatial,
         run_pooled.chroma[1],
         edges,
     );
@@ -197,11 +208,12 @@ fn frozen_scene_plane_texture(
     first_part: Option<usize>,
     plane: ChromaPlane,
     sums: &TableSums,
+    spatial_sums: &TableSums,
     run_fallback: Option<ChromaTexture>,
     edges: &[f32],
 ) -> Option<ChromaTexture> {
     let slot = plane.index();
-    let pooled = chroma_texture_of(sums, edges);
+    let pooled = chroma_texture_with_source(sums, spatial_sums, true, edges);
 
     pooled
         .or(run_fallback)
@@ -381,8 +393,9 @@ pub(super) fn segment_chroma(
 ) -> [ChromaParts; CHROMA_PLANES] {
     let covered = scene.chroma_chunks.get(segment.chunks.clone());
     let chunks = covered.unwrap_or_default();
+    let luma_chunks = scene.chunks.get(segment.chunks.clone()).unwrap_or_default();
 
-    chroma_parts(chunks, edges)
+    chroma_parts_with_calm(chunks, luma_chunks, edges)
 }
 
 /// Both chroma planes' texture and target, each borrowed on its own, `None` when any is missing.

@@ -577,3 +577,122 @@ fn anchor_std_of_interpolates_across_adjacent_straddling_groups() {
     let pooled = pooled_record(&stats, &edges).expect("pooled straddling groups");
     assert_eq!(pooled[LAG_COUNT], 100_000.0);
 }
+
+#[test]
+fn pan_burst_low_calm_chunk_does_not_split_segment_or_shift_curve() {
+    use crate::grain::segment::segment_scene;
+
+    let mut c0 = chunk_at(2.0, 300, Some(2.0));
+    c0.frame_calm = vec![1.0_f32; c0.frames as usize];
+
+    let mut c1 = chunk_at(10.0, 300, Some(10.0));
+    c1.frame_calm = vec![0.1_f32; c1.frames as usize];
+
+    let mut c2 = chunk_at(2.0, 300, Some(2.0));
+    c2.frame_calm = vec![1.0_f32; c2.frames as usize];
+
+    let scene = scene_of(0, vec![c0, c1, c2]);
+    let segments = segment_scene(&scene);
+    assert_eq!(
+        segments.len(),
+        1,
+        "low-calm pan burst chunk must not split the scene into multiple segments"
+    );
+
+    let entries = fit_measured(&[scene]);
+    let baseline_scene = scene_of(0, vec![chunk_at(2.0, 300, Some(2.0))]);
+    let baseline = fit_measured(&[baseline_scene]);
+    assert!(
+        same_strength(&entries[0], &baseline[0], None),
+        "weighted median should keep curve anchored to calm chunks"
+    );
+}
+
+#[test]
+fn removed_grain_ceiling_caps_inflated_curve_when_sufficient_smooth_pixels() {
+    use crate::grain::chunk::RemovedSums;
+    use crate::grain::consts::{CURVE_KNOTS, REMOVED_BINS};
+    use crate::grain::segment::apply_removed_ceiling_luma;
+
+    let inflated = [8.0 / 255.0; CURVE_KNOTS];
+    let removed_sigma = 3.0 / 255.0;
+    let count_per_bin = 10_000.0;
+    let mut removed = RemovedSums::zeroed();
+    for bin in 0..REMOVED_BINS {
+        removed.count[bin] = count_per_bin;
+        removed.sum[bin] = 0.0;
+        removed.sum_sq[bin] = (count_per_bin - 1.0) * removed_sigma * removed_sigma;
+    }
+
+    let capped = apply_removed_ceiling_luma(inflated, &removed);
+    let expected_cap = 1.08 * removed_sigma;
+    for (knot, &value) in capped.iter().enumerate() {
+        assert!(
+            (value - expected_cap).abs() < 1.0e-6,
+            "knot {knot} should be capped to {expected_cap:.6}, got {value:.6}"
+        );
+    }
+}
+
+#[test]
+fn removed_grain_ceiling_skips_sparse_knots_below_pixel_floor() {
+    use crate::grain::chunk::RemovedSums;
+    use crate::grain::consts::{CURVE_KNOTS, REMOVED_BINS};
+    use crate::grain::segment::apply_removed_ceiling_luma;
+
+    let inflated = [8.0 / 255.0; CURVE_KNOTS];
+    let removed_sigma = 2.0 / 255.0;
+    let mut removed = RemovedSums::zeroed();
+    // Populate only 500 pixels per bin (below MIN_REMOVED_BIN_PIXELS = 1024).
+    for bin in 0..REMOVED_BINS {
+        removed.count[bin] = 500.0;
+        removed.sum[bin] = 0.0;
+        removed.sum_sq[bin] = 499.0 * removed_sigma * removed_sigma;
+    }
+
+    let result = apply_removed_ceiling_luma(inflated, &removed);
+    assert_eq!(
+        result, inflated,
+        "sparse knots below pixel floor must remain untouched"
+    );
+}
+
+#[test]
+fn frozen_run_prefers_spatial_ar_over_empty_or_sparse_temporal_ar() {
+    use crate::grain::modes::{GrainMode, GrainRun};
+    use crate::grain::segment::fit_scenes;
+
+    let mut chunk = chunk_at(2.0, 300, Some(2.0));
+    // Move the populated temporal table into `frame_spatial_tables` and clear temporal `frame_tables`.
+    chunk.frame_spatial_tables = chunk.frame_tables.clone();
+    clear_pixels(&mut chunk);
+
+    let frames = u64::from(chunk.frames);
+    let scene = scene_of(0, vec![chunk]);
+    let runs = [GrainRun {
+        first_frame: 0,
+        last_frame: frames - 1,
+        mode: GrainMode::Frozen,
+    }];
+    let options = FitOptions::default();
+    let entries = fit_scenes(&[&scene], &options, &runs);
+
+    assert_eq!(entries.len(), 1, "frozen run produces one entry");
+    assert!(
+        entries[0].ar_coeffs.iter().any(|&coeff| coeff != 0),
+        "frozen run must solve non-zero AR coefficients from spatial table when temporal table is empty"
+    );
+}
+
+#[test]
+fn legacy_v2_0_chunks_without_calm_removed_or_spatial_behave_cleanly() {
+    let chunk = chunk_at(2.5, 300, Some(2.5));
+    assert!(chunk.frame_calm.is_empty());
+    assert!(chunk.frame_removed.is_empty());
+    assert!(chunk.frame_spatial_tables.is_empty());
+
+    let scene = scene_of(0, vec![chunk]);
+    let entries = fit_measured(&[scene]);
+    assert!(!entries.is_empty());
+    assert!(entries[0].ar_coeffs.iter().any(|&coeff| coeff != 0));
+}

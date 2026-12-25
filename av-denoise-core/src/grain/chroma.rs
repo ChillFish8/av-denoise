@@ -1,12 +1,11 @@
-use super::chunk::{GrainChunk, TableSums};
+use super::chunk::{GrainChunk, RemovedSums, TableSums};
 use super::consts::{AR_COEFFS, CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
-use super::curve_guard::guarded_curve_median;
 #[cfg(test)]
 use super::fit::quantise_at;
-use super::fit::{scaling_peak, scaling_points_at, undo_mean_removal};
+use super::fit::{scaling_peak, scaling_points_at, undo_mean_removal, undo_plane_removal_16};
 use super::guard::solve_safe_chroma_ar;
 use super::seeds::SeedSigmas;
-use super::segment::{PlaneEntry, pooled_record};
+use super::segment::{PlaneEntry, apply_removed_ceiling_chroma, pooled_record, weighted_curve_median};
 use super::template::{ChromaPlane, TemplatePlane};
 
 /// A chroma plane's fitted texture.
@@ -19,10 +18,13 @@ pub(crate) struct ChromaTexture {
 /// A segment's own measurements of one chroma plane, either of which may be missing.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChromaParts {
-    /// The plane's summed table statistics.
+    /// The plane's summed temporal table statistics.
     pub table: TableSums,
+    /// The plane's summed `16x16` spatial AR table statistics.
+    pub spatial_table: TableSums,
     pub texture: Option<ChromaTexture>,
-    /// The plane's per-knot median 5-knot curve, in normalised units.
+    /// The plane's per-knot calm-weighted median 5-knot curve (capped by removed grain), in
+    /// normalised units.
     pub target: Option<[f64; CURVE_KNOTS]>,
 }
 
@@ -44,28 +46,54 @@ pub(crate) struct ChromaScaling {
     targets: Vec<(u8, f64)>,
 }
 
-/// Each chroma plane's own measurements over `chunks`, Cb then Cr.
+/// Each chroma plane's own measurements over `chunks`, Cb then Cr, with uniform calm weights.
+#[cfg(test)]
 pub(crate) fn chroma_parts(chunks: &[GrainChunk], edges: &[f32]) -> [ChromaParts; CHROMA_PLANES] {
-    let cb = plane_parts(chunks, ChromaPlane::Cb, edges);
-    let cr = plane_parts(chunks, ChromaPlane::Cr, edges);
+    chroma_parts_with_calm(chunks, &[], edges)
+}
+
+/// Each chroma plane's own measurements over `chunks`, Cb then Cr, weighted by `luma_chunks`'s
+/// per-frame calm weights when present.
+pub(crate) fn chroma_parts_with_calm(
+    chunks: &[GrainChunk],
+    luma_chunks: &[GrainChunk],
+    edges: &[f32],
+) -> [ChromaParts; CHROMA_PLANES] {
+    let cb = plane_parts(chunks, luma_chunks, ChromaPlane::Cb, edges);
+    let cr = plane_parts(chunks, luma_chunks, ChromaPlane::Cr, edges);
 
     [cb, cr]
 }
 
 /// One plane's texture and 5-knot target over `chunks`.
-fn plane_parts(chunks: &[GrainChunk], plane: ChromaPlane, edges: &[f32]) -> ChromaParts {
+fn plane_parts(
+    chunks: &[GrainChunk],
+    luma_chunks: &[GrainChunk],
+    plane: ChromaPlane,
+    edges: &[f32],
+) -> ChromaParts {
     let plane_index = plane.index();
     let curve_start = CHROMA_PLANES + plane_index * CURVE_KNOTS;
 
     let mut stats = TableSums::zeroed();
+    let mut spatial_stats = TableSums::zeroed();
+    let mut removed = RemovedSums::zeroed();
     let mut sigmas = Vec::new();
+    let mut sigma_weights = Vec::new();
     let mut curves = Vec::new();
-    for chunk in chunks {
-        let sums = chunk.summed_chroma_table(plane_index);
-        stats.add(&sums);
+    let mut curve_weights = Vec::new();
+    for (chunk_idx, chunk) in chunks.iter().enumerate() {
+        stats.add(&chunk.summed_chroma_table(plane_index));
+        spatial_stats.add(&chunk.summed_chroma_spatial_table(plane_index));
+        removed.add(&chunk.summed_chroma_removed(plane_index));
 
+        let calm = luma_chunks
+            .get(chunk_idx)
+            .map(GrainChunk::frame_calm_weights)
+            .unwrap_or_default();
         let (frames, _) = chunk.frame_sigma.as_chunks::<CHROMA_SIGMA_LEN>();
-        for frame in frames {
+        for (frame_idx, frame) in frames.iter().enumerate() {
+            let weight = calm.get(frame_idx).copied().unwrap_or(1.0);
             let sigma = f64::from(frame[plane_index]);
             let mut curve = [0.0_f64; CURVE_KNOTS];
             let knot_slice = &frame[curve_start..curve_start + CURVE_KNOTS];
@@ -78,19 +106,23 @@ fn plane_parts(chunks: &[GrainChunk], plane: ChromaPlane, edges: &[f32]) -> Chro
                 curve.iter().all(|value| value.is_finite()) && curve.iter().any(|&value| value > 0.0);
             if sigma_positive {
                 sigmas.push(sigma);
+                sigma_weights.push(weight);
             }
 
             if sigma_positive || curve_positive {
                 curves.push(curve);
+                curve_weights.push(weight);
             }
         }
     }
 
-    let texture = chroma_texture_of(&stats, edges);
-    let target = guarded_curve_median(&curves, &sigmas);
+    let texture = chroma_texture_with_source(&stats, &spatial_stats, false, edges);
+    let target = weighted_curve_median(&curves, &curve_weights, &sigmas, &sigma_weights)
+        .map(|curve| apply_removed_ceiling_chroma(curve, &removed));
 
     ChromaParts {
         table: stats,
+        spatial_table: spatial_stats,
         texture,
         target,
     }
@@ -169,13 +201,37 @@ impl ChromaScaling {
     }
 }
 
-/// The texture solved from the strength groups anchored to `stats`'s own pixel histogram.
-///
-/// The pooled record has its cell-mean bias undone before the solve.
-pub(crate) fn chroma_texture_of(stats: &TableSums, edges: &[f32]) -> Option<ChromaTexture> {
-    let record = pooled_record(stats, edges)?;
-    let corrected = undo_mean_removal(&record);
-    let weights = solve_safe_chroma_ar(&corrected)?;
+/// Solves chroma AR weights from either `spatial` (`16x16` plane-detrended) or `temporal` (`8x8`
+/// mean-removed) autocovariance tables, preferring `spatial` when `prefer_spatial` is true and
+/// falling back to the other source on `None`.
+pub(crate) fn chroma_texture_with_source(
+    temporal: &TableSums,
+    spatial: &TableSums,
+    prefer_spatial: bool,
+    edges: &[f32],
+) -> Option<ChromaTexture> {
+    let solve_spatial = || {
+        let record = pooled_record(spatial, edges)?;
+        let corrected = undo_plane_removal_16(&record);
+        let weights = solve_safe_chroma_ar(&corrected)?;
+        Some(ChromaTexture { weights })
+    };
+    let solve_temporal = || {
+        let record = pooled_record(temporal, edges)?;
+        let corrected = undo_mean_removal(&record);
+        let weights = solve_safe_chroma_ar(&corrected)?;
+        Some(ChromaTexture { weights })
+    };
 
-    Some(ChromaTexture { weights })
+    if prefer_spatial {
+        solve_spatial().or_else(solve_temporal)
+    } else {
+        solve_temporal().or_else(solve_spatial)
+    }
+}
+
+/// Solves chroma AR weights from temporal `stats` alone (for unit tests).
+#[cfg(test)]
+pub(crate) fn chroma_texture_of(stats: &TableSums, edges: &[f32]) -> Option<ChromaTexture> {
+    chroma_texture_with_source(stats, &TableSums::zeroed(), false, edges)
 }

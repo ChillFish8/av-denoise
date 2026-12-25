@@ -148,10 +148,6 @@ pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
 
 /// Exact `46 x 46` plane-projection bias matrix for `16x16` plane-detrended autocovariance,
 /// including non-orthogonal shifted halo cross-terms `K(p + d, q)`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into Frozen AR solver in Task 8")
-)]
 fn plane_bias_matrix_16() -> &'static [[f64; LAG_COUNT]; LAG_COUNT] {
     static MATRIX: OnceLock<[[f64; LAG_COUNT]; LAG_COUNT]> = OnceLock::new();
     MATRIX.get_or_init(|| {
@@ -226,10 +222,6 @@ fn plane_bias_matrix_16() -> &'static [[f64; LAG_COUNT]; LAG_COUNT] {
 ///
 /// The result holds unbiased `rho` scaled by the measured zero-lag sum, then the unchanged pixel
 /// count.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into Frozen AR solver in Task 8")
-)]
 pub(crate) fn undo_plane_removal_16(record: &[f64]) -> Vec<f64> {
     let mut corrected = record.to_vec();
     if record.len() < LAG_COUNT {

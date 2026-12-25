@@ -81,23 +81,17 @@ impl GrainChunk {
     }
 
     /// The chunk's `16x16` spatial AR table statistics, the sum of its frames.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired into AR solver in Task 8"))]
     pub(crate) fn summed_spatial_table(&self) -> TableSums {
         sum_luma_tables(&self.frame_spatial_tables)
     }
 
     /// The chunk's `16x16` spatial AR table statistics of chroma plane `plane`, 0 for Cb and 1
     /// for Cr, summed over its frames.
-    #[expect(dead_code, reason = "wired into AR solver in Task 8")]
     pub(crate) fn summed_chroma_spatial_table(&self, plane: usize) -> TableSums {
         sum_chroma_tables(&self.frame_spatial_tables, plane)
     }
 
     /// The chunk's luma smooth-cell removed-grain statistics, summed over its frames.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired into removed-grain ceiling in Task 8")
-    )]
     pub(crate) fn summed_removed(&self) -> RemovedSums {
         let mut sums = RemovedSums::zeroed();
         let (frame_removed, _) = self.frame_removed.as_chunks::<FRAME_REMOVED_LEN>();
@@ -110,7 +104,6 @@ impl GrainChunk {
 
     /// The chunk's chroma smooth-cell removed-grain statistics for `plane` (0 for Cb, 1 for Cr),
     /// summed over its frames.
-    #[expect(dead_code, reason = "wired into removed-grain ceiling in Task 8")]
     pub(crate) fn summed_chroma_removed(&self, plane: usize) -> RemovedSums {
         let mut sums = RemovedSums::zeroed();
         let (frame_removed, _) = self.frame_removed.as_chunks::<FRAME_REMOVED_LEN>();
@@ -124,7 +117,6 @@ impl GrainChunk {
 
     /// Per-frame calm weights in `f64`, defaulting to `1.0` for every frame when `frame_calm` is
     /// empty (such as in legacy `.avds` v2.0 files).
-    #[expect(dead_code, reason = "wired into segmentation in Task 8")]
     pub(crate) fn frame_calm_weights(&self) -> Vec<f64> {
         if self.frame_calm.is_empty() {
             return vec![1.0_f64; self.frames as usize];
@@ -170,7 +162,6 @@ impl RemovedSums {
         }
     }
 
-    #[expect(dead_code, reason = "wired into removed-grain ceiling in Task 8")]
     pub(crate) fn add(&mut self, other: &RemovedSums) {
         add_sums(&mut self.count, &other.count);
         add_sums(&mut self.sum, &other.sum);
