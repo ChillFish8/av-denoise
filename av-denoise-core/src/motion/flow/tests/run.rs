@@ -1,7 +1,9 @@
-use super::{ar1_noise, gaussian_noise};
+use super::{ar1_noise, gaussian_noise, pack_native_chroma};
+use crate::SampleFormat;
 use crate::engine::align::StorageAlign;
+use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::constants::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
-use crate::motion::flow::guide::GuideLayout;
+use crate::motion::flow::guide::{ChromaInput, GuideLayout};
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::ring::BackwardFlow;
 use crate::motion::flow::run::FlowPass;
@@ -564,6 +566,152 @@ fn coarse_ar1_and_heavy_white_grain_produce_zero_false_cuts() {
                     mean_conf > 0.5,
                     "{label} {mode_label}: mean median conf_fwd {mean_conf:.3} <= 0.5"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn isoluminant_chroma_lines_track_motion_without_false_cuts() {
+    let client = test_gpu_client();
+    let (width, height) = (192u32, 128u32);
+    let subsamplings = [
+        Subsampling {
+            shift_x: 1,
+            shift_y: 1,
+        },
+        Subsampling {
+            shift_x: 1,
+            shift_y: 0,
+        },
+        Subsampling {
+            shift_x: 0,
+            shift_y: 0,
+        },
+    ];
+    let shifts = [(12_i32, 0_i32), (4, -4)];
+
+    for sub in subsamplings {
+        let cw = width.div_ceil(1 << sub.shift_x);
+        let ch = height.div_ceil(1 << sub.shift_y);
+        for &(dx, dy) in &shifts {
+            for &delta_y_codes in &[0.0_f32, 1.0, 2.0, 4.0] {
+                let mut pass =
+                    FlowPass::new_with_chroma(&client, width, height, 2, 8, FlowParams::default(), true)
+                        .expect("chroma flow pass");
+
+                for frame in 0..5u64 {
+                    let ox = 48_i32 + dx * frame as i32;
+                    let oy = 48_i32 + dy * frame as i32;
+                    let mut luma = vec![0.5_f32; (width * height) as usize];
+                    let mut cb = vec![0.5_f32; (cw * ch) as usize];
+                    let mut cr = vec![0.5_f32; (cw * ch) as usize];
+
+                    // Moving 4-px-thick hollow square outline (32x32) with chroma contrast ±64/255.
+                    let in_outline = |px: i32, py: i32| -> bool {
+                        let lx = px - ox;
+                        let ly = py - oy;
+                        let inside = (0..32).contains(&lx) && (0..32).contains(&ly);
+                        let inner = (4..28).contains(&lx) && (4..28).contains(&ly);
+                        inside && !inner
+                    };
+
+                    for y in 0..height {
+                        for x in 0..width {
+                            if in_outline(x as i32, y as i32) {
+                                luma[(y * width + x) as usize] = 0.5 + delta_y_codes / 255.0;
+                            }
+                        }
+                    }
+                    for cy in 0..ch {
+                        for cx in 0..cw {
+                            let lx = (cx << sub.shift_x) as i32;
+                            let ly = (cy << sub.shift_y) as i32;
+                            if in_outline(lx, ly) {
+                                let idx = (cy * cw + cx) as usize;
+                                cb[idx] = 0.5 + 64.0 / 255.0;
+                                cr[idx] = 0.5 - 64.0 / 255.0;
+                            }
+                        }
+                    }
+
+                    let luma_buf = client.upload(&luma).expect("luma");
+                    let cb_buf = client
+                        .upload(&pack_native_chroma(&cb, SampleFormat::U8))
+                        .expect("cb");
+                    let cr_buf = client
+                        .upload(&pack_native_chroma(&cr, SampleFormat::U8))
+                        .expect("cr");
+                    pass.add_frame_with_chroma(
+                        &client,
+                        frame,
+                        &luma_buf,
+                        ChromaInput::Planes {
+                            cb: &cb_buf,
+                            cr: &cr_buf,
+                            format: SampleFormat::U8,
+                            subsampling: sub,
+                        },
+                    )
+                    .expect("add chroma frame");
+                }
+
+                let flags: Vec<u32> = client.read(pass.pair_ring().flags).expect("read flags");
+                let fwd: Vec<f32> = client.read(pass.pair_ring().flow_fwd).expect("read fwd");
+                let conf: Vec<f32> = client.read(pass.pair_ring().conf_fwd).expect("read conf");
+                let flag_stride = pass.pair_ring().layout.flags_stride_words() as usize;
+                let flow_stride = pass.pair_ring().layout.flow_stride_words() as usize;
+                let conf_stride = pass.pair_ring().layout.conf_stride_words() as usize;
+                let l1_w = pass.guide_layout().l1().width as i32;
+
+                for pair_frame in 1..5u64 {
+                    let slot = pass.pair_slot(pair_frame).expect("pair slot") as usize;
+                    let pair_flags = flags[slot * flag_stride];
+                    assert_eq!(
+                        pair_flags & PAIR_FLAG_REPEAT,
+                        0,
+                        "sub={sub:?} shift=({dx},{dy}) dY={delta_y_codes} pair {pair_frame}: false repeat"
+                    );
+                    assert_eq!(
+                        pair_flags & PAIR_FLAG_CUT,
+                        0,
+                        "sub={sub:?} shift=({dx},{dy}) dY={delta_y_codes} pair {pair_frame}: false cut"
+                    );
+
+                    // Check EPE and confidence on the moving outline blocks of `pair_frame - 1`.
+                    let prev_ox = 48_i32 + dx * (pair_frame as i32 - 1);
+                    let prev_oy = 48_i32 + dy * (pair_frame as i32 - 1);
+                    let bx0 = prev_ox / 4;
+                    let by0 = prev_oy / 4;
+                    let mut epes = Vec::new();
+                    let mut confs = Vec::new();
+                    for dy_b in 0..8 {
+                        for dx_b in 0..8 {
+                            let on_ring = dx_b == 0 || dx_b == 7 || dy_b == 0 || dy_b == 7;
+                            if on_ring {
+                                let b = ((by0 + dy_b) * l1_w + (bx0 + dx_b)) as usize;
+                                let vx = fwd[slot * flow_stride + b * 2];
+                                let vy = fwd[slot * flow_stride + b * 2 + 1];
+                                epes.push(((vx - dx as f32).powi(2) + (vy - dy as f32).powi(2)).sqrt());
+                                confs.push(conf[slot * conf_stride + b]);
+                            }
+                        }
+                    }
+                    epes.sort_by(f32::total_cmp);
+                    confs.sort_by(f32::total_cmp);
+                    let med_epe = epes[epes.len() / 2];
+                    let med_conf = confs[confs.len() / 2];
+                    assert!(
+                        med_epe <= 1.0,
+                        "sub={sub:?} shift=({dx},{dy}) dY={delta_y_codes} pair {pair_frame}: \
+                         median EPE {med_epe:.3} > 1.0"
+                    );
+                    assert!(
+                        med_conf > 0.7,
+                        "sub={sub:?} shift=({dx},{dy}) dY={delta_y_codes} pair {pair_frame}: \
+                         median conf {med_conf:.3} <= 0.7"
+                    );
+                }
             }
         }
     }

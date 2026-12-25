@@ -1,8 +1,9 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
+use super::pack_chroma_u16x2;
 #[cfg(target_arch = "spirv")]
-use super::ternary_census_dist;
+use super::{ternary_census_dist, unpack_chroma_u16x2};
 #[cfg(target_arch = "spirv")]
 use crate::helpers::fmin;
 use crate::helpers::{fround, read_unchecked, sclamp, sync_cube, to_i32_fast, write_unchecked};
@@ -19,18 +20,30 @@ const REF_SIDE: u32 = TILE + 2;
 /// Reference tile element count (`18 * 18 = 324`).
 const REF_LEN: usize = (REF_SIDE * REF_SIDE) as usize;
 
+/// Packed `unorm16x2` luma words per reference tile row (`18 / 2 = 9`).
+const REF_LUMA_ROW_WORDS: u32 = REF_SIDE / 2;
+
+/// Packed `unorm16x2` reference luma word count (`9 * 18 = 162`, `648 B`).
+const REF_LUMA_WORDS: usize = (REF_LUMA_ROW_WORDS * REF_SIDE) as usize;
+
 /// Target tile side (`16 + 2 * 8 + 2 = 34` for `±8` search + 3x3 patch halo).
 const TGT_SIDE: u32 = TILE + (COARSE_RADIUS as u32) * 2 + 2;
 
 /// Target tile element count (`34 * 34 = 1156`).
 const TGT_LEN: usize = (TGT_SIDE * TGT_SIDE) as usize;
 
+/// Packed `unorm16x2` luma words per target tile row (`34 / 2 = 17`).
+const TGT_LUMA_ROW_WORDS: u32 = TGT_SIDE / 2;
+
+/// Packed `unorm16x2` target luma word count (`17 * 34 = 578`, `2,312 B`).
+const TGT_LUMA_WORDS: usize = (TGT_LUMA_ROW_WORDS * TGT_SIDE) as usize;
+
 /// Normalization factor for 3x3 Ternary Census distance (`9 * 32 = 288`).
 const INV_CENSUS_3X3: f32 = 1.0 / 288.0;
 
 /// Small per-coarse-pixel L1 magnitude tie-breaker in `flow_pm_init_coarse` so flat/periodic,
 /// dark heavy-grain, and coarse AR(1) regions prefer small displacements over random noise dips.
-const COARSE_MAG_PENALTY: f32 = 0.0030;
+const COARSE_MAG_PENALTY: f32 = 0.0033;
 
 /// Reciprocal of 9 for 3x3 patch averages.
 const INV_9: f32 = 1.0 / 9.0;
@@ -51,6 +64,7 @@ pub struct PmInitCoarsePush {
     pub weight_mrsad: f32,
     pub weight_smooth: f32,
     pub smooth_cap: f32,
+    pub weight_chroma: f32,
 }
 
 /// Push constants for `flow_pm_init_level`.
@@ -72,9 +86,20 @@ pub struct PmInitLevelPush {
     pub weight_mrsad: f32,
     pub weight_smooth: f32,
     pub smooth_cap: f32,
+    pub weight_chroma: f32,
 }
 
-/// Evaluates the 3x3 Ternary Census + MRSAD + capped L1 smoothness cost directly from global memory.
+/// Unpacks one luma sample from a horizontally-packed `unorm16x2` shared tile.
+#[inline(always)]
+fn unpack_tiled_luma<const N: usize>(packed: &[u32; N], row_words: u32, tx: u32, ty: u32) -> f32 {
+    let word = read_unchecked(packed, ty * row_words + (tx >> 1));
+    let quantized = if (tx & 1) == 0 { word & 0xFFFF } else { word >> 16 };
+
+    quantized as f32 * (1.0 / 65535.0)
+}
+
+/// Evaluates the 3x3 Ternary Census + MRSAD + optional chroma MRSAD + capped L1 smoothness cost
+/// directly from global memory.
 ///
 /// Selects `prev` vs `curr` per read via `dir == 0` so SPIR-V never forms a dynamic slice fat
 /// pointer (which would force `OpArrayLength` / `spvBufferSizeConstants` in Metal MSL).
@@ -82,7 +107,7 @@ pub struct PmInitLevelPush {
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "evaluates 3x3 patch cost across prev and curr luma and census buffers"
+    reason = "evaluates 3x3 patch cost across prev and curr luma, census, and optional chroma buffers"
 )]
 pub(crate) fn eval_patch_cost_global(
     dir: u32,
@@ -90,6 +115,8 @@ pub(crate) fn eval_patch_cost_global(
     prev_census: &[u32],
     curr_luma: &[f32],
     curr_census: &[u32],
+    prev_chroma: &[u32],
+    curr_chroma: &[u32],
     width: u32,
     height: u32,
     level_offset: u32,
@@ -103,6 +130,7 @@ pub(crate) fn eval_patch_cost_global(
     weight_mrsad: f32,
     weight_smooth: f32,
     smooth_cap: f32,
+    weight_chroma: f32,
 ) -> f32 {
     let max_x = width as i32 - 1;
     let max_y = height as i32 - 1;
@@ -112,6 +140,16 @@ pub(crate) fn eval_patch_cost_global(
     let mut dst_vals = [0.0_f32; 9];
     let mut src_sum = 0.0_f32;
     let mut dst_sum = 0.0_f32;
+
+    let mut src_cb = [0.0_f32; 9];
+    let mut src_cr = [0.0_f32; 9];
+    let mut dst_cb = [0.0_f32; 9];
+    let mut dst_cr = [0.0_f32; 9];
+    let mut src_cb_sum = 0.0_f32;
+    let mut src_cr_sum = 0.0_f32;
+    let mut dst_cb_sum = 0.0_f32;
+    let mut dst_cr_sum = 0.0_f32;
+    let use_chroma = weight_chroma > 0.0;
 
     let mut slot = 0_u32;
     let mut dy = -1_i32;
@@ -146,6 +184,31 @@ pub(crate) fn eval_patch_cost_global(
             write_unchecked(&mut dst_vals, slot, dl);
             src_sum += sl;
             dst_sum += dl;
+
+            if use_chroma {
+                let (s_packed, t_packed) = if dir == 0 {
+                    (
+                        read_unchecked(prev_chroma, s_idx),
+                        read_unchecked(curr_chroma, t_idx),
+                    )
+                } else {
+                    (
+                        read_unchecked(curr_chroma, s_idx),
+                        read_unchecked(prev_chroma, t_idx),
+                    )
+                };
+                let (scb, scr) = unpack_chroma_u16x2(s_packed);
+                let (tcb, tcr) = unpack_chroma_u16x2(t_packed);
+                write_unchecked(&mut src_cb, slot, scb);
+                write_unchecked(&mut src_cr, slot, scr);
+                write_unchecked(&mut dst_cb, slot, tcb);
+                write_unchecked(&mut dst_cr, slot, tcr);
+                src_cb_sum += scb;
+                src_cr_sum += scr;
+                dst_cb_sum += tcb;
+                dst_cr_sum += tcr;
+            }
+
             slot += 1;
             dx += 1;
         }
@@ -163,11 +226,30 @@ pub(crate) fn eval_patch_cost_global(
         k += 1;
     }
 
+    let mut chroma_cost = 0.0_f32;
+    if use_chroma {
+        let src_cb_mean = src_cb_sum * INV_9;
+        let src_cr_mean = src_cr_sum * INV_9;
+        let dst_cb_mean = dst_cb_sum * INV_9;
+        let dst_cr_mean = dst_cr_sum * INV_9;
+        let mut c_sad = 0.0_f32;
+        let mut c_idx = 0_u32;
+        while c_idx < 9 {
+            let d_cb = (read_unchecked(&src_cb, c_idx) - src_cb_mean)
+                - (read_unchecked(&dst_cb, c_idx) - dst_cb_mean);
+            let d_cr = (read_unchecked(&src_cr, c_idx) - src_cr_mean)
+                - (read_unchecked(&dst_cr, c_idx) - dst_cr_mean);
+            c_sad += d_cb.abs() + d_cr.abs();
+            c_idx += 1;
+        }
+        chroma_cost = weight_chroma * (c_sad * INV_9);
+    }
+
     let smooth_dist = fmin((vx as f32 - med_x).abs() + (vy as f32 - med_y).abs(), smooth_cap);
     let census_cost = (census_sum as f32) * INV_CENSUS_3X3;
     let mrsad_cost = sad_sum * INV_9;
 
-    weight_census * census_cost + weight_mrsad * mrsad_cost + weight_smooth * smooth_dist
+    weight_census * census_cost + weight_mrsad * mrsad_cost + chroma_cost + weight_smooth * smooth_dist
 }
 
 /// Evaluates the 3x3 patch cost from the shared-memory tiles loaded by `flow_pm_init_coarse`.
@@ -178,16 +260,19 @@ pub(crate) fn eval_patch_cost_global(
     reason = "evaluates 3x3 patch cost from shared memory tiles"
 )]
 fn eval_patch_cost_tiled(
-    ref_luma: &[f32; REF_LEN],
+    ref_luma_packed: &[u32; REF_LUMA_WORDS],
     ref_census: &[u32; REF_LEN],
-    tgt_luma: &[f32; TGT_LEN],
+    ref_chroma: &[u32; REF_LEN],
+    tgt_luma_packed: &[u32; TGT_LUMA_WORDS],
     tgt_census: &[u32; TGT_LEN],
+    tgt_chroma: &[u32; TGT_LEN],
     local_x: u32,
     local_y: u32,
     vx: i32,
     vy: i32,
     weight_census: f32,
     weight_mrsad: f32,
+    weight_chroma: f32,
 ) -> f32 {
     let ref_cx = (local_x + 1) as i32;
     let ref_cy = (local_y + 1) as i32;
@@ -200,25 +285,53 @@ fn eval_patch_cost_tiled(
     let mut src_sum = 0.0_f32;
     let mut dst_sum = 0.0_f32;
 
+    let mut src_cb = [0.0_f32; 9];
+    let mut src_cr = [0.0_f32; 9];
+    let mut dst_cb = [0.0_f32; 9];
+    let mut dst_cr = [0.0_f32; 9];
+    let mut src_cb_sum = 0.0_f32;
+    let mut src_cr_sum = 0.0_f32;
+    let mut dst_cb_sum = 0.0_f32;
+    let mut dst_cr_sum = 0.0_f32;
+    let use_chroma = weight_chroma > 0.0;
+
     let mut slot = 0_u32;
     let mut dy = -1_i32;
     while dy <= 1 {
-        let r_row = (ref_cy + dy) as u32 * REF_SIDE;
-        let t_row = (tgt_cy + dy) as u32 * TGT_SIDE;
+        let r_y = (ref_cy + dy) as u32;
+        let t_y = (tgt_cy + dy) as u32;
+        let r_row = r_y * REF_SIDE;
+        let t_row = t_y * TGT_SIDE;
         let mut dx = -1_i32;
         while dx <= 1 {
-            let r_idx = r_row + (ref_cx + dx) as u32;
-            let t_idx = t_row + (tgt_cx + dx) as u32;
+            let r_x = (ref_cx + dx) as u32;
+            let t_x = (tgt_cx + dx) as u32;
+            let r_idx = r_row + r_x;
+            let t_idx = t_row + t_x;
             census_sum += ternary_census_dist(
                 read_unchecked(ref_census, r_idx),
                 read_unchecked(tgt_census, t_idx),
             );
-            let sl = read_unchecked(ref_luma, r_idx);
-            let dl = read_unchecked(tgt_luma, t_idx);
+            let sl = unpack_tiled_luma(ref_luma_packed, REF_LUMA_ROW_WORDS, r_x, r_y);
+            let dl = unpack_tiled_luma(tgt_luma_packed, TGT_LUMA_ROW_WORDS, t_x, t_y);
             write_unchecked(&mut src_vals, slot, sl);
             write_unchecked(&mut dst_vals, slot, dl);
             src_sum += sl;
             dst_sum += dl;
+
+            if use_chroma {
+                let (scb, scr) = unpack_chroma_u16x2(read_unchecked(ref_chroma, r_idx));
+                let (tcb, tcr) = unpack_chroma_u16x2(read_unchecked(tgt_chroma, t_idx));
+                write_unchecked(&mut src_cb, slot, scb);
+                write_unchecked(&mut src_cr, slot, scr);
+                write_unchecked(&mut dst_cb, slot, tcb);
+                write_unchecked(&mut dst_cr, slot, tcr);
+                src_cb_sum += scb;
+                src_cr_sum += scr;
+                dst_cb_sum += tcb;
+                dst_cr_sum += tcr;
+            }
+
             slot += 1;
             dx += 1;
         }
@@ -236,11 +349,32 @@ fn eval_patch_cost_tiled(
         k += 1;
     }
 
-    weight_census * ((census_sum as f32) * INV_CENSUS_3X3) + weight_mrsad * (sad_sum * INV_9)
+    let mut chroma_cost = 0.0_f32;
+    if use_chroma {
+        let src_cb_mean = src_cb_sum * INV_9;
+        let src_cr_mean = src_cr_sum * INV_9;
+        let dst_cb_mean = dst_cb_sum * INV_9;
+        let dst_cr_mean = dst_cr_sum * INV_9;
+        let mut c_sad = 0.0_f32;
+        let mut c_idx = 0_u32;
+        while c_idx < 9 {
+            let d_cb = (read_unchecked(&src_cb, c_idx) - src_cb_mean)
+                - (read_unchecked(&dst_cb, c_idx) - dst_cb_mean);
+            let d_cr = (read_unchecked(&src_cr, c_idx) - src_cr_mean)
+                - (read_unchecked(&dst_cr, c_idx) - dst_cr_mean);
+            c_sad += d_cb.abs() + d_cr.abs();
+            c_idx += 1;
+        }
+        chroma_cost = weight_chroma * (c_sad * INV_9);
+    }
+
+    weight_census * ((census_sum as f32) * INV_CENSUS_3X3) + weight_mrsad * (sad_sum * INV_9) + chroma_cost
 }
 
-/// Initializes the coarsest level (`L3` or `L4`) with `(0, 0)`, scaled temporal non-repeat
-/// predictor, and a tiled `±8` coarse-pixel exhaustive search (`z = 0` Forward, `z = 1` Backward).
+/// Initializes the coarsest level (`L3` or `L4`) with `(0, 0)` and a tiled `±8` coarse-pixel
+/// exhaustive search (`z = 0` Forward, `z = 1` Backward).
+///
+/// Total workgroup shared memory: `(162 + 578 + 324 + 1156 + 324 + 1156) * 4 = 14,800 B <= 16 KiB`.
 #[expect(
     clippy::too_many_arguments,
     reason = "SPIR-V compute entry point binds builtins, push constants, buffers, and workgroup tiles"
@@ -255,14 +389,15 @@ pub fn flow_pm_init_coarse(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] _ring_flow_fwd: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] _ring_flow_bwd: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] _repeat_state: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flow: &mut [f32],
-    #[spirv(workgroup)] ref_luma: &mut [f32; REF_LEN],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] curr_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_flow: &mut [f32],
+    #[spirv(workgroup)] ref_luma_packed: &mut [u32; REF_LUMA_WORDS],
     #[spirv(workgroup)] ref_census: &mut [u32; REF_LEN],
-    #[spirv(workgroup)] tgt_luma: &mut [f32; TGT_LEN],
+    #[spirv(workgroup)] ref_chroma: &mut [u32; REF_LEN],
+    #[spirv(workgroup)] tgt_luma_packed: &mut [u32; TGT_LUMA_WORDS],
     #[spirv(workgroup)] tgt_census: &mut [u32; TGT_LEN],
+    #[spirv(workgroup)] tgt_chroma: &mut [u32; TGT_LEN],
 ) {
     let dir = group.z;
     let max_x = push.width as i32 - 1;
@@ -271,6 +406,30 @@ pub fn flow_pm_init_coarse(
     let ref_base_y = (group.y * TILE) as i32 - 1;
     let tgt_base_x = ref_base_x - COARSE_RADIUS;
     let tgt_base_y = ref_base_y - COARSE_RADIUS;
+    let use_chroma = push.weight_chroma > 0.0;
+
+    let mut ref_luma_idx = local_idx;
+    while ref_luma_idx < REF_LUMA_WORDS as u32 {
+        let ty = ref_luma_idx / REF_LUMA_ROW_WORDS;
+        let wx = ref_luma_idx - ty * REF_LUMA_ROW_WORDS;
+        let sy = sclamp(ref_base_y + ty as i32, 0, max_y) as u32;
+        let sx0 = sclamp(ref_base_x + (wx * 2) as i32, 0, max_x) as u32;
+        let sx1 = sclamp(ref_base_x + (wx * 2 + 1) as i32, 0, max_x) as u32;
+        let row_base = push.level_offset + sy * push.width;
+        let (l0, l1) = if dir == 0 {
+            (
+                read_unchecked(prev_luma, row_base + sx0),
+                read_unchecked(prev_luma, row_base + sx1),
+            )
+        } else {
+            (
+                read_unchecked(curr_luma, row_base + sx0),
+                read_unchecked(curr_luma, row_base + sx1),
+            )
+        };
+        write_unchecked(ref_luma_packed, ref_luma_idx, pack_chroma_u16x2(l0, l1));
+        ref_luma_idx += TILE * TILE;
+    }
 
     let mut load_idx = local_idx;
     while load_idx < REF_LEN as u32 {
@@ -279,14 +438,44 @@ pub fn flow_pm_init_coarse(
         let sx = sclamp(ref_base_x + tx as i32, 0, max_x) as u32;
         let sy = sclamp(ref_base_y + ty as i32, 0, max_y) as u32;
         let idx = push.level_offset + sy * push.width + sx;
-        let (rl, rc) = if dir == 0 {
-            (read_unchecked(prev_luma, idx), read_unchecked(prev_census, idx))
+        let rc = if dir == 0 {
+            read_unchecked(prev_census, idx)
         } else {
-            (read_unchecked(curr_luma, idx), read_unchecked(curr_census, idx))
+            read_unchecked(curr_census, idx)
         };
-        write_unchecked(ref_luma, load_idx, rl);
         write_unchecked(ref_census, load_idx, rc);
+        if use_chroma {
+            let r_ch = if dir == 0 {
+                read_unchecked(prev_chroma, idx)
+            } else {
+                read_unchecked(curr_chroma, idx)
+            };
+            write_unchecked(ref_chroma, load_idx, r_ch);
+        }
         load_idx += TILE * TILE;
+    }
+
+    let mut tgt_luma_idx = local_idx;
+    while tgt_luma_idx < TGT_LUMA_WORDS as u32 {
+        let ty = tgt_luma_idx / TGT_LUMA_ROW_WORDS;
+        let wx = tgt_luma_idx - ty * TGT_LUMA_ROW_WORDS;
+        let sy = sclamp(tgt_base_y + ty as i32, 0, max_y) as u32;
+        let sx0 = sclamp(tgt_base_x + (wx * 2) as i32, 0, max_x) as u32;
+        let sx1 = sclamp(tgt_base_x + (wx * 2 + 1) as i32, 0, max_x) as u32;
+        let row_base = push.level_offset + sy * push.width;
+        let (l0, l1) = if dir == 0 {
+            (
+                read_unchecked(curr_luma, row_base + sx0),
+                read_unchecked(curr_luma, row_base + sx1),
+            )
+        } else {
+            (
+                read_unchecked(prev_luma, row_base + sx0),
+                read_unchecked(prev_luma, row_base + sx1),
+            )
+        };
+        write_unchecked(tgt_luma_packed, tgt_luma_idx, pack_chroma_u16x2(l0, l1));
+        tgt_luma_idx += TILE * TILE;
     }
 
     let mut tgt_idx = local_idx;
@@ -296,13 +485,20 @@ pub fn flow_pm_init_coarse(
         let sx = sclamp(tgt_base_x + tx as i32, 0, max_x) as u32;
         let sy = sclamp(tgt_base_y + ty as i32, 0, max_y) as u32;
         let idx = push.level_offset + sy * push.width + sx;
-        let (tl, tc) = if dir == 0 {
-            (read_unchecked(curr_luma, idx), read_unchecked(curr_census, idx))
+        let tc = if dir == 0 {
+            read_unchecked(curr_census, idx)
         } else {
-            (read_unchecked(prev_luma, idx), read_unchecked(prev_census, idx))
+            read_unchecked(prev_census, idx)
         };
-        write_unchecked(tgt_luma, tgt_idx, tl);
         write_unchecked(tgt_census, tgt_idx, tc);
+        if use_chroma {
+            let t_ch = if dir == 0 {
+                read_unchecked(curr_chroma, idx)
+            } else {
+                read_unchecked(prev_chroma, idx)
+            };
+            write_unchecked(tgt_chroma, tgt_idx, t_ch);
+        }
         tgt_idx += TILE * TILE;
     }
 
@@ -317,16 +513,19 @@ pub fn flow_pm_init_coarse(
     let mut best_vx = 0_i32;
     let mut best_vy = 0_i32;
     let mut best_cost = eval_patch_cost_tiled(
-        ref_luma,
+        ref_luma_packed,
         ref_census,
-        tgt_luma,
+        ref_chroma,
+        tgt_luma_packed,
         tgt_census,
+        tgt_chroma,
         local.x,
         local.y,
         0,
         0,
         push.weight_census,
         push.weight_mrsad,
+        push.weight_chroma,
     ) - 1.0e-5;
 
     let mut vy = -COARSE_RADIUS;
@@ -336,16 +535,19 @@ pub fn flow_pm_init_coarse(
             if vx != 0 || vy != 0 {
                 let mag_penalty = COARSE_MAG_PENALTY * (vx.abs() + vy.abs()) as f32;
                 let cost = eval_patch_cost_tiled(
-                    ref_luma,
+                    ref_luma_packed,
                     ref_census,
-                    tgt_luma,
+                    ref_chroma,
+                    tgt_luma_packed,
                     tgt_census,
+                    tgt_chroma,
                     local.x,
                     local.y,
                     vx,
                     vy,
                     push.weight_census,
                     push.weight_mrsad,
+                    push.weight_chroma,
                 ) + mag_penalty;
                 if cost < best_cost {
                     best_cost = cost;
@@ -364,8 +566,7 @@ pub fn flow_pm_init_coarse(
     write_unchecked(out_flow, out_idx + 2, best_cost);
 }
 
-/// Initializes a finer level (`L3` at 4K, `L2`, `L1`) from upscaled parent candidates, `(0, 0)`,
-/// and the scaled previous non-repeat temporal predictor.
+/// Initializes a finer level (`L3` at 4K, `L2`, `L1`) from upscaled parent candidates and `(0, 0)`.
 #[expect(
     clippy::too_many_arguments,
     reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
@@ -379,10 +580,9 @@ pub fn flow_pm_init_level(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] parent_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] _ring_flow_fwd: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] _ring_flow_bwd: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] _repeat_state: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] prev_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] curr_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flow: &mut [f32],
 ) {
     let px = global.x;
     let py = global.y;
@@ -406,6 +606,8 @@ pub fn flow_pm_init_level(
         prev_census,
         curr_luma,
         curr_census,
+        prev_chroma,
+        curr_chroma,
         push.width,
         push.height,
         push.level_offset,
@@ -419,6 +621,7 @@ pub fn flow_pm_init_level(
         push.weight_mrsad,
         push.weight_smooth,
         push.smooth_cap,
+        push.weight_chroma,
     );
 
     if best_vx != 0 || best_vy != 0 {
@@ -428,6 +631,8 @@ pub fn flow_pm_init_level(
             prev_census,
             curr_luma,
             curr_census,
+            prev_chroma,
+            curr_chroma,
             push.width,
             push.height,
             push.level_offset,
@@ -441,6 +646,7 @@ pub fn flow_pm_init_level(
             push.weight_mrsad,
             push.weight_smooth,
             push.smooth_cap,
+            push.weight_chroma,
         );
         if zero_cost < best_cost {
             best_cost = zero_cost;
@@ -467,6 +673,8 @@ pub fn flow_pm_init_level(
                 prev_census,
                 curr_luma,
                 curr_census,
+                prev_chroma,
+                curr_chroma,
                 push.width,
                 push.height,
                 push.level_offset,
@@ -480,6 +688,7 @@ pub fn flow_pm_init_level(
                 push.weight_mrsad,
                 push.weight_smooth,
                 push.smooth_cap,
+                push.weight_chroma,
             );
             if cost < best_cost {
                 best_cost = cost;

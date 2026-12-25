@@ -1,6 +1,8 @@
-use super::gaussian_noise;
+use super::{gaussian_noise, pack_native_chroma};
+use crate::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::gpu::WORD_BYTES;
+use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::consistency::run_fb_consistency_and_cut;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, PAIR_FLAG_CUT};
 use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
@@ -343,4 +345,143 @@ fn consistent_large_cel_jump_does_not_trigger_false_cut_and_updates_predictor_sl
     let state: Vec<u32> = client.read(&repeat_scratch.state).expect("read state");
     assert_eq!(state[STATE_HAS_NON_REPEAT as usize], 1);
     assert_eq!(state[STATE_LAST_NON_REPEAT_SLOT as usize], pair_slot);
+}
+
+#[test]
+fn isoluminant_chroma_hard_cut_with_zero_flow_sets_pair_cut() {
+    let client = test_gpu_client();
+    let (width, height) = (128u32, 96u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let layout = GuideLayout::new(width, height);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 2, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+    let guides = GuideRing::new(&client, &layout, true).expect("chroma guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+    let repeat_scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
+    repeat_scratch.reset(&client).expect("reset");
+    let params = FlowParams::default();
+
+    let sub = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
+    let cw = width / 2;
+    let ch = height / 2;
+    let flat_luma = client
+        .upload(&vec![0.5_f32; (width * height) as usize])
+        .expect("flat luma");
+
+    let mut cb0 = vec![0.5_f32; (cw * ch) as usize];
+    let mut cr0 = vec![0.5_f32; (cw * ch) as usize];
+    let mut cb1 = vec![0.5_f32; (cw * ch) as usize];
+    let mut cr1 = vec![0.5_f32; (cw * ch) as usize];
+    for y in 0..ch {
+        for x in 0..cw {
+            let idx = (y * cw + x) as usize;
+            let pat0 = if ((x / 4) + (y / 4)) % 2 == 0 { 0.25 } else { -0.25 };
+            cb0[idx] = 0.5 + pat0;
+            cr0[idx] = 0.5 - pat0;
+
+            let wave = (x as f32 * 0.55).sin() * (y as f32 * 0.41).cos();
+            cb1[idx] = (0.5 + 0.30 * wave).clamp(0.0, 1.0);
+            cr1[idx] = (0.5 + 0.30 * (x as f32 * 0.37 - y as f32 * 0.53).cos()).clamp(0.0, 1.0);
+        }
+    }
+
+    let cb0_buf = client
+        .upload(&pack_native_chroma(&cb0, SampleFormat::U8))
+        .expect("cb0");
+    let cr0_buf = client
+        .upload(&pack_native_chroma(&cr0, SampleFormat::U8))
+        .expect("cr0");
+    let cb1_buf = client
+        .upload(&pack_native_chroma(&cb1, SampleFormat::U8))
+        .expect("cb1");
+    let cr1_buf = client
+        .upload(&pack_native_chroma(&cr1, SampleFormat::U8))
+        .expect("cr1");
+
+    build_guide_frame(
+        &client,
+        &flat_luma,
+        0,
+        None,
+        &layout,
+        &guides,
+        ChromaInput::Planes {
+            cb: &cb0_buf,
+            cr: &cr0_buf,
+            format: SampleFormat::U8,
+            subsampling: sub,
+        },
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("g0");
+    build_guide_frame(
+        &client,
+        &flat_luma,
+        1,
+        Some(0),
+        &layout,
+        &guides,
+        ChromaInput::Planes {
+            cb: &cb1_buf,
+            cr: &cr1_buf,
+            format: SampleFormat::U8,
+            subsampling: sub,
+        },
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("g1");
+    run_repeat_check(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        0,
+        false,
+        &ring,
+        &repeat_scratch,
+        true,
+        &placeholder,
+    )
+    .expect("repeat");
+
+    let zeros = vec![0.0_f32; ring_layout.flow_stride_words() as usize * 2];
+    client.upload_into(&ring.flow_fwd, &zeros).expect("zero fwd");
+    client.upload_into(&ring.flow_bwd, &zeros).expect("zero bwd");
+
+    run_fb_consistency_and_cut(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        &ring,
+        0,
+        &repeat_scratch,
+        &params,
+        true,
+        &placeholder,
+    )
+    .expect("fb cut chroma");
+
+    let conf_fwd: Vec<f32> = client.read(&ring.conf_fwd).expect("read conf");
+    let l1_blocks = (layout.l1().width * layout.l1().height) as usize;
+    let demoted = conf_fwd[..l1_blocks].iter().filter(|&&c| c == -1.0).count();
+    assert!(
+        demoted * 2 >= l1_blocks,
+        "isoluminant chroma hard cut must demote >= 50% of blocks to -1.0 ({demoted}/{l1_blocks})"
+    );
+
+    let flags: Vec<u32> = client.read(&ring.flags).expect("read flags");
+    assert_eq!(
+        flags[0] & PAIR_FLAG_CUT,
+        PAIR_FLAG_CUT,
+        "isoluminant chroma hard cut must set PAIR_FLAG_CUT"
+    );
 }

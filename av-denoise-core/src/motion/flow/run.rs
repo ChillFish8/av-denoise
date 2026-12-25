@@ -195,6 +195,8 @@ impl FlowPass {
                 &self.pm_scratch,
                 frame as u32,
                 &self.params,
+                self.has_chroma,
+                &self.placeholder,
             )?;
 
             let smooth_in = if self.subpixel_enabled {
@@ -232,6 +234,8 @@ impl FlowPass {
                 &self.flow_ring,
                 pair_slot,
                 &self.repeat_scratch,
+                self.has_chroma,
+                &self.placeholder,
             )?;
 
             run_fb_consistency_and_cut(
@@ -243,7 +247,7 @@ impl FlowPass {
                 pair_slot,
                 &self.repeat_scratch,
                 &self.params,
-                false,
+                self.has_chroma,
                 &self.placeholder,
             )?;
 

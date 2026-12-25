@@ -14,6 +14,7 @@ struct SmoothPush {
     dir_stride_words: u32,
     flow_base_words: u32,
     use_ic_active: u32,
+    has_chroma: u32,
 }
 
 const _: () = assert!(size_of::<SmoothPush>() == FLOW_EDGE_AWARE_SMOOTH.push_bytes as usize);
@@ -38,6 +39,8 @@ pub(crate) fn run_edge_aware_smooth(
     flow_ring: &FlowRing,
     pair_slot: u32,
     repeat_scratch: &RepeatScratch,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let l1 = layout.l1();
     let push = SmoothPush {
@@ -46,6 +49,17 @@ pub(crate) fn run_edge_aware_smooth(
         dir_stride_words,
         flow_base_words: pair_slot * flow_ring.layout.flow_stride_words(),
         use_ic_active: u32::from(use_ic_active),
+        has_chroma: u32::from(has_chroma),
+    };
+    let prev_chroma = if has_chroma {
+        prev_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
+    };
+    let curr_chroma = if has_chroma {
+        curr_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
     };
     let bindings = [
         prev_guide.pyramid_luma.whole(),
@@ -56,6 +70,8 @@ pub(crate) fn run_edge_aware_smooth(
         ic_active.whole(),
         flow_ring.flow_fwd.whole(),
         flow_ring.flow_bwd.whole(),
+        prev_chroma.whole(),
+        curr_chroma.whole(),
     ];
 
     client.dispatch_indirect(&IndirectLaunch {

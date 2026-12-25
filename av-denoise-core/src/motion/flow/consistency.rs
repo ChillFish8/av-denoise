@@ -67,7 +67,21 @@ pub(crate) fn run_fb_consistency_and_cut(
         l2_height: l2.height,
         l2_offset: l2.offset_words,
         has_chroma: u32::from(has_chroma),
-        chroma_sigma_offset: 0,
+        chroma_sigma_offset: if has_chroma {
+            layout.chroma_sigma_offset()
+        } else {
+            0
+        },
+    };
+    let prev_chroma = if has_chroma {
+        prev_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
+    };
+    let curr_chroma = if has_chroma {
+        curr_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
     };
     let fb_bindings = [
         flow_ring.flow_fwd.whole(),
@@ -81,8 +95,8 @@ pub(crate) fn run_fb_consistency_and_cut(
         curr_guide.pyramid_luma.whole(),
         prev_guide.pyramid_sigma.whole(),
         curr_guide.pyramid_sigma.whole(),
-        placeholder.whole(),
-        placeholder.whole(),
+        prev_chroma.whole(),
+        curr_chroma.whole(),
     ];
     client.dispatch_indirect(&IndirectLaunch {
         kernel: &FLOW_FB_CONSISTENCY,

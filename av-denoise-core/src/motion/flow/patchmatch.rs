@@ -64,6 +64,7 @@ struct PmInitCoarsePush {
     weight_mrsad: f32,
     weight_smooth: f32,
     smooth_cap: f32,
+    weight_chroma: f32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -84,6 +85,7 @@ struct PmInitLevelPush {
     weight_mrsad: f32,
     weight_smooth: f32,
     smooth_cap: f32,
+    weight_chroma: f32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -100,6 +102,7 @@ struct PmStepPush {
     weight_mrsad: f32,
     weight_smooth: f32,
     smooth_cap: f32,
+    weight_chroma: f32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -144,6 +147,8 @@ pub(crate) fn run_patchmatch<'a>(
     pm_scratch: &'a PatchMatchScratch,
     frame_idx: u32,
     params: &FlowParams,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
 ) -> Result<&'a GpuBuffer, GpuError> {
     let levels = layout.coarse_levels();
     let l1 = layout.l1();
@@ -151,6 +156,17 @@ pub(crate) fn run_patchmatch<'a>(
     let coarsest_idx = levels.len() - 1;
     let coarsest = levels[coarsest_idx];
     let coarsest_slot = indirect_slot_for_level(coarsest_idx);
+    let weight_chroma = if has_chroma { params.weight_chroma } else { 0.0 };
+    let prev_chroma = if has_chroma {
+        prev_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
+    };
+    let curr_chroma = if has_chroma {
+        curr_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
+    };
 
     let mut active_is_ping = true;
     let active_pair = |is_ping: bool| -> (&'a GpuBuffer, &'a GpuBuffer) {
@@ -175,15 +191,15 @@ pub(crate) fn run_patchmatch<'a>(
         weight_mrsad: params.weight_mrsad,
         weight_smooth: params.weight_smooth,
         smooth_cap: params.smooth_cap,
+        weight_chroma,
     };
     let init_coarse_bindings = [
         prev_guide.pyramid_luma.whole(),
         prev_guide.pyramid_census.whole(),
         curr_guide.pyramid_luma.whole(),
         curr_guide.pyramid_census.whole(),
-        flow_ring.flow_fwd.whole(),
-        flow_ring.flow_bwd.whole(),
-        repeat_scratch.state.whole(),
+        prev_chroma.whole(),
+        curr_chroma.whole(),
         pm_scratch.ping.whole(),
     ];
     client.dispatch_indirect(&IndirectLaunch {
@@ -210,6 +226,7 @@ pub(crate) fn run_patchmatch<'a>(
             weight_mrsad: params.weight_mrsad,
             weight_smooth: params.weight_smooth,
             smooth_cap: params.smooth_cap,
+            weight_chroma,
         };
         let bindings = [
             prev_guide.pyramid_luma.whole(),
@@ -218,6 +235,8 @@ pub(crate) fn run_patchmatch<'a>(
             curr_guide.pyramid_census.whole(),
             in_buf.whole(),
             out_buf.whole(),
+            prev_chroma.whole(),
+            curr_chroma.whole(),
         ];
         client.dispatch_indirect(&IndirectLaunch {
             kernel: &FLOW_PM_PROPAGATE,
@@ -244,6 +263,7 @@ pub(crate) fn run_patchmatch<'a>(
             weight_mrsad: params.weight_mrsad,
             weight_smooth: params.weight_smooth,
             smooth_cap: params.smooth_cap,
+            weight_chroma,
         };
         let bindings = [
             prev_guide.pyramid_luma.whole(),
@@ -252,6 +272,8 @@ pub(crate) fn run_patchmatch<'a>(
             curr_guide.pyramid_census.whole(),
             in_buf.whole(),
             out_buf.whole(),
+            prev_chroma.whole(),
+            curr_chroma.whole(),
         ];
         client.dispatch_indirect(&IndirectLaunch {
             kernel: &FLOW_PM_REFINE,
@@ -288,6 +310,7 @@ pub(crate) fn run_patchmatch<'a>(
                 weight_mrsad: params.weight_mrsad,
                 weight_smooth: params.weight_smooth,
                 smooth_cap: params.smooth_cap,
+                weight_chroma,
             };
             let bindings = [
                 prev_guide.pyramid_luma.whole(),
@@ -295,9 +318,8 @@ pub(crate) fn run_patchmatch<'a>(
                 curr_guide.pyramid_luma.whole(),
                 curr_guide.pyramid_census.whole(),
                 in_buf.whole(),
-                flow_ring.flow_fwd.whole(),
-                flow_ring.flow_bwd.whole(),
-                repeat_scratch.state.whole(),
+                prev_chroma.whole(),
+                curr_chroma.whole(),
                 out_buf.whole(),
             ];
             client.dispatch_indirect(&IndirectLaunch {
@@ -326,6 +348,7 @@ pub(crate) fn run_patchmatch<'a>(
                 weight_mrsad: params.weight_mrsad,
                 weight_smooth: params.weight_smooth,
                 smooth_cap: params.smooth_cap,
+                weight_chroma,
             };
             let bindings = [
                 prev_guide.pyramid_luma.whole(),
@@ -334,6 +357,8 @@ pub(crate) fn run_patchmatch<'a>(
                 curr_guide.pyramid_census.whole(),
                 in_buf.whole(),
                 out_buf.whole(),
+                prev_chroma.whole(),
+                curr_chroma.whole(),
             ];
             client.dispatch_indirect(&IndirectLaunch {
                 kernel: &FLOW_PM_REFINE,
@@ -361,6 +386,7 @@ pub(crate) fn run_patchmatch<'a>(
                 weight_mrsad: params.weight_mrsad,
                 weight_smooth: params.weight_smooth,
                 smooth_cap: params.smooth_cap,
+                weight_chroma,
             };
             let bindings = [
                 prev_guide.pyramid_luma.whole(),
@@ -369,6 +395,8 @@ pub(crate) fn run_patchmatch<'a>(
                 curr_guide.pyramid_census.whole(),
                 in_buf.whole(),
                 out_buf.whole(),
+                prev_chroma.whole(),
+                curr_chroma.whole(),
             ];
             client.dispatch_indirect(&IndirectLaunch {
                 kernel: &FLOW_PM_PROPAGATE,

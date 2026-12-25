@@ -1,6 +1,7 @@
 use super::gaussian_noise;
 use crate::engine::align::StorageAlign;
-use crate::gpu::WORD_BYTES;
+use crate::gpu::shader_index::FLOW_PM_L0_INT_REFINE;
+use crate::gpu::{IndirectLaunch, WORD_BYTES};
 use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::patchmatch::{PatchMatchScratch, run_patchmatch};
@@ -149,6 +150,8 @@ fn run_pair_pm(
         &pm_scratch,
         frame_idx,
         &params,
+        false,
+        &placeholder,
     )
     .expect("run patchmatch");
 
@@ -371,5 +374,138 @@ fn patchmatch_is_bit_deterministic_across_repeated_runs() {
         to_bits(&bwd_a),
         to_bits(&bwd_b),
         "backward flow must be bit-identical"
+    );
+}
+
+#[test]
+fn l0_int_refine_preserves_chroma_locked_vector_when_l0_is_flat() {
+    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+    #[repr(C)]
+    struct PmL0RefinePush {
+        width: u32,
+        height: u32,
+        l1_width: u32,
+        l1_height: u32,
+        dir_stride_words: u32,
+    }
+
+    let client = test_gpu_client();
+    let (width, height) = (128u32, 96u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let layout = GuideLayout::new(width, height);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 2, align);
+    let ring = FlowRing::new(&client, ring_layout).expect("flow ring");
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+    let repeat_scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
+    repeat_scratch.reset(&client).expect("reset scratch");
+    let pm_scratch = PatchMatchScratch::new(&client, &layout).expect("pm scratch");
+    let params = FlowParams::default();
+
+    let n0 = gaussian_noise((width * height) as usize, 6.0 / 255.0, 511);
+    let n1 = gaussian_noise((width * height) as usize, 6.0 / 255.0, 512);
+    let f0: Vec<f32> = n0.into_iter().map(|n| (0.5 + n).clamp(0.0, 1.0)).collect();
+    let f1: Vec<f32> = n1.into_iter().map(|n| (0.5 + n).clamp(0.0, 1.0)).collect();
+    let buf0 = client.upload(&f0).expect("f0");
+    let buf1 = client.upload(&f1).expect("f1");
+
+    build_guide_frame(
+        &client,
+        &buf0,
+        0,
+        None,
+        &layout,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
+        params.census_tau_min,
+        params.census_tau_scale,
+    )
+    .expect("g0");
+    build_guide_frame(
+        &client,
+        &buf1,
+        1,
+        Some(0),
+        &layout,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
+        params.census_tau_min,
+        params.census_tau_scale,
+    )
+    .expect("g1");
+    run_repeat_check(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        0,
+        false,
+        &ring,
+        &repeat_scratch,
+        false,
+        &placeholder,
+    )
+    .expect("repeat");
+
+    let l1 = layout.l1();
+    let l1_blocks = (l1.width * l1.height) as usize;
+    let dir_stride = pm_scratch.dir_stride_words() as usize;
+    let mut seed_l1 = vec![0.0_f32; dir_stride * 2];
+    for b in 0..l1_blocks {
+        seed_l1[b * 3] = 3.0;
+        seed_l1[b * 3 + 1] = 0.0;
+        seed_l1[dir_stride + b * 3] = -3.0;
+        seed_l1[dir_stride + b * 3 + 1] = 0.0;
+    }
+    client
+        .upload_into(&pm_scratch.ping, &seed_l1)
+        .expect("upload seed l1");
+
+    let push = PmL0RefinePush {
+        width,
+        height,
+        l1_width: l1.width,
+        l1_height: l1.height,
+        dir_stride_words: pm_scratch.dir_stride_words(),
+    };
+    let bindings = [
+        guides.slot(0).l0.whole(),
+        guides.slot(1).l0.whole(),
+        pm_scratch.ping.whole(),
+        pm_scratch.pong.whole(),
+        guides.slot(0).pyramid_sigma.whole(),
+        guides.slot(1).pyramid_sigma.whole(),
+    ];
+    client
+        .dispatch_indirect(&IndirectLaunch {
+            kernel: &FLOW_PM_L0_INT_REFINE,
+            spec: &[],
+            push: bytemuck::bytes_of(&push),
+            bindings: &bindings,
+            indirect: &repeat_scratch.indirect,
+            indirect_offset: crate::motion::flow::repeat::IndirectSlot::L1.byte_offset(),
+        })
+        .expect("dispatch l0 int refine");
+
+    let out: Vec<f32> = client.read(&pm_scratch.pong).expect("read l0 refine out");
+    let mut preserved = 0usize;
+    let mut total = 0usize;
+    for by in 2..(l1.height - 2) {
+        for bx in 2..(l1.width - 2) {
+            let idx = (by * l1.width + bx) as usize * 3;
+            total += 1;
+            if out[idx] == 12.0 && out[idx + 1] == 0.0 {
+                preserved += 1;
+            }
+        }
+    }
+    let ratio = preserved as f32 / total as f32;
+    assert!(
+        ratio >= 0.94,
+        "flat noisy L0 must preserve >= 94% of chroma-locked (12, 0) vectors, got {:.1}% ({preserved}/{total})",
+        ratio * 100.0
     );
 }

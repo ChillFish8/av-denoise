@@ -22,6 +22,7 @@ pub struct PmStepPush {
     pub weight_mrsad: f32,
     pub weight_smooth: f32,
     pub smooth_cap: f32,
+    pub weight_chroma: f32,
 }
 
 /// Push constants for `flow_pm_l0_int_refine`.
@@ -64,6 +65,8 @@ pub fn flow_pm_propagate(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
 ) {
     let px = global.x;
     let py = global.y;
@@ -113,6 +116,8 @@ pub fn flow_pm_propagate(
         prev_census,
         curr_luma,
         curr_census,
+        prev_chroma,
+        curr_chroma,
         push.width,
         push.height,
         push.level_offset,
@@ -126,6 +131,7 @@ pub fn flow_pm_propagate(
         push.weight_mrsad,
         push.weight_smooth,
         push.smooth_cap,
+        push.weight_chroma,
     );
 
     let mut i = 0_u32;
@@ -139,6 +145,8 @@ pub fn flow_pm_propagate(
                 prev_census,
                 curr_luma,
                 curr_census,
+                prev_chroma,
+                curr_chroma,
                 push.width,
                 push.height,
                 push.level_offset,
@@ -152,6 +160,7 @@ pub fn flow_pm_propagate(
                 push.weight_mrsad,
                 push.weight_smooth,
                 push.smooth_cap,
+                push.weight_chroma,
             );
             if cost < best_cost {
                 best_cost = cost;
@@ -174,6 +183,8 @@ pub fn flow_pm_propagate(
             prev_census,
             curr_luma,
             curr_census,
+            prev_chroma,
+            curr_chroma,
             push.width,
             push.height,
             push.level_offset,
@@ -187,6 +198,7 @@ pub fn flow_pm_propagate(
             push.weight_mrsad,
             push.weight_smooth,
             push.smooth_cap,
+            push.weight_chroma,
         );
         if cost < best_cost {
             best_cost = cost;
@@ -216,6 +228,8 @@ pub fn flow_pm_refine(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
 ) {
     let px = global.x;
     let py = global.y;
@@ -263,6 +277,8 @@ pub fn flow_pm_refine(
         prev_census,
         curr_luma,
         curr_census,
+        prev_chroma,
+        curr_chroma,
         push.width,
         push.height,
         push.level_offset,
@@ -276,6 +292,7 @@ pub fn flow_pm_refine(
         push.weight_mrsad,
         push.weight_smooth,
         push.smooth_cap,
+        push.weight_chroma,
     );
 
     let mut i = 0_u32;
@@ -289,6 +306,8 @@ pub fn flow_pm_refine(
                 prev_census,
                 curr_luma,
                 curr_census,
+                prev_chroma,
+                curr_chroma,
                 push.width,
                 push.height,
                 push.level_offset,
@@ -302,6 +321,7 @@ pub fn flow_pm_refine(
                 push.weight_mrsad,
                 push.weight_smooth,
                 push.smooth_cap,
+                push.weight_chroma,
             );
             if cost < best_cost {
                 best_cost = cost;
@@ -327,6 +347,8 @@ pub fn flow_pm_refine(
                 prev_census,
                 curr_luma,
                 curr_census,
+                prev_chroma,
+                curr_chroma,
                 push.width,
                 push.height,
                 push.level_offset,
@@ -340,6 +362,7 @@ pub fn flow_pm_refine(
                 push.weight_mrsad,
                 push.weight_smooth,
                 push.smooth_cap,
+                push.weight_chroma,
             );
             if cost < best_cost {
                 best_cost = cost;
@@ -365,6 +388,8 @@ pub fn flow_pm_refine(
                     prev_census,
                     curr_luma,
                     curr_census,
+                    prev_chroma,
+                    curr_chroma,
                     push.width,
                     push.height,
                     push.level_offset,
@@ -378,6 +403,7 @@ pub fn flow_pm_refine(
                     push.weight_mrsad,
                     push.weight_smooth,
                     push.smooth_cap,
+                    push.weight_chroma,
                 );
                 if cost < best_cost {
                     best_cost = cost;
@@ -409,6 +435,8 @@ pub fn flow_pm_refine(
                 prev_census,
                 curr_luma,
                 curr_census,
+                prev_chroma,
+                curr_chroma,
                 push.width,
                 push.height,
                 push.level_offset,
@@ -422,6 +450,7 @@ pub fn flow_pm_refine(
                 push.weight_mrsad,
                 push.weight_smooth,
                 push.smooth_cap,
+                push.weight_chroma,
             );
             if cost < best_cost {
                 best_cost = cost;
@@ -588,6 +617,57 @@ pub fn flow_pm_l0_int_refine(
 
     let origin_x = (bx * 4) as i32 - 5;
     let origin_y = (by * 4) as i32 - 5;
+
+    // Preserve chroma-locked or propagated L1 vectors when L0 luma has no structure above noise.
+    let l0_max_x = push.width as i32 - 1;
+    let l0_max_y = push.height as i32 - 1;
+    let mut src_sum = 0.0_f32;
+    let mut row = 0_i32;
+    while row < 14 {
+        let sy = sclamp(origin_y + row, 0, l0_max_y) as u32;
+        let s_row = sy * push.width;
+        let mut col = 0_i32;
+        while col < 14 {
+            let sx = sclamp(origin_x + col, 0, l0_max_x) as u32;
+            src_sum += if dir == 0 {
+                read_unchecked(prev_l0, s_row + sx)
+            } else {
+                read_unchecked(curr_l0, s_row + sx)
+            };
+            col += 1;
+        }
+        row += 1;
+    }
+
+    let src_mean = src_sum * (1.0 / 196.0);
+    let mut src_abs_sum = 0.0_f32;
+    let mut row2 = 0_i32;
+    while row2 < 14 {
+        let sy = sclamp(origin_y + row2, 0, l0_max_y) as u32;
+        let s_row = sy * push.width;
+        let mut col2 = 0_i32;
+        while col2 < 14 {
+            let sx = sclamp(origin_x + col2, 0, l0_max_x) as u32;
+            let sample = if dir == 0 {
+                read_unchecked(prev_l0, s_row + sx)
+            } else {
+                read_unchecked(curr_l0, s_row + sx)
+            };
+            src_abs_sum += (sample - src_mean).abs();
+            col2 += 1;
+        }
+        row2 += 1;
+    }
+
+    let src_mad = src_abs_sum * (1.0 / 196.0);
+    let tau_flat = fmax(0.004, 1.20 * local_sigma);
+    if src_mad < tau_flat {
+        write_unchecked(out_flow, self_idx, anchor_x as f32);
+        write_unchecked(out_flow, self_idx + 1, anchor_y as f32);
+        write_unchecked(out_flow, self_idx + 2, read_unchecked(in_flow_l1, self_idx + 2));
+        return;
+    }
+
     let mut best_vx = anchor_x;
     let mut best_vy = anchor_y;
     let mut best_cost = eval_l0_mrsad_14x14(
