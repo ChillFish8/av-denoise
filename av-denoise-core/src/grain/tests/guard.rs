@@ -47,7 +47,7 @@ fn unstable_pole_ar_fails_spectral_guard_and_radially_damps_to_safe() {
         report.min_denom
     );
 
-    let reconciled = reconcile_ar_and_shift(&weights, &targets_at(2.0), None);
+    let reconciled = reconcile_ar_and_shift(&weights, &targets_at(2.0), [None, None]);
     let q_f64 = quantized_f64(&reconciled.luma_coeffs, reconciled.ar_shift);
     let post = check_ar_spectrum(&q_f64);
     assert!(post.passed, "reconciled quantized weights must pass: {post:?}");
@@ -115,7 +115,7 @@ fn healthy_coarse_35mm_ar_passes_spectral_and_ar_normalized_clump_guard() {
     let report = check_ar_spectrum(&coarse);
     assert!(report.passed, "healthy coarse 35mm AR must pass: {report:?}");
 
-    let reconciled = reconcile_ar_and_shift(&coarse, &targets_at(2.5), None);
+    let reconciled = reconcile_ar_and_shift(&coarse, &targets_at(2.5), [None, None]);
     let expected_shift = crate::grain::fit::finest_ar_shift(&coarse);
     let expected_coeffs = quantise_at(&coarse, expected_shift);
     assert_eq!(
@@ -155,7 +155,7 @@ fn high_gain_coarse_ar_prefers_grain_scale_shift_over_damping() {
         "test fixture should clip > 1% at shift 0, got {s0_clip_avg}"
     );
 
-    let reconciled = reconcile_ar_and_shift(&coarse, &targets_at(2.0), None);
+    let reconciled = reconcile_ar_and_shift(&coarse, &targets_at(2.0), [None, None]);
     assert!(
         reconciled.grain_scale_shift >= 1,
         "expected grain_scale_shift >= 1, got {}",
@@ -255,15 +255,41 @@ fn reconcile_ar_and_shift_rechecks_post_quantization_across_luma_and_chroma() {
     let cb_t = targets_at(1.5);
     let cr_t = targets_at(1.5);
 
-    let reconciled = reconcile_ar_and_shift(&luma, &luma_t, Some([(&cb, &cb_t), (&cr, &cr_t)]));
+    let reconciled = reconcile_ar_and_shift(&luma, &luma_t, [Some((&cb, &cb_t)), Some((&cr, &cr_t))]);
     let luma_q = quantized_f64(&reconciled.luma_coeffs, reconciled.ar_shift);
     assert!(check_ar_spectrum(&luma_q).passed, "luma post-quant must pass");
 
-    let [cb_rec, cr_rec] = reconciled.chroma.expect("chroma reconciled");
+    let [Some(cb_rec), Some(cr_rec)] = reconciled.chroma else {
+        panic!("chroma reconciled");
+    };
     let cb_q = quantized_f64(&cb_rec.0, reconciled.ar_shift);
     let cr_q = quantized_f64(&cr_rec.0, reconciled.ar_shift);
     assert!(check_ar_spectrum(&cb_q).passed, "cb post-quant must pass");
     assert!(check_ar_spectrum(&cr_q).passed, "cr post-quant must pass");
+}
+
+#[test]
+fn reconcile_ar_and_shift_handles_single_active_chroma_plane() {
+    let mut luma = [0.0f64; AR_COEFFS];
+    luma[offset_lane(0, -1)] = 0.2;
+    luma[offset_lane(-1, 0)] = 0.2;
+
+    let mut cb = [0.0f64; AR_COEFFS];
+    cb[offset_lane(0, -1)] = 0.55;
+    cb[offset_lane(-1, 0)] = 0.55;
+    cb[offset_lane(-1, -1)] = -0.30;
+
+    let luma_t = targets_at(2.0);
+    let cb_t = targets_at(1.5);
+
+    let reconciled = reconcile_ar_and_shift(&luma, &luma_t, [Some((&cb, &cb_t)), None]);
+    let cb_rec = reconciled.chroma[0].expect("cb must be reconciled");
+    assert!(reconciled.chroma[1].is_none(), "cr must remain None");
+
+    let luma_q = quantized_f64(&reconciled.luma_coeffs, reconciled.ar_shift);
+    let cb_q = quantized_f64(&cb_rec.0, reconciled.ar_shift);
+    assert!(check_ar_spectrum(&luma_q).passed, "luma post-quant must pass");
+    assert!(check_ar_spectrum(&cb_q).passed, "cb post-quant must pass");
 }
 
 #[test]

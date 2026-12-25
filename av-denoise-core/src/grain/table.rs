@@ -54,14 +54,25 @@ fn plane_coeffs(plane: &PlaneEntry) -> String {
     join_values(&values)
 }
 
-/// The Cb and Cr values `line` writes for each plane, or `zeroed` for both without chroma.
+/// Whether a chroma plane entry is an absent-plane sentinel (`2 0 0 255 0` with zero AR coeffs).
+fn is_absent_plane(plane: &PlaneEntry) -> bool {
+    plane.ar_coeffs == [0; AR_COEFFS] && plane.points.as_slice() == [(0, 0), (255, 0)]
+}
+
+/// The Cb and Cr values `line` writes for each plane, or `zeroed` for absent planes.
 fn chroma_values(
     chroma: Option<&[PlaneEntry; CHROMA_PLANES]>,
     line: fn(&PlaneEntry) -> String,
     zeroed: &str,
 ) -> [String; CHROMA_PLANES] {
     match chroma {
-        Some(planes) => planes.each_ref().map(line),
+        Some(planes) => planes.each_ref().map(|plane| {
+            if is_absent_plane(plane) {
+                zeroed.to_owned()
+            } else {
+                line(plane)
+            }
+        }),
         None => [zeroed.to_owned(), zeroed.to_owned()],
     }
 }

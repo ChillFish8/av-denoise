@@ -230,14 +230,14 @@ impl ClosedLoopFitter {
                         reconcile_ar_and_shift(
                             &raw_luma_w,
                             &luma_t,
-                            Some([(&cb_tex.weights, &cb_t), (&cr_tex.weights, &cr_t)]),
+                            [Some((&cb_tex.weights, &cb_t)), Some((&cr_tex.weights, &cr_t))],
                         )
                     } else {
-                        reconcile_ar_and_shift(&raw_luma_w, &luma_t, None)
+                        reconcile_ar_and_shift(&raw_luma_w, &luma_t, [None, None])
                     };
 
                     let (c_coeffs, c_weights, c_spec) = match reconciled.chroma {
-                        Some([(cb_c, cb_w), (cr_c, cr_w)]) if target_chroma.is_some() => (
+                        [Some((cb_c, cb_w)), Some((cr_c, cr_w))] if target_chroma.is_some() => (
                             Some([cb_c, cr_c]),
                             Some([cb_w, cr_w]),
                             Some([normalized_ar_spectrum(&cb_w), normalized_ar_spectrum(&cr_w)]),
@@ -552,19 +552,19 @@ fn build_frozen_run_state(
         reconcile_ar_and_shift(
             &luma_w,
             &luma_t,
-            Some([(&cb.weights, &cb_t), (&cr.weights, &cr_t)]),
+            [Some((&cb.weights, &cb_t)), Some((&cr.weights, &cr_t))],
         )
     } else {
-        reconcile_ar_and_shift(&luma_w, &luma_t, None)
+        reconcile_ar_and_shift(&luma_w, &luma_t, [None, None])
     };
 
     let (chroma_coeffs, chroma_weights, target_chroma_spec) = match reconciled.chroma {
-        Some([(cb_c, cb_w), (cr_c, cr_w)]) => (
+        [Some((cb_c, cb_w)), Some((cr_c, cr_w))] => (
             Some([cb_c, cr_c]),
             Some([cb_w, cr_w]),
             Some([normalized_ar_spectrum(&cb_w), normalized_ar_spectrum(&cr_w)]),
         ),
-        None => (None, None, None),
+        _ => (None, None, None),
     };
 
     let mask = chroma_pass_mask(

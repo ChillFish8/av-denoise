@@ -580,3 +580,62 @@ fn format_table_emits_grain_scale_shift_in_p_line() {
         "p line must emit grain_scale_shift = 2"
     );
 }
+
+#[test]
+fn single_chroma_plane_formats_absent_sibling_as_zeroed_with_minus_128_luma_coeff() {
+    let mut single = entry(0, 23, 7391);
+    single.chroma = Some([
+        PlaneEntry {
+            ar_coeffs: [1; AR_COEFFS],
+            points: vec![(0, 24), (255, 24)],
+        },
+        PlaneEntry {
+            ar_coeffs: [0; AR_COEFFS],
+            points: vec![(0, 0), (255, 0)],
+        },
+    ]);
+
+    let text = format_table(&[single], NTSC);
+    assert_eq!(lines_named(&text, "sCb "), ["sCb 2 0 24 255 24"]);
+    assert!(
+        lines_named(&text, "cCb ")[0].ends_with(" 0"),
+        "active Cb must end with luma coeff 0"
+    );
+    assert_eq!(lines_named(&text, "sCr "), ["sCr 2 0 0 255 0"]);
+    assert!(
+        lines_named(&text, "cCr ")[0].ends_with(" -128"),
+        "absent Cr must end with luma coeff -128"
+    );
+}
+
+#[test]
+fn chroma_only_table_formats_sy_2_0_0_255_0_and_active_chroma() {
+    use super::synthetic::{chroma_chunk, chunk_at, table_chunk};
+
+    let luma = table_chunk();
+    let cb = chunk_at(10.0, 300, Some(10.0));
+    let cr = chunk_at(6.0, 300, Some(6.0));
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![luma],
+        chroma_chunks: vec![chroma_chunk(&cb, &cr)],
+    };
+
+    let text = table_text(&[scene], NTSC, &chroma_options());
+    let sy_lines = lines_named(&text, "sY ");
+    assert!(!sy_lines.is_empty(), "chroma-only table must emit entries");
+    assert!(
+        sy_lines.iter().all(|line| *line == "sY 2  0 0 255 0"),
+        "chroma-only luma line must be `sY 2  0 0 255 0`, got {sy_lines:?}"
+    );
+    assert!(
+        lines_named(&text, "sCb ")
+            .iter()
+            .all(|line| *line != "sCb 2 0 0 255 0")
+    );
+    assert!(
+        lines_named(&text, "sCr ")
+            .iter()
+            .all(|line| *line != "sCr 2 0 0 255 0")
+    );
+}

@@ -696,3 +696,88 @@ fn legacy_v2_0_chunks_without_calm_removed_or_spatial_behave_cleanly() {
     assert!(!entries.is_empty());
     assert!(entries[0].ar_coeffs.iter().any(|&coeff| coeff != 0));
 }
+
+#[test]
+fn single_active_chroma_plane_does_not_zero_sibling() {
+    let luma = chunk_at(4.0, 300, Some(4.0));
+    let cb = chunk_at(6.0, 300, Some(6.0));
+    let cr = table_chunk();
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![luma],
+        chroma_chunks: vec![chroma_chunk(&cb, &cr)],
+    };
+
+    let entries = fit_with_chroma(&[scene]);
+    assert_eq!(entries.len(), CHUNK_FRAMES as usize);
+    let [cb_entry, cr_entry] = entries[0]
+        .chroma
+        .as_ref()
+        .expect("single active chroma plane must still emit chroma");
+    assert!(
+        cb_entry.points.iter().any(|&(_, val)| val > 0),
+        "active Cb must keep non-zero scaling"
+    );
+    assert_eq!(cr_entry.points, [(0, 0), (255, 0)], "absent Cr must be zeroed");
+    assert_eq!(
+        cr_entry.ar_coeffs, [0; AR_COEFFS],
+        "absent Cr must have zero AR coeffs"
+    );
+}
+
+#[test]
+fn starved_ar_falls_back_to_white_ar_preserving_measured_sigma() {
+    let mut luma = chunk_at(8.0, 300, Some(8.0));
+    clear_pixels(&mut luma);
+    let mut cb = chunk_at(8.0, 300, Some(8.0));
+    clear_pixels(&mut cb);
+    let mut cr = chunk_at(8.0, 300, Some(8.0));
+    clear_pixels(&mut cr);
+
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![luma],
+        chroma_chunks: vec![chroma_chunk(&cb, &cr)],
+    };
+
+    let entries = fit_with_chroma(&[scene]);
+    assert_eq!(
+        entries.len(),
+        CHUNK_FRAMES as usize,
+        "starved AR must still emit entries via white-AR fallback"
+    );
+    assert_eq!(entries[0].ar_coeffs, [0; AR_COEFFS]);
+    assert!(
+        entries[0].points.iter().any(|&(_, val)| val > 0),
+        "luma white-AR fallback must preserve measured sigma"
+    );
+    let [cb_entry, cr_entry] = entries[0].chroma.as_ref().expect("chroma must be emitted");
+    assert_eq!(cb_entry.ar_coeffs, [0; AR_COEFFS]);
+    assert_eq!(cr_entry.ar_coeffs, [0; AR_COEFFS]);
+    assert!(cb_entry.points.iter().any(|&(_, val)| val > 0));
+    assert!(cr_entry.points.iter().any(|&(_, val)| val > 0));
+}
+
+#[test]
+fn chroma_only_scene_emits_zeroed_luma_and_active_chroma() {
+    let luma = table_chunk();
+    let cb = chunk_at(12.0, 300, Some(12.0));
+    let cr = chunk_at(6.0, 300, Some(6.0));
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![luma],
+        chroma_chunks: vec![chroma_chunk(&cb, &cr)],
+    };
+
+    let entries = fit_with_chroma(&[scene]);
+    assert_eq!(
+        entries.len(),
+        CHUNK_FRAMES as usize,
+        "chroma-only scene must emit entries"
+    );
+    assert_eq!(entries[0].points, [(0, 0), (255, 0)]);
+    assert_eq!(entries[0].ar_coeffs, [0; AR_COEFFS]);
+    let [cb_entry, cr_entry] = entries[0].chroma.as_ref().expect("chroma must be active");
+    assert!(cb_entry.points.iter().any(|&(_, val)| val > 0));
+    assert!(cr_entry.points.iter().any(|&(_, val)| val > 0));
+}

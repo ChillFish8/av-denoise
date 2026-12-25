@@ -5,6 +5,7 @@ use super::{
     FittedEntry,
     Parts,
     Piece,
+    PlaneEntry,
     RunPooledTextures,
     RunTexture,
     SceneGrain,
@@ -21,7 +22,7 @@ use crate::grain::chroma::{
     chroma_texture_with_source,
 };
 use crate::grain::chunk::TableSums;
-use crate::grain::consts::{CHROMA_PLANES, CURVE_KNOTS, CURVE_LUMA_KNOTS};
+use crate::grain::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, CURVE_LUMA_KNOTS};
 use crate::grain::fit::{finest_scaling_shift, scaling_peak, scaling_points, scaling_points_at};
 use crate::grain::guard::reconcile_ar_and_shift;
 use crate::grain::modes::{GrainMode, GrainRun};
@@ -148,50 +149,50 @@ fn frozen_scene_texture(
 
     // Reconcile `(ar_coeffs, ar_shift, grain_scale_shift)` once for this `(run, scene)` using
     // the elementwise maximum target curve across all segments of this scene in the run.
-    let reconciled = luma_texture.map(|luma_tex| {
-        let mut max_luma = [0.0f64; CURVE_KNOTS];
-        let mut max_cb = [0.0f64; CURVE_KNOTS];
-        let mut max_cr = [0.0f64; CURVE_KNOTS];
-        let mut has_chroma_targets = false;
+    let mut max_luma = [0.0f64; CURVE_KNOTS];
+    let mut max_chroma = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
+    let mut has_luma_strength = false;
+    let mut has_chroma_target = [false; CHROMA_PLANES];
 
-        for (index, part) in parts.iter().enumerate() {
-            if !in_group(part) {
-                continue;
+    for (index, part) in parts.iter().enumerate() {
+        if !in_group(part) {
+            continue;
+        }
+        if let Some(curve) = borrow(parts, index, |part| part.strength) {
+            has_luma_strength = true;
+            for (slot, &v) in max_luma.iter_mut().zip(&curve) {
+                *slot = slot.max(v);
             }
-            if let Some(curve) = borrow(parts, index, |part| part.strength) {
-                for (slot, &v) in max_luma.iter_mut().zip(&curve) {
-                    *slot = slot.max(v);
-                }
-            }
-            if options.chroma
-                && let Some(cb_curve) = borrow(parts, index, |part| part.chroma[0].target)
-                && let Some(cr_curve) = borrow(parts, index, |part| part.chroma[1].target)
-            {
-                has_chroma_targets = true;
-                for (slot, &v) in max_cb.iter_mut().zip(&cb_curve) {
-                    *slot = slot.max(v);
-                }
-                for (slot, &v) in max_cr.iter_mut().zip(&cr_curve) {
-                    *slot = slot.max(v);
+        }
+        if options.chroma {
+            for plane_idx in 0..CHROMA_PLANES {
+                if let Some(curve) = borrow(parts, index, |part| part.chroma[plane_idx].target) {
+                    has_chroma_target[plane_idx] = true;
+                    for (slot, &v) in max_chroma[plane_idx].iter_mut().zip(&curve) {
+                        *slot = slot.max(v);
+                    }
                 }
             }
         }
+    }
 
-        let luma_t = luma_targets(&max_luma, options.strength);
-        if options.chroma
-            && has_chroma_targets
-            && let (Some(cb_tex), Some(cr_tex)) = (cb, cr)
-        {
-            let cb_t = luma_targets(&max_cb, options.strength);
-            let cr_t = luma_targets(&max_cr, options.strength);
-            reconcile_ar_and_shift(
-                &luma_tex.table_weights,
-                &luma_t,
-                Some([(&cb_tex.weights, &cb_t), (&cr_tex.weights, &cr_t)]),
-            )
+    let reconciled = (has_luma_strength || has_chroma_target[0] || has_chroma_target[1]).then(|| {
+        let luma_w = if has_luma_strength {
+            luma_texture.map_or([0.0; AR_COEFFS], |tex| tex.table_weights)
         } else {
-            reconcile_ar_and_shift(&luma_tex.table_weights, &luma_t, None)
-        }
+            [0.0; AR_COEFFS]
+        };
+        let luma_t = luma_targets(&max_luma, options.strength);
+        let chroma_tex = [cb, cr];
+        let cb_w = chroma_tex[0].map_or([0.0; AR_COEFFS], |tex| tex.weights);
+        let cr_w = chroma_tex[1].map_or([0.0; AR_COEFFS], |tex| tex.weights);
+        let cb_t = luma_targets(&max_chroma[0], options.strength);
+        let cr_t = luma_targets(&max_chroma[1], options.strength);
+        let chroma_input = [
+            (options.chroma && has_chroma_target[0]).then_some((&cb_w, cb_t.as_slice())),
+            (options.chroma && has_chroma_target[1]).then_some((&cr_w, cr_t.as_slice())),
+        ];
+        reconcile_ar_and_shift(&luma_w, &luma_t, chroma_input)
     });
 
     RunTexture {
@@ -250,69 +251,72 @@ pub(super) fn pieces_of(first_frame: u64, last_frame: u64, runs: &[GrainRun]) ->
     pieces
 }
 
-/// The plan of one piece of part `index`, `None` when no texture can be found.
+/// The plan of one piece of part `index`, `None` when no plane has a target.
 ///
 /// A frozen piece takes its run's textures in place of the part's own or borrowed ones.
 pub(super) fn piece_plan(
     parts: &[Parts],
     index: usize,
-    strength: &[f64; CURVE_KNOTS],
+    strength: Option<&[f64; CURVE_KNOTS]>,
     run_texture: Option<&RunTexture>,
     options: &FitOptions,
 ) -> Option<EntryPlan> {
+    let luma_absent = strength.is_none();
+    let luma_curve = strength.copied().unwrap_or([0.0; CURVE_KNOTS]);
+
     if let Some(run_tex) = run_texture
         && let Some(reconciled) = run_tex.reconciled
     {
-        let targets = luma_targets(strength, options.strength);
-        let chroma = if options.chroma
-            && let Some([(cb_c, _), (cr_c, _)]) = reconciled.chroma
-            && let Some(cb_target) = borrow(parts, index, |part| part.chroma[0].target)
-            && let Some(cr_target) = borrow(parts, index, |part| part.chroma[1].target)
-        {
-            let cb = chroma_scaling_with_coeffs(
-                cb_c,
-                ChromaPlane::Cb,
+        let targets = luma_targets(&luma_curve, options.strength);
+        let planes = [ChromaPlane::Cb, ChromaPlane::Cr];
+        let chroma = planes.map(|plane| {
+            let slot = plane.index();
+            if !options.chroma {
+                return None;
+            }
+            let (coeffs, _) = reconciled.chroma[slot]?;
+            let target = borrow(parts, index, |part| part.chroma[slot].target)?;
+            Some(chroma_scaling_with_coeffs(
+                coeffs,
+                plane,
                 reconciled.ar_shift,
                 reconciled.grain_scale_shift,
-                &cb_target,
+                &target,
                 options.strength,
-            );
-            let cr = chroma_scaling_with_coeffs(
-                cr_c,
-                ChromaPlane::Cr,
-                reconciled.ar_shift,
-                reconciled.grain_scale_shift,
-                &cr_target,
-                options.strength,
-            );
-            Some([cb, cr])
-        } else {
-            None
-        };
+            ))
+        });
 
         return Some(EntryPlan {
             ar_coeffs: reconciled.luma_coeffs,
             ar_shift: reconciled.ar_shift,
             grain_scale_shift: reconciled.grain_scale_shift,
+            luma_absent,
             targets,
             chroma,
         });
     }
 
     let pooled_luma = run_texture.and_then(|pooled| pooled.luma);
-    let texture = match pooled_luma {
-        Some(pooled) => pooled,
-        None => borrow(parts, index, |part| part.texture)?,
+    let texture = if luma_absent {
+        Texture {
+            table_weights: [0.0; AR_COEFFS],
+        }
+    } else {
+        pooled_luma
+            .or_else(|| borrow(parts, index, |part| part.texture))
+            .unwrap_or(Texture {
+                table_weights: [0.0; AR_COEFFS],
+            })
     };
 
     let chroma = if options.chroma {
         let pooled_chroma = run_texture.map(|pooled| pooled.chroma);
         borrowed_chroma(parts, index, pooled_chroma)
     } else {
-        None
+        [None, None]
     };
 
-    let plan = entry_plan(strength, texture, chroma, options.strength);
+    let plan = entry_plan(&luma_curve, luma_absent, texture, chroma, options.strength);
 
     Some(plan)
 }
@@ -398,19 +402,19 @@ pub(super) fn segment_chroma(
     chroma_parts_with_calm(chunks, luma_chunks, edges)
 }
 
-/// Both chroma planes' texture and target, each borrowed on its own, `None` when any is missing.
+/// Each chroma plane's texture and target, resolved independently with white-AR fallback.
 ///
 /// A plane with a `pooled` texture takes it in place of its own or borrowed one.
 fn borrowed_chroma(
     parts: &[Parts],
     index: usize,
     pooled: Option<[Option<ChromaTexture>; CHROMA_PLANES]>,
-) -> Option<[ChromaFit; CHROMA_PLANES]> {
+) -> [Option<ChromaFit>; CHROMA_PLANES] {
     let [pooled_cb, pooled_cr] = pooled.unwrap_or_default();
-    let cb = borrowed_plane(parts, index, ChromaPlane::Cb, pooled_cb)?;
-    let cr = borrowed_plane(parts, index, ChromaPlane::Cr, pooled_cr)?;
+    let cb = borrowed_plane(parts, index, ChromaPlane::Cb, pooled_cb);
+    let cr = borrowed_plane(parts, index, ChromaPlane::Cr, pooled_cr);
 
-    Some([cb, cr])
+    [cb, cr]
 }
 
 fn borrowed_plane(
@@ -420,11 +424,12 @@ fn borrowed_plane(
     pooled: Option<ChromaTexture>,
 ) -> Option<ChromaFit> {
     let slot = plane.index();
-    let texture = match pooled {
-        Some(texture) => texture,
-        None => borrow(parts, index, |part| part.chroma[slot].texture)?,
-    };
     let target = borrow(parts, index, |part| part.chroma[slot].target)?;
+    let texture = pooled
+        .or_else(|| borrow(parts, index, |part| part.chroma[slot].texture))
+        .unwrap_or(ChromaTexture {
+            weights: [0.0; AR_COEFFS],
+        });
 
     Some(ChromaFit { texture, target })
 }
@@ -463,70 +468,59 @@ pub(super) fn borrow<T>(parts: &[Parts], index: usize, value: impl Fn(&Parts) ->
 /// The seed-independent values of one part's entries.
 ///
 /// Without chroma, luma's weights are the table's own. With chroma, the AR shift is the finest that
-/// fits every plane's weights. Every plane's targets are `dial` times the measured ones.
+/// fits every active plane's weights. Every active plane's targets are `dial` times the measured ones.
 fn entry_plan(
     strength: &[f64; CURVE_KNOTS],
+    luma_absent: bool,
     texture: Texture,
-    chroma: Option<[ChromaFit; CHROMA_PLANES]>,
+    chroma: [Option<ChromaFit>; CHROMA_PLANES],
     dial: f64,
 ) -> EntryPlan {
     let targets = luma_targets(strength, dial);
-    let Some([cb_fit, cr_fit]) = chroma else {
-        let reconciled = reconcile_ar_and_shift(&texture.table_weights, &targets, None);
-        return EntryPlan {
-            ar_coeffs: reconciled.luma_coeffs,
-            ar_shift: reconciled.ar_shift,
-            grain_scale_shift: reconciled.grain_scale_shift,
-            targets,
-            chroma: None,
-        };
-    };
+    let cb_targets = chroma[0].as_ref().map(|fit| luma_targets(&fit.target, dial));
+    let cr_targets = chroma[1].as_ref().map(|fit| luma_targets(&fit.target, dial));
+    let chroma_input = [
+        chroma[0]
+            .as_ref()
+            .zip(cb_targets.as_deref())
+            .map(|(fit, t)| (&fit.texture.weights, t)),
+        chroma[1]
+            .as_ref()
+            .zip(cr_targets.as_deref())
+            .map(|(fit, t)| (&fit.texture.weights, t)),
+    ];
+    let reconciled = reconcile_ar_and_shift(&texture.table_weights, &targets, chroma_input);
 
-    let cb_targets = luma_targets(&cb_fit.target, dial);
-    let cr_targets = luma_targets(&cr_fit.target, dial);
-    let reconciled = reconcile_ar_and_shift(
-        &texture.table_weights,
-        &targets,
-        Some([
-            (&cb_fit.texture.weights, &cb_targets),
-            (&cr_fit.texture.weights, &cr_targets),
-        ]),
-    );
-    let [(cb_coeffs, _), (cr_coeffs, _)] = reconciled
-        .chroma
-        .expect("reconcile_ar_and_shift preserves chroma");
-
-    let cb = chroma_scaling_with_coeffs(
-        cb_coeffs,
-        ChromaPlane::Cb,
-        reconciled.ar_shift,
-        reconciled.grain_scale_shift,
-        &cb_fit.target,
-        dial,
-    );
-    let cr = chroma_scaling_with_coeffs(
-        cr_coeffs,
-        ChromaPlane::Cr,
-        reconciled.ar_shift,
-        reconciled.grain_scale_shift,
-        &cr_fit.target,
-        dial,
-    );
+    let planes = [ChromaPlane::Cb, ChromaPlane::Cr];
+    let chroma_out = planes.map(|plane| {
+        let slot = plane.index();
+        let fit = chroma[slot].as_ref()?;
+        let (coeffs, _) = reconciled.chroma[slot].expect("reconcile_ar_and_shift preserves active chroma");
+        Some(chroma_scaling_with_coeffs(
+            coeffs,
+            plane,
+            reconciled.ar_shift,
+            reconciled.grain_scale_shift,
+            &fit.target,
+            dial,
+        ))
+    });
 
     EntryPlan {
         ar_coeffs: reconciled.luma_coeffs,
         ar_shift: reconciled.ar_shift,
         grain_scale_shift: reconciled.grain_scale_shift,
+        luma_absent,
         targets,
-        chroma: Some([cb, cr]),
+        chroma: chroma_out,
     }
 }
 
 /// The entry over `first_frame..=last_frame` whose grain the decoder draws from `seed`.
 ///
-/// Each plane's points scale its targets by the std of that seed's template. Without chroma, luma
-/// alone picks the scaling shift. With chroma, the scaling shift is the finest that fits every
-/// plane's strongest point.
+/// Each active plane's points scale its targets by the std of that seed's template. Without chroma,
+/// luma alone picks the scaling shift. With chroma, the scaling shift is the finest that fits every
+/// active plane's strongest point.
 pub(super) fn seeded_entry(
     plan: &EntryPlan,
     first_frame: u64,
@@ -541,7 +535,7 @@ pub(super) fn seeded_entry(
         TemplatePlane::Luma,
         seed,
     );
-    let Some([cb, cr]) = &plan.chroma else {
+    if plan.chroma[0].is_none() && plan.chroma[1].is_none() {
         let (points, scaling_shift) = scaling_points(&plan.targets, luma_sigma);
 
         return FittedEntry {
@@ -555,18 +549,41 @@ pub(super) fn seeded_entry(
             points,
             chroma: None,
         };
-    };
+    }
 
-    let cb_sigma = cb.seed_sigma(seed, sigmas);
-    let cr_sigma = cr.seed_sigma(seed, sigmas);
-    let luma_peak = scaling_peak(&plan.targets, luma_sigma);
-    let cb_peak = cb.peak(cb_sigma);
-    let cr_peak = cr.peak(cr_sigma);
-    let peak = luma_peak.max(cb_peak).max(cr_peak);
+    let mut peak = if plan.luma_absent {
+        0.0
+    } else {
+        scaling_peak(&plan.targets, luma_sigma)
+    };
+    let plane_sigmas = plan
+        .chroma
+        .each_ref()
+        .map(|maybe_plane| maybe_plane.as_ref().map(|plane| plane.seed_sigma(seed, sigmas)));
+    for (maybe_plane, maybe_sigma) in plan.chroma.iter().zip(plane_sigmas.iter()) {
+        if let (Some(plane), Some(plane_sigma)) = (maybe_plane, maybe_sigma) {
+            peak = peak.max(plane.peak(*plane_sigma));
+        }
+    }
+
     let scaling_shift = finest_scaling_shift(peak);
-    let points = scaling_points_at(&plan.targets, luma_sigma, scaling_shift);
-    let cb_entry = cb.entry_at(cb_sigma, scaling_shift);
-    let cr_entry = cr.entry_at(cr_sigma, scaling_shift);
+    let points = if plan.luma_absent {
+        vec![(0, 0), (255, 0)]
+    } else {
+        scaling_points_at(&plan.targets, luma_sigma, scaling_shift)
+    };
+    let absent_plane = || PlaneEntry {
+        ar_coeffs: [0; AR_COEFFS],
+        points: vec![(0, 0), (255, 0)],
+    };
+    let cb_entry = match (&plan.chroma[0], plane_sigmas[0]) {
+        (Some(cb), Some(cb_sigma)) => cb.entry_at(cb_sigma, scaling_shift),
+        _ => absent_plane(),
+    };
+    let cr_entry = match (&plan.chroma[1], plane_sigmas[1]) {
+        (Some(cr), Some(cr_sigma)) => cr.entry_at(cr_sigma, scaling_shift),
+        _ => absent_plane(),
+    };
 
     FittedEntry {
         first_frame,

@@ -163,10 +163,12 @@ pub(crate) struct EntryPlan {
     ar_coeffs: [i32; AR_COEFFS],
     pub(super) ar_shift: u32,
     pub(super) grain_scale_shift: u32,
+    /// True when luma has no measured strength target (chroma-only entry).
+    luma_absent: bool,
     /// Luma's whole-field strength targets, as `(luma, sigma)` with sigma in normalised units.
     targets: Vec<(u8, f64)>,
-    /// The Cb and then the Cr plane, `None` when the entry has no chroma grain.
-    chroma: Option<[ChromaScaling; CHROMA_PLANES]>,
+    /// The Cb and then the Cr plane, each `None` when that plane has no chroma grain.
+    chroma: [Option<ChromaScaling>; CHROMA_PLANES],
 }
 
 /// Extracts positive luma frame sigmas, 5-knot curves, and aligned calm weights from one luma
@@ -624,16 +626,20 @@ pub(crate) fn fit_scenes_with_scorer(
     let mut last_frozen_seed = None;
     let mut entries = Vec::new();
     for index in 0..parts.len() {
-        let Some(strength) = borrow(&parts, index, |part| part.strength) else {
+        let strength = borrow(&parts, index, |part| part.strength);
+        let has_chroma_target = options.chroma
+            && (borrow(&parts, index, |part| part.chroma[0].target).is_some()
+                || borrow(&parts, index, |part| part.chroma[1].target).is_some());
+        if strength.is_none() && !has_chroma_target {
             continue;
-        };
+        }
 
         let part = &parts[index];
         let pieces = pieces_of(part.first_frame, part.last_frame, runs);
         for piece in pieces {
             let group_key = piece.frozen_run.map(|run| (run, part.scene));
             let run_texture = group_key.and_then(|key| frozen_textures.get(&key));
-            let plan = piece_plan(&parts, index, &strength, run_texture, options);
+            let plan = piece_plan(&parts, index, strength.as_ref(), run_texture, options);
             let Some(plan) = plan else {
                 continue;
             };
@@ -680,24 +686,26 @@ fn plan_chroma_pass_mask(
     plan: &EntryPlan,
     chroma_cache: &mut ChromaTemplateCache,
 ) -> Option<[bool; FGSE_SEEDS.len()]> {
-    let [cb, cr] = plan.chroma.as_ref()?;
-    let cb_mask = *chroma_cache.pass_mask(
-        cb.coeffs(),
-        plan.ar_shift,
-        plan.grain_scale_shift,
-        ChromaPlane::Cb,
-    );
-    let cr_mask = *chroma_cache.pass_mask(
-        cr.coeffs(),
-        plan.ar_shift,
-        plan.grain_scale_shift,
-        ChromaPlane::Cr,
-    );
-    let mut combined = [false; FGSE_SEEDS.len()];
-    for i in 0..FGSE_SEEDS.len() {
-        combined[i] = cb_mask[i] && cr_mask[i];
+    let planes = [ChromaPlane::Cb, ChromaPlane::Cr];
+    let mut combined: Option<[bool; FGSE_SEEDS.len()]> = None;
+
+    for (slot, plane) in planes.iter().enumerate() {
+        let Some(scaling) = plan.chroma[slot].as_ref() else {
+            continue;
+        };
+        let mask = *chroma_cache.pass_mask(scaling.coeffs(), plan.ar_shift, plan.grain_scale_shift, *plane);
+        combined = Some(match combined {
+            Some(mut current) => {
+                for (dst, src) in current.iter_mut().zip(mask.iter()) {
+                    *dst = *dst && *src;
+                }
+                current
+            },
+            None => mask,
+        });
     }
-    Some(combined)
+
+    combined
 }
 
 /// Every scene's segments with their own measurements, in frame order.

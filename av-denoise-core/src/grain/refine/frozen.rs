@@ -75,13 +75,19 @@ impl ClosedLoopFitter {
         let reconciled = if let (Some(cw), Some(cmd_c)) = (next_chroma_w, unit.cmd_chroma) {
             let cb_t = curve_targets(&cmd_c[0]);
             let cr_t = curve_targets(&cmd_c[1]);
-            reconcile_ar_and_shift(&next_luma_w, &luma_t, Some([(&cw[0], &cb_t), (&cw[1], &cr_t)]))
+            reconcile_ar_and_shift(
+                &next_luma_w,
+                &luma_t,
+                [Some((&cw[0], &cb_t)), Some((&cw[1], &cr_t))],
+            )
         } else {
-            reconcile_ar_and_shift(&next_luma_w, &luma_t, None)
+            reconcile_ar_and_shift(&next_luma_w, &luma_t, [None, None])
         };
 
-        let new_chroma_coeffs = reconciled.chroma.map(|[(cb, _), (cr, _)]| [cb, cr]);
-        let new_chroma_weights = reconciled.chroma.map(|[(_, cb_w), (_, cr_w)]| [cb_w, cr_w]);
+        let (new_chroma_coeffs, new_chroma_weights) = match reconciled.chroma {
+            [Some((cb, cb_w)), Some((cr, cr_w))] => (Some([cb, cr]), Some([cb_w, cr_w])),
+            _ => (None, None),
+        };
         let ar_changed = reconciled.luma_coeffs != unit.ar_coeffs
             || reconciled.ar_shift != unit.ar_shift
             || reconciled.grain_scale_shift != unit.grain_scale_shift
@@ -262,13 +268,19 @@ impl ClosedLoopFitter {
         let reconciled = if has_chroma && let Some(cw) = next_chroma_w {
             let cb_t = curve_targets(&max_cb_cmd);
             let cr_t = curve_targets(&max_cr_cmd);
-            reconcile_ar_and_shift(&next_luma_w, &luma_t, Some([(&cw[0], &cb_t), (&cw[1], &cr_t)]))
+            reconcile_ar_and_shift(
+                &next_luma_w,
+                &luma_t,
+                [Some((&cw[0], &cb_t)), Some((&cw[1], &cr_t))],
+            )
         } else {
-            reconcile_ar_and_shift(&next_luma_w, &luma_t, None)
+            reconcile_ar_and_shift(&next_luma_w, &luma_t, [None, None])
         };
 
-        let new_chroma_coeffs = reconciled.chroma.map(|[(cb, _), (cr, _)]| [cb, cr]);
-        let new_chroma_weights = reconciled.chroma.map(|[(_, cb_w), (_, cr_w)]| [cb_w, cr_w]);
+        let (new_chroma_coeffs, new_chroma_weights) = match reconciled.chroma {
+            [Some((cb, cb_w)), Some((cr, cr_w))] => (Some([cb, cr]), Some([cb_w, cr_w])),
+            _ => (None, None),
+        };
         let ar_changed = reconciled.luma_coeffs != run_state.ar_coeffs
             || reconciled.ar_shift != run_state.ar_shift
             || reconciled.grain_scale_shift != run_state.grain_scale_shift
@@ -444,13 +456,19 @@ impl ClosedLoopFitter {
         let reconciled = if has_chroma && let Some(cw) = next_chroma_w {
             let cb_t = curve_targets(&max_cb_cmd);
             let cr_t = curve_targets(&max_cr_cmd);
-            reconcile_ar_and_shift(&next_luma_w, &luma_t, Some([(&cw[0], &cb_t), (&cw[1], &cr_t)]))
+            reconcile_ar_and_shift(
+                &next_luma_w,
+                &luma_t,
+                [Some((&cw[0], &cb_t)), Some((&cw[1], &cr_t))],
+            )
         } else {
-            reconcile_ar_and_shift(&next_luma_w, &luma_t, None)
+            reconcile_ar_and_shift(&next_luma_w, &luma_t, [None, None])
         };
 
-        let new_chroma_coeffs = reconciled.chroma.map(|[(cb, _), (cr, _)]| [cb, cr]);
-        let new_chroma_weights = reconciled.chroma.map(|[(_, cb_w), (_, cr_w)]| [cb_w, cr_w]);
+        let (new_chroma_coeffs, new_chroma_weights) = match reconciled.chroma {
+            [Some((cb, cb_w)), Some((cr, cr_w))] => (Some([cb, cr]), Some([cb_w, cr_w])),
+            _ => (None, None),
+        };
         let ar_changed = reconciled.luma_coeffs != run_state.ar_coeffs
             || reconciled.ar_shift != run_state.ar_shift
             || reconciled.grain_scale_shift != run_state.grain_scale_shift

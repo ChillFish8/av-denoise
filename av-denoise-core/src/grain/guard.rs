@@ -84,7 +84,7 @@ pub(crate) struct ReconciledAr {
     pub grain_scale_shift: u32,
     pub luma_coeffs: [i32; AR_COEFFS],
     pub luma_weights: [f64; AR_COEFFS],
-    pub chroma: Option<[([i32; AR_COEFFS], [f64; AR_COEFFS]); CHROMA_PLANES]>,
+    pub chroma: [Option<([i32; AR_COEFFS], [f64; AR_COEFFS])>; CHROMA_PLANES],
 }
 
 /// Precomputed squared magnitude `|W_{8x8}(omega)|^2` of the 8x8 box-average DFT on the 64x64 grid.
@@ -433,14 +433,14 @@ fn quantized_to_f64(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> [f64; AR_COEFFS
 }
 
 /// Per-plane chroma AR weights and target curves passed into [reconcile_ar_and_shift].
-pub(crate) type ChromaReconcileInput<'a> = [(&'a [f64; AR_COEFFS], &'a [(u8, f64)]); CHROMA_PLANES];
+pub(crate) type ChromaReconcileInput<'a> = [Option<(&'a [f64; AR_COEFFS], &'a [(u8, f64)])>; CHROMA_PLANES];
 
 /// Evaluates whether `(luma_w, chroma_w)` at radial damping `gamma` passes both post-quantization
 /// spectral guards and the 8-seed probe template guard for some `grain_scale_shift in 0..=3`.
 fn try_reconcile_at_gamma(
     luma_weights: &[f64; AR_COEFFS],
     luma_targets: &[(u8, f64)],
-    chroma: Option<ChromaReconcileInput<'_>>,
+    chroma: ChromaReconcileInput<'_>,
     gamma: f64,
 ) -> Option<ReconciledAr> {
     let luma_w = if gamma >= 1.0 {
@@ -448,17 +448,19 @@ fn try_reconcile_at_gamma(
     } else {
         damp_ar(luma_weights, gamma)
     };
-    let chroma_w = chroma.map(|[(cb_w, _), (cr_w, _)]| {
-        if gamma >= 1.0 {
-            [*cb_w, *cr_w]
-        } else {
-            [damp_ar(cb_w, gamma), damp_ar(cr_w, gamma)]
-        }
+    let chroma_w: [Option<[f64; AR_COEFFS]>; CHROMA_PLANES] = chroma.map(|plane| {
+        plane.map(|(weights, _)| {
+            if gamma >= 1.0 {
+                *weights
+            } else {
+                damp_ar(weights, gamma)
+            }
+        })
     });
 
     let mut ar_shift = finest_ar_shift(&luma_w);
-    if let Some([cb_w, cr_w]) = &chroma_w {
-        ar_shift = ar_shift.min(finest_ar_shift(cb_w)).min(finest_ar_shift(cr_w));
+    for weights in chroma_w.iter().flatten() {
+        ar_shift = ar_shift.min(finest_ar_shift(weights));
     }
 
     let luma_coeffs = quantise_at(&luma_w, ar_shift);
@@ -467,25 +469,24 @@ fn try_reconcile_at_gamma(
         return None;
     }
 
-    let chroma_q = match chroma_w {
-        Some([cb_w, cr_w]) => {
-            let cb_c = quantise_at(&cb_w, ar_shift);
-            let cr_c = quantise_at(&cr_w, ar_shift);
-            let cb_f = quantized_to_f64(&cb_c, ar_shift);
-            let cr_f = quantized_to_f64(&cr_c, ar_shift);
-            if !check_ar_spectrum(&cb_f).passed || !check_ar_spectrum(&cr_f).passed {
+    type QuantizedPlane = ([i32; AR_COEFFS], [f64; AR_COEFFS], [f64; AR_COEFFS]);
+    let mut chroma_q: [Option<QuantizedPlane>; CHROMA_PLANES] = [None; CHROMA_PLANES];
+    for (slot, maybe_w) in chroma_w.iter().enumerate() {
+        if let Some(weights) = maybe_w {
+            let coeffs = quantise_at(weights, ar_shift);
+            let quantized = quantized_to_f64(&coeffs, ar_shift);
+            if !check_ar_spectrum(&quantized).passed {
                 return None;
             }
-            Some([(cb_c, cb_w, cb_f), (cr_c, cr_w, cr_f)])
-        },
-        None => None,
-    };
+            chroma_q[slot] = Some((coeffs, *weights, quantized));
+        }
+    }
 
+    let planes = [ChromaPlane::Cb, ChromaPlane::Cr];
     for grain_scale_shift in 0..=3u32 {
         let mut passes = 0usize;
         let mut luma_sigmas = [0.0f64; PROBE_SEEDS];
-        let mut cb_sigmas = [0.0f64; PROBE_SEEDS];
-        let mut cr_sigmas = [0.0f64; PROBE_SEEDS];
+        let mut chroma_sigmas = [[0.0f64; PROBE_SEEDS]; CHROMA_PLANES];
 
         for (i, &seed) in FGSE_SEEDS[..PROBE_SEEDS].iter().enumerate() {
             let luma_t = luma_template(&luma_coeffs, ar_shift, grain_scale_shift, seed);
@@ -493,26 +494,18 @@ fn try_reconcile_at_gamma(
             luma_sigmas[i] = luma_rep.sigma;
             let mut all_ok = luma_rep.passed;
 
-            if let Some([(cb_c, _, cb_f), (cr_c, _, cr_f)]) = &chroma_q {
-                let cb_t = chroma_template(cb_c, ar_shift, grain_scale_shift, seed, ChromaPlane::Cb);
-                let cb_rep = check_template_guard(
-                    &cb_t,
-                    TemplatePlane::Chroma(ChromaPlane::Cb),
-                    cb_f,
-                    grain_scale_shift,
-                );
-                cb_sigmas[i] = cb_rep.sigma;
-
-                let cr_t = chroma_template(cr_c, ar_shift, grain_scale_shift, seed, ChromaPlane::Cr);
-                let cr_rep = check_template_guard(
-                    &cr_t,
-                    TemplatePlane::Chroma(ChromaPlane::Cr),
-                    cr_f,
-                    grain_scale_shift,
-                );
-                cr_sigmas[i] = cr_rep.sigma;
-
-                all_ok = all_ok && cb_rep.passed && cr_rep.passed;
+            for (slot, plane) in planes.iter().enumerate() {
+                if let Some((coeffs, _, quantized)) = &chroma_q[slot] {
+                    let template = chroma_template(coeffs, ar_shift, grain_scale_shift, seed, *plane);
+                    let rep = check_template_guard(
+                        &template,
+                        TemplatePlane::Chroma(*plane),
+                        quantized,
+                        grain_scale_shift,
+                    );
+                    chroma_sigmas[slot][i] = rep.sigma;
+                    all_ok = all_ok && rep.passed;
+                }
             }
 
             if all_ok {
@@ -530,16 +523,22 @@ fn try_reconcile_at_gamma(
             if scaling_peak(luma_targets, luma_med) * 256.0 > 255.0 {
                 continue;
             }
-            if let Some([(_, cb_t), (_, cr_t)]) = chroma {
-                let cb_med = median_of(&mut cb_sigmas);
-                let cr_med = median_of(&mut cr_sigmas);
-                if scaling_peak(cb_t, cb_med) * 256.0 > 255.0 || scaling_peak(cr_t, cr_med) * 256.0 > 255.0 {
-                    continue;
+            let mut chroma_headroom_ok = true;
+            for (slot, maybe_input) in chroma.iter().enumerate() {
+                if let Some((_, targets)) = maybe_input {
+                    let med = median_of(&mut chroma_sigmas[slot]);
+                    if scaling_peak(targets, med) * 256.0 > 255.0 {
+                        chroma_headroom_ok = false;
+                        break;
+                    }
                 }
+            }
+            if !chroma_headroom_ok {
+                continue;
             }
         }
 
-        let chroma_out = chroma_q.map(|[(cb_c, cb_w, _), (cr_c, cr_w, _)]| [(cb_c, cb_w), (cr_c, cr_w)]);
+        let chroma_out = chroma_q.map(|entry| entry.map(|(coeffs, weights, _)| (coeffs, weights)));
         return Some(ReconciledAr {
             ar_shift,
             grain_scale_shift,
@@ -560,7 +559,7 @@ fn try_reconcile_at_gamma(
 pub(crate) fn reconcile_ar_and_shift(
     luma_weights: &[f64; AR_COEFFS],
     luma_targets: &[(u8, f64)],
-    chroma: Option<ChromaReconcileInput<'_>>,
+    chroma: ChromaReconcileInput<'_>,
 ) -> ReconciledAr {
     if let Some(reconciled) = try_reconcile_at_gamma(luma_weights, luma_targets, chroma, 1.0) {
         return reconciled;
@@ -576,7 +575,7 @@ pub(crate) fn reconcile_ar_and_shift(
             grain_scale_shift: 0,
             luma_coeffs: zero_i32,
             luma_weights: zero_f64,
-            chroma: chroma.map(|_| [(zero_i32, zero_f64), (zero_i32, zero_f64)]),
+            chroma: chroma.map(|plane| plane.map(|_| (zero_i32, zero_f64))),
         }
     });
 
