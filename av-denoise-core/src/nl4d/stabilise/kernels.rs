@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 
-use super::StabilisePreset;
-use crate::gpu::shader_index::{NL4D_STABILISE_BLEND, NL4D_STABILISE_WEIGHTS};
+use super::{StabiliseIirPreset, StabilisePreset};
+use crate::gpu::shader_index::{NL4D_STABILISE_BLEND, NL4D_STABILISE_IIR, NL4D_STABILISE_WEIGHTS};
 use crate::gpu::{BufferRange, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::motion::{check_frame_slot, spec_values};
 use crate::noise::check_bytes;
@@ -9,7 +9,7 @@ use crate::noise::check_bytes;
 /// Workgroup side for [NL4D_STABILISE_WEIGHTS].
 const WEIGHTS_TILE: u32 = 8;
 
-/// Workgroup side for [NL4D_STABILISE_BLEND].
+/// Workgroup side for [NL4D_STABILISE_BLEND] and [NL4D_STABILISE_IIR].
 const BLEND_TILE: u32 = 16;
 
 /// Maximum number of temporal neighbours supported by the stabilisation shaders (`2 * 8`).
@@ -17,6 +17,7 @@ pub(crate) const MAX_NEIGHBOURS: u32 = 16;
 
 const WEIGHTS_SLOTS: u32 = 5;
 const BLEND_SLOTS: u32 = 5;
+const IIR_SLOTS: u32 = 6;
 
 const _: () = assert!(
     NL4D_STABILISE_WEIGHTS.workgroup[0] == WEIGHTS_TILE
@@ -35,6 +36,46 @@ const _: () = assert!(
     NL4D_STABILISE_BLEND.binding_slots() == BLEND_SLOTS,
     "nl4d_stabilise_blend binds five storage buffers"
 );
+const _: () = assert!(
+    NL4D_STABILISE_IIR.workgroup[0] == BLEND_TILE && NL4D_STABILISE_IIR.workgroup[1] == BLEND_TILE,
+    "nl4d_stabilise_iir runs a 16x16 workgroup"
+);
+const _: () = assert!(
+    NL4D_STABILISE_IIR.binding_slots() == IIR_SLOTS,
+    "nl4d_stabilise_iir binds six storage buffers"
+);
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct StabiliseIirPush {
+    alpha_max: f32,
+    detail_min_weight: f32,
+    tau_pix: f32,
+    conf_floor: f32,
+    has_history: u32,
+}
+
+/// Plane and fine-block grid geometry for [launch_stabilise_iir].
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into Stabiliser in Task 2"))]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct StabiliseIirGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u32,
+    pub blocks_x: u32,
+    pub blocks_y: u32,
+}
+
+/// Buffer bindings for [launch_stabilise_iir].
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into Stabiliser in Task 2"))]
+pub(crate) struct StabiliseIirBindings<'a> {
+    pub denoised: BufferRange<'a>,
+    pub history: BufferRange<'a>,
+    pub backward_flow: BufferRange<'a>,
+    pub confidence: BufferRange<'a>,
+    pub pair_flags: BufferRange<'a>,
+    pub output: BufferRange<'a>,
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -267,6 +308,80 @@ pub(crate) fn launch_stabilise_blend(
         bindings.subpixel_mv,
         bindings.neighbour_slots,
         bindings.block_weights,
+        bindings.output,
+    ];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::bytes_of(&push),
+        bindings: &binding_slice,
+        groups,
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Dispatches [NL4D_STABILISE_IIR] to apply single-pass 1-step recursive temporal stabilisation.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into Stabiliser in Task 2"))]
+pub(crate) fn launch_stabilise_iir(
+    client: &GpuClient,
+    geom: &StabiliseIirGeometry,
+    preset: StabiliseIirPreset,
+    has_history: bool,
+    bindings: StabiliseIirBindings<'_>,
+) -> Result<(), GpuError> {
+    let kernel = &NL4D_STABILISE_IIR;
+    check_channels(kernel, geom.channels)?;
+    check_at_least(kernel, "frame width", geom.width, 1)?;
+    check_at_least(kernel, "frame height", geom.height, 1)?;
+    check_at_least(kernel, "blocks_x", geom.blocks_x, 1)?;
+    check_at_least(kernel, "blocks_y", geom.blocks_y, 1)?;
+
+    let frame_bytes = u64::from(geom.width) * u64::from(geom.height) * u64::from(geom.channels) * WORD_BYTES;
+    let blocks = u64::from(geom.blocks_x) * u64::from(geom.blocks_y);
+    let flow_bytes = blocks * 2 * WORD_BYTES;
+    let conf_bytes = blocks * WORD_BYTES;
+
+    check_bytes(kernel.name, "denoised bytes", frame_bytes, bindings.denoised)?;
+    check_bytes(kernel.name, "history bytes", frame_bytes, bindings.history)?;
+    check_bytes(
+        kernel.name,
+        "backward flow bytes",
+        flow_bytes,
+        bindings.backward_flow,
+    )?;
+    check_bytes(kernel.name, "confidence bytes", conf_bytes, bindings.confidence)?;
+    check_bytes(kernel.name, "pair flags bytes", WORD_BYTES, bindings.pair_flags)?;
+    check_bytes(kernel.name, "output bytes", frame_bytes, bindings.output)?;
+
+    let spec = spec_values(
+        kernel,
+        &[
+            geom.width,
+            geom.height,
+            geom.channels,
+            geom.blocks_x,
+            geom.blocks_y,
+        ],
+    );
+    let push = StabiliseIirPush {
+        alpha_max: preset.alpha_max,
+        detail_min_weight: preset.detail_min_weight,
+        tau_pix: preset.tau_pix,
+        conf_floor: preset.conf_floor,
+        has_history: u32::from(has_history),
+    };
+    let groups = [
+        geom.width.div_ceil(BLEND_TILE),
+        geom.height.div_ceil(BLEND_TILE),
+        1,
+    ];
+    let binding_slice = [
+        bindings.denoised,
+        bindings.history,
+        bindings.backward_flow,
+        bindings.confidence,
+        bindings.pair_flags,
         bindings.output,
     ];
     let launch = Launch {

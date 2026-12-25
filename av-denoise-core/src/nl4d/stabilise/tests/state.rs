@@ -1,14 +1,14 @@
-use super::kernels::{
+use crate::engine::align::StorageAlign;
+use crate::gpu::WORD_BYTES;
+use crate::motion::pass::grid::fine_motion_ctx;
+use crate::nl4d::stabilise::kernels::{
     StabiliseBlendBindings,
     StabiliseGeometry,
     StabiliseWeightsBindings,
     launch_stabilise_blend,
     launch_stabilise_weights,
 };
-use super::{StabilisePreset, Stabiliser, StabilizeStrength, stabilise_buffer_sizes};
-use crate::engine::align::StorageAlign;
-use crate::gpu::WORD_BYTES;
-use crate::motion::pass::grid::fine_motion_ctx;
+use crate::nl4d::stabilise::{StabilisePreset, Stabiliser, StabilizeStrength, stabilise_buffer_sizes};
 use crate::testing::test_gpu_client;
 
 const BLOCK: u32 = 8;
