@@ -11,6 +11,7 @@ mod nlmeans_pixel;
 mod nlmeans_separable;
 mod nlmeans_window;
 mod noise;
+mod stabilise;
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -277,6 +278,7 @@ const SUITES: &[(&str, SuiteFn)] = &[
     ("copy", copy::run_all),
     ("collab", collab::run_all),
     ("grain", grain::run_all),
+    ("stabilise", stabilise::run_all),
     ("nlmeans_pixel", nlmeans_pixel::run_all),
     ("nlmeans_window", nlmeans_window::run_all),
     ("nlmeans_memory", nlmeans_memory::run_all),

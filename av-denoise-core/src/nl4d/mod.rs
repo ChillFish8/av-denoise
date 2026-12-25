@@ -14,7 +14,7 @@ pub(crate) mod engine;
 pub(crate) mod harness;
 mod options;
 pub(crate) mod params;
-mod stabilise;
+pub(crate) mod stabilise;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 mod tests;

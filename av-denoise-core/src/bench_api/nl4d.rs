@@ -12,6 +12,8 @@ use crate::grain::kernels::{
 };
 use crate::grain::persistence::{PersistPlan, ProjectFrame, run_grain_project};
 pub use crate::grain::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
+use crate::nl4d::StabilizeStrength;
+use crate::nl4d::stabilise::kernels::{StabiliseIirBindings, StabiliseIirGeometry, launch_stabilise_iir};
 
 /// The plane a benched grain kernel runs on.
 #[derive(Debug, Clone, Copy)]
@@ -176,4 +178,62 @@ pub fn project(
         history,
         history_slot,
     )
+}
+
+/// The plane a benched IIR stabiliser kernel runs on.
+#[derive(Debug, Clone, Copy)]
+pub struct StabiliseBenchPlane {
+    /// The plane width in pixels.
+    pub width: u32,
+    /// The plane height in pixels.
+    pub height: u32,
+    /// Interleaved samples per pixel.
+    pub channels: u32,
+    /// Fine motion grid columns.
+    pub blocks_x: u32,
+    /// Fine motion grid rows.
+    pub blocks_y: u32,
+}
+
+/// The buffers a benched IIR stabiliser kernel reads and writes.
+pub struct StabiliseBenchBuffers<'a> {
+    /// Current denoised plane.
+    pub denoised: &'a GpuBuffer,
+    /// Previous stabilised history plane.
+    pub history: &'a GpuBuffer,
+    /// Direct 1-step backward flow field.
+    pub backward_flow: &'a GpuBuffer,
+    /// Forward-backward confidence plane.
+    pub confidence: &'a GpuBuffer,
+    /// Single-word pair flags buffer.
+    pub pair_flags: &'a GpuBuffer,
+    /// Stabilised output plane.
+    pub output: &'a GpuBuffer,
+}
+
+/// Dispatches the single-pass IIR temporal stabiliser kernel for benchmarking.
+pub fn stabilise_iir(
+    client: &GpuClient,
+    plane: &StabiliseBenchPlane,
+    strength: StabilizeStrength,
+    buffers: &StabiliseBenchBuffers<'_>,
+) -> Result<(), GpuError> {
+    let geom = StabiliseIirGeometry {
+        width: plane.width,
+        height: plane.height,
+        channels: plane.channels,
+        blocks_x: plane.blocks_x,
+        blocks_y: plane.blocks_y,
+    };
+    let preset = strength.preset();
+    let bindings = StabiliseIirBindings {
+        denoised: buffers.denoised.whole(),
+        history: buffers.history.whole(),
+        backward_flow: buffers.backward_flow.whole(),
+        confidence: buffers.confidence.whole(),
+        pair_flags: buffers.pair_flags.whole(),
+        output: buffers.output.whole(),
+    };
+
+    launch_stabilise_iir(client, &geom, preset, true, bindings)
 }
