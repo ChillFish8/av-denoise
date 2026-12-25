@@ -1,10 +1,10 @@
 use super::gaussian_noise;
 use crate::engine::align::StorageAlign;
 use crate::gpu::WORD_BYTES;
-use crate::motion::flow::guide::{build_guide_frame, GuideLayout, GuideRing};
+use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::patchmatch::PatchMatchScratch;
-use crate::motion::flow::repeat::{run_repeat_check, RepeatScratch};
+use crate::motion::flow::repeat::{RepeatScratch, run_repeat_check};
 use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::flow::subpixel::run_ic_subpixel;
 use crate::motion::pass::grid::fine_motion_ctx;

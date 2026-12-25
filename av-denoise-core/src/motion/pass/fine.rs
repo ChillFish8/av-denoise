@@ -261,7 +261,7 @@ pub(crate) fn run_recalculate_gate(
         inputs.parent.range(0, parent_bytes),
         stats,
         ring.vectors.range(slice.vector_offset, vector_bytes),
-        ring.costs.range(slice.cost_offset, cost_bytes),
+        ring.confidence.range(slice.cost_offset, cost_bytes),
         scratch.worklist.range(0, worklist_bytes),
         scratch.indirect.whole(),
     ];
@@ -326,7 +326,7 @@ pub(crate) fn run_recalculate_search(
         stats,
         scratch.worklist.range(0, worklist_bytes),
         ring.vectors.range(slice.vector_offset, vector_bytes),
-        ring.costs.range(slice.cost_offset, cost_bytes),
+        ring.confidence.range(slice.cost_offset, cost_bytes),
     ];
     let search_launch = IndirectLaunch {
         kernel,

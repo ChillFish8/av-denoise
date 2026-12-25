@@ -5,7 +5,7 @@ pub(crate) const PAIR_FLAG_CUT: u32 = 1 << 0;
 pub(crate) const PAIR_FLAG_REPEAT: u32 = 1 << 1;
 
 /// Pair stats word index holding accumulated pair flags.
-#[expect(dead_code, reason = "used by Stage 6 composition and FrameFront")]
+#[cfg(test)]
 pub(crate) const STATS_PAIR_FLAGS: u32 = 0;
 
 /// Shadow-expansion gain in the perceptual log-luma transfer.

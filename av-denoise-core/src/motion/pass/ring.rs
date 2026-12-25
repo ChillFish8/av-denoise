@@ -55,8 +55,8 @@ pub(crate) struct RingLayout {
     depth: u32,
     /// Bytes of one slice of vectors or offsets, two words per block.
     pub(crate) vector_stride_bytes: u64,
-    /// Bytes of one slice of costs.
-    pub(crate) cost_stride_bytes: u64,
+    /// Bytes of one slice of confidence values.
+    pub(crate) confidence_stride_bytes: u64,
     /// Bytes of one slice of pair stats.
     pub(crate) stats_stride_bytes: u64,
 }
@@ -72,7 +72,7 @@ impl RingLayout {
             span: 2 * reach,
             depth,
             vector_stride_bytes: align.pad_bytes(blocks * 2 * word),
-            cost_stride_bytes: align.pad_bytes(blocks * word),
+            confidence_stride_bytes: align.pad_bytes(blocks * word),
             stats_stride_bytes: align.pad_bytes(PAIR_STATS_WORDS * word),
         }
     }
@@ -87,9 +87,14 @@ impl RingLayout {
         (self.vector_stride_bytes / size_of::<i32>() as u64) as u32
     }
 
-    /// `f32` values between slices of costs.
+    /// `f32` values between slices of confidence values.
+    pub(crate) fn confidence_stride(&self) -> u32 {
+        (self.confidence_stride_bytes / size_of::<f32>() as u64) as u32
+    }
+
+    /// `f32` values between slices of costs (legacy alias retired in Task 9).
     pub(crate) fn cost_stride(&self) -> u32 {
-        (self.cost_stride_bytes / size_of::<f32>() as u64) as u32
+        self.confidence_stride()
     }
 
     /// The centre slots the ring holds.
@@ -105,8 +110,12 @@ impl RingLayout {
         self.slices() * self.vector_stride_bytes
     }
 
+    pub(crate) fn confidence_bytes(&self) -> u64 {
+        self.slices() * self.confidence_stride_bytes
+    }
+
     pub(crate) fn cost_bytes(&self) -> u64 {
-        self.slices() * self.cost_stride_bytes
+        self.confidence_bytes()
     }
 
     pub(crate) fn stats_bytes(&self) -> u64 {
@@ -118,7 +127,7 @@ impl RingLayout {
     pub(crate) fn memory_bytes(&self) -> u64 {
         let vectors_and_offsets = 2 * self.vector_bytes();
 
-        vectors_and_offsets + self.cost_bytes() + self.stats_bytes()
+        vectors_and_offsets + self.confidence_bytes() + self.stats_bytes()
     }
 
     fn slice_index(&self, centre_slot: u32, lag: i32) -> u64 {
@@ -135,8 +144,12 @@ impl RingLayout {
         (self.slice_index(centre_slot, lag) * self.vector_stride_bytes) as usize
     }
 
+    pub(crate) fn confidence_offset(&self, centre_slot: u32, lag: i32) -> usize {
+        (self.slice_index(centre_slot, lag) * self.confidence_stride_bytes) as usize
+    }
+
     pub(crate) fn cost_offset(&self, centre_slot: u32, lag: i32) -> usize {
-        (self.slice_index(centre_slot, lag) * self.cost_stride_bytes) as usize
+        self.confidence_offset(centre_slot, lag)
     }
 
     pub(crate) fn stats_offset(&self, centre_slot: u32, lag: i32) -> usize {

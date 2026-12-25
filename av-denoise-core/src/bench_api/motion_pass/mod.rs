@@ -9,39 +9,30 @@ use anyhow::{Context, ensure};
 pub(crate) use self::fine::{FINE_RING_REACH, FINE_ROW_LAG};
 pub use self::fine::{FineData, FineRow};
 pub use self::search::{LevelSearchData, LevelSearchRow};
-use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::front::pass::PassCameras;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::front::{FrontParams, lookahead_depth_for, pass_window, ring_depth};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::GpuClient;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::global::producer::PairModelProducer;
+use crate::motion::flow::compose::ComposedSceneLags;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::flow::params::FlowParams;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::flow::run::FlowPass;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::pass::PassRingBuffers;
 pub use crate::motion::pass::constants::{GATHER_WORDS, POOLED_WORDS};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::guide::gaussian_weights;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::pass::run::{MotionPass, WindowFrames};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::shared::ModelRing;
 pub const COARSE_SCALE: u32 = crate::motion::pass::params::COARSE_SCALE;
 use crate::motion::pass::params::{FINE, LEVELS, PassParams};
 use crate::motion::pass::ring::{RingLayout, pass_reach, window_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nl4d::params::Nl4dParams;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::noise::state::resolve_cube_threads;
 
 /// The words of one lag's pair stats.
 pub const PAIR_STATS_WORDS: usize = crate::motion::pass::ring::PAIR_STATS_WORDS as usize;
-
-/// Camera model slots kept beyond one pass window.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-const MODEL_MARGIN: u32 = 2;
 
 /// Adjacent pairs in a radius 2 cut-flag window.
 const CUT_STEPS: u32 = 4;
@@ -192,15 +183,19 @@ pub fn pass_fields(
     ensure!(!frames.is_empty(), "the clip holds no frames");
 
     let reach = pass_reach(temporal_radius);
-    let model_depth = 2 * reach + 1 + MODEL_MARGIN;
-    let mut producer = PairModelProducer::new(client, width, height, SampleFormat::F32, model_depth)?;
-
-    let params = PassParams::default();
-    let cube_threads = resolve_cube_threads(client);
-    let mut pass = MotionPass::new(client, width, height, temporal_radius, 1, params, cube_threads)?;
-    let cameras = PassCameras::new(client, reach)?;
-
+    let align = StorageAlign::from_gpu_client(client);
     let grid = PassGrid::for_level(width, height, &FINE);
+    let ring_depth = (2 * reach + 2).max(4);
+    let mut pass = FlowPass::new(
+        client,
+        width,
+        height,
+        temporal_radius,
+        ring_depth,
+        FlowParams::default(),
+    )?;
+    let composed = ComposedSceneLags::with_reach(client, &grid, reach, align)?;
+
     let blocks = grid.blocks() as usize;
     let clip_frames = frames.len() as u64;
     let mut next_frame = 0u64;
@@ -212,32 +207,16 @@ pub fn pass_fields(
         while next_frame < end {
             let samples = &frames[next_frame as usize];
             let plane = client.upload(samples)?;
-            producer.push(client, &plane, next_frame as u32)?;
             pass.add_frame(client, next_frame, &plane)?;
             next_frame += 1;
         }
 
-        let models = ModelRing {
-            buffer: producer.models().clone(),
-            depth: model_depth,
-        };
-        let lag_frames: Vec<u32> = (first..first + u64::from(window_frames))
-            .map(|frame| frame as u32)
-            .collect();
         let centre_index = (centre - first) as u32;
-        cameras.compose_frames(client, &models, &lag_frames, centre_index)?;
+        let lags = window_lags(centre_index, window_frames);
+        pass.compose_scene_lags(client, centre, &lags, &composed)?;
 
-        let window = WindowFrames {
-            first,
-            frames: window_frames,
-            lag_cameras: &cameras.lag_cameras,
-            step_cameras: &cameras.step_cameras,
-        };
-        pass.run_centre(client, centre, &window)?;
-
-        let slot = pass.ring_slot(centre);
-        let ring = pass.ring();
-        let fields = read_centre(client, &ring, slot, blocks, centre, first, window_frames)?;
+        let ring = composed.as_pass_ring();
+        let fields = read_centre(client, &ring, 0, blocks, centre, first, window_frames)?;
         centres.push(fields);
     }
 
@@ -326,7 +305,7 @@ fn read_centre(
 ) -> Result<CentreFields, anyhow::Error> {
     let vector_words: Vec<i32> = client.read(ring.vectors)?;
     let offset_words: Vec<f32> = client.read(ring.offsets)?;
-    let cost_words: Vec<f32> = client.read(ring.costs)?;
+    let cost_words: Vec<f32> = client.read(ring.confidence)?;
     let stats_words: Vec<f32> = client.read(ring.stats)?;
 
     let word = size_of::<u32>();

@@ -96,12 +96,14 @@ pub(crate) struct CellStack<'a> {
     pub members: &'a [StackMember<'a>],
 }
 
-/// The pass ring a cell reading takes each member's field and cut flag from.
+/// The pass ring a cell reading takes each member's field, confidence and cut flag from.
 pub(crate) struct PassRing<'a> {
     /// Each fine block's whole-pixel vector, two `i32` words per block.
     pub vectors: &'a GpuBuffer,
     /// Each fine block's sub-pixel offset, laid out as the vectors.
     pub offsets: &'a GpuBuffer,
+    /// Each fine block's forward-backward confidence.
+    pub confidence: &'a GpuBuffer,
     /// The pair stats of each centre slot and lag.
     pub stats: &'a GpuBuffer,
     /// Where each centre slot and lag sits in the ring's buffers.
@@ -173,11 +175,13 @@ fn cell_push(
     for (index, member) in members.iter().enumerate() {
         let entry = CELL_SHAPE_WORDS + index * MEMBER_WORDS as usize;
         let vector_base = layout.vector_offset(centre_slot, member.lag) / word;
+        let conf_base = layout.confidence_offset(centre_slot, member.lag) / word;
         let stats_base = layout.stats_offset(centre_slot, member.lag) / word;
         push[entry] = member.lag as u32;
         push[entry + 1] = vector_base as u32;
-        push[entry + 2] = stats_base as u32;
-        push[entry + 3] = 1;
+        push[entry + 2] = conf_base as u32;
+        push[entry + 3] = stats_base as u32;
+        push[entry + 4] = 1;
     }
 
     push
@@ -236,6 +240,7 @@ pub(crate) fn run_scene_cells_sampled(
         .collect();
 
     let vector_bytes = layout.vector_bytes();
+    let conf_bytes = layout.confidence_bytes();
     let stats_bytes = layout.stats_bytes();
     let out_words = cell_readings_len(frame.width, frame.height) as u64;
     let out_bytes = out_words * WORD_BYTES;
@@ -249,6 +254,7 @@ pub(crate) fn run_scene_cells_sampled(
         ring.offsets.range(0, vector_bytes),
         ring.stats.range(0, stats_bytes),
         out.range(0, out_bytes),
+        ring.confidence.range(0, conf_bytes),
     ];
     let launch = Launch {
         kernel: &SCENE_CELL_READINGS,

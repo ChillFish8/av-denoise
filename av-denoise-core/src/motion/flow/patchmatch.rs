@@ -43,7 +43,6 @@ impl PatchMatchScratch {
     }
 
     /// Total GPU bytes held by [PatchMatchScratch].
-    #[expect(dead_code, reason = "used by memory sizing in Task 7 and Task 8")]
     pub(crate) fn memory_bytes(layout: &GuideLayout) -> u64 {
         let l1 = layout.l1();
         u64::from(l1.width * l1.height) * 3 * 2 * 2 * WORD_BYTES

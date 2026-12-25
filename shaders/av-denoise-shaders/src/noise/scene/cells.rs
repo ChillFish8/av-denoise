@@ -125,8 +125,11 @@ const _: () = assert!(
     "the bit shifts and reduction loops assume these sizes"
 );
 
-/// The words of the push constants' lag table, four per member.
-const MEMBER_WORDS: u32 = 4;
+/// The words of the push constants' lag table, five per member.
+const MEMBER_WORDS: u32 = 5;
+
+/// Minimum noise-independent forward-backward confidence required for a member to join a cell stack.
+const CONF_SCENE_MIN: f32 = 0.25;
 
 /// The scale from a plane's values between 0 and 1 to 8-bit codes.
 const CODE_SCALE: f32 = 255.0;
@@ -153,6 +156,8 @@ pub struct StackMemberEntry {
     pub lag: i32,
     /// The first word of the member's vectors and offsets in the pass ring.
     pub vector_base: u32,
+    /// The first word of the member's confidence plane in the pass ring.
+    pub conf_base: u32,
     /// The first word of the member's pair stats in the pass ring.
     pub stats_base: u32,
     /// 1 when the stack holds the member.
@@ -185,7 +190,7 @@ pub struct CellReadingsParams {
 
 const _: () = assert!(
     size_of::<StackMemberEntry>() == (MEMBER_WORDS * 4) as usize,
-    "a lag table entry holds four words"
+    "a lag table entry holds five words"
 );
 
 /// Where a member's shift tile starts and the sub-pixel offset it is shifted by.
@@ -272,6 +277,7 @@ pub fn scene_cell_readings(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] offsets: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] stats: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] out: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] confidence: &[f32],
     #[spirv(workgroup)] tile: &mut [f32; TILE_PIXELS as usize],
     #[spirv(workgroup)] rows: &mut [f32; ROW_WORDS],
     #[spirv(workgroup)] sums: &mut [f32; SUM_WORDS],
@@ -322,7 +328,8 @@ pub fn scene_cell_readings(
         let offset_y = read_unchecked(offsets, source + 1);
 
         let present = entry.present != 0;
-        let joins = present & (cut_word == 0);
+        let conf = read_unchecked(confidence, entry.conf_base + block);
+        let joins = present & (cut_word == 0) & (conf >= CONF_SCENE_MIN);
         lags[index] = entry.lag;
         member_live[index] = u32::from(joins);
 

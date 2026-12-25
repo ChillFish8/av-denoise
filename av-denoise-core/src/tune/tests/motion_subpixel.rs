@@ -126,7 +126,7 @@ mod gpu {
             PassRingBuffers {
                 vectors: &self.vectors,
                 offsets: &self.offsets,
-                costs: &self.costs,
+                confidence: &self.costs,
                 stats: &self.stats,
                 layout: &self.layout,
             }

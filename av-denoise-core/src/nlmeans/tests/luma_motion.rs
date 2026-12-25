@@ -78,6 +78,7 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
         FOUR_TWO_ZERO,
         reading_slots,
         false,
+        false,
     )
     .expect("build luma motion ring");
     let mut luma =
@@ -182,6 +183,7 @@ fn subpixel_plumbing_populates_ring_view_for_own_pass_and_guides_only_writer() {
         FOUR_TWO_ZERO,
         reading_slots,
         true,
+        false,
     )
     .expect("build subpixel luma motion ring");
 

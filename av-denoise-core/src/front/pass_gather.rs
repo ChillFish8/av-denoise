@@ -19,6 +19,7 @@ pub(crate) struct PassFields {
     pub vectors: GpuBuffer,
     pub confidence: GpuBuffer,
     pub subpixel: Option<GpuBuffer>,
+    pub backward_flow: Option<crate::motion::flow::ring::BackwardFlow>,
 }
 
 impl FrameFront {
@@ -101,48 +102,51 @@ impl FrameFront {
         run_frame_plane(&self.client, frames, &plane, offset, pixels, channels)?;
 
         let frame = pass.added;
-        pass.own_mut().pass.add_frame(&self.client, frame, &plane)?;
-        pass.added += 1;
-
-        while let Some(centre) = self.frame_pass().ready_centre() {
-            self.run_pass_centre(centre)?;
-        }
-
-        Ok(())
-    }
-
-    /// Runs the pass of every centre up to `last` that has not run, with the frames added so far.
-    pub(super) fn run_pass_through(&mut self, last: u64) -> Result<(), anyhow::Error> {
-        while let Some(centre) = self.frame_pass().pending_centre(last) {
-            self.run_pass_centre(centre)?;
-        }
-
-        Ok(())
-    }
-
-    /// Runs the motion pass of `centre` in its own device span.
-    fn run_pass_centre(&mut self, centre: u64) -> Result<(), anyhow::Error> {
         let client = self.client.clone();
-
         timed(&client, self, move |front| {
             let pass = front
                 .frame_pass
                 .as_mut()
-                .expect("only a front on the motion pass runs it");
-            pass.run_centre(&front.client, &front.kernels, centre)
+                .expect("only a front on the motion pass adds to it");
+            pass.own_mut().pass.add_frame(&front.client, frame, &plane)?;
+            pass.added += 1;
+            Ok::<(), GpuError>(())
         })?;
 
+        self.record_ready_centres();
+
+        Ok(())
+    }
+
+    /// Records every newly ready centre into `LumaMotionRing` when acting as `Writer`.
+    pub(super) fn record_ready_centres(&mut self) {
+        while let Some(centre) = self.frame_pass().next_ready_to_record() {
+            self.record_centre_into_ring(centre);
+        }
+    }
+
+    /// Records every pending centre up to `last` into `LumaMotionRing` (on flush / release).
+    pub(super) fn record_centres_through(&mut self, last: u64) {
+        while let Some(centre) = self.frame_pass().next_pending_to_record(last) {
+            self.record_centre_into_ring(centre);
+        }
+    }
+
+    fn record_centre_into_ring(&mut self, centre: u64) {
         if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
             let pass = self.frame_pass();
             if centre >= pass.lead && centre - pass.lead < pass.real {
                 let stream_frame = centre - pass.lead;
-                let (ring_buffers, centre_slot, held) = pass.held_lags(centre);
+                let held = pass.held_lags(centre);
+                let (flow_ring, pair_slots) = pass.scene_pair_slots(centre);
                 let vector_grid = PassGrid::for_level(self.width, self.height, &FINE);
-                ring.record_pass_frame(stream_frame, &ring_buffers, vector_grid, centre_slot, held);
+                ring.record_flow_frame(stream_frame, centre, flow_ring, pair_slots, vector_grid, held);
             }
         }
-
-        Ok(())
+        self.frame_pass
+            .as_mut()
+            .expect("only a front on the motion pass records centres")
+            .mark_recorded(centre);
     }
 
     pub(super) fn frame_pass(&self) -> &FramePass {
@@ -176,9 +180,16 @@ impl FrameFront {
         Ok(())
     }
 
-    /// Enables or disables gathering per-neighbour sub-pixel motion fields on this front.
+    /// Enables or disables gathering `2R`-neighbour sub-pixel motion fields on this front.
     pub(crate) fn set_subpixel_fields(&mut self, enabled: bool) -> Result<(), GpuError> {
         self.subpixel_fields = enabled;
+        self.sync_subpixel_fields()
+    }
+
+    /// Enables or disables direct 1-step [BackwardFlow](crate::motion::flow::ring::BackwardFlow)
+    /// output on [RingView](super::RingView), decoupled from `2R`-neighbour `subpixel_fields`.
+    pub(crate) fn set_backward_flow(&mut self, enabled: bool) -> Result<(), GpuError> {
+        self.backward_flow = enabled;
         self.sync_subpixel_fields()
     }
 
@@ -187,9 +198,19 @@ impl FrameFront {
             self.luma_motion.as_ref(),
             Some(RingRole::Writer(ring)) if ring.has_subpixel()
         );
-        let needs_own_subpixel = !self.reads_pass_fields() && (self.subpixel_fields || writer_needs_subpixel);
+        let writer_needs_bwd = matches!(
+            self.luma_motion.as_ref(),
+            Some(RingRole::Writer(ring)) if ring.has_backward_flow()
+        );
+        let reads_ring = self.reads_pass_fields();
+        let needs_own_subpixel = !reads_ring && (self.subpixel_fields || writer_needs_subpixel);
+        let needs_own_bwd = !reads_ring && (self.backward_flow || writer_needs_bwd);
+        let needs_ic = needs_own_subpixel || needs_own_bwd || self.scene.is_some();
+
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.set_subpixel(&self.client, needs_own_subpixel)?;
+            pass.set_backward_flow(&self.client, needs_own_bwd)?;
+            pass.set_ic_subpixel(needs_ic);
         }
 
         Ok(())
@@ -262,6 +283,11 @@ impl FrameFront {
 
             let confidence = ring.confidence_slot(centre_frame);
             let subpixel = ring.subpixel_slot(centre_frame);
+            let backward_flow = if self.backward_flow {
+                ring.read_backward_flow(centre_frame)
+            } else {
+                None
+            };
             let client = self.client.clone();
             let vectors = timed(&client, self, |front| {
                 front.refine_mapped_fields(centre_slot, &mapped, refine_pyramid)
@@ -271,6 +297,7 @@ impl FrameFront {
                 vectors,
                 confidence,
                 subpixel,
+                backward_flow,
             });
         }
 
@@ -281,8 +308,6 @@ impl FrameFront {
             .map(|slot| self.slot_pass_frames[slot as usize])
             .collect();
 
-        self.run_pass_through(centre)?;
-
         let client = self.client.clone();
         let pass = self
             .frame_pass
@@ -290,10 +315,25 @@ impl FrameFront {
             .expect("only a front on the motion pass gathers its fields");
         pass.gather(&client, centre, &neighbours)?;
 
+        let own_backward_flow = if let Some(bwd) = pass.own().backward_flow.as_ref() {
+            let is_stream_start = centre_frame == 0;
+            pass.own()
+                .pass
+                .copy_backward_flow(&client, centre, is_stream_start, bwd)?;
+            Some(bwd.clone())
+        } else {
+            None
+        };
+
         let fields = PassFields {
             vectors: pass.gathered_vectors().clone(),
             confidence: pass.gathered_confidence().clone(),
             subpixel: pass.gathered_subpixel().cloned(),
+            backward_flow: if self.backward_flow {
+                own_backward_flow.clone()
+            } else {
+                None
+            },
         };
 
         if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
@@ -307,6 +347,9 @@ impl FrameFront {
                 centre_frame,
                 count,
             )?;
+            if let Some(bwd) = own_backward_flow.as_ref() {
+                ring.share_backward_flow(&client, bwd, &pass.grid, centre_frame)?;
+            }
         }
 
         Ok(fields)
@@ -373,8 +416,9 @@ impl FrameFront {
     }
 
     pub(super) fn reset_motion_pass(&mut self) {
+        let client = self.client.clone();
         if let Some(pass) = self.frame_pass.as_mut() {
-            pass.reset();
+            pass.reset(&client);
         }
     }
 }

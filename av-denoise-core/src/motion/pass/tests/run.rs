@@ -99,7 +99,7 @@ impl PassBackend for RustGpuPasses {
         RingWords {
             vectors: client.read(ring.vectors).expect("read the vectors"),
             offsets: client.read(ring.offsets).expect("read the offsets"),
-            costs: client.read(ring.costs).expect("read the costs"),
+            costs: client.read(ring.confidence).expect("read the costs"),
             stats: client.read(ring.stats).expect("read the stats"),
         }
     }

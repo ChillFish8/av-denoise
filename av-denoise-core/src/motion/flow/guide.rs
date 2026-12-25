@@ -85,7 +85,6 @@ impl GuideLayout {
     }
 
     /// Total GPU bytes for one [GuideFrame] slot.
-    #[expect(dead_code, reason = "used by memory sizing in Task 7 and Task 8")]
     pub(crate) fn slot_bytes(&self) -> u64 {
         self.l0_bytes() + 3 * self.pyramid_bytes()
     }

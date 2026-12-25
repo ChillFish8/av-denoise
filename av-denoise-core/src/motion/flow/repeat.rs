@@ -82,7 +82,6 @@ impl RepeatScratch {
     }
 
     /// Total GPU bytes held by [RepeatScratch].
-    #[expect(dead_code, reason = "used by memory sizing in Task 7 and Task 8")]
     pub(crate) fn memory_bytes(layout: &GuideLayout) -> u64 {
         let l1 = layout.l1();
         let energy_count = u64::from(l1.width.div_ceil(4).max(1)) * u64::from(l1.height.div_ceil(4).max(1));

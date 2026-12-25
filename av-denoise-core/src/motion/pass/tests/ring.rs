@@ -115,7 +115,7 @@ fn ring_allocates_and_maps_frames_to_slots() {
     assert_eq!(pass.ring_slot(7), 1);
     assert_eq!(pass.ring_slot(9), 0);
     assert_eq!(layout.vector_stride() as u64 * 4, layout.vector_stride_bytes);
-    assert_eq!(layout.cost_stride() as u64 * 4, layout.cost_stride_bytes);
+    assert_eq!(layout.cost_stride() as u64 * 4, layout.confidence_stride_bytes);
     assert_eq!(layout.vector_offset(0, 1), 0);
     assert!(layout.vector_offset(1, 1) > layout.vector_offset(0, -1));
     assert_eq!(layout.vector_offset(0, 4), layout.vector_offset(0, -1));

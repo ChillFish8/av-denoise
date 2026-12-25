@@ -98,9 +98,15 @@ pub fn flow_edge_aware_smooth(
         write_unchecked(tile_vx, load_idx, read_unchecked(in_flows, f_idx));
         write_unchecked(tile_vy, load_idx, read_unchecked(in_flows, f_idx + 1));
         let (luma_val, census_val) = if dir == 0 {
-            (read_unchecked(prev_luma, block), read_unchecked(prev_census, block))
+            (
+                read_unchecked(prev_luma, block),
+                read_unchecked(prev_census, block),
+            )
         } else {
-            (read_unchecked(curr_luma, block), read_unchecked(curr_census, block))
+            (
+                read_unchecked(curr_luma, block),
+                read_unchecked(curr_census, block),
+            )
         };
         write_unchecked(tile_luma, load_idx, luma_val);
         write_unchecked(tile_census, load_idx, census_val);

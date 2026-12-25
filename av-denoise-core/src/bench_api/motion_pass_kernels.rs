@@ -113,7 +113,7 @@ impl BenchPassRing {
         PassRingBuffers {
             vectors: &self.vectors,
             offsets: &self.offsets,
-            costs: &self.costs,
+            confidence: &self.costs,
             stats: &self.stats,
             layout: &self.layout,
         }
@@ -551,7 +551,7 @@ impl BenchFine {
         let ring = PassRingBuffers {
             vectors: &self.ring_vectors,
             offsets: &self.ring_offsets,
-            costs: &self.ring_costs,
+            confidence: &self.ring_costs,
             stats: &self.ring_stats,
             layout: &self.layout,
         };

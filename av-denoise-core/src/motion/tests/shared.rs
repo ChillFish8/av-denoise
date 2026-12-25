@@ -32,7 +32,7 @@ fn test_ring(align: StorageAlign) -> LumaMotionRing {
         shift_y: 1,
     };
 
-    let ring = LumaMotionRing::new(&gpu, &chroma, RADIUS, subsampling, READING_SLOTS, false);
+    let ring = LumaMotionRing::new(&gpu, &chroma, RADIUS, subsampling, READING_SLOTS, false, false);
     ring.expect("luma motion ring allocates")
 }
 
@@ -187,8 +187,16 @@ fn gpu_luma_motion_ring_round_trips_window_and_reading_slots() {
     let chroma_grid = fine_motion_ctx(64, 48, 0, align);
     let neighbours = 2 * RADIUS;
 
-    let ring = LumaMotionRing::new(&gpu, &chroma_grid, RADIUS, subsampling, READING_SLOTS, false)
-        .expect("gpu luma motion ring allocates");
+    let ring = LumaMotionRing::new(
+        &gpu,
+        &chroma_grid,
+        RADIUS,
+        subsampling,
+        READING_SLOTS,
+        false,
+        false,
+    )
+    .expect("gpu luma motion ring allocates");
 
     let window_vectors = hashed_vectors((neighbours * luma_grid.mv_stride()) as usize, 0x515);
     let window_conf = hashed_values((neighbours * luma_grid.conf_stride()) as usize, 0x626);

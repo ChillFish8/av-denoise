@@ -1,9 +1,9 @@
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use crate::motion::MotionCtx;
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::run::FlowPass;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::MotionCtx;
 use crate::nl4d::MotionSnapshot;
 
 /// Benchmark wrapper around [FlowPass] for `mc_accuracy` and `benches/motion`.

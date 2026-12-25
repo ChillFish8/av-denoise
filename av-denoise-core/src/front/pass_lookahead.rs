@@ -2,13 +2,16 @@ use anyhow::Context;
 
 use super::FrameFront;
 use super::pass_gather::MAPPED_REFINE_RADIUS;
+use crate::engine::align::StorageAlign;
 use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
-use crate::gpu::GpuBuffer;
+use crate::gpu::{GpuBuffer, WORD_BYTES};
 use crate::motion::MotionCtx;
 use crate::motion::block_match::{MatchTargets, run_seeded_refine};
+use crate::motion::flow::compose::{ComposeScratch, ComposedSceneLags};
 use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::constants::STATS_CUT;
+use crate::motion::pass::ring::PAIR_STATS_WORDS;
 use crate::noise::scene::kernels::PassRing;
 use crate::noise::temporal::MotionFieldShape;
 
@@ -57,7 +60,7 @@ impl FrameFront {
         let runs_own_pass = !self.reads_pass_fields();
         if let (Some(last), true) = (through, runs_own_pass) {
             let last_centre = self.frame_pass().pass_frame(last);
-            self.run_pass_through(last_centre)?;
+            self.record_centres_through(last_centre);
         }
 
         loop {
@@ -102,7 +105,7 @@ impl FrameFront {
             .expect("only a front on the motion pass reads along it");
         let centre = pass.pass_frame(frame);
 
-        pass.ran_centre(centre)
+        pass.centre_ready(centre)
     }
 
     /// Reads and records the noise of stream frame `frame` against stream frame `neighbour`,
@@ -153,60 +156,81 @@ impl FrameFront {
     /// Reads the cells of stream frame `frame` along its pass, on a front with a scene reading.
     fn queue_scene_cells(&mut self, frame: u32) -> Result<(), anyhow::Error> {
         let reads_ring = self.reads_pass_fields();
-        let Some(scene) = self.scene.as_mut() else {
+        if self.scene.is_none() {
             return Ok(());
-        };
+        }
 
         let stream_frame = u64::from(frame);
-        if let Some(RingRole::Reader(ring)) = self.luma_motion.as_ref()
+        if let Some(RingRole::Reader(ring)) = self.luma_motion.clone()
             && reads_ring
         {
             let shared = ring.scene_pass_ring(stream_frame).with_context(|| {
                 format!("the luma pass has not shared the motion pass of stream frame {frame}")
             })?;
-            let scene_ring = PassRing {
-                vectors: &shared.vectors,
-                offsets: &shared.offsets,
-                stats: &shared.stats,
-                layout: &shared.layout,
+            let client = self.client.clone();
+            let align = StorageAlign::from_gpu_client(&client);
+            let pass = self
+                .frame_pass
+                .as_mut()
+                .expect("a reader front with a scene reading has a FramePass");
+            let (composed, scratch) = match pass.chroma_scene_lags.as_ref() {
+                Some(pair) => pair,
+                None => {
+                    let lags = ComposedSceneLags::new(&client, &shared.vector_grid, align)?;
+                    let scratch = ComposeScratch::new(&client, 4)?;
+                    pass.chroma_scene_lags = Some((lags, scratch));
+                    pass.chroma_scene_lags.as_ref().expect("just initialized")
+                },
             };
-            let pair_stats = shared.prev_pair_stats();
+            shared.compose_into(&client, scratch, composed)?;
+            let scene_ring = PassRing {
+                vectors: &composed.vectors,
+                offsets: &composed.offsets,
+                confidence: &composed.confidence,
+                stats: &composed.stats,
+                layout: &composed.layout,
+            };
+            let follows_a_frame = frame > 0 && shared.held.contains(&-1);
+            let pair_stats = follows_a_frame.then(|| {
+                let offset = composed.layout.stats_offset(0, -1) as u64;
+                composed.stats.range(offset, PAIR_STATS_WORDS * WORD_BYTES)
+            });
 
+            let scene = self.scene.as_mut().expect("checked scene.is_some()");
             return scene.queue_frame_with_grid(
                 &self.client,
                 &scene_ring,
                 &shared.vector_grid,
-                shared.centre_slot,
+                0,
                 stream_frame,
                 &shared.held,
                 pair_stats,
             );
         }
 
+        let client = self.client.clone();
         let pass = self
             .frame_pass
-            .as_ref()
+            .as_mut()
             .expect("a front with a scene reading runs the motion pass");
         let centre = pass.pass_frame(frame);
-        let (ring_buffers, centre_slot, held) = pass.held_lags(centre);
+        let held = pass.held_lags(centre);
+        pass.compose_scene_lags(&client, centre, &held)?;
+
+        let own = pass.own();
         let scene_ring = PassRing {
-            vectors: ring_buffers.vectors,
-            offsets: ring_buffers.offsets,
-            stats: ring_buffers.stats,
-            layout: ring_buffers.layout,
+            vectors: &own.scene_lags.vectors,
+            offsets: &own.scene_lags.offsets,
+            confidence: &own.scene_lags.confidence,
+            stats: &own.scene_lags.stats,
+            layout: &own.scene_lags.layout,
         };
 
         let follows_a_frame = frame > 0 && held.contains(&-1);
-        let pair_stats = follows_a_frame.then(|| pass.reading_pair_stats_range(centre, centre - 1));
+        let pair_stats = follows_a_frame.then(|| pass.scene_prev_pair_stats());
 
-        scene.queue_frame(
-            &self.client,
-            &scene_ring,
-            centre_slot,
-            stream_frame,
-            &held,
-            pair_stats,
-        )
+        let scene = self.scene.as_mut().expect("checked scene.is_some()");
+        scene.queue_frame(&self.client, &scene_ring, 0, stream_frame, &held, pair_stats)
     }
 
     /// Writes the motion from stream frame `frame` to `neighbour` into the pass's reading vectors,
@@ -231,8 +255,7 @@ impl FrameFront {
             .expect("only a front on the motion pass reads along it");
         let centre = pass.pass_frame(frame);
         let neighbour = pass.pass_frame(neighbour);
-        pass.gather_reading(&client, centre, neighbour)?;
-        let pair_stats = pass.copy_reading_pair_stats(&client, centre, neighbour)?;
+        let pair_stats = pass.gather_reading(&client, centre, neighbour)?;
 
         let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() else {
             return Ok(pair_stats);

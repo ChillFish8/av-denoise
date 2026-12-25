@@ -1,9 +1,8 @@
 use crate::engine::align::StorageAlign;
-use crate::gpu::WORD_BYTES;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE};
-use crate::motion::flow::guide::{build_guide_frame, GuideLayout, GuideRing};
+use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::patchmatch::PatchMatchScratch;
-use crate::motion::flow::repeat::{run_repeat_check, RepeatScratch};
+use crate::motion::flow::repeat::{RepeatScratch, run_repeat_check};
 use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::flow::smooth::run_edge_aware_smooth;
 use crate::motion::pass::grid::fine_motion_ctx;
@@ -101,7 +100,6 @@ fn smooth_diffuses_edge_subpixel_into_flat_interior_and_snaps_to_cel_boundary() 
         .upload_into(&pm_scratch.ping, &in_flows)
         .expect("upload flows");
     let ic_buf = client.upload(&ic_active).expect("upload ic_active");
-    let _ = WORD_BYTES;
 
     run_edge_aware_smooth(
         &client,

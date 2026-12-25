@@ -25,6 +25,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::grain::consts::{CHROMA_SIGMA_LEN, LUMA_SIGMA_LEN};
 use crate::grain::export::{GrainExport, LastFields};
 use crate::grain::{GrainChunk, GrainGeometry, MeasuredPlanes};
+use crate::motion::flow::ring::BackwardFlow;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 #[cfg(test)]
@@ -159,6 +160,13 @@ pub(crate) fn buffer_sizes(
         let neighbours = 2 * u64::from(params.temporal_radius);
         let subpixel = neighbours.checked_mul(u64::from(grid.mv_stride()));
         buffers.push(("gathered subpixel motion field", subpixel));
+    }
+
+    if params.stabilize.is_some() && !reads_luma_motion && params.temporal_radius > 0 {
+        let align = StorageAlign::from_gpu_client(client);
+        let grid = fine_motion_ctx(width, height, 0, align);
+        let backward_words = BackwardFlow::memory_bytes(&grid) / WORD_BYTES;
+        buffers.push(("backward flow", Some(backward_words)));
     }
 
     if params.stabilize.is_some() {
@@ -348,6 +356,10 @@ impl Nl4dDenoiser {
 
         if !guides_only && (params.stabilize.is_some() || params.grain_data) {
             front.set_subpixel_fields(true)?;
+        }
+
+        if !guides_only && params.stabilize.is_some() {
+            front.set_backward_flow(true)?;
         }
 
         let (stabiliser, guides_stabilise_delay) = match params.stabilize {

@@ -1,26 +1,26 @@
 use super::compose::{
-    compose_lags,
     ComposeLagEntry,
     ComposeScratch,
     ComposedSceneLags,
-    OffsetMode,
     MAX_COMPOSE_STEPS,
+    OffsetMode,
+    compose_lags,
 };
 use super::consistency::run_fb_consistency_and_cut;
 use super::constants::PAIR_FLAG_CUT;
-use super::guide::{build_guide_frame, GuideLayout, GuideRing};
+use super::guide::{GuideLayout, GuideRing, build_guide_frame};
 use super::params::FlowParams;
-use super::patchmatch::{run_patchmatch, PatchMatchScratch};
-use super::repeat::{run_repeat_check, RepeatScratch};
+use super::patchmatch::{PatchMatchScratch, run_patchmatch};
+use super::repeat::{RepeatScratch, run_repeat_check};
 use super::ring::{BackwardFlow, FlowRing, FlowRingBuffers, FlowRingLayout};
 use super::smooth::run_edge_aware_smooth;
 use super::subpixel::run_ic_subpixel;
 use crate::engine::align::StorageAlign;
-use crate::gpu::{zero_words, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
-use crate::motion::pass::grid::{fine_motion_ctx, PassGrid};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
+use crate::motion::MotionCtx;
+use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::lag_slice;
-use crate::motion::MotionCtx;
 
 /// Adjacent-pair bidirectional optical flow engine with on-demand multi-lag composition.
 pub(crate) struct FlowPass {
@@ -216,7 +216,6 @@ impl FlowPass {
     }
 
     /// Whether adjacent pair `(frame - 1, frame)` is resident in the flow ring.
-    #[expect(dead_code, reason = "used by FrameFront in Task 8")]
     pub(crate) fn holds_pair(&self, frame: u64) -> bool {
         self.pair_slot(frame).is_some()
     }

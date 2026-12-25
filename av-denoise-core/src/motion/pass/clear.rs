@@ -38,7 +38,7 @@ pub(crate) fn clear_slice(
     let bindings = [
         ring.vectors.range(vector_offset, vector_bytes),
         ring.offsets.range(vector_offset, vector_bytes),
-        ring.costs.range(cost_offset, cost_bytes),
+        ring.confidence.range(cost_offset, cost_bytes),
         ring.stats.range(stats_offset, stats_bytes),
     ];
     let groups = blocks.div_ceil(CLEAR_UNITS);

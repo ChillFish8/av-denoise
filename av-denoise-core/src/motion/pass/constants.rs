@@ -9,6 +9,10 @@ pub const CUT_UNITS: u32 = 256;
 /// The most adjacent pairs one window holds.
 pub const MAX_WINDOW_STEPS: u32 = 2 * MAX_TEMPORAL_RADIUS;
 
+/// The [PAIR_STATS_WORDS](crate::motion::pass::ring::PAIR_STATS_WORDS) word holding accumulated pair flags.
+#[expect(dead_code, reason = "mirrored from FlowPass stats layout")]
+pub const STATS_PAIR_FLAGS: u32 = 0;
+
 /// The [PAIR_STATS_WORDS](crate::motion::pass::ring::PAIR_STATS_WORDS) word holding `cut`.
 pub const STATS_CUT: u32 = 4;
 

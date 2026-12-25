@@ -90,7 +90,7 @@ fn flow_pass_tracks_pan_dark_and_anime_3s_end_to_end() {
     let grid = fine_motion_ctx(width, height, 2, align);
     let still = rich_still(width, height);
 
-    // 1) Non-multiple-of-4 integer pan `[6, -3]` with `subpixel = false`.
+    // Non-multiple-of-4 integer pan `[6, -3]` with `subpixel = false`.
     let mut pass_int = FlowPass::new(&client, width, height, 2, 8, FlowParams::default()).expect("new");
     pass_int.set_subpixel(false);
     for f in 0..3u64 {
@@ -133,7 +133,7 @@ fn flow_pass_tracks_pan_dark_and_anime_3s_end_to_end() {
         errors[errors.len() / 2]
     );
 
-    // 2) Fractional pan `[2.5, 0.25]` with `subpixel = true`.
+    // Fractional pan `[2.5, 0.25]` with `subpixel = true`.
     let mut pass_sub = FlowPass::new(&client, width, height, 2, 8, FlowParams::default()).expect("new");
     pass_sub.set_subpixel(true);
     for f in 0..3u64 {
@@ -166,7 +166,7 @@ fn flow_pass_tracks_pan_dark_and_anime_3s_end_to_end() {
         sub_errors[sub_errors.len() / 2]
     );
 
-    // 3) 3s held frames + 32 px cel jump -> PAIR_FLAG_REPEAT on held pairs, zero false cuts.
+    // 3s held frames + 32 px cel jump -> PAIR_FLAG_REPEAT on held pairs, zero false cuts.
     let cel = Still::anime_cel(width, height);
     let pose0 = client.upload(&cel.luma).expect("pose0");
     let pose1 = client.upload(&bilinear_shift(&cel, 32.0, 0.0)).expect("pose1");

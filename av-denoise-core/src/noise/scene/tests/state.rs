@@ -2,8 +2,9 @@ use crate::collab::geometry::cell_map_len;
 use crate::engine::{ChromaLayout, ChromaSiting, Geometry, SampleFormat};
 use crate::gpu::WORD_BYTES;
 use crate::motion::chroma_map::Subsampling;
+use crate::motion::flow::compose::{ComposeScratch, ComposedSceneLags, MAX_COMPOSE_STEPS};
+use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::luma_ring::LumaMotionRing;
-use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::FINE;
@@ -101,12 +102,17 @@ fn gpu_scene_reading_store_plane_and_fit() {
     let gpu_offsets = gpu
         .upload_read_only(&vec![0.0_f32; vector_words])
         .expect("gpu offsets");
+    let confidence_words = gpu_layout.confidence_bytes() as usize / word;
+    let gpu_confidence = gpu
+        .upload_read_only(&vec![1.0_f32; confidence_words])
+        .expect("gpu confidence");
     let gpu_stats = gpu
         .upload_read_only(&vec![0_u32; stats_words])
         .expect("gpu stats");
     let gpu_ring = PassRing {
         vectors: &gpu_vectors,
         offsets: &gpu_offsets,
+        confidence: &gpu_confidence,
         stats: &gpu_stats,
         layout: &gpu_layout,
     };
@@ -408,12 +414,17 @@ fn gpu_scene_reading_queue_frame_prefetches_steady_state_and_skips_incomplete() 
     let offsets = gpu
         .upload_read_only(&vec![0.0_f32; vector_words])
         .expect("gpu offsets");
+    let confidence_words = layout.confidence_bytes() as usize / word;
+    let confidence = gpu
+        .upload_read_only(&vec![1.0_f32; confidence_words])
+        .expect("gpu confidence");
     let stats = gpu
         .upload_read_only(&vec![0_u32; stats_words])
         .expect("gpu stats");
     let ring = PassRing {
         vectors: &vectors,
         offsets: &offsets,
+        confidence: &confidence,
         stats: &stats,
         layout: &layout,
     };
@@ -493,12 +504,17 @@ fn gpu_scene_reading_steady_state_nl4d_pattern_never_clobbers_prefetch() {
     let offsets = gpu
         .upload_read_only(&vec![0.0_f32; vector_words])
         .expect("gpu offsets");
+    let confidence_words = layout.confidence_bytes() as usize / word;
+    let confidence = gpu
+        .upload_read_only(&vec![1.0_f32; confidence_words])
+        .expect("gpu confidence");
     let stats = gpu
         .upload_read_only(&vec![0_u32; stats_words])
         .expect("gpu stats");
     let ring = PassRing {
         vectors: &vectors,
         offsets: &offsets,
+        confidence: &confidence,
         stats: &stats,
         layout: &layout,
     };
@@ -639,12 +655,17 @@ fn gpu_scene_reading_drain_reads_through_handles_non_monotonic_inserts() {
     let offsets = gpu
         .upload_read_only(&vec![0.0_f32; vector_words])
         .expect("gpu offsets");
+    let confidence_words = layout.confidence_bytes() as usize / word;
+    let confidence = gpu
+        .upload_read_only(&vec![1.0_f32; confidence_words])
+        .expect("gpu confidence");
     let stats = gpu
         .upload_read_only(&vec![0_u32; stats_words])
         .expect("gpu stats");
     let ring = PassRing {
         vectors: &vectors,
         offsets: &offsets,
+        confidence: &confidence,
         stats: &stats,
         layout: &layout,
     };
@@ -734,36 +755,39 @@ fn gpu_scene_reading_two_channel_chroma_independent_sigmas_and_maps() {
     scene.read_colour(blocks.source(ColourGrid::Chroma));
 
     let luma_grid = PassGrid::for_level(WIDTH, HEIGHT, &FINE);
-    let layout = RingLayout::new(&luma_grid, REACH, RING_SLOTS, device_align(&gpu));
-    let word = WORD_BYTES as usize;
-    let vector_words = layout.vector_bytes() as usize / word;
-    let cost_words = layout.cost_bytes() as usize / word;
-    let stats_words = layout.stats_bytes() as usize / word;
-    let vectors = gpu
-        .upload_read_only(&vec![0_i32; vector_words])
-        .expect("gpu vectors");
-    let offsets = gpu
-        .upload_read_only(&vec![0.0_f32; vector_words])
-        .expect("gpu offsets");
-    let costs = gpu
-        .upload_read_only(&vec![0.0_f32; cost_words])
-        .expect("gpu costs");
-    let stats = gpu
-        .upload_read_only(&vec![0_u32; stats_words])
-        .expect("gpu stats");
+    let align = device_align(&gpu);
+    let luma_ctx = fine_motion_ctx(WIDTH, HEIGHT, 0, align);
+    let flow_depth = (frames as u32) + 2;
+    let flow_layout = FlowRingLayout::new(&luma_ctx, flow_depth, align);
+    let flow_ring = FlowRing::new(&gpu, flow_layout).expect("flow ring");
+    let flow_words = (flow_ring.flow_fwd.bytes() / WORD_BYTES) as usize;
+    let flow_conf_words = (flow_ring.conf_fwd.bytes() / WORD_BYTES) as usize;
+    let flow_flag_words = (flow_ring.flags.bytes() / WORD_BYTES) as usize;
+    let zero_flow_fwd = gpu.upload(&vec![0.0_f32; flow_words]).expect("zero flow fwd");
+    let zero_flow_bwd = gpu.upload(&vec![0.0_f32; flow_words]).expect("zero flow bwd");
+    let one_conf_fwd = gpu.upload(&vec![1.0_f32; flow_conf_words]).expect("one conf fwd");
+    let one_conf_bwd = gpu.upload(&vec![1.0_f32; flow_conf_words]).expect("one conf bwd");
+    let zero_flags = gpu.upload(&vec![0_u32; flow_flag_words]).expect("zero flags");
+    let flow_ring = FlowRing {
+        flow_fwd: zero_flow_fwd,
+        flow_bwd: zero_flow_bwd,
+        conf_fwd: one_conf_fwd,
+        conf_bwd: one_conf_bwd,
+        flags: zero_flags,
+        layout: flow_ring.layout,
+    };
 
-    let chroma_ctx = fine_motion_ctx(chroma_width, chroma_height, 0, device_align(&gpu));
-    let luma_ring = LumaMotionRing::new(&gpu, &chroma_ctx, REACH, subsampling, frames as u32, false)
+    let compose_scratch = ComposeScratch::new(&gpu, MAX_COMPOSE_STEPS).expect("compose scratch");
+    let composed = ComposedSceneLags::new(&gpu, &luma_grid, align).expect("composed scene lags");
+
+    let chroma_ctx = fine_motion_ctx(chroma_width, chroma_height, 0, align);
+    let luma_ring = LumaMotionRing::new(&gpu, &chroma_ctx, REACH, subsampling, frames as u32, false, false)
         .expect("luma motion ring");
     assert_eq!(luma_ring.subsampling(), subsampling);
 
-    let pass_buffers = PassRingBuffers {
-        vectors: &vectors,
-        offsets: &offsets,
-        costs: &costs,
-        stats: &stats,
-        layout: &layout,
-    };
+    let pair_slots: Vec<(u64, u32)> = (1..frames)
+        .map(|pair_frame| (pair_frame, (pair_frame % u64::from(flow_depth)) as u32))
+        .collect();
 
     for frame in 0..frames {
         let seed = 500 + frame as u32 * 71;
@@ -795,25 +819,39 @@ fn gpu_scene_reading_two_channel_chroma_independent_sigmas_and_maps() {
         } else {
             vec![-2, -1]
         };
-        luma_ring.record_pass_frame(frame, &pass_buffers, luma_grid, 0, held);
+        luma_ring.record_flow_frame(
+            frame,
+            frame,
+            flow_ring.buffers(),
+            pair_slots.clone(),
+            luma_grid,
+            held,
+        );
         let shared = luma_ring
             .scene_pass_ring(frame)
             .expect("recorded pass frame must be readable");
-        assert_eq!(shared.prev_pair_stats().is_some(), frame > 0);
+        shared
+            .compose_into(&gpu, &compose_scratch, &composed)
+            .expect("compose shared scene pass");
 
         let scene_ring = PassRing {
-            vectors: &shared.vectors,
-            offsets: &shared.offsets,
-            stats: &shared.stats,
-            layout: &shared.layout,
+            vectors: &composed.vectors,
+            offsets: &composed.offsets,
+            confidence: &composed.confidence,
+            stats: &composed.stats,
+            layout: &composed.layout,
         };
-        let pair_stats = shared.prev_pair_stats();
+        let pair_stats = (frame > 0).then(|| {
+            let offset = composed.layout.stats_offset(0, -1) as u64;
+            let bytes = u64::from(PAIR_STATS_WORDS) * WORD_BYTES;
+            composed.stats.range(offset, bytes)
+        });
         scene
             .queue_frame_with_grid(
                 &gpu,
                 &scene_ring,
                 &shared.vector_grid,
-                shared.centre_slot,
+                0,
                 frame,
                 &shared.held,
                 pair_stats,

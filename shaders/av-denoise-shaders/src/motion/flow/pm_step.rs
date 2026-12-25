@@ -437,12 +437,13 @@ pub fn flow_pm_refine(
     write_unchecked(out_flow, self_idx + 2, best_cost);
 }
 
-/// Evaluates an 8x8 mean-removed SAD on `L0` perceptual luma with a small L1 anchor tie-breaker.
+/// Evaluates a contiguous 14x14 mean-removed SAD on `L0` perceptual luma with a small L1 anchor
+/// tie-breaker.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "evaluates 8x8 L0 mean-removed SAD at one integer candidate"
+    reason = "evaluates 14x14 L0 mean-removed SAD at one integer candidate"
 )]
 fn eval_l0_mrsad_8x8(
     dir: u32,
@@ -463,19 +464,25 @@ fn eval_l0_mrsad_8x8(
     let mut dst_sum = 0.0_f32;
 
     let mut row = 0_i32;
-    while row < 8 {
-        let sy = sclamp(origin_y + row * 2, 0, max_y) as u32;
-        let ty = sclamp(origin_y + row * 2 + vy, 0, max_y) as u32;
+    while row < 14 {
+        let sy = sclamp(origin_y + row, 0, max_y) as u32;
+        let ty = sclamp(origin_y + row + vy, 0, max_y) as u32;
         let s_row = sy * width;
         let t_row = ty * width;
         let mut col = 0_i32;
-        while col < 8 {
-            let sx = sclamp(origin_x + col * 2, 0, max_x) as u32;
-            let tx = sclamp(origin_x + col * 2 + vx, 0, max_x) as u32;
+        while col < 14 {
+            let sx = sclamp(origin_x + col, 0, max_x) as u32;
+            let tx = sclamp(origin_x + col + vx, 0, max_x) as u32;
             let (sv, dv) = if dir == 0 {
-                (read_unchecked(prev_l0, s_row + sx), read_unchecked(curr_l0, t_row + tx))
+                (
+                    read_unchecked(prev_l0, s_row + sx),
+                    read_unchecked(curr_l0, t_row + tx),
+                )
             } else {
-                (read_unchecked(curr_l0, s_row + sx), read_unchecked(prev_l0, t_row + tx))
+                (
+                    read_unchecked(curr_l0, s_row + sx),
+                    read_unchecked(prev_l0, t_row + tx),
+                )
             };
             src_sum += sv;
             dst_sum += dv;
@@ -484,22 +491,28 @@ fn eval_l0_mrsad_8x8(
         row += 1;
     }
 
-    let mean_diff = (src_sum - dst_sum) * (1.0 / 64.0);
+    let mean_diff = (src_sum - dst_sum) * (1.0 / 196.0);
     let mut sad = 0.0_f32;
     let mut row2 = 0_i32;
-    while row2 < 8 {
-        let sy = sclamp(origin_y + row2 * 2, 0, max_y) as u32;
-        let ty = sclamp(origin_y + row2 * 2 + vy, 0, max_y) as u32;
+    while row2 < 14 {
+        let sy = sclamp(origin_y + row2, 0, max_y) as u32;
+        let ty = sclamp(origin_y + row2 + vy, 0, max_y) as u32;
         let s_row = sy * width;
         let t_row = ty * width;
         let mut col2 = 0_i32;
-        while col2 < 8 {
-            let sx = sclamp(origin_x + col2 * 2, 0, max_x) as u32;
-            let tx = sclamp(origin_x + col2 * 2 + vx, 0, max_x) as u32;
+        while col2 < 14 {
+            let sx = sclamp(origin_x + col2, 0, max_x) as u32;
+            let tx = sclamp(origin_x + col2 + vx, 0, max_x) as u32;
             let (sv, dv) = if dir == 0 {
-                (read_unchecked(prev_l0, s_row + sx), read_unchecked(curr_l0, t_row + tx))
+                (
+                    read_unchecked(prev_l0, s_row + sx),
+                    read_unchecked(curr_l0, t_row + tx),
+                )
             } else {
-                (read_unchecked(curr_l0, s_row + sx), read_unchecked(prev_l0, t_row + tx))
+                (
+                    read_unchecked(curr_l0, s_row + sx),
+                    read_unchecked(prev_l0, t_row + tx),
+                )
             };
             let diff = sv - dv - mean_diff;
             sad += diff.abs();
@@ -509,7 +522,7 @@ fn eval_l0_mrsad_8x8(
     }
 
     let smooth = fmin(((vx - anchor_x).abs() + (vy - anchor_y).abs()) as f32, 4.0) * 0.0003;
-    sad * (1.0 / 64.0) + smooth
+    sad * (1.0 / 196.0) + smooth
 }
 
 /// Refines `4 * v_L1` to full-resolution integer accuracy on `L0` via a 2-step `±2` then `±1`
@@ -558,18 +571,36 @@ pub fn flow_pm_l0_int_refine(
         ) * 4.0,
     ));
 
-    let origin_x = (bx * 4) as i32 - 6;
-    let origin_y = (by * 4) as i32 - 6;
+    let origin_x = (bx * 4) as i32 - 5;
+    let origin_y = (by * 4) as i32 - 5;
     let mut best_vx = anchor_x;
     let mut best_vy = anchor_y;
     let mut best_cost = eval_l0_mrsad_8x8(
-        dir, prev_l0, curr_l0, push.width, push.height, origin_x, origin_y, best_vx, best_vy, med_x,
+        dir,
+        prev_l0,
+        curr_l0,
+        push.width,
+        push.height,
+        origin_x,
+        origin_y,
+        best_vx,
+        best_vy,
+        med_x,
         med_y,
     );
 
     if med_x != best_vx || med_y != best_vy {
         let med_cost = eval_l0_mrsad_8x8(
-            dir, prev_l0, curr_l0, push.width, push.height, origin_x, origin_y, med_x, med_y, med_x,
+            dir,
+            prev_l0,
+            curr_l0,
+            push.width,
+            push.height,
+            origin_x,
+            origin_y,
+            med_x,
+            med_y,
+            med_x,
             med_y,
         );
         if med_cost < best_cost {
@@ -581,7 +612,17 @@ pub fn flow_pm_l0_int_refine(
 
     if best_vx != 0 || best_vy != 0 {
         let zero_cost = eval_l0_mrsad_8x8(
-            dir, prev_l0, curr_l0, push.width, push.height, origin_x, origin_y, 0, 0, med_x, med_y,
+            dir,
+            prev_l0,
+            curr_l0,
+            push.width,
+            push.height,
+            origin_x,
+            origin_y,
+            0,
+            0,
+            med_x,
+            med_y,
         );
         if zero_cost < best_cost {
             best_cost = zero_cost;
@@ -602,8 +643,17 @@ pub fn flow_pm_l0_int_refine(
                     let cand_x = cx + ox;
                     let cand_y = cy + oy;
                     let cost = eval_l0_mrsad_8x8(
-                        dir, prev_l0, curr_l0, push.width, push.height, origin_x, origin_y, cand_x,
-                        cand_y, med_x, med_y,
+                        dir,
+                        prev_l0,
+                        curr_l0,
+                        push.width,
+                        push.height,
+                        origin_x,
+                        origin_y,
+                        cand_x,
+                        cand_y,
+                        med_x,
+                        med_y,
                     );
                     if cost < best_cost {
                         best_cost = cost;

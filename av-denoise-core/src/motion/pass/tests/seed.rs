@@ -64,7 +64,7 @@ fn rust_gpu_seeds(client: &GpuClient, fields: &SeedFields<'_>, width: u32, heigh
     let ring = PassRingBuffers {
         vectors: &vectors,
         offsets: unused,
-        costs: unused,
+        confidence: unused,
         stats: unused,
         layout: &layout,
     };
@@ -111,7 +111,7 @@ fn seeds_from_a_slot_past_the_ring_are_refused_on_rust_gpu() {
     let ring = PassRingBuffers {
         vectors: unused,
         offsets: unused,
-        costs: unused,
+        confidence: unused,
         stats: unused,
         layout: &layout,
     };

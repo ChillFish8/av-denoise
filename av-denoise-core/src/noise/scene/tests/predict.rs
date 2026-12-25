@@ -508,10 +508,15 @@ fn run_gpu_sampled_readings(
 
     let vectors = client.upload(&vectors_host).expect("upload vectors");
     let offsets = client.upload(&offsets_host).expect("upload offsets");
+    let confidence_words = layout.confidence_bytes() as usize / word;
+    let confidence = client
+        .upload(&vec![1.0_f32; confidence_words])
+        .expect("upload confidence");
     let stats = client.upload(&stats_host).expect("upload stats");
     let ring = PassRing {
         vectors: &vectors,
         offsets: &offsets,
+        confidence: &confidence,
         stats: &stats,
         layout: &layout,
     };

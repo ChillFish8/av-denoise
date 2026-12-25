@@ -29,6 +29,10 @@ const TGT_LEN: usize = (TGT_SIDE * TGT_SIDE) as usize;
 /// Normalization factor for 3x3 Ternary Census distance (`9 * 32 = 288`).
 const INV_CENSUS_3X3: f32 = 1.0 / 288.0;
 
+/// Small per-coarse-pixel L1 magnitude tie-breaker in `flow_pm_init_coarse` so flat/periodic
+/// regions prefer small displacements over random far-away noise dips.
+const COARSE_MAG_PENALTY: f32 = 0.002;
+
 /// Reciprocal of 9 for 3x3 patch averages.
 const INV_9: f32 = 1.0 / 9.0;
 
@@ -331,6 +335,7 @@ pub fn flow_pm_init_coarse(
         let mut vx = -COARSE_RADIUS;
         while vx <= COARSE_RADIUS {
             if vx != 0 || vy != 0 {
+                let mag_penalty = COARSE_MAG_PENALTY * (vx.abs() + vy.abs()) as f32;
                 let cost = eval_patch_cost_tiled(
                     ref_luma,
                     ref_census,
@@ -342,7 +347,7 @@ pub fn flow_pm_init_coarse(
                     vy,
                     push.weight_census,
                     push.weight_mrsad,
-                );
+                ) + mag_penalty;
                 if cost < best_cost {
                     best_cost = cost;
                     best_vx = vx;

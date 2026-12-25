@@ -19,7 +19,7 @@ fn ring() -> LumaMotionRing {
         shift_y: 1,
     };
 
-    let ring = LumaMotionRing::new(&client, &chroma, RADIUS, subsampling, READING_SLOTS, false);
+    let ring = LumaMotionRing::new(&client, &chroma, RADIUS, subsampling, READING_SLOTS, false, false);
     ring.expect("luma motion ring allocates")
 }
 
@@ -149,8 +149,16 @@ fn subpixel_luma_ring_maps_uniform_yuv420_without_truncation() {
     };
     let neighbours = 2 * RADIUS;
 
-    let ring = LumaMotionRing::new(&client, &chroma_grid, RADIUS, subsampling, READING_SLOTS, true)
-        .expect("subpixel luma motion ring allocates");
+    let ring = LumaMotionRing::new(
+        &client,
+        &chroma_grid,
+        RADIUS,
+        subsampling,
+        READING_SLOTS,
+        true,
+        false,
+    )
+    .expect("subpixel luma motion ring allocates");
 
     let luma_blocks = (luma_grid.blocks_x * luma_grid.blocks_y) as usize;
     let luma_stride = luma_grid.mv_stride() as usize;
@@ -192,5 +200,79 @@ fn subpixel_luma_ring_maps_uniform_yuv420_without_truncation() {
             assert_eq!(chroma_subpixel[index], 0.5);
             assert_eq!(chroma_subpixel[index + 1], 0.25);
         }
+    }
+}
+
+#[test]
+fn luma_motion_ring_maps_backward_flow_and_pair_flags_to_chroma_420_422_444() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let luma_grid = fine_motion_ctx(128, 96, 0, align);
+
+    for subsampling in [
+        Subsampling {
+            shift_x: 1,
+            shift_y: 1,
+        },
+        Subsampling {
+            shift_x: 1,
+            shift_y: 0,
+        },
+        Subsampling {
+            shift_x: 0,
+            shift_y: 0,
+        },
+    ] {
+        let chroma_w = 128 >> subsampling.shift_x;
+        let chroma_h = 96 >> subsampling.shift_y;
+        let chroma_grid = fine_motion_ctx(chroma_w, chroma_h, 0, align);
+        let ring = LumaMotionRing::new(
+            &client,
+            &chroma_grid,
+            RADIUS,
+            subsampling,
+            READING_SLOTS,
+            false,
+            true,
+        )
+        .expect("backward-flow ring allocates");
+        assert!(ring.has_backward_flow());
+        assert!(!ring.has_subpixel());
+
+        let luma_bwd =
+            crate::motion::flow::ring::BackwardFlow::allocate(&client, &luma_grid).expect("alloc luma bwd");
+        let luma_blocks = (luma_grid.blocks_x * luma_grid.blocks_y) as usize;
+        let mut flow_data = vec![0.0_f32; luma_grid.mv_stride() as usize];
+        for b in 0..luma_blocks {
+            flow_data[b * 2] = 4.0;
+            flow_data[b * 2 + 1] = -2.0;
+        }
+        let conf_data = vec![0.75_f32; luma_grid.conf_stride() as usize];
+        client
+            .upload_into(&luma_bwd.flow, &flow_data)
+            .expect("upload flow");
+        client
+            .upload_into(&luma_bwd.confidence, &conf_data)
+            .expect("upload conf");
+        client
+            .write_small(
+                &luma_bwd.pair_flags,
+                &[crate::motion::flow::constants::PAIR_FLAG_REPEAT],
+            )
+            .expect("upload flags");
+
+        ring.share_backward_flow(&client, &luma_bwd, &luma_grid, FRAME)
+            .expect("share backward flow");
+        let chroma_bwd = ring.read_backward_flow(FRAME).expect("read chroma backward flow");
+
+        let chroma_flow: Vec<f32> = client.read(&chroma_bwd.flow).expect("read chroma flow");
+        let chroma_conf: Vec<f32> = client.read(&chroma_bwd.confidence).expect("read chroma conf");
+        let chroma_flags: Vec<u32> = client.read(&chroma_bwd.pair_flags).expect("read chroma flags");
+        let expected_x = 4.0 / (1u32 << subsampling.shift_x) as f32;
+        let expected_y = -2.0 / (1u32 << subsampling.shift_y) as f32;
+        assert!((chroma_flow[0] - expected_x).abs() < 1e-5);
+        assert!((chroma_flow[1] - expected_y).abs() < 1e-5);
+        assert!((chroma_conf[0] - 0.75).abs() < 1e-5);
+        assert_eq!(chroma_flags[0], crate::motion::flow::constants::PAIR_FLAG_REPEAT);
     }
 }

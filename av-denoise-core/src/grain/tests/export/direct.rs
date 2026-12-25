@@ -454,7 +454,7 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(radius);
-    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true)
+    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true, false)
         .expect("luma motion ring");
     let model_depth = 32;
     let mut producer =
@@ -604,7 +604,7 @@ fn subpixel_panning_420_luma_and_chroma_export_recovers_unbiased_lags() {
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(radius);
-    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true)
+    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true, false)
         .expect("luma motion ring");
     let model_depth = 32;
     let mut producer =

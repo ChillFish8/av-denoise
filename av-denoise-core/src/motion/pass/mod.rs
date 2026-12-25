@@ -42,8 +42,8 @@ pub(crate) struct PassRingBuffers<'a> {
     pub vectors: &'a GpuBuffer,
     /// Each fine block's sub-pixel offset, laid out as the vectors.
     pub offsets: &'a GpuBuffer,
-    /// Each fine block's match cost.
-    pub costs: &'a GpuBuffer,
+    /// Each fine block's forward-backward confidence.
+    pub confidence: &'a GpuBuffer,
     /// The pair stats of each centre slot and lag.
     pub stats: &'a GpuBuffer,
     /// Where each centre slot and lag sits in the buffers.

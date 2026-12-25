@@ -409,11 +409,7 @@ pub fn synthesise(still: &Still, class: MotionClass, radius: u32, sigma: f32, se
                             || local_y == 0
                             || local_x == side as i32 - 1
                             || local_y == side as i32 - 1;
-                        if on_border {
-                            0.08
-                        } else {
-                            0.75
-                        }
+                        if on_border { 0.08 } else { 0.75 }
                     } else {
                         still.sample(
                             x as f32 - velocity[0] * k as f32,

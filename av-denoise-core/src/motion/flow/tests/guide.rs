@@ -1,6 +1,6 @@
 use super::{active_trit_count, gaussian_noise};
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, FLOW_L0_ALPHA};
-use crate::motion::flow::guide::{build_guide_frame, GuideLayout, GuideRing};
+use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
 use crate::testing::test_gpu_client;
 
 fn luma_perceptual_cpu(value: f32) -> f32 {

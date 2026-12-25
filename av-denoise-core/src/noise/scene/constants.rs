@@ -5,9 +5,13 @@ pub const STACK_MEMBERS: u32 = 4;
 
 /// The words of one member's lag table entry.
 ///
-/// They are the member's lag as an `i32`, the element offsets of its vectors and stats in the pass
-/// ring, and 1 when the member is present.
-pub const MEMBER_WORDS: u32 = 4;
+/// They are the member's lag as an `i32`, the element offsets of its vectors, confidence, and
+/// stats in the pass ring, and 1 when the member is present.
+pub const MEMBER_WORDS: u32 = 5;
+
+/// Minimum forward-backward confidence required for a member lag to join a cell stack.
+#[expect(dead_code, reason = "mirrors CONF_SCENE_MIN in scene_cell_readings shader")]
+pub const CONF_SCENE_MIN: f32 = 0.25;
 
 /// Units in one cube of `scene_cell_readings`, one per pixel of a cell.
 pub const CELL_UNITS: u32 = CELL_SIZE * CELL_SIZE;

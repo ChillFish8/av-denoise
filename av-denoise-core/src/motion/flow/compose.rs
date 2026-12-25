@@ -4,6 +4,7 @@ use super::ring::FlowRingBuffers;
 use crate::engine::align::StorageAlign;
 use crate::gpu::shader_index::FLOW_COMPOSE_LAGS;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
+use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::ring::RingLayout;
 
@@ -136,10 +137,19 @@ pub(crate) struct ComposedSceneLags {
 
 impl ComposedSceneLags {
     pub(crate) fn new(client: &GpuClient, grid: &PassGrid, align: StorageAlign) -> Result<Self, GpuError> {
-        let layout = RingLayout::new(grid, 2, 1, align);
+        Self::with_reach(client, grid, 2, align)
+    }
+
+    pub(crate) fn with_reach(
+        client: &GpuClient,
+        grid: &PassGrid,
+        reach: u32,
+        align: StorageAlign,
+    ) -> Result<Self, GpuError> {
+        let layout = RingLayout::new(grid, reach, 1, align);
         let vectors = client.alloc(layout.vector_bytes())?;
         let offsets = client.alloc(layout.vector_bytes())?;
-        let confidence = client.alloc(layout.cost_bytes())?;
+        let confidence = client.alloc(layout.confidence_bytes())?;
         let stats = client.alloc(layout.stats_bytes())?;
 
         Ok(Self {
@@ -151,9 +161,19 @@ impl ComposedSceneLags {
         })
     }
 
+    pub(crate) fn as_pass_ring(&self) -> PassRingBuffers<'_> {
+        PassRingBuffers {
+            vectors: &self.vectors,
+            offsets: &self.offsets,
+            confidence: &self.confidence,
+            stats: &self.stats,
+            layout: &self.layout,
+        }
+    }
+
     pub(crate) fn memory_bytes(grid: &PassGrid, align: StorageAlign) -> u64 {
         let layout = RingLayout::new(grid, 2, 1, align);
-        2 * layout.vector_bytes() + layout.cost_bytes() + layout.stats_bytes()
+        2 * layout.vector_bytes() + layout.confidence_bytes() + layout.stats_bytes()
     }
 }
 

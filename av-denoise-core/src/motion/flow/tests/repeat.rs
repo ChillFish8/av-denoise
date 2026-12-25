@@ -1,14 +1,14 @@
 use super::gaussian_noise;
 use crate::engine::align::StorageAlign;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, PAIR_FLAG_REPEAT};
-use crate::motion::flow::guide::{build_guide_frame, GuideLayout, GuideRing};
+use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::repeat::{
-    run_repeat_check,
     IndirectSlot,
     RepeatScratch,
     STATE_COUNT,
     STATE_HAS_NON_REPEAT,
     STATE_LAST_NON_REPEAT_SLOT,
+    run_repeat_check,
 };
 use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::pass::grid::fine_motion_ctx;
@@ -136,12 +136,16 @@ fn exact_and_near_exact_repeats_set_flag_zero_flows_and_zero_solver_indirect_arg
     let flow_base = ring_layout.flow_stride_words() as usize;
     let conf_base = ring_layout.conf_stride_words() as usize;
     let l1_blocks = (layout.l1().width * layout.l1().height) as usize;
-    assert!(flow_fwd[flow_base..flow_base + l1_blocks * 2]
-        .iter()
-        .all(|&v| v == 0.0));
-    assert!(conf_fwd[conf_base..conf_base + l1_blocks]
-        .iter()
-        .all(|&v| v == 1.0));
+    assert!(
+        flow_fwd[flow_base..flow_base + l1_blocks * 2]
+            .iter()
+            .all(|&v| v == 0.0)
+    );
+    assert!(
+        conf_fwd[conf_base..conf_base + l1_blocks]
+            .iter()
+            .all(|&v| v == 1.0)
+    );
 
     // Pair 2->3: near-exact 0.1/255 codec-jitter repeat.
     build_guide_frame(

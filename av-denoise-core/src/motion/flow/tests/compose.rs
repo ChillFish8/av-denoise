@@ -1,6 +1,6 @@
 use crate::engine::align::StorageAlign;
 use crate::gpu::WORD_BYTES;
-use crate::motion::flow::compose::{compose_lags, ComposeLagEntry, ComposeScratch, OffsetMode};
+use crate::motion::flow::compose::{ComposeLagEntry, ComposeScratch, OffsetMode, compose_lags};
 use crate::motion::flow::constants::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT, STATS_PAIR_FLAGS};
 use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::pass::constants::STATS_CUT;
@@ -182,4 +182,80 @@ fn compose_multi_step_fb_check_detects_long_window_occlusion() {
         "4-hop forward/backward divergence of 4 px must yield conf < 0.0, got {}",
         confs[center]
     );
+}
+
+#[test]
+fn compose_reports_cut_even_when_block_zero_exits_frame_before_cut_hop() {
+    let client = test_gpu_client();
+    let (width, height) = (64u32, 64u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 4, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+    let scratch = ComposeScratch::new(&client, 4).expect("compose scratch");
+
+    let flow_words = (ring_layout.flow_stride_bytes / WORD_BYTES) as usize;
+    let conf_words = (ring_layout.conf_stride_bytes / WORD_BYTES) as usize;
+    let flag_words = (ring_layout.flags_stride_bytes / WORD_BYTES) as usize;
+    let blocks = (ring_layout.blocks_x * ring_layout.blocks_y) as usize;
+
+    let mut fwd = vec![0.0_f32; 4 * flow_words];
+    let mut bwd = vec![0.0_f32; 4 * flow_words];
+    let conf = vec![1.0_f32; 4 * conf_words];
+    let mut flags = vec![0u32; 4 * flag_words];
+
+    // Hop 0 pans left by -8 px (pushing block 0 OOB), hop 1 pans left, hop 2 is a scene cut.
+    for slot in 0..2 {
+        for b in 0..blocks {
+            fwd[slot * flow_words + b * 2] = -8.0;
+            bwd[slot * flow_words + b * 2] = 8.0;
+        }
+    }
+    flags[2 * flag_words] = PAIR_FLAG_CUT;
+
+    client.upload_into(&ring.flow_fwd, &fwd).expect("fwd");
+    client.upload_into(&ring.flow_bwd, &bwd).expect("bwd");
+    client.upload_into(&ring.conf_fwd, &conf).expect("conf_fwd");
+    client.upload_into(&ring.conf_bwd, &conf).expect("conf_bwd");
+    client.upload_into(&ring.flags, &flags).expect("flags");
+
+    let out_vectors = client.alloc(grid.mv_field_bytes_per_neighbour()).expect("out_v");
+    let out_offsets = client.alloc(grid.mv_field_bytes_per_neighbour()).expect("out_o");
+    let out_conf = client
+        .alloc(grid.confidence_bytes_per_neighbour())
+        .expect("out_c");
+    let out_stats = client
+        .alloc(crate::motion::pass::ring::PAIR_STATS_WORDS * WORD_BYTES)
+        .expect("out_s");
+
+    let entries = [ComposeLagEntry::present(3, &[0, 1, 2], 0, 0, 0)];
+    compose_lags(
+        &client,
+        ring.buffers(),
+        &entries,
+        &scratch,
+        &out_vectors,
+        Some(&out_offsets),
+        &out_conf,
+        Some(&out_stats),
+        OffsetMode::Fractional,
+    )
+    .expect("compose oob then cut");
+
+    let vecs: Vec<i32> = client.read(&out_vectors).expect("read vecs");
+    let confs: Vec<f32> = client.read(&out_conf).expect("read conf");
+    let stats: Vec<u32> = client.read(&out_stats).expect("read stats");
+
+    assert_eq!(
+        stats[crate::motion::pass::constants::STATS_CUT as usize],
+        1,
+        "STATS_CUT must be 1 even when block 0 exits bounds before the cut hop"
+    );
+    assert_eq!(
+        stats[crate::motion::flow::constants::STATS_PAIR_FLAGS as usize] & PAIR_FLAG_CUT,
+        PAIR_FLAG_CUT,
+        "STATS_PAIR_FLAGS must include PAIR_FLAG_CUT"
+    );
+    assert_eq!((vecs[0], vecs[1]), (0, 0), "block 0 must emit zero mv on cut");
+    assert_eq!(confs[0], -1.0, "block 0 must emit conf -1.0 on cut");
 }

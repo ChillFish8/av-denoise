@@ -1,33 +1,22 @@
 use crate::engine::BufferSize;
 use crate::engine::align::StorageAlign;
-use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
-use crate::motion::global::compose::run_compose_models;
-use crate::motion::pass::PassRingBuffers;
-use crate::motion::pass::constants::GATHER_WORDS;
-use crate::motion::pass::gather::{
-    Gather,
-    GatherShape,
-    GatherSubpixel,
-    launch_gather,
-    launch_gather_subpixel,
-};
+use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
+use crate::motion::MotionCtx;
+use crate::motion::flow::compose::{ComposeScratch, ComposedSceneLags};
+use crate::motion::flow::params::FlowParams;
+use crate::motion::flow::ring::{BackwardFlow, FlowRingBuffers};
+use crate::motion::flow::run::FlowPass;
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
-use crate::motion::pass::params::{FINE, PassParams};
-use crate::motion::pass::ring::{PAIR_STATS_WORDS, RingLayout, pass_reach};
-use crate::motion::pass::run::{MotionPass, WindowFrames};
+use crate::motion::pass::params::FINE;
+use crate::motion::pass::ring::{PAIR_STATS_WORDS, pass_reach};
 use crate::motion::shared::ModelRing;
-use crate::motion::{AFFINE_WORDS, MotionCtx, compose_gaps};
-use crate::noise::state::resolve_cube_threads;
-use crate::tune::KernelSelector;
 
-/// Centre slots the pass ring keeps beyond the frames a centre waits for its grouping.
-const RING_MARGIN: u32 = 2;
-/// An affine model with no motion, `m00, m01, m10, m11, tx, ty`.
-const IDENTITY_AFFINE: [f32; AFFINE_WORDS as usize] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+/// Extra pair slots kept beyond the active window and lookahead so `±2` scene lags stay resident.
+const FLOW_RING_MARGIN: u32 = 4;
 
-/// The centre slots the pass ring of a front holds.
+/// The adjacent-pair slots the flow ring of a front holds.
 pub(crate) fn ring_depth(temporal_radius: u32, lookahead: u32) -> u32 {
-    2 * temporal_radius + lookahead + RING_MARGIN
+    2 * pass_reach(temporal_radius) + lookahead + FLOW_RING_MARGIN
 }
 
 /// The neighbour fields a front with a `temporal_radius` window gathers, `None` for a front with
@@ -45,6 +34,7 @@ fn wanted_last(centre: u64, reach: u64) -> u64 {
 
 /// The first frame and frame count of the window the pass of `centre` runs over, once `added`
 /// frames have arrived.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn pass_window(centre: u64, reach: u64, added: u64) -> (u64, u32) {
     let wanted = wanted_last(centre, reach);
     let last = wanted.min(added - 1);
@@ -52,87 +42,6 @@ pub(crate) fn pass_window(centre: u64, reach: u64, added: u64) -> (u64, u32) {
     let frames = (last + 1 - first) as u32;
 
     (first, frames)
-}
-
-/// The camera models one centre's pass reads, for a window reaching `reach` frames either side.
-pub(crate) struct PassCameras {
-    /// One model per lag of the window, in window order.
-    pub(crate) lag_cameras: GpuBuffer,
-    /// One model per adjacent pair of the window.
-    pub(crate) step_cameras: GpuBuffer,
-    /// Persistent gap table for composing lag cameras.
-    lag_gap_table: GpuBuffer,
-    /// Persistent gap table for composing step cameras.
-    step_gap_table: GpuBuffer,
-    max_steps: u32,
-}
-
-impl PassCameras {
-    /// Cameras that start as no motion, which a window without composed models keeps.
-    pub(crate) fn new(client: &GpuClient, reach: u32) -> Result<Self, GpuError> {
-        let max_steps = 2 * reach;
-        let cameras: Vec<f32> = (0..max_steps).flat_map(|_| IDENTITY_AFFINE).collect();
-        let lag_cameras = client.upload(&cameras)?;
-        let step_cameras = client.upload(&cameras)?;
-        let lag_gap_bytes = u64::from(max_steps) * u64::from(max_steps) * WORD_BYTES;
-        let step_gap_bytes = u64::from(max_steps) * WORD_BYTES;
-        let lag_gap_table = client.alloc(lag_gap_bytes)?;
-        let step_gap_table = client.alloc(step_gap_bytes)?;
-
-        Ok(Self {
-            lag_cameras,
-            step_cameras,
-            lag_gap_table,
-            step_gap_table,
-            max_steps,
-        })
-    }
-
-    /// Composes the models from `models` for a window holding stream frames `lag_frames`, whose
-    /// centre sits at `centre_index`.
-    pub(crate) fn compose_frames(
-        &self,
-        client: &GpuClient,
-        models: &ModelRing,
-        lag_frames: &[u32],
-        centre_index: u32,
-    ) -> Result<(), GpuError> {
-        let frames = lag_frames.len() as u32;
-        let steps = frames.saturating_sub(1);
-        if steps == 0 {
-            return Ok(());
-        }
-
-        let max_steps = self.max_steps;
-        let ring_depth = models.depth();
-        let lag_gaps = compose_gaps(lag_frames, centre_index as usize, max_steps as usize, ring_depth);
-        client.write_small(&self.lag_gap_table, &lag_gaps)?;
-
-        let step_gaps: Vec<u32> = lag_frames
-            .windows(2)
-            .flat_map(|pair| compose_gaps(pair, 0, 1, ring_depth))
-            .collect();
-        client.write_small(&self.step_gap_table, &step_gaps)?;
-
-        run_compose_models(
-            client,
-            models.buffer(),
-            &self.lag_gap_table,
-            &self.lag_cameras,
-            steps,
-            centre_index,
-            max_steps,
-        )?;
-        run_compose_models(
-            client,
-            models.buffer(),
-            &self.step_gap_table,
-            &self.step_cameras,
-            steps,
-            0,
-            1,
-        )
-    }
 }
 
 /// The elements of the motion pass buffers a front with a `lookahead` frame look-ahead allocates.
@@ -157,19 +66,17 @@ pub(crate) fn motion_pass_sizes(
     }
 
     let fine = PassGrid::for_level(width, height, &FINE);
-    let reach = pass_reach(temporal_radius);
     let depth = ring_depth(temporal_radius, lookahead);
-    let layout = RingLayout::new(&fine, reach, depth, align);
+    let flow_words = FlowPass::memory_bytes(width, height, depth, align) / WORD_BYTES;
+    let scene_words = ComposedSceneLags::memory_bytes(&fine, align) / WORD_BYTES;
     let gathered_confidence = neighbours.map(|neighbours| neighbours * u64::from(grid.conf_stride()));
     let confidence = gathered_confidence.map(|elements| ("gathered confidence", Some(elements)));
     let plane = u64::from(width) * u64::from(height);
     let reading_confidence = u64::from(grid.conf_stride());
 
     let pass_buffers = [
-        ("motion pass vectors", Some(layout.vector_bytes() / WORD_BYTES)),
-        ("motion pass offsets", Some(layout.vector_bytes() / WORD_BYTES)),
-        ("motion pass costs", Some(layout.cost_bytes() / WORD_BYTES)),
-        ("motion pass stats", Some(layout.stats_bytes() / WORD_BYTES)),
+        ("motion pass vectors", Some(flow_words)),
+        ("motion pass stats", Some(scene_words)),
         ("motion pass plane", Some(plane)),
     ];
     let reading_buffers = [
@@ -185,20 +92,18 @@ pub(crate) fn motion_pass_sizes(
         .collect()
 }
 
-/// The motion pass a front runs itself, and the buffers only that pass reads.
+/// The [FlowPass] a front runs itself, and the buffers only that pass reads.
 pub(super) struct GpuOwnPass {
-    pub(super) pass: MotionPass,
-    recalc_k: f32,
+    pub(super) pass: FlowPass,
     /// The single plane a frame is averaged into before the pass reads it.
     pub(super) plane: GpuBuffer,
     /// Each neighbour's block confidence, absent on a front with no neighbours.
     confidence: Option<GpuBuffer>,
-    /// Where each neighbour's lag sits in the pass ring, absent on a front with no neighbours.
-    lag_table: Option<MirroredBuffer>,
-    cameras: PassCameras,
-    /// Where the lag a noise reading follows sits in the pass ring.
-    reading_table: MirroredBuffer,
-    /// The block confidence of the lag a noise reading follows, which the reading never reads.
+    /// Depth-1, span-4 composed lag scratch for `scene_cell_readings` (`±1, ±2`).
+    pub(super) scene_lags: ComposedSceneLags,
+    /// Direct 1-step backward flow buffer, allocated when backward flow is enabled.
+    pub(super) backward_flow: Option<BackwardFlow>,
+    /// The block confidence of the lag a noise reading follows.
     reading_confidence: GpuBuffer,
     /// The pair stats copied out for the active reading pair.
     reading_pair_stats: GpuBuffer,
@@ -208,6 +113,8 @@ pub(super) struct GpuOwnPass {
 pub(crate) struct FramePass {
     /// The pass, absent until the first frame and on a front that reads the luma pass's fields.
     pub(super) own: Option<GpuOwnPass>,
+    /// Lazy depth-1, span-4 scratch for chroma `RingRole::Reader` scene composition.
+    pub(super) chroma_scene_lags: Option<(ComposedSceneLags, ComposeScratch)>,
     /// Whether the front reads the luma pass's fields instead of running a pass.
     pub(super) reads_ring: bool,
     width: u32,
@@ -226,8 +133,12 @@ pub(crate) struct FramePass {
     pub(super) lead: u64,
     /// The stream's own frames added, not counting the copies at either end.
     pub(super) real: u64,
-    /// The next centre whose pass has not run.
-    next_centre: u64,
+    /// The next pass centre not yet recorded into `LumaMotionRing`.
+    next_recorded_centre: u64,
+    /// Whether Stage 3 IC sub-pixel polish is enabled on `FlowPass`.
+    ic_subpixel: bool,
+    /// Whether this pass allocates and populates its own `BackwardFlow`.
+    needs_backward_flow: bool,
     /// Each neighbour's vectors on the fine grid, in window order, absent on a front with no
     /// neighbours.
     vectors: Option<GpuBuffer>,
@@ -236,7 +147,8 @@ pub(crate) struct FramePass {
     subpixel: Option<GpuBuffer>,
     /// The vectors a look-ahead noise reading follows, one field on the fine grid.
     pub(super) reading_vectors: GpuBuffer,
-    /// The camera model ring the centres' lags compose from, when the engine fits one.
+    /// Legacy camera model ring placeholder (removed in Task 9).
+    #[expect(dead_code, reason = "retired with PairModelProducer in Task 9")]
     pub(super) models: Option<ModelRing>,
 }
 
@@ -265,6 +177,7 @@ impl FramePass {
 
         Ok(Self {
             own: None,
+            chroma_scene_lags: None,
             reads_ring: false,
             width,
             height,
@@ -275,7 +188,9 @@ impl FramePass {
             added: 0,
             lead: 0,
             real: 0,
-            next_centre: 0,
+            next_recorded_centre: 0,
+            ic_subpixel: true,
+            needs_backward_flow: false,
             vectors,
             subpixel: None,
             reading_vectors,
@@ -283,7 +198,7 @@ impl FramePass {
         })
     }
 
-    /// Allocates or releases the per-neighbour sub-pixel motion field buffer.
+    /// Allocates or releases the per-neighbour `2R` sub-pixel motion field buffer.
     pub(super) fn set_subpixel(&mut self, client: &GpuClient, enabled: bool) -> Result<(), GpuError> {
         if !enabled {
             self.subpixel = None;
@@ -305,26 +220,47 @@ impl FramePass {
         Ok(())
     }
 
-    /// Builds the front's own pass and its buffers.
+    /// Sets whether Stage 3 IC sub-pixel polish runs inside [FlowPass].
+    pub(super) fn set_ic_subpixel(&mut self, enabled: bool) {
+        self.ic_subpixel = enabled;
+        if let Some(own) = self.own.as_mut() {
+            own.pass.set_subpixel(enabled);
+        }
+    }
+
+    /// Allocates or releases the 1-step [BackwardFlow] buffer on this pass.
+    pub(super) fn set_backward_flow(&mut self, client: &GpuClient, enabled: bool) -> Result<(), GpuError> {
+        self.needs_backward_flow = enabled;
+        if let Some(own) = self.own.as_mut() {
+            if enabled && own.backward_flow.is_none() {
+                own.backward_flow = Some(BackwardFlow::allocate(client, &self.grid)?);
+            } else if !enabled {
+                own.backward_flow = None;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Builds the front's own [FlowPass] and its buffers.
     pub(super) fn start(&mut self, client: &GpuClient) -> Result<(), anyhow::Error> {
         let radius = self.radius as u32;
         let lookahead = self.lookahead as u32;
         let depth = ring_depth(radius, lookahead);
-        let params = PassParams::default();
-        let recalc_k = params.recalc_k;
-        let cube_threads = resolve_cube_threads(client);
-        let pass = MotionPass::new(
+        let align = StorageAlign::from_gpu_client(client);
+        let mut pass = FlowPass::new(
             client,
             self.width,
             self.height,
             radius,
             depth,
-            params,
-            cube_threads,
+            FlowParams::default(),
         )?;
+        pass.set_subpixel(self.ic_subpixel);
 
         let neighbours = gathered_neighbours(radius);
         let plane_bytes = u64::from(self.width) * u64::from(self.height) * WORD_BYTES;
+        let fine_grid = PassGrid::for_level(self.width, self.height, &FINE);
 
         let confidence = match neighbours {
             Some(count) => {
@@ -334,34 +270,23 @@ impl FramePass {
             },
             None => None,
         };
-        let lag_table = match neighbours {
-            Some(count) => {
-                let table = vec![0u32; (count * GATHER_WORDS) as usize];
-                let table_bytes = bytemuck::cast_slice(&table);
-                let mirrored = MirroredBuffer::new(client, table_bytes)?;
-                Some(mirrored)
-            },
-            None => None,
+
+        let scene_lags = ComposedSceneLags::new(client, &fine_grid, align)?;
+        let backward_flow = if self.needs_backward_flow {
+            Some(BackwardFlow::allocate(client, &self.grid)?)
+        } else {
+            None
         };
-
-        let cameras = PassCameras::new(client, self.reach as u32)?;
-
-        let reading_entry = [0u32; GATHER_WORDS as usize];
-        let reading_entry_bytes = bytemuck::cast_slice(&reading_entry);
-        let reading_table = MirroredBuffer::new(client, reading_entry_bytes)?;
-        let reading_confidence_bytes = self.grid.confidence_bytes_per_neighbour();
-        let reading_confidence = client.alloc(reading_confidence_bytes)?;
+        let reading_confidence = client.alloc(self.grid.confidence_bytes_per_neighbour())?;
         let reading_pair_stats = client.alloc(PAIR_STATS_WORDS * WORD_BYTES)?;
         let plane = client.alloc(plane_bytes)?;
 
         self.own = Some(GpuOwnPass {
             pass,
-            recalc_k,
             plane,
             confidence,
-            lag_table,
-            cameras,
-            reading_table,
+            scene_lags,
+            backward_flow,
             reading_confidence,
             reading_pair_stats,
         });
@@ -389,13 +314,6 @@ impl FramePass {
             .expect("only a front with neighbours gathers their confidence")
     }
 
-    fn lag_table(&self) -> &MirroredBuffer {
-        self.own()
-            .lag_table
-            .as_ref()
-            .expect("only a front with neighbours gathers them")
-    }
-
     pub(super) fn own(&self) -> &GpuOwnPass {
         self.own
             .as_ref()
@@ -408,19 +326,15 @@ impl FramePass {
             .expect("a front's own pass is built with its first frame")
     }
 
-    fn search(&self) -> &MotionPass {
-        &self.own().pass
-    }
-
-    pub(super) fn reset(&mut self) {
+    pub(super) fn reset(&mut self, client: &GpuClient) {
         if let Some(own) = self.own.as_mut() {
-            own.pass.reset();
+            let _ = own.pass.reset(client);
         }
 
         self.added = 0;
         self.lead = 0;
         self.real = 0;
-        self.next_centre = 0;
+        self.next_recorded_centre = 0;
     }
 
     /// The pass frame of stream frame `frame`.
@@ -428,270 +342,173 @@ impl FramePass {
         u64::from(frame) + self.lead
     }
 
-    /// The stream frame pass frame `frame` holds.
-    fn stream_frame(&self, frame: u64) -> u32 {
-        let last_real = self.real.saturating_sub(1);
-        let stream_frame = frame.saturating_sub(self.lead).min(last_real);
-
-        stream_frame as u32
-    }
-
-    /// Composes the camera models of the window from `first` holding `frames` frames around
-    /// `centre`.
-    fn compose_cameras(
-        &self,
-        client: &GpuClient,
-        centre: u64,
-        first: u64,
-        frames: u32,
-    ) -> Result<(), GpuError> {
-        let Some(models) = self.models.as_ref() else {
-            return Ok(());
-        };
-
-        let lag_frames: Vec<u32> = (first..first + u64::from(frames))
-            .map(|frame| self.stream_frame(frame))
-            .collect();
-        let centre_index = (centre - first) as u32;
-
-        let own = self.own();
-        own.cameras
-            .compose_frames(client, models, &lag_frames, centre_index)
-    }
-
-    /// The frame whose arrival lets the pass of `centre` run.
-    fn ready_frame(&self, centre: u64) -> u64 {
+    /// The frame whose arrival lets the pass of `centre` be considered ready for reading.
+    pub(super) fn ready_frame(&self, centre: u64) -> u64 {
         let gathered_last = centre.max(self.radius) + self.radius + self.lookahead;
         let wanted = wanted_last(centre, self.reach);
 
         wanted.min(gathered_last)
     }
 
-    /// Runs the pass of `centre`, over the `2 * reach + 1` frames up to its wanted last frame,
-    /// or up to the last frame added when that comes sooner.
-    pub(super) fn run_centre(
-        &mut self,
-        client: &GpuClient,
-        kernels: &KernelSelector,
-        centre: u64,
-    ) -> Result<(), anyhow::Error> {
-        let (first, frames) = pass_window(centre, self.reach, self.added);
-
-        self.compose_cameras(client, centre, first, frames)?;
-
-        let own = self.own_mut();
-        let window = WindowFrames {
-            first,
-            frames,
-            lag_cameras: &own.cameras.lag_cameras,
-            step_cameras: &own.cameras.step_cameras,
-        };
-        own.pass
-            .run_centre_with_kernels(client, Some(kernels), centre, &window)?;
-        self.next_centre = centre + 1;
-
-        Ok(())
+    /// The next centre not yet recorded into `LumaMotionRing` whose ready frame has arrived.
+    pub(super) fn next_ready_to_record(&self) -> Option<u64> {
+        let centre = self.next_recorded_centre;
+        (self.ready_frame(centre) < self.added).then_some(centre)
     }
 
-    /// The next centre whose pass has not run, when its frames have all arrived.
-    pub(super) fn ready_centre(&self) -> Option<u64> {
-        let centre = self.next_centre;
-        let ready = self.ready_frame(centre) < self.added;
-
-        ready.then_some(centre)
-    }
-
-    /// The next centre whose pass has not run, when it is at most `last`.
-    pub(super) fn pending_centre(&self, last: u64) -> Option<u64> {
-        let centre = self.next_centre;
-
+    /// The next centre not yet recorded into `LumaMotionRing`, up to `last`.
+    pub(super) fn next_pending_to_record(&self, last: u64) -> Option<u64> {
+        let centre = self.next_recorded_centre;
         (centre <= last).then_some(centre)
     }
 
-    /// Whether the pass of `centre` has run.
-    pub(super) fn ran_centre(&self, centre: u64) -> bool {
-        self.next_centre > centre
+    /// Marks `centre` as recorded into `LumaMotionRing`.
+    pub(super) fn mark_recorded(&mut self, centre: u64) {
+        self.next_recorded_centre = self.next_recorded_centre.max(centre + 1);
     }
 
-    /// The ring offsets of lag `lag` of `centre`, as a live lag table entry.
-    fn live_entry(&self, centre: u64, lag: i64) -> [u32; GATHER_WORDS as usize] {
-        let search = self.search();
-        let ring = search.ring();
-        let slot = search.ring_slot(centre);
-        let lag = lag as i32;
-        let word = size_of::<u32>();
-        let vector_base = ring.layout.vector_offset(slot, lag) / word;
-        let cost_base = ring.layout.cost_offset(slot, lag) / word;
-        let stats_base = ring.layout.stats_offset(slot, lag) / word;
-
-        [vector_base as u32, cost_base as u32, stats_base as u32, 1]
+    /// Whether `centre`'s required horizon frames have been added to `FlowPass`.
+    pub(super) fn centre_ready(&self, centre: u64) -> bool {
+        self.added > self.ready_frame(centre)
     }
 
-    /// The lag table entry of neighbour frame `neighbour` around `centre`.
-    fn lag_entry(&self, centre: u64, neighbour: u64) -> [u32; GATHER_WORDS as usize] {
-        if !self.search().holds_lag(centre, neighbour) {
-            return [0; GATHER_WORDS as usize];
-        }
-
-        let lag = neighbour as i64 - centre as i64;
-
-        self.live_entry(centre, lag)
-    }
-
-    /// Copies the lags of `centre` into the per-neighbour fields, for neighbour frames
-    /// `neighbours`.
+    /// Composes `neighbours` relative to `centre` into the gathered per-neighbour fields.
     pub(super) fn gather(
         &mut self,
         client: &GpuClient,
         centre: u64,
         neighbours: &[u64],
     ) -> Result<(), GpuError> {
-        let table: Vec<u32> = neighbours
-            .iter()
-            .flat_map(|neighbour| self.lag_entry(centre, *neighbour))
-            .collect();
-        let table_bytes = bytemuck::cast_slice(&table);
+        let grid = self.grid.clone();
+        let out_vectors = self
+            .vectors
+            .as_ref()
+            .expect("only a front with neighbours gathers their vectors")
+            .clone();
+        let out_subpixel = self.subpixel.clone();
         let own = self.own_mut();
-        let lag_table = own
-            .lag_table
-            .as_mut()
-            .expect("only a front with neighbours gathers them");
-        lag_table.update(client, table_bytes)?;
+        let out_confidence = own
+            .confidence
+            .as_ref()
+            .expect("only a front with neighbours gathers their confidence")
+            .clone();
 
-        let rows = neighbours.len() as u32;
-        self.launch_gather_into(
+        own.pass.compose_window(
             client,
-            self.lag_table().buffer(),
-            rows,
-            self.gathered_vectors(),
-            self.gathered_confidence(),
-        )?;
-
-        if let Some(out_subpixel) = self.subpixel.as_ref() {
-            self.launch_gather_subpixel_into(client, self.lag_table().buffer(), rows, out_subpixel)?;
-        }
-
-        Ok(())
+            centre,
+            neighbours,
+            &grid,
+            &out_vectors,
+            &out_confidence,
+            out_subpixel.as_ref(),
+        )
     }
 
-    /// Copies lag `neighbour - centre` of `centre` into the reading vectors.
+    /// Composes lag `neighbour - centre` of `centre` into `reading_vectors` and copies its stats
+    /// into `reading_pair_stats`.
     pub(super) fn gather_reading(
         &mut self,
         client: &GpuClient,
         centre: u64,
         neighbour: u64,
-    ) -> Result<(), anyhow::Error> {
-        let holds_lag = self.search().holds_lag(centre, neighbour);
-        anyhow::ensure!(
-            holds_lag,
-            "the pass of frame {centre} holds no motion to frame {neighbour}"
-        );
-
-        let lag = neighbour as i64 - centre as i64;
-        let entry = self.live_entry(centre, lag);
-        let entry_bytes = bytemuck::cast_slice(&entry);
+    ) -> Result<GpuBuffer, anyhow::Error> {
+        let lag = (neighbour as i64 - centre as i64) as i32;
+        let grid = self.grid.clone();
+        let reading_vectors = self.reading_vectors.clone();
         let own = self.own_mut();
-        own.reading_table.update(client, entry_bytes)?;
 
-        let own = self.own();
-        self.launch_gather_into(
+        own.pass.compose_window(
             client,
-            own.reading_table.buffer(),
-            1,
-            &self.reading_vectors,
+            centre,
+            &[neighbour],
+            &grid,
+            &reading_vectors,
             &own.reading_confidence,
+            None,
+        )?;
+        own.pass
+            .compose_scene_lags(client, centre, &[lag], &own.scene_lags)?;
+
+        let stats_offset = own.scene_lags.layout.stats_offset(0, lag) as u64;
+        let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
+        client.copy_range(
+            own.scene_lags.stats.range(stats_offset, stats_bytes),
+            own.reading_pair_stats.range(0, stats_bytes),
         )?;
 
-        Ok(())
+        Ok(own.reading_pair_stats.clone())
     }
 
-    /// The pass ring buffers, the ring slot of `centre` and every lag its pass holds.
-    pub(super) fn held_lags(&self, centre: u64) -> (PassRingBuffers<'_>, u32, Vec<i32>) {
-        let search = self.search();
-        let ring = search.ring();
-        let slot = search.ring_slot(centre);
+    /// Returns the held lags in `[-reach..=reach]` whose pair chains are resident in `FlowPass`.
+    pub(super) fn held_lags(&self, centre: u64) -> Vec<i32> {
+        let pass = &self.own().pass;
         let reach = self.reach as i64;
-        let held = (-reach..=reach)
-            .filter(|lag| {
-                let neighbour = centre as i64 + lag;
-                neighbour >= 0 && search.holds_lag(centre, neighbour as u64)
-            })
-            .map(|lag| lag as i32)
-            .collect();
+        let mut held = Vec::new();
+        for lag in -reach..=reach {
+            if lag == 0 {
+                continue;
+            }
+            let target = centre as i64 + lag;
+            if target < 0 || target as u64 >= self.added {
+                continue;
+            }
+            let resident = if lag > 0 {
+                (1..=lag as u64).all(|step| pass.holds_pair(centre + step))
+            } else {
+                let steps = lag.unsigned_abs();
+                (0..steps).all(|step| {
+                    centre
+                        .checked_sub(step)
+                        .is_some_and(|pf| pf > 0 && pass.holds_pair(pf))
+                })
+            };
+            if resident {
+                held.push(lag as i32);
+            }
+        }
 
-        (ring, slot, held)
+        held
     }
 
-    /// The pass's stats range for lag `neighbour - centre` of `centre`.
-    pub(super) fn reading_pair_stats_range(&self, centre: u64, neighbour: u64) -> BufferRange<'_> {
-        let search = self.search();
-        let ring = search.ring();
-        let slot = search.ring_slot(centre);
-        let lag = (neighbour as i64 - centre as i64) as i32;
-        let offset = ring.layout.stats_offset(slot, lag) as u64;
-        let bytes = PAIR_STATS_WORDS * WORD_BYTES;
+    /// Collects `(pair_frame, slot)` mappings for every adjacent pair needed by `centre`'s `held`
+    /// scene lags (`±1, ±2`).
+    pub(super) fn scene_pair_slots(&self, centre: u64) -> (FlowRingBuffers<'_>, Vec<(u64, u32)>) {
+        let pass = &self.own().pass;
+        let mut pairs = Vec::with_capacity(6);
+        let first = centre.saturating_sub(2).max(1);
+        let last = centre + 2;
+        for pf in first..=last {
+            if let Some(slot) = pass.pair_slot(pf) {
+                pairs.push((pf, slot));
+            }
+        }
 
-        ring.stats.range(offset, bytes)
+        (pass.pair_ring(), pairs)
     }
 
-    /// Copies the pass's stats words for lag `neighbour - centre` into the reading stats buffer.
-    pub(super) fn copy_reading_pair_stats(
-        &self,
+    /// Composes `held` scene lags (`±1, ±2`) of `centre` into `own.scene_lags`.
+    pub(super) fn compose_scene_lags(
+        &mut self,
         client: &GpuClient,
         centre: u64,
-        neighbour: u64,
-    ) -> Result<GpuBuffer, GpuError> {
-        let source = self.reading_pair_stats_range(centre, neighbour);
-        let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
-        let dst = &self.own().reading_pair_stats;
-        let target = dst.range(0, stats_bytes);
-        client.copy_range(source, target)?;
-
-        Ok(dst.clone())
+        held: &[i32],
+    ) -> Result<(), GpuError> {
+        let scene_lags: Vec<i32> = held
+            .iter()
+            .copied()
+            .filter(|&lag| lag != 0 && lag.unsigned_abs() <= 2)
+            .collect();
+        let own = self.own_mut();
+        own.pass
+            .compose_scene_lags(client, centre, &scene_lags, &own.scene_lags)
     }
 
-    fn launch_gather_into(
-        &self,
-        client: &GpuClient,
-        table: &GpuBuffer,
-        rows: u32,
-        out_vectors: &GpuBuffer,
-        out_confidence: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        let own = self.own();
-        let ring = own.pass.ring();
-        let gather = Gather {
-            vectors: ring.vectors,
-            costs: ring.costs,
-            stats: ring.stats,
-            table,
-            rows,
-            out_vectors,
-            out_confidence,
-        };
-        let shape = GatherShape::of_grid(&self.grid);
+    /// The stats range for lag `-1` of `own.scene_lags` (valid after `compose_scene_lags`).
+    pub(super) fn scene_prev_pair_stats(&self) -> BufferRange<'_> {
+        let lags = &self.own().scene_lags;
+        let offset = lags.layout.stats_offset(0, -1) as u64;
+        let bytes = PAIR_STATS_WORDS * WORD_BYTES;
 
-        launch_gather(client, &gather, shape, own.recalc_k)
-    }
-
-    fn launch_gather_subpixel_into(
-        &self,
-        client: &GpuClient,
-        table: &GpuBuffer,
-        rows: u32,
-        out_subpixel: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        let own = self.own();
-        let ring = own.pass.ring();
-        let gather = GatherSubpixel {
-            vectors: ring.vectors,
-            offsets: ring.offsets,
-            table,
-            rows,
-            out_subpixel,
-        };
-        let shape = GatherShape::of_grid(&self.grid);
-
-        launch_gather_subpixel(client, &gather, shape)
+        lags.stats.range(offset, bytes)
     }
 }

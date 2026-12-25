@@ -73,7 +73,7 @@ fn rust_gpu_clear(
     let ring = PassRingBuffers {
         vectors: &vectors,
         offsets: &offsets,
-        costs: &costs,
+        confidence: &costs,
         stats: &stats,
         layout,
     };
@@ -123,7 +123,7 @@ fn clearing_a_slot_past_the_ring_is_refused_on_rust_gpu() {
     let ring = PassRingBuffers {
         vectors: unused,
         offsets: unused,
-        costs: unused,
+        confidence: unused,
         stats: unused,
         layout: &layout,
     };
@@ -146,7 +146,7 @@ fn clearing_a_slice_past_the_centre_is_refused_on_rust_gpu() {
     let ring = PassRingBuffers {
         vectors: unused,
         offsets: unused,
-        costs: unused,
+        confidence: unused,
         stats: unused,
         layout: &layout,
     };

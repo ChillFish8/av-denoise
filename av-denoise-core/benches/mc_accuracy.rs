@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use av_denoise_core::bench_api::flow_run::BenchFlowRun;
-use av_denoise_core::bench_api::harness::{score, synthesise, Clip, KindScore, MotionClass, Score, Still};
+use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
 use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
 use clap::Parser;

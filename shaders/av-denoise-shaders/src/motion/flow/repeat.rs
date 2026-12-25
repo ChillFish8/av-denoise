@@ -24,7 +24,7 @@ const TILE_LEN: usize = (TILE * TILE) as usize;
 /// Thread count for `flow_repeat_decide` and `flow_emit_zero`.
 const DECIDE_THREADS: u32 = 256;
 
-/// Number of log-spaced histogram bins over `[1e-8, 1.0]`.
+/// Number of log-spaced histogram bins over `1e-8..=1.0`.
 const HIST_BINS: usize = 64;
 
 /// Lower energy bound of the log histogram.
@@ -33,7 +33,7 @@ const HIST_MIN: f32 = 1.0e-8;
 /// Natural log of `HIST_MIN` (`ln(1e-8)`).
 const LOG_HIST_MIN: f32 = -18.420_681;
 
-/// Reciprocal of `0.0 - LOG_HIST_MIN` to map `[ln(1e-8), 0]` onto `[0, 1]`.
+/// Reciprocal of `0.0 - LOG_HIST_MIN` to map `ln(1e-8)..=0.0` onto `0.0..=1.0`.
 const INV_LOG_HIST_RANGE: f32 = 1.0 / 18.420_681;
 
 /// Absolute MSE threshold below which a pair is treated as an exact/lossless held repeat.
@@ -144,7 +144,11 @@ pub fn flow_repeat_energy(
                 }
                 sub_y += 1;
             }
-            write_unchecked(block_energies, by * push.energy_width + bx, sum / fmax(count, 1.0));
+            write_unchecked(
+                block_energies,
+                by * push.energy_width + bx,
+                sum / fmax(count, 1.0),
+            );
         }
     }
 }

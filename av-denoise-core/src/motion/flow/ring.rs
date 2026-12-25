@@ -3,7 +3,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 
 /// Direct 1-step backward flow `B_{t->t-1}` for a single frame.
-#[expect(dead_code, reason = "wired into RingView and LumaMotionRing in Task 8")]
+#[derive(Clone)]
 pub(crate) struct BackwardFlow {
     pub flow: GpuBuffer,
     pub confidence: GpuBuffer,
@@ -12,7 +12,6 @@ pub(crate) struct BackwardFlow {
 
 impl BackwardFlow {
     /// Allocates device buffers sized to match `grid`'s storage-aligned per-neighbour strides.
-    #[expect(dead_code, reason = "used by FrameFront and LumaMotionRing in Task 8")]
     pub(crate) fn allocate(client: &GpuClient, grid: &MotionCtx) -> Result<Self, GpuError> {
         let flow = client.alloc(grid.mv_field_bytes_per_neighbour())?;
         let confidence = client.alloc(grid.confidence_bytes_per_neighbour())?;
@@ -26,7 +25,6 @@ impl BackwardFlow {
     }
 
     /// Total GPU bytes held by one [BackwardFlow].
-    #[expect(dead_code, reason = "used by memory sizing in Task 8")]
     pub(crate) fn memory_bytes(grid: &MotionCtx) -> u64 {
         grid.mv_field_bytes_per_neighbour() + grid.confidence_bytes_per_neighbour() + WORD_BYTES
     }
@@ -34,7 +32,6 @@ impl BackwardFlow {
 
 /// Byte strides and dimensions for a [FlowRing] holding `depth` adjacent-pair slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(dead_code, reason = "fields used across Stages 1 to 6")]
 pub(crate) struct FlowRingLayout {
     pub depth: u32,
     pub blocks_x: u32,
@@ -44,7 +41,6 @@ pub(crate) struct FlowRingLayout {
     pub flags_stride_bytes: u64,
 }
 
-#[expect(dead_code, reason = "methods used across Stages 1 to 6")]
 impl FlowRingLayout {
     /// Computes storage-aligned per-pair strides matching `grid`'s per-neighbour field sizes.
     pub(crate) fn new(grid: &MotionCtx, depth: u32, align: StorageAlign) -> Self {
@@ -115,7 +111,6 @@ impl FlowRingLayout {
 }
 
 /// Compact ring of adjacent-pair bidirectional flows, confidences, and pair flags.
-#[expect(dead_code, reason = "fields used across Stages 1 to 6")]
 pub(crate) struct FlowRing {
     pub layout: FlowRingLayout,
     pub flow_fwd: GpuBuffer,
@@ -125,7 +120,6 @@ pub(crate) struct FlowRing {
     pub flags: GpuBuffer,
 }
 
-#[expect(dead_code, reason = "methods used across Stages 1 to 6")]
 impl FlowRing {
     pub(crate) fn new(client: &GpuClient, layout: FlowRingLayout) -> Result<Self, GpuError> {
         let flow_fwd = client.alloc(layout.flow_bytes())?;
@@ -158,7 +152,6 @@ impl FlowRing {
 
 /// Borrowed view over a [FlowRing]'s GPU buffers for composition and chroma sharing.
 #[derive(Clone, Copy)]
-#[expect(dead_code, reason = "used by Stage 6 composition and LumaMotionRing")]
 pub(crate) struct FlowRingBuffers<'a> {
     pub layout: &'a FlowRingLayout,
     pub flow_fwd: &'a GpuBuffer,

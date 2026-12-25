@@ -2,13 +2,13 @@ use super::gaussian_noise;
 use crate::engine::align::StorageAlign;
 use crate::motion::flow::consistency::run_fb_consistency_and_cut;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, PAIR_FLAG_CUT};
-use crate::motion::flow::guide::{build_guide_frame, GuideLayout, GuideRing};
+use crate::motion::flow::guide::{GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::repeat::{
-    run_repeat_check,
     RepeatScratch,
     STATE_HAS_NON_REPEAT,
     STATE_LAST_NON_REPEAT_SLOT,
+    run_repeat_check,
 };
 use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::pass::grid::fine_motion_ctx;

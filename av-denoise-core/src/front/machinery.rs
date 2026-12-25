@@ -15,6 +15,9 @@ pub(crate) struct RingView {
     pub mv_field: GpuBuffer,
     /// Per-block sub-pixel motion fields, one per neighbour, when enabled.
     pub subpixel_mv: Option<GpuBuffer>,
+    /// Direct 1-step backward flow `B_{t->t-1}`, when enabled via `set_backward_flow(true)`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by Phase 3 IIR stabiliser"))]
+    pub backward_flow: Option<crate::motion::flow::ring::BackwardFlow>,
     /// Per-block confidence, one plane per neighbour.
     pub confidence: GpuBuffer,
     /// Physical ring slot of the centre frame.
@@ -71,6 +74,7 @@ impl FrameFront {
             search_input: self.search_buf.clone(),
             mv_field: fields.vectors,
             subpixel_mv: fields.subpixel,
+            backward_flow: fields.backward_flow,
             confidence: fields.confidence,
             centre_slot: self.phys_frame(center_t as i32),
             neighbour_slots,

@@ -91,21 +91,42 @@ pub fn flow_compose_lags(
     let max_xf = (push.l1_width - 1) as f32 + 0.5;
     let max_yf = (push.l1_height - 1) as f32 + 0.5;
 
-    let mut px = bx as f32;
-    let mut py = by as f32;
-    let mut conf = 1.0_f32;
     let mut accum_flags = 0_u32;
     let mut hit_cut = 0_u32;
-
-    let mut s = 0_u32;
-    while s < steps {
-        let slot = read_unchecked(lag_table, entry_base + 6 + s);
+    let mut f = 0_u32;
+    while f < steps {
+        let slot = read_unchecked(lag_table, entry_base + 6 + f);
         let pair_flag = read_unchecked(flags, slot * push.flags_stride_words);
         accum_flags |= pair_flag;
         if (pair_flag & PAIR_FLAG_CUT) != 0 {
             hit_cut = 1;
-            break;
         }
+        f += 1;
+    }
+
+    if hit_cut != 0 {
+        let v_idx = out_vec_base + block * 2;
+        write_unchecked(out_vectors, v_idx, 0);
+        write_unchecked(out_vectors, v_idx + 1, 0);
+        if push.write_offsets != 0 {
+            write_unchecked(out_offsets, v_idx, 0.0);
+            write_unchecked(out_offsets, v_idx + 1, 0.0);
+        }
+        write_unchecked(out_confidence, out_conf_base + block, -1.0);
+        if block == 0 && push.write_stats != 0 {
+            write_unchecked(out_stats, out_stats_base + STATS_PAIR_FLAGS, accum_flags);
+            write_unchecked(out_stats, out_stats_base + STATS_CUT, 1);
+        }
+        return;
+    }
+
+    let mut px = bx as f32;
+    let mut py = by as f32;
+    let mut conf = 1.0_f32;
+    let mut s = 0_u32;
+    while s < steps {
+        let slot = read_unchecked(lag_table, entry_base + 6 + s);
+        let pair_flag = read_unchecked(flags, slot * push.flags_stride_words);
         if (pair_flag & PAIR_FLAG_REPEAT) != 0 {
             s += 1;
             continue;
@@ -135,56 +156,56 @@ pub fn flow_compose_lags(
         s += 1;
     }
 
-    let (mv_x, mv_y) = if hit_cut != 0 {
+    if px < -0.5 || py < -0.5 || px > max_xf || py > max_yf {
         conf = -1.0;
-        (0.0_f32, 0.0_f32)
-    } else {
-        let dx = (px - bx as f32) * 4.0;
-        let dy = (py - by as f32) * 4.0;
+    }
 
-        if steps >= 3 && conf > 0.0 {
-            let mut rx = px;
-            let mut ry = py;
-            let mut r = 0_u32;
-            let mut rev_oob = false;
-            while r < steps {
-                let rev_slot = read_unchecked(lag_table, entry_base + 6 + MAX_COMPOSE_STEPS + r);
-                let pair_flag = read_unchecked(flags, rev_slot * push.flags_stride_words);
-                if (pair_flag & PAIR_FLAG_REPEAT) != 0 {
-                    r += 1;
-                    continue;
-                }
-                if rx < -0.5 || ry < -0.5 || rx > max_xf || ry > max_yf {
-                    rev_oob = true;
-                    break;
-                }
-                let flow_base = rev_slot * push.flow_stride_words;
-                let (rvx, rvy) = if is_fwd {
-                    bilinear_sample_vec2(flow_bwd, flow_base, push.l1_width, push.l1_height, rx, ry)
-                } else {
-                    bilinear_sample_vec2(flow_fwd, flow_base, push.l1_width, push.l1_height, rx, ry)
-                };
-                rx += rvx * 0.25;
-                ry += rvy * 0.25;
+    let dx = (px - bx as f32) * 4.0;
+    let dy = (py - by as f32) * 4.0;
+
+    if steps >= 3 && conf > 0.0 {
+        let mut rx = px;
+        let mut ry = py;
+        let mut r = 0_u32;
+        let mut rev_oob = false;
+        while r < steps {
+            let rev_slot = read_unchecked(lag_table, entry_base + 6 + MAX_COMPOSE_STEPS + r);
+            let pair_flag = read_unchecked(flags, rev_slot * push.flags_stride_words);
+            if (pair_flag & PAIR_FLAG_REPEAT) != 0 {
                 r += 1;
+                continue;
             }
-
-            if rev_oob {
-                conf = -1.0;
+            if rx < -0.5 || ry < -0.5 || rx > max_xf || ry > max_yf {
+                rev_oob = true;
+                break;
+            }
+            let flow_base = rev_slot * push.flow_stride_words;
+            let (rvx, rvy) = if is_fwd {
+                bilinear_sample_vec2(flow_bwd, flow_base, push.l1_width, push.l1_height, rx, ry)
             } else {
-                let ex = (rx - bx as f32) * 4.0;
-                let ey = (ry - by as f32) * 4.0;
-                let err_sq = ex * ex + ey * ey;
-                let mag = fsqrt(dx * dx + dy * dy);
-                let tau = 1.5 + 0.05 * mag;
-                let tau_sq = tau * tau;
-                let c_multi = (tau_sq - err_sq) / (tau_sq + err_sq);
-                conf = fmin(conf, c_multi);
-            }
+                bilinear_sample_vec2(flow_fwd, flow_base, push.l1_width, push.l1_height, rx, ry)
+            };
+            rx += rvx * 0.25;
+            ry += rvy * 0.25;
+            r += 1;
         }
 
-        (dx, dy)
-    };
+        if rev_oob {
+            conf = -1.0;
+        } else {
+            let ex = (rx - bx as f32) * 4.0;
+            let ey = (ry - by as f32) * 4.0;
+            let err_sq = ex * ex + ey * ey;
+            let mag = fsqrt(dx * dx + dy * dy);
+            let tau = 1.5 + 0.05 * mag;
+            let tau_sq = tau * tau;
+            let c_multi = (tau_sq - err_sq) / (tau_sq + err_sq);
+            conf = fmin(conf, c_multi);
+        }
+    }
+
+    let mv_x = dx;
+    let mv_y = dy;
 
     let ivx = fround(mv_x);
     let ivy = fround(mv_y);

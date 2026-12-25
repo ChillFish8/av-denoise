@@ -11,12 +11,12 @@ use super::colour::{HEIGHT as COLOUR_HEIGHT, WIDTH as COLOUR_WIDTH, assert_cell_
 use super::predict::{GROUP_SETS, assert_map_matches, hashed_beta, sized_frame_readings};
 use super::runner::rust_gpu_cell_readings;
 use crate::collab::geometry::cell_map_len;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::RingLayout;
 use crate::noise::FrameGeometry;
-use crate::noise::scene::cells::cell_readings_len;
+use crate::noise::scene::cells::{cell_fields, cell_readings_len};
 use crate::noise::scene::fit::{ColourGroups, SceneFit};
 use crate::noise::scene::kernels::{
     CellStack,
@@ -254,6 +254,7 @@ struct LaunchRig {
     layout: RingLayout,
     vectors: GpuBuffer,
     offsets: GpuBuffer,
+    confidence: GpuBuffer,
     stats: GpuBuffer,
     plane: GpuBuffer,
     out: GpuBuffer,
@@ -265,9 +266,13 @@ impl LaunchRig {
         let align = device_align(gpu);
         let layout = RingLayout::new(&grid, REFUSAL_REACH, 1, align);
         let vector_bytes = layout.vector_bytes();
+        let confidence_words = (layout.confidence_bytes() / WORD_BYTES) as usize;
         let stats_bytes = layout.stats_bytes();
         let vectors = gpu.alloc(vector_bytes).expect("allocate the vectors");
         let offsets = gpu.alloc(vector_bytes).expect("allocate the offsets");
+        let confidence = gpu
+            .upload(&vec![1.0_f32; confidence_words])
+            .expect("upload the confidence");
         let stats = gpu.alloc(stats_bytes).expect("allocate the stats");
 
         let pixels = (REFUSAL_SIDE * REFUSAL_SIDE) as usize;
@@ -281,6 +286,7 @@ impl LaunchRig {
             layout,
             vectors,
             offsets,
+            confidence,
             stats,
             plane,
             out,
@@ -291,6 +297,7 @@ impl LaunchRig {
         PassRing {
             vectors: &self.vectors,
             offsets: &self.offsets,
+            confidence: &self.confidence,
             stats: &self.stats,
             layout: &self.layout,
         }
@@ -359,5 +366,90 @@ fn an_empty_frame_reads_no_cell_on_rust_gpu() {
     assert!(
         kept.iter().all(|&value| value == READING_FILL),
         "an empty frame wrote a cell"
+    );
+}
+
+#[test]
+fn scene_cell_readings_excludes_low_conf_fb_members_and_keeps_high_grain_confident_members() {
+    let gpu = test_gpu_client();
+    let side = 32u32;
+    let grid = PassGrid::for_level(side, side, &FINE);
+    let align = device_align(&gpu);
+    let layout = RingLayout::new(&grid, 2, 1, align);
+    let word = WORD_BYTES as usize;
+
+    let vectors = gpu
+        .upload_read_only(&vec![0_i32; layout.vector_bytes() as usize / word])
+        .expect("vectors");
+    let offsets = gpu
+        .upload_read_only(&vec![0.0_f32; layout.vector_bytes() as usize / word])
+        .expect("offsets");
+    let stats = gpu
+        .upload_read_only(&vec![0_u32; layout.stats_bytes() as usize / word])
+        .expect("stats");
+
+    // Set lag -1 confidence to 0.10 (< CONF_SCENE_MIN = 0.25) and lag +1 confidence to 0.80.
+    let mut conf = vec![0.80_f32; layout.confidence_bytes() as usize / word];
+    let neg1_start = layout.confidence_offset(0, -1) / word;
+    let conf_stride = layout.confidence_stride() as usize;
+    for val in &mut conf[neg1_start..neg1_start + conf_stride] {
+        *val = 0.10;
+    }
+    let confidence = gpu.upload_read_only(&conf).expect("confidence");
+
+    let ring = PassRing {
+        vectors: &vectors,
+        offsets: &offsets,
+        confidence: &confidence,
+        stats: &stats,
+        layout: &layout,
+    };
+
+    let pixels = (side * side) as usize;
+    let make_grain = |seed: u32| -> Vec<f32> {
+        (0..pixels as u32)
+            .map(|i| {
+                let h = i
+                    .wrapping_mul(2_654_435_761)
+                    .wrapping_add(seed.wrapping_mul(1_013_904_223));
+                let n = ((h >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * (32.0 / 255.0);
+                (0.5 + n).clamp(0.0, 1.0)
+            })
+            .collect()
+    };
+    let centre_buf = gpu.upload_read_only(&make_grain(1)).expect("centre");
+    let good_buf = gpu.upload_read_only(&make_grain(2)).expect("good");
+    let bad_buf = gpu.upload_read_only(&vec![0.0_f32; pixels]).expect("bad");
+    let out = gpu
+        .alloc((cell_readings_len(side, side) * word) as u64)
+        .expect("out");
+
+    let members = [
+        StackMember {
+            lag: -1,
+            plane: &bad_buf,
+        },
+        StackMember {
+            lag: 1,
+            plane: &good_buf,
+        },
+    ];
+    let stack = CellStack {
+        frame: FrameGeometry {
+            width: side,
+            height: side,
+        },
+        centre: &centre_buf,
+        members: &members,
+    };
+    run_scene_cells(&gpu, &ring, 0, &stack, &out).expect("run scene cells");
+
+    let readings: Vec<f32> = gpu.read(&out).expect("read readings");
+    let looks = readings[cell_fields::LOOKS as usize];
+    let level = readings[cell_fields::LEVEL as usize];
+    assert_eq!(looks, 2.0, "low-conf member must be excluded from looks");
+    assert!(
+        level.is_finite() && level > 50.0 && level < 150.0,
+        "confident high-grain member must produce finite reasonable variance, got {level}"
     );
 }

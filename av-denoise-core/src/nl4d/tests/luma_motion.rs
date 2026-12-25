@@ -47,7 +47,8 @@ fn ring(client: &GpuClient, params: &Nl4dParams) -> LumaMotionRing {
     let reading_slots = lookahead_frames(params.temporal_radius);
     let radius = params.temporal_radius;
 
-    LumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots, false).expect("luma motion ring")
+    LumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots, false, false)
+        .expect("luma motion ring")
 }
 
 /// Streams a panning luma clip and a flat chroma clip, with the chroma pass reading luma motion when
@@ -248,4 +249,52 @@ fn a_chroma_reader_reads_its_noise_along_the_shared_luma_pan() {
     });
 
     assert!(compared > 0, "no chroma frame was read with a sample");
+}
+
+#[test]
+fn frame_front_exposes_backward_flow_with_cut_on_frame_0_and_exact_step_across_head_steady_tail() {
+    let client = make_client();
+    let radius = 2u32;
+    let params = crate::front::FrontParams::new(
+        ChannelMode::Luma,
+        radius,
+        Some(crate::options::HqParams::with_sigma(SIGMA)),
+    );
+    let mut front = crate::front::FrameFront::new(&client, params, WIDTH, HEIGHT).expect("luma front");
+    front.set_backward_flow(true).expect("enable backward flow");
+
+    let total_frames = (1 + 2 * radius) as usize;
+    let clip = panning_frames(WIDTH, HEIGHT, 4, total_frames, 0.0, 7);
+    for frame in &clip {
+        let gpu_frame = client.upload(frame).expect("upload frame");
+        front
+            .push_planes(&[gpu_frame], crate::engine::SampleFormat::F32)
+            .expect("push frame");
+    }
+
+    // Frame 0 (head): centre_t = 0 in the ring has PAIR_FLAG_CUT on its BackwardFlow.
+    let view0 = front
+        .submit_machinery(0)
+        .expect("submit frame 0")
+        .expect("window ready");
+    let bwd0 = view0.backward_flow.expect("backward_flow present when enabled");
+    let flags0: Vec<u32> = client.read(&bwd0.pair_flags).expect("read flags 0");
+    assert_eq!(
+        flags0[0] & crate::motion::flow::constants::PAIR_FLAG_CUT,
+        crate::motion::flow::constants::PAIR_FLAG_CUT,
+        "stream frame 0 must carry PAIR_FLAG_CUT"
+    );
+
+    // Steady-state centre (centre_t = radius): BackwardFlow is direct 1-step B_{t->t-1} (not cut).
+    let view_mid = front
+        .submit_machinery(radius)
+        .expect("submit mid")
+        .expect("window ready");
+    let bwd_mid = view_mid.backward_flow.expect("backward_flow present");
+    let flags_mid: Vec<u32> = client.read(&bwd_mid.pair_flags).expect("read mid flags");
+    assert_eq!(
+        flags_mid[0] & crate::motion::flow::constants::PAIR_FLAG_CUT,
+        0,
+        "steady-state pan frame must not be flagged cut"
+    );
 }

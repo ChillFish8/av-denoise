@@ -19,10 +19,8 @@ const FOUR_TWO_ZERO: Subsampling = Subsampling {
     shift_y: 1,
 };
 /// The motion pass allocates these on its first frame, so they have no allocation to compare.
-const PASS_BUFFERS: [&str; 9] = [
+const PASS_BUFFERS: [&str; 7] = [
     "motion pass vectors",
-    "motion pass offsets",
-    "motion pass costs",
     "motion pass stats",
     "motion pass plane",
     "gathered motion field",
@@ -131,6 +129,7 @@ fn luma_motion_reader_sizes_match_the_allocations() {
         params.temporal_radius,
         FOUR_TWO_ZERO,
         reading_slots,
+        false,
         false,
     )
     .expect("build luma motion ring");

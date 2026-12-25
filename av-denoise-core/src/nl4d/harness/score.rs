@@ -1,6 +1,6 @@
 use super::synth::Clip;
-use crate::collab::geometry::{ref_pos, refs_along};
 use crate::collab::PATCH_SIZE;
+use crate::collab::geometry::{ref_pos, refs_along};
 use crate::nl4d::MotionSnapshot;
 
 /// The inclusive range of blocks whose span contains the patch starting at `patch_start`.

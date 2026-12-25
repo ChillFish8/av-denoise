@@ -2,9 +2,8 @@ use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::PAIR_FLAG_CUT;
 use super::repeat::{STATE_CUT_COUNTERS, STATE_HAS_NON_REPEAT, STATE_LAST_NON_REPEAT_SLOT};
-use super::{active_trit_count, bilinear_sample_vec2, ternary_census_dist};
+use super::{PAIR_FLAG_CUT, active_trit_count, bilinear_sample_vec2, ternary_census_dist};
 use crate::helpers::{
     atomic_add_relaxed_u32,
     fround,
@@ -47,7 +46,7 @@ pub struct CutDecidePush {
     pub cut_edge_ratio: f32,
 }
 
-/// Computes noise-independent forward-backward consistency confidence in `[-1.0, 1.0]`, applies
+/// Computes noise-independent forward-backward consistency confidence in `-1.0..=1.0`, applies
 /// the gross photometric Census guard, and accumulates cut-detection counters for `dir == 0`.
 #[expect(
     clippy::too_many_arguments,
@@ -75,9 +74,15 @@ pub fn flow_fb_consistency(
     let block = by * push.l1_width + bx;
     let f_idx = push.flow_base_words + block * 2;
     let (vx, vy) = if dir == 0 {
-        (read_unchecked(flow_fwd, f_idx), read_unchecked(flow_fwd, f_idx + 1))
+        (
+            read_unchecked(flow_fwd, f_idx),
+            read_unchecked(flow_fwd, f_idx + 1),
+        )
     } else {
-        (read_unchecked(flow_bwd, f_idx), read_unchecked(flow_bwd, f_idx + 1))
+        (
+            read_unchecked(flow_bwd, f_idx),
+            read_unchecked(flow_bwd, f_idx + 1),
+        )
     };
 
     let tx = bx as f32 + vx * 0.25;

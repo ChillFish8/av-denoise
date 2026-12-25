@@ -131,8 +131,10 @@ pub(crate) struct FrameFront {
     pub(super) shifted_edges: bool,
     /// Whether each submit runs only the noise and motion stages and cleans nothing.
     pub(super) guides_only: bool,
-    /// Whether this front requests gathered sub-pixel motion fields.
+    /// Whether this front requests gathered `2R`-neighbour sub-pixel motion fields.
     pub(super) subpixel_fields: bool,
+    /// Whether this front requests direct 1-step [BackwardFlow](crate::motion::flow::ring::BackwardFlow).
+    pub(super) backward_flow: bool,
 }
 
 impl FrameFront {
@@ -257,6 +259,7 @@ impl FrameFront {
             shifted_edges: false,
             guides_only: false,
             subpixel_fields: false,
+            backward_flow: false,
         };
 
         front.init_noise(auto_noise)?;
