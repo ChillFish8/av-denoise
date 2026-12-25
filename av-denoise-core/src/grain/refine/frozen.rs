@@ -1,4 +1,4 @@
-use super::init::chroma_pass_mask;
+use super::init::{active_chroma_coeffs, chroma_pass_mask, unpack_reconciled_chroma};
 use super::nl4d_pass::ParsedMeasurement;
 use super::spectrum::{
     hv_lag_ratio,
@@ -42,7 +42,8 @@ impl ClosedLoopFitter {
     ) -> Result<(), anyhow::Error> {
         let unit = &self.units[unit_id];
         let eta = AR_ETA * unit.step_scale;
-        let luma_active = curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
+        let luma_active = !unit.luma_absent
+            && curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
         let next_luma_w = if luma_active && let Some(meas_spec) = luma_meas_spec {
             spectral_ratio_ar_update(&unit.luma_weights, &unit.target_luma_spec, meas_spec, eta)
                 .unwrap_or(unit.luma_weights)
@@ -58,6 +59,9 @@ impl ClosedLoopFitter {
         ) {
             let mut updated = cur_cw;
             for p in 0..CHROMA_PLANES {
+                if !unit.chroma_active[p] {
+                    continue;
+                }
                 let c_active = curve_median_val(&cmd_c[p]) >= 0.25 * curve_median_val(&target_c[p]);
                 if c_active
                     && let Some(meas_spec) = chroma_meas_spec[p]
@@ -75,19 +79,16 @@ impl ClosedLoopFitter {
         let reconciled = if let (Some(cw), Some(cmd_c)) = (next_chroma_w, unit.cmd_chroma) {
             let cb_t = curve_targets(&cmd_c[0]);
             let cr_t = curve_targets(&cmd_c[1]);
-            reconcile_ar_and_shift(
-                &next_luma_w,
-                &luma_t,
-                [Some((&cw[0], &cb_t)), Some((&cw[1], &cr_t))],
-            )
+            let chroma_input = [
+                unit.chroma_active[0].then_some((&cw[0], cb_t.as_slice())),
+                unit.chroma_active[1].then_some((&cw[1], cr_t.as_slice())),
+            ];
+            reconcile_ar_and_shift(&next_luma_w, &luma_t, chroma_input)
         } else {
             reconcile_ar_and_shift(&next_luma_w, &luma_t, [None, None])
         };
 
-        let (new_chroma_coeffs, new_chroma_weights) = match reconciled.chroma {
-            [Some((cb, cb_w)), Some((cr, cr_w))] => (Some([cb, cr]), Some([cb_w, cr_w])),
-            _ => (None, None),
-        };
+        let (new_chroma_coeffs, new_chroma_weights) = unpack_reconciled_chroma(reconciled.chroma);
         let ar_changed = reconciled.luma_coeffs != unit.ar_coeffs
             || reconciled.ar_shift != unit.ar_shift
             || reconciled.grain_scale_shift != unit.grain_scale_shift
@@ -95,7 +96,7 @@ impl ClosedLoopFitter {
 
         let new_pool = if ar_changed {
             let mask = chroma_pass_mask(
-                new_chroma_coeffs.as_ref(),
+                active_chroma_coeffs(new_chroma_coeffs.as_ref(), unit.chroma_active),
                 reconciled.ar_shift,
                 reconciled.grain_scale_shift,
                 &mut self.chroma_cache,
@@ -149,7 +150,9 @@ impl ClosedLoopFitter {
                 continue;
             }
             min_step_scale = min_step_scale.min(unit.step_scale);
-            if curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma) {
+            if !unit.luma_absent
+                && curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma)
+            {
                 any_luma_active = true;
             }
             for (slot, &v) in max_luma_cmd.iter_mut().zip(&unit.cmd_luma) {
@@ -173,7 +176,7 @@ impl ClosedLoopFitter {
             if let (Some(tc), Some(cc)) = (unit.target_chroma, unit.cmd_chroma) {
                 has_chroma = true;
                 for p in 0..CHROMA_PLANES {
-                    if curve_median_val(&cc[p]) >= 0.25 * curve_median_val(&tc[p]) {
+                    if unit.chroma_active[p] && curve_median_val(&cc[p]) >= 0.25 * curve_median_val(&tc[p]) {
                         any_chroma_active[p] = true;
                     }
                 }
@@ -268,19 +271,16 @@ impl ClosedLoopFitter {
         let reconciled = if has_chroma && let Some(cw) = next_chroma_w {
             let cb_t = curve_targets(&max_cb_cmd);
             let cr_t = curve_targets(&max_cr_cmd);
-            reconcile_ar_and_shift(
-                &next_luma_w,
-                &luma_t,
-                [Some((&cw[0], &cb_t)), Some((&cw[1], &cr_t))],
-            )
+            let chroma_input = [
+                run_state.chroma_active[0].then_some((&cw[0], cb_t.as_slice())),
+                run_state.chroma_active[1].then_some((&cw[1], cr_t.as_slice())),
+            ];
+            reconcile_ar_and_shift(&next_luma_w, &luma_t, chroma_input)
         } else {
             reconcile_ar_and_shift(&next_luma_w, &luma_t, [None, None])
         };
 
-        let (new_chroma_coeffs, new_chroma_weights) = match reconciled.chroma {
-            [Some((cb, cb_w)), Some((cr, cr_w))] => (Some([cb, cr]), Some([cb_w, cr_w])),
-            _ => (None, None),
-        };
+        let (new_chroma_coeffs, new_chroma_weights) = unpack_reconciled_chroma(reconciled.chroma);
         let ar_changed = reconciled.luma_coeffs != run_state.ar_coeffs
             || reconciled.ar_shift != run_state.ar_shift
             || reconciled.grain_scale_shift != run_state.grain_scale_shift
@@ -289,7 +289,7 @@ impl ClosedLoopFitter {
         let mut new_seed = run_state.seed;
         if seed_blacklisted || ar_changed {
             let mask = chroma_pass_mask(
-                new_chroma_coeffs.as_ref(),
+                active_chroma_coeffs(new_chroma_coeffs.as_ref(), run_state.chroma_active),
                 reconciled.ar_shift,
                 reconciled.grain_scale_shift,
                 &mut self.chroma_cache,
@@ -365,7 +365,8 @@ impl ClosedLoopFitter {
             for (slot, &v) in max_luma_cmd.iter_mut().zip(&unit.cmd_luma) {
                 *slot = slot.max(v);
             }
-            let luma_active = curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
+            let luma_active = !unit.luma_absent
+                && curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
             if luma_active && let Some((cov, px)) = unit.latest_luma_autocov {
                 for l in 0..LAG_COUNT {
                     luma_cov_sum[l] += cov[l] * px;
@@ -382,7 +383,8 @@ impl ClosedLoopFitter {
                     *slot = slot.max(v);
                 }
                 for p in 0..CHROMA_PLANES {
-                    let c_active = curve_median_val(&cc[p]) >= 0.25 * curve_median_val(&tc[p]);
+                    let c_active =
+                        unit.chroma_active[p] && curve_median_val(&cc[p]) >= 0.25 * curve_median_val(&tc[p]);
                     if c_active && let Some((cov, px)) = unit.latest_chroma_autocov[p] {
                         for l in 0..LAG_COUNT {
                             chroma_cov_sum[p][l] += cov[l] * px;
@@ -456,19 +458,16 @@ impl ClosedLoopFitter {
         let reconciled = if has_chroma && let Some(cw) = next_chroma_w {
             let cb_t = curve_targets(&max_cb_cmd);
             let cr_t = curve_targets(&max_cr_cmd);
-            reconcile_ar_and_shift(
-                &next_luma_w,
-                &luma_t,
-                [Some((&cw[0], &cb_t)), Some((&cw[1], &cr_t))],
-            )
+            let chroma_input = [
+                run_state.chroma_active[0].then_some((&cw[0], cb_t.as_slice())),
+                run_state.chroma_active[1].then_some((&cw[1], cr_t.as_slice())),
+            ];
+            reconcile_ar_and_shift(&next_luma_w, &luma_t, chroma_input)
         } else {
             reconcile_ar_and_shift(&next_luma_w, &luma_t, [None, None])
         };
 
-        let (new_chroma_coeffs, new_chroma_weights) = match reconciled.chroma {
-            [Some((cb, cb_w)), Some((cr, cr_w))] => (Some([cb, cr]), Some([cb_w, cr_w])),
-            _ => (None, None),
-        };
+        let (new_chroma_coeffs, new_chroma_weights) = unpack_reconciled_chroma(reconciled.chroma);
         let ar_changed = reconciled.luma_coeffs != run_state.ar_coeffs
             || reconciled.ar_shift != run_state.ar_shift
             || reconciled.grain_scale_shift != run_state.grain_scale_shift
@@ -477,7 +476,7 @@ impl ClosedLoopFitter {
         let mut new_seed = run_state.seed;
         if seed_blacklisted || ar_changed {
             let mask = chroma_pass_mask(
-                new_chroma_coeffs.as_ref(),
+                active_chroma_coeffs(new_chroma_coeffs.as_ref(), run_state.chroma_active),
                 reconciled.ar_shift,
                 reconciled.grain_scale_shift,
                 &mut self.chroma_cache,

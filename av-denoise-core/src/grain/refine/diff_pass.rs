@@ -49,12 +49,16 @@ impl ClosedLoopFitter {
 
             unit.base_luma = base_luma;
             unit.base_luma_autocov = base_luma_autocov;
-            for (dst, (&t, &b)) in unit
-                .cmd_luma
-                .iter_mut()
-                .zip(unit.target_luma.iter().zip(&base_luma))
-            {
-                *dst = (t * t - b * b).max(0.0).sqrt();
+            if unit.luma_absent {
+                unit.cmd_luma = [0.0; CURVE_KNOTS];
+            } else {
+                for (dst, (&t, &b)) in unit
+                    .cmd_luma
+                    .iter_mut()
+                    .zip(unit.target_luma.iter().zip(&base_luma))
+                {
+                    *dst = (t * t - b * b).max(0.0).sqrt();
+                }
             }
 
             if let Some(target_c) = unit.target_chroma {
@@ -92,6 +96,9 @@ impl ClosedLoopFitter {
 
                 let mut next_cmd_c = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
                 for p in 0..CHROMA_PLANES {
+                    if !unit.chroma_active[p] {
+                        continue;
+                    }
                     for k in 0..CURVE_KNOTS {
                         next_cmd_c[p][k] = (target_c[p][k].powi(2) - base_c[p][k].powi(2)).max(0.0).sqrt();
                     }
@@ -104,6 +111,8 @@ impl ClosedLoopFitter {
             if !unit_has_nonzero_cmd(unit) {
                 unit.converged = true;
                 let overshoot = compute_scalar_error_curves(
+                    unit.luma_absent,
+                    unit.chroma_active,
                     &unit.target_luma,
                     Some(&unit.base_luma),
                     &parsed.populated_luma,
@@ -151,7 +160,11 @@ impl ClosedLoopFitter {
                 continue;
             };
 
-            if pass == 1 && !m.luma.populated.iter().any(|&p| p) {
+            let luma_measured = !unit.luma_absent && m.luma.populated.iter().any(|&p| p);
+            let chroma_measured = m.chroma.as_ref().is_some_and(|mc| {
+                (0..CHROMA_PLANES).any(|p| unit.chroma_active[p] && mc[p].populated.iter().any(|&pop| pop))
+            });
+            if pass == 1 && !luma_measured && !chroma_measured {
                 unit.converged = true;
                 unit.latest_error = Some(0.0);
                 continue;
@@ -270,6 +283,8 @@ impl ClosedLoopFitter {
             }
 
             let error = compute_scalar_error_curves(
+                unit.luma_absent,
+                unit.chroma_active,
                 &unit.target_luma,
                 Some(&eval.total_luma),
                 &eval.populated_luma,
@@ -408,16 +423,18 @@ impl ClosedLoopFitter {
 
             let unit = &mut self.units[unit_id];
             let step_scale = unit.step_scale;
-            unit.cmd_luma = update_diff_scaling_curve(
-                &unit.target_luma,
-                &unit.base_luma,
-                &unit.cmd_luma,
-                &eff_luma,
-                &eval.fgs_luma,
-                &eval.populated_luma,
-                rolled_back,
-                step_scale,
-            );
+            if !unit.luma_absent {
+                unit.cmd_luma = update_diff_scaling_curve(
+                    &unit.target_luma,
+                    &unit.base_luma,
+                    &unit.cmd_luma,
+                    &eff_luma,
+                    &eval.fgs_luma,
+                    &eval.populated_luma,
+                    rolled_back,
+                    step_scale,
+                );
+            }
 
             if let (Some(target_c), Some(cmd_c), Some(eff_c), Some(fgs_c)) =
                 (unit.target_chroma, unit.cmd_chroma, eff_chroma, eval.fgs_chroma)
@@ -425,6 +442,10 @@ impl ClosedLoopFitter {
                 let base_c = unit.base_chroma.unwrap_or([[0.0; CURVE_KNOTS]; CHROMA_PLANES]);
                 let mut next_c = cmd_c;
                 for p in 0..CHROMA_PLANES {
+                    if !unit.chroma_active[p] {
+                        next_c[p] = [0.0; CURVE_KNOTS];
+                        continue;
+                    }
                     next_c[p] = update_diff_scaling_curve(
                         &target_c[p],
                         &base_c[p],

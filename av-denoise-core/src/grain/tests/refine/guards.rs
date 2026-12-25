@@ -266,3 +266,163 @@ fn closed_loop_multi_scene_frozen_run_fits_distinct_per_scene_ar_and_seed() {
         "closed-loop frozen run must avoid immediate seed repeat across scenes"
     );
 }
+
+#[test]
+fn closed_loop_chroma_only_and_single_chroma_plane_keep_progress_and_converge() {
+    let refine = RefineOptions::default();
+    let options = FitOptions::default().with_chroma(true);
+    let mut scorer = FastMockScorer;
+
+    // 1. Single active chroma plane: luma = 4/255, Cb = 6/255, Cr = 0 (clean/empty).
+    let luma_sigma = 4.0 / 255.0;
+    let cb_sigma = 6.0 / 255.0;
+    let luma_curve = [luma_sigma; CURVE_KNOTS];
+    let cb_curve = [cb_sigma; CURVE_KNOTS];
+    let zero_curve = [0.0; CURVE_KNOTS];
+    let single_scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![synthetic_luma_chunk_with_sigma(
+            24,
+            luma_sigma,
+            luma_curve,
+            5_000.0,
+            &white_lags(),
+        )],
+        chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
+            24,
+            [cb_sigma, 0.0],
+            [cb_curve, zero_curve],
+            5_000.0,
+            &white_lags(),
+        )],
+    };
+
+    let mut progress_single = Vec::new();
+    let mut fitter_single = ClosedLoopFitter::new_with_progress(
+        std::slice::from_ref(&single_scene),
+        &options,
+        &refine,
+        &mut scorer,
+        &mut |done, total| progress_single.push((done, total)),
+    )
+    .expect("single active chroma fitter should build");
+    let &(done, total) = progress_single.last().expect("progress reported");
+    assert!(total > 0 && done == total, "progress must finish: {done}/{total}");
+
+    let entries = fitter_single.current_entries();
+    assert_eq!(entries.len(), 24);
+    let [cb_entry, cr_entry] = entries[0]
+        .chroma
+        .as_ref()
+        .expect("single active chroma must emit chroma");
+    assert!(cb_entry.points.iter().any(|&(_, val)| val > 0));
+    assert_eq!(cr_entry.points, [(0, 0), (255, 0)]);
+    assert_eq!(cr_entry.ar_coeffs, [0; AR_COEFFS]);
+
+    // Pass 1 measurement matching luma + Cb with Cr clean must converge without blocking on Cr.
+    let meas_single = UnitMeasurement {
+        unit_id: 0,
+        luma_chunks: vec![synthetic_luma_chunk_with_sigma(
+            24,
+            luma_sigma,
+            luma_curve,
+            5_000.0,
+            &white_lags(),
+        )],
+        chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
+            24,
+            [cb_sigma, 0.0],
+            [cb_curve, zero_curve],
+            5_000.0,
+            &white_lags(),
+        )],
+        luma_histogram: uniform_histogram(),
+    };
+    let summary = fitter_single
+        .apply_pass_measurements(1, &[meas_single], &mut scorer)
+        .expect("pass 1 succeeds");
+    assert_eq!(
+        summary.converged_units, 1,
+        "absent Cr must not block single-active-chroma convergence"
+    );
+    let post_entries = fitter_single.current_entries();
+    let [_, cr_post] = post_entries[0].chroma.as_ref().expect("chroma still present");
+    assert_eq!(cr_post.points, [(0, 0), (255, 0)]);
+    assert_eq!(cr_post.ar_coeffs, [0; AR_COEFFS]);
+
+    // 2. Chroma-only scene: luma clean (0), Cb = 12/255, Cr = 6/255, starved AR tables (0 pixels).
+    let cb_only_s = 12.0 / 255.0;
+    let cr_only_s = 6.0 / 255.0;
+    let cb_only = [cb_only_s; CURVE_KNOTS];
+    let cr_only = [cr_only_s; CURVE_KNOTS];
+    let chroma_only_scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![synthetic_luma_chunk_with_sigma(
+            24,
+            0.0,
+            zero_curve,
+            0.0,
+            &white_lags(),
+        )],
+        chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
+            24,
+            [cb_only_s, cr_only_s],
+            [cb_only, cr_only],
+            0.0,
+            &white_lags(),
+        )],
+    };
+
+    let mut progress_co = Vec::new();
+    let mut fitter_co = ClosedLoopFitter::new_with_progress(
+        std::slice::from_ref(&chroma_only_scene),
+        &options,
+        &refine,
+        &mut scorer,
+        &mut |done, total| progress_co.push((done, total)),
+    )
+    .expect("chroma-only fitter should build");
+    let &(done_co, total_co) = progress_co.last().expect("progress reported");
+    assert!(
+        total_co > 0 && done_co == total_co,
+        "chroma-only progress must finish: {done_co}/{total_co}"
+    );
+
+    let co_entries = fitter_co.current_entries();
+    assert_eq!(co_entries.len(), 24);
+    assert_eq!(co_entries[0].points, [(0, 0), (255, 0)]);
+    assert_eq!(co_entries[0].ar_coeffs, [0; AR_COEFFS]);
+    let [co_cb, co_cr] = co_entries[0].chroma.as_ref().expect("chroma must be active");
+    assert!(co_cb.points.iter().any(|&(_, val)| val > 0));
+    assert!(co_cr.points.iter().any(|&(_, val)| val > 0));
+
+    // Pass 1 measurement with empty luma and slightly off chroma must NOT short-circuit as unmeasurable.
+    let meas_co = UnitMeasurement {
+        unit_id: 0,
+        luma_chunks: vec![synthetic_luma_chunk_with_sigma(
+            24,
+            0.0,
+            zero_curve,
+            0.0,
+            &white_lags(),
+        )],
+        chroma_chunks: vec![synthetic_chroma_chunk_with_sigma(
+            24,
+            [9.0 / 255.0, 4.5 / 255.0],
+            [[9.0 / 255.0; CURVE_KNOTS], [4.5 / 255.0; CURVE_KNOTS]],
+            5_000.0,
+            &white_lags(),
+        )],
+        luma_histogram: uniform_histogram(),
+    };
+    let co_summary = fitter_co
+        .apply_pass_measurements(1, &[meas_co], &mut scorer)
+        .expect("chroma-only pass 1 succeeds");
+    assert_eq!(
+        co_summary.converged_units, 0,
+        "chroma-only unit with off chroma must NOT short-circuit as unmeasurable"
+    );
+    let co_after = fitter_co.current_entries();
+    assert_eq!(co_after[0].points, [(0, 0), (255, 0)]);
+    assert_eq!(co_after[0].ar_coeffs, [0; AR_COEFFS]);
+}

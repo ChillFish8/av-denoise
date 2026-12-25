@@ -50,6 +50,8 @@ pub(super) fn compute_delivered_eff(
             rs.ar_coeffs,
             rs.ar_shift,
             rs.grain_scale_shift,
+            unit.luma_absent,
+            unit.chroma_active,
             &unit.cmd_luma,
             rs.chroma_coeffs.as_ref().zip(unit.cmd_chroma.as_ref()),
             sigmas,
@@ -62,7 +64,9 @@ pub(super) fn compute_delivered_eff(
     let mut cr_per_knot: [Vec<f64>; CURVE_KNOTS] = std::array::from_fn(|_| Vec::new());
     let mut luma_ceil = [true; CURVE_KNOTS];
     let mut chroma_ceil = [[true; CURVE_KNOTS]; CHROMA_PLANES];
-    let has_chroma = unit.chroma_coeffs.is_some() && unit.cmd_chroma.is_some();
+    let has_chroma = unit.chroma_coeffs.is_some()
+        && unit.cmd_chroma.is_some()
+        && (unit.chroma_active[0] || unit.chroma_active[1]);
 
     for frame in unit.window_first..=unit.window_last {
         let seed = unit.fresh_pool[(frame as usize) % unit.fresh_pool.len()];
@@ -73,6 +77,8 @@ pub(super) fn compute_delivered_eff(
             unit.ar_coeffs,
             unit.ar_shift,
             unit.grain_scale_shift,
+            unit.luma_absent,
+            unit.chroma_active,
             &unit.cmd_luma,
             unit.chroma_coeffs.as_ref().zip(unit.cmd_chroma.as_ref()),
             sigmas,
@@ -134,9 +140,11 @@ fn entry_delivered_eff(
     );
     let mut eff_luma = [0.0f64; CURVE_KNOTS];
     let mut luma_ceil = [false; CURVE_KNOTS];
-    for (k, &(_, s)) in entry.points.iter().enumerate() {
-        eff_luma[k] = f64::from(s) * luma_tmpl / denom;
-        luma_ceil[k] = s == 255 && entry.scaling_shift == 8;
+    if entry.points.len() == CURVE_KNOTS {
+        for (k, &(_, s)) in entry.points.iter().enumerate() {
+            eff_luma[k] = f64::from(s) * luma_tmpl / denom;
+            luma_ceil[k] = s == 255 && entry.scaling_shift == 8;
+        }
     }
 
     let Some(chroma) = &entry.chroma else {
@@ -146,6 +154,9 @@ fn entry_delivered_eff(
     let mut eff_chroma = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
     let mut chroma_ceil = [[false; CURVE_KNOTS]; CHROMA_PLANES];
     for (p, plane) in [ChromaPlane::Cb, ChromaPlane::Cr].into_iter().enumerate() {
+        if chroma[p].points.len() != CURVE_KNOTS {
+            continue;
+        }
         let tmpl = sigmas.sigma(
             &chroma[p].ar_coeffs,
             entry.ar_shift,
@@ -211,18 +222,20 @@ pub(super) fn check_unit_converged_curves(
     lsd_c: [Option<f64>; CHROMA_PLANES],
     tol: f64,
 ) -> bool {
-    let Some(meas_luma) = meas_luma else {
-        return false;
-    };
-    if !curve_converged(
-        &unit.target_luma,
-        meas_luma,
-        eff_luma,
-        populated_luma,
-        luma_ceil,
-        tol,
-    ) {
-        return false;
+    if !unit.luma_absent {
+        let Some(meas_luma) = meas_luma else {
+            return false;
+        };
+        if !curve_converged(
+            &unit.target_luma,
+            meas_luma,
+            eff_luma,
+            populated_luma,
+            luma_ceil,
+            tol,
+        ) {
+            return false;
+        }
     }
 
     if let (Some(target_c), Some(meas_c), Some(eff_c), Some(ceil_c)) =
@@ -230,6 +243,9 @@ pub(super) fn check_unit_converged_curves(
     {
         let tol_c = (1.6 * tol).max(0.08);
         for p in 0..CHROMA_PLANES {
+            if !unit.chroma_active[p] {
+                continue;
+            }
             if !curve_converged(
                 &target_c[p],
                 &meas_c[p],
@@ -243,7 +259,8 @@ pub(super) fn check_unit_converged_curves(
         }
     }
 
-    let luma_active = curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
+    let luma_active =
+        !unit.luma_absent && curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
     if luma_active
         && let Some(lsd) = lsd_y
         && lsd > AR_LSD_TOL
@@ -253,6 +270,9 @@ pub(super) fn check_unit_converged_curves(
 
     if let (Some(target_c), Some(cmd_c)) = (unit.target_chroma, unit.cmd_chroma) {
         for p in 0..CHROMA_PLANES {
+            if !unit.chroma_active[p] {
+                continue;
+            }
             let active = curve_median_val(&cmd_c[p]) >= 0.25 * curve_median_val(&target_c[p]);
             if active
                 && let Some(lsd) = lsd_c[p]
@@ -301,6 +321,8 @@ pub(super) fn compute_scalar_error(
     lsd_c: [Option<f64>; CHROMA_PLANES],
 ) -> f64 {
     compute_scalar_error_curves(
+        unit.luma_absent,
+        unit.chroma_active,
         &unit.target_luma,
         parsed.meas_luma.as_ref(),
         &parsed.populated_luma,
@@ -317,6 +339,8 @@ pub(super) fn compute_scalar_error(
     reason = "shared scalar error computation across nl4d, Pass-0 base, and direct-diff paths"
 )]
 pub(super) fn compute_scalar_error_curves(
+    luma_absent: bool,
+    chroma_active: [bool; CHROMA_PLANES],
     target_luma: &[f64; CURVE_KNOTS],
     meas_luma: Option<&[f64; CURVE_KNOTS]>,
     populated_luma: &[bool; CURVE_KNOTS],
@@ -326,30 +350,54 @@ pub(super) fn compute_scalar_error_curves(
     lsd_y: Option<f64>,
     lsd_c: [Option<f64>; CHROMA_PLANES],
 ) -> f64 {
-    let rms_y = meas_luma.map_or(0.0, |ml| curve_rms_rel(target_luma, ml, populated_luma));
+    let rms_y = if luma_absent {
+        0.0
+    } else {
+        meas_luma.map_or(0.0, |ml| curve_rms_rel(target_luma, ml, populated_luma))
+    };
     let rms_cbcr = match (target_chroma, meas_chroma) {
         (Some(tc), Some(mc)) => {
-            let r0 = curve_rms_rel(&tc[0], &mc[0], &populated_chroma[0]);
-            let r1 = curve_rms_rel(&tc[1], &mc[1], &populated_chroma[1]);
-            0.5 * (r0 + r1)
+            let mut sum = 0.0;
+            let mut count = 0.0;
+            for p in 0..CHROMA_PLANES {
+                if chroma_active[p] {
+                    sum += curve_rms_rel(&tc[p], &mc[p], &populated_chroma[p]);
+                    count += 1.0;
+                }
+            }
+            if count > 0.0 { sum / count } else { 0.0 }
         },
         _ => 0.0,
     };
-    let lsd_y_val = lsd_y.unwrap_or(0.0);
-    let lsd_c_val = match lsd_c {
-        [Some(a), Some(b)] => 0.5 * (a + b),
-        [Some(a), None] | [None, Some(a)] => a,
-        [None, None] => 0.0,
+    let lsd_y_val = if luma_absent { 0.0 } else { lsd_y.unwrap_or(0.0) };
+    let mut lsd_c_sum = 0.0;
+    let mut lsd_c_cnt = 0.0;
+    for p in 0..CHROMA_PLANES {
+        if chroma_active[p]
+            && let Some(val) = lsd_c[p]
+        {
+            lsd_c_sum += val;
+            lsd_c_cnt += 1.0;
+        }
+    }
+    let lsd_c_val = if lsd_c_cnt > 0.0 {
+        lsd_c_sum / lsd_c_cnt
+    } else {
+        0.0
     };
     rms_y + 0.5 * rms_cbcr + 0.35 * lsd_y_val + 0.15 * lsd_c_val
 }
 
 pub(super) fn unit_has_nonzero_cmd(unit: &TargetUnit) -> bool {
-    if unit.cmd_luma.iter().any(|&v| v > 0.0) {
+    if !unit.luma_absent && unit.cmd_luma.iter().any(|&v| v > 0.0) {
         return true;
     }
     if let Some(cmd_c) = unit.cmd_chroma {
-        return cmd_c.iter().any(|curve| curve.iter().any(|&v| v > 0.0));
+        for (active, curve) in unit.chroma_active.iter().zip(cmd_c.iter()) {
+            if *active && curve.iter().any(|&v| v > 0.0) {
+                return true;
+            }
+        }
     }
     false
 }
@@ -577,6 +625,8 @@ pub(super) fn make_fitted_entry(
     ar_coeffs: [i32; AR_COEFFS],
     ar_shift: u32,
     grain_scale_shift: u32,
+    luma_absent: bool,
+    chroma_active: [bool; CHROMA_PLANES],
     cmd_luma: &[f64; CURVE_KNOTS],
     chroma: Option<ChromaEntryInput<'_>>,
     sigmas: &mut SeedSigmas,
@@ -584,8 +634,12 @@ pub(super) fn make_fitted_entry(
     let luma_targets = curve_targets(cmd_luma);
     let luma_sigma = sigmas.sigma(&ar_coeffs, ar_shift, grain_scale_shift, TemplatePlane::Luma, seed);
 
-    let Some((c_coeffs, c_curves)) = chroma else {
-        let (points, scaling_shift) = scaling_points(&luma_targets, luma_sigma);
+    let Some((c_coeffs, c_curves)) = chroma.filter(|_| chroma_active[0] || chroma_active[1]) else {
+        let (points, scaling_shift) = if luma_absent {
+            (vec![(0, 0), (255, 0)], 8)
+        } else {
+            scaling_points(&luma_targets, luma_sigma)
+        };
         return FittedEntry {
             first_frame,
             last_frame,
@@ -599,30 +653,47 @@ pub(super) fn make_fitted_entry(
         };
     };
 
-    let cb_targets = curve_targets(&c_curves[0]);
-    let cr_targets = curve_targets(&c_curves[1]);
-    let cb_sigma = sigmas.sigma(
-        &c_coeffs[0],
-        ar_shift,
-        grain_scale_shift,
-        TemplatePlane::Chroma(ChromaPlane::Cb),
-        seed,
-    );
-    let cr_sigma = sigmas.sigma(
-        &c_coeffs[1],
-        ar_shift,
-        grain_scale_shift,
-        TemplatePlane::Chroma(ChromaPlane::Cr),
-        seed,
-    );
+    let c_targets = [curve_targets(&c_curves[0]), curve_targets(&c_curves[1])];
+    let planes = [ChromaPlane::Cb, ChromaPlane::Cr];
+    let mut peak = if luma_absent {
+        0.0
+    } else {
+        scaling_peak(&luma_targets, luma_sigma)
+    };
+    let mut c_sigmas = [0.0f64; CHROMA_PLANES];
+    for (p, plane) in planes.iter().enumerate() {
+        if chroma_active[p] {
+            let s = sigmas.sigma(
+                &c_coeffs[p],
+                ar_shift,
+                grain_scale_shift,
+                TemplatePlane::Chroma(*plane),
+                seed,
+            );
+            c_sigmas[p] = s;
+            peak = peak.max(scaling_peak(&c_targets[p], s));
+        }
+    }
 
-    let peak = scaling_peak(&luma_targets, luma_sigma)
-        .max(scaling_peak(&cb_targets, cb_sigma))
-        .max(scaling_peak(&cr_targets, cr_sigma));
     let scaling_shift = finest_scaling_shift(peak);
-    let points = scaling_points_at(&luma_targets, luma_sigma, scaling_shift);
-    let cb_points = scaling_points_at(&cb_targets, cb_sigma, scaling_shift);
-    let cr_points = scaling_points_at(&cr_targets, cr_sigma, scaling_shift);
+    let points = if luma_absent {
+        vec![(0, 0), (255, 0)]
+    } else {
+        scaling_points_at(&luma_targets, luma_sigma, scaling_shift)
+    };
+    let make_chroma_plane = |p: usize| {
+        if chroma_active[p] {
+            PlaneEntry {
+                ar_coeffs: c_coeffs[p],
+                points: scaling_points_at(&c_targets[p], c_sigmas[p], scaling_shift),
+            }
+        } else {
+            PlaneEntry {
+                ar_coeffs: [0; AR_COEFFS],
+                points: vec![(0, 0), (255, 0)],
+            }
+        }
+    };
 
     FittedEntry {
         first_frame,
@@ -633,15 +704,6 @@ pub(super) fn make_fitted_entry(
         grain_scale_shift,
         scaling_shift,
         points,
-        chroma: Some([
-            PlaneEntry {
-                ar_coeffs: c_coeffs[0],
-                points: cb_points,
-            },
-            PlaneEntry {
-                ar_coeffs: c_coeffs[1],
-                points: cr_points,
-            },
-        ]),
+        chroma: Some([make_chroma_plane(0), make_chroma_plane(1)]),
     }
 }

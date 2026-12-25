@@ -61,8 +61,15 @@ impl ClosedLoopFitter {
                 unit.latest_chroma_sigmas = parsed.chroma_sigmas.clone();
             }
 
-            let unmeasurable =
-                parsed.luma_sigmas.is_empty() || !parsed.populated_luma.iter().any(|&populated| populated);
+            let luma_measured = !unit.luma_absent
+                && !parsed.luma_sigmas.is_empty()
+                && parsed.populated_luma.iter().any(|&populated| populated);
+            let chroma_measured = (0..CHROMA_PLANES).any(|p| {
+                unit.chroma_active[p]
+                    && !parsed.chroma_sigmas[p].is_empty()
+                    && parsed.populated_chroma[p].iter().any(|&populated| populated)
+            });
+            let unmeasurable = !luma_measured && !chroma_measured;
             if pass == 1 && unmeasurable {
                 unit.converged = true;
                 unit.latest_error = Some(0.0);
@@ -266,7 +273,9 @@ impl ClosedLoopFitter {
             // Scaling curve updates (luma and chroma).
             let unit = &mut self.units[unit_id];
             let step_scale = unit.step_scale;
-            if let Some(meas_luma) = parsed.meas_luma {
+            if !unit.luma_absent
+                && let Some(meas_luma) = parsed.meas_luma
+            {
                 unit.cmd_luma = update_scaling_curve(
                     pass,
                     &unit.target_luma,
@@ -291,6 +300,10 @@ impl ClosedLoopFitter {
             ) {
                 let mut next_c = cmd_c;
                 for p in 0..CHROMA_PLANES {
+                    if !unit.chroma_active[p] {
+                        next_c[p] = [0.0; CURVE_KNOTS];
+                        continue;
+                    }
                     next_c[p] = update_scaling_curve(
                         pass,
                         &target_c[p],
@@ -400,12 +413,18 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
             }
             let cb_med = weighted_curve_median(&curves[0], &curve_weights[0], &sigmas[0], &sigma_weights[0]);
             let cr_med = weighted_curve_median(&curves[1], &curve_weights[1], &sigmas[1], &sigma_weights[1]);
-            let meas_c = cb_med.zip(cr_med).map(|(cb, cr)| [cb, cr]);
+            let plane_meds = [cb_med, cr_med];
+            let meas_c = (cb_med.is_some() || cr_med.is_some()).then(|| {
+                [
+                    cb_med.unwrap_or([0.0; CURVE_KNOTS]),
+                    cr_med.unwrap_or([0.0; CURVE_KNOTS]),
+                ]
+            });
             let mut pop_c = [[false; CURVE_KNOTS]; CHROMA_PLANES];
-            if let Some(mc) = meas_c {
-                for p in 0..CHROMA_PLANES {
+            for (p, med) in plane_meds.iter().enumerate() {
+                if let Some(curve) = med {
                     for k in 0..CURVE_KNOTS {
-                        pop_c[p][k] = knot_hist_ok[k] && mc[p][k].is_finite() && mc[p][k] > 0.0;
+                        pop_c[p][k] = knot_hist_ok[k] && curve[k].is_finite() && curve[k] > 0.0;
                     }
                 }
             }

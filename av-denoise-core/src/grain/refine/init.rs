@@ -104,10 +104,7 @@ impl ClosedLoopFitter {
         }
 
         let fresh_pieces_count: usize = (0..parts.len())
-            .filter(|&index| {
-                borrow_part(&parts, index, |part| part.strength).is_some()
-                    && borrow_part(&parts, index, |part| part.luma_weights).is_some()
-            })
+            .filter(|&index| unit_eligible(&parts, index, clamped.chroma))
             .map(|index| {
                 let part = &parts[index];
                 split_by_runs(part.first_frame, part.last_frame, &runs)
@@ -158,29 +155,33 @@ impl ClosedLoopFitter {
 
         let mut units = Vec::new();
         for index in 0..parts.len() {
-            let Some(strength) = borrow_part(&parts, index, |part| part.strength) else {
+            if !unit_eligible(&parts, index, clamped.chroma) {
                 continue;
-            };
+            }
+            let strength = borrow_part(&parts, index, |part| part.strength);
+            let luma_absent = strength.is_none();
             let part = &parts[index];
             for (piece_first, piece_last, piece_frozen_run) in
                 split_by_runs(part.first_frame, part.last_frame, &runs)
             {
                 let frozen_run_id = piece_frozen_run.map(|run_id| (run_id, part.scene));
-                let target_luma = scale_curve(&strength, clamped.strength);
-                let target_chroma = if clamped.chroma {
-                    match (
-                        borrow_part(&parts, index, |part| part.chroma[0].target),
-                        borrow_part(&parts, index, |part| part.chroma[1].target),
-                    ) {
-                        (Some(cb), Some(cr)) => Some([
-                            scale_curve(&cb, clamped.strength),
-                            scale_curve(&cr, clamped.strength),
-                        ]),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
+                let target_luma = strength
+                    .as_ref()
+                    .map_or([0.0; CURVE_KNOTS], |curve| scale_curve(curve, clamped.strength));
+                let chroma_targets = [0, 1].map(|slot| {
+                    clamped
+                        .chroma
+                        .then(|| borrow_part(&parts, index, |p| p.chroma[slot].target))
+                        .flatten()
+                        .map(|curve| scale_curve(&curve, clamped.strength))
+                });
+                let mut chroma_active = [chroma_targets[0].is_some(), chroma_targets[1].is_some()];
+                let target_chroma = (chroma_active[0] || chroma_active[1]).then(|| {
+                    [
+                        chroma_targets[0].unwrap_or([0.0; CURVE_KNOTS]),
+                        chroma_targets[1].unwrap_or([0.0; CURVE_KNOTS]),
+                    ]
+                });
 
                 let (
                     ar_coeffs,
@@ -196,7 +197,10 @@ impl ClosedLoopFitter {
                     let Some(run_state) = frozen_runs.get(&run_id) else {
                         continue;
                     };
-                    let has_chroma = target_chroma.is_some() && run_state.chroma_coeffs.is_some();
+                    for (slot, active) in chroma_active.iter_mut().enumerate() {
+                        *active = *active && run_state.chroma_active[slot];
+                    }
+                    let has_chroma = chroma_active[0] || chroma_active[1];
                     (
                         run_state.ar_coeffs,
                         run_state.luma_weights,
@@ -217,35 +221,27 @@ impl ClosedLoopFitter {
                         },
                     )
                 } else {
-                    let Some(raw_luma_w) = borrow_part(&parts, index, |part| part.luma_weights) else {
-                        continue;
+                    let raw_luma_w = if luma_absent {
+                        [0.0; AR_COEFFS]
+                    } else {
+                        borrow_part(&parts, index, |part| part.luma_weights).unwrap_or([0.0; AR_COEFFS])
                     };
                     let luma_t = curve_targets(&target_luma);
-                    let reconciled = if let Some([cb_c, cr_c]) = target_chroma
-                        && let Some(cb_tex) = borrow_part(&parts, index, |part| part.chroma[0].texture)
-                        && let Some(cr_tex) = borrow_part(&parts, index, |part| part.chroma[1].texture)
-                    {
-                        let cb_t = curve_targets(&cb_c);
-                        let cr_t = curve_targets(&cr_c);
-                        reconcile_ar_and_shift(
-                            &raw_luma_w,
-                            &luma_t,
-                            [Some((&cb_tex.weights, &cb_t)), Some((&cr_tex.weights, &cr_t))],
-                        )
-                    } else {
-                        reconcile_ar_and_shift(&raw_luma_w, &luma_t, [None, None])
-                    };
+                    let cb_w = borrow_part(&parts, index, |part| part.chroma[0].texture)
+                        .map_or([0.0; AR_COEFFS], |tex| tex.weights);
+                    let cr_w = borrow_part(&parts, index, |part| part.chroma[1].texture)
+                        .map_or([0.0; AR_COEFFS], |tex| tex.weights);
+                    let cb_t = chroma_targets[0].as_ref().map(curve_targets);
+                    let cr_t = chroma_targets[1].as_ref().map(curve_targets);
+                    let chroma_input = [
+                        cb_t.as_deref().map(|t| (&cb_w, t)),
+                        cr_t.as_deref().map(|t| (&cr_w, t)),
+                    ];
+                    let reconciled = reconcile_ar_and_shift(&raw_luma_w, &luma_t, chroma_input);
 
-                    let (c_coeffs, c_weights, c_spec) = match reconciled.chroma {
-                        [Some((cb_c, cb_w)), Some((cr_c, cr_w))] if target_chroma.is_some() => (
-                            Some([cb_c, cr_c]),
-                            Some([cb_w, cr_w]),
-                            Some([normalized_ar_spectrum(&cb_w), normalized_ar_spectrum(&cr_w)]),
-                        ),
-                        _ => (None, None, None),
-                    };
+                    let (c_coeffs, c_weights, c_spec) = unpack_reconciled_chroma_with_spec(reconciled.chroma);
                     let chroma_mask = chroma_pass_mask(
-                        c_coeffs.as_ref(),
+                        active_chroma_coeffs(c_coeffs.as_ref(), chroma_active),
                         reconciled.ar_shift,
                         reconciled.grain_scale_shift,
                         &mut chroma_cache,
@@ -277,9 +273,10 @@ impl ClosedLoopFitter {
                 let (window_first, window_last) =
                     select_snr_window(piece_first, piece_last, refine.window_frames, &frame_flat_pixels);
                 let unit_id = units.len();
-                let cmd_chroma = if chroma_coeffs.is_some() {
+                let cmd_chroma = if chroma_coeffs.is_some() && (chroma_active[0] || chroma_active[1]) {
                     target_chroma
                 } else {
+                    chroma_active = [false; CHROMA_PLANES];
                     None
                 };
                 let initial_snap = UnitSnapshot {
@@ -301,6 +298,8 @@ impl ClosedLoopFitter {
                     window_first,
                     window_last,
                     frozen_run_id,
+                    luma_absent,
+                    chroma_active,
                     target_luma,
                     target_chroma: cmd_chroma,
                     target_luma_spec,
@@ -493,9 +492,9 @@ fn build_frozen_run_state(
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
     let mut max_luma = [0.0f64; CURVE_KNOTS];
-    let mut max_cb = [0.0f64; CURVE_KNOTS];
-    let mut max_cr = [0.0f64; CURVE_KNOTS];
-    let mut has_chroma_targets = false;
+    let mut max_chroma = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
+    let mut has_luma_strength = false;
+    let mut has_chroma_target = [false; CHROMA_PLANES];
 
     for (index, part) in parts.iter().enumerate() {
         if !in_group(part) {
@@ -508,67 +507,65 @@ fn build_frozen_run_state(
             chroma_spatial[slot].add(&plane.spatial_table);
         }
         if let Some(curve) = borrow_part(parts, index, |part| part.strength) {
+            has_luma_strength = true;
             for (slot, &v) in max_luma.iter_mut().zip(&curve) {
                 *slot = slot.max(v);
             }
         }
-        if options.chroma
-            && let Some(cb) = borrow_part(parts, index, |part| part.chroma[0].target)
-            && let Some(cr) = borrow_part(parts, index, |part| part.chroma[1].target)
-        {
-            has_chroma_targets = true;
-            for (slot, &v) in max_cb.iter_mut().zip(&cb) {
-                *slot = slot.max(v);
-            }
-            for (slot, &v) in max_cr.iter_mut().zip(&cr) {
-                *slot = slot.max(v);
+        if options.chroma {
+            for plane_idx in 0..CHROMA_PLANES {
+                if let Some(curve) = borrow_part(parts, index, |part| part.chroma[plane_idx].target) {
+                    has_chroma_target[plane_idx] = true;
+                    for (slot, &v) in max_chroma[plane_idx].iter_mut().zip(&curve) {
+                        *slot = slot.max(v);
+                    }
+                }
             }
         }
     }
 
+    if !has_luma_strength && !has_chroma_target[0] && !has_chroma_target[1] {
+        return Ok(None);
+    }
+
     let first_part = parts.iter().position(in_group);
     let scene_luma_w = solve_luma_weights_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
-    let luma_w = scene_luma_w
-        .or_else(|| run_pooled.and_then(|rp| rp.luma))
-        .or_else(|| first_part.and_then(|first| borrow_part(parts, first, |part| part.luma_weights)));
-    let Some(luma_w) = luma_w else {
-        return Ok(None);
+    let luma_w = if has_luma_strength {
+        scene_luma_w
+            .or_else(|| run_pooled.and_then(|rp| rp.luma))
+            .or_else(|| first_part.and_then(|first| borrow_part(parts, first, |part| part.luma_weights)))
+            .unwrap_or([0.0; AR_COEFFS])
+    } else {
+        [0.0; AR_COEFFS]
     };
 
-    let cb_tex = chroma_texture_with_source(&chroma_sums[0], &chroma_spatial[0], true, edges)
+    let cb_w = chroma_texture_with_source(&chroma_sums[0], &chroma_spatial[0], true, edges)
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[0]))
-        .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[0].texture)));
-    let cr_tex = chroma_texture_with_source(&chroma_sums[1], &chroma_spatial[1], true, edges)
+        .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[0].texture)))
+        .map_or([0.0; AR_COEFFS], |tex| tex.weights);
+    let cr_w = chroma_texture_with_source(&chroma_sums[1], &chroma_spatial[1], true, edges)
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[1]))
-        .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[1].texture)));
+        .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[1].texture)))
+        .map_or([0.0; AR_COEFFS], |tex| tex.weights);
 
     let luma_t = curve_targets(&scale_curve(&max_luma, options.strength));
-    let reconciled: ReconciledAr = if options.chroma
-        && has_chroma_targets
-        && let (Some(cb), Some(cr)) = (cb_tex, cr_tex)
-    {
-        let cb_t = curve_targets(&scale_curve(&max_cb, options.strength));
-        let cr_t = curve_targets(&scale_curve(&max_cr, options.strength));
-        reconcile_ar_and_shift(
-            &luma_w,
-            &luma_t,
-            [Some((&cb.weights, &cb_t)), Some((&cr.weights, &cr_t))],
-        )
-    } else {
-        reconcile_ar_and_shift(&luma_w, &luma_t, [None, None])
-    };
+    let cb_t = curve_targets(&scale_curve(&max_chroma[0], options.strength));
+    let cr_t = curve_targets(&scale_curve(&max_chroma[1], options.strength));
+    let chroma_active = [
+        options.chroma && has_chroma_target[0],
+        options.chroma && has_chroma_target[1],
+    ];
+    let chroma_input = [
+        chroma_active[0].then_some((&cb_w, cb_t.as_slice())),
+        chroma_active[1].then_some((&cr_w, cr_t.as_slice())),
+    ];
+    let reconciled: ReconciledAr = reconcile_ar_and_shift(&luma_w, &luma_t, chroma_input);
 
-    let (chroma_coeffs, chroma_weights, target_chroma_spec) = match reconciled.chroma {
-        [Some((cb_c, cb_w)), Some((cr_c, cr_w))] => (
-            Some([cb_c, cr_c]),
-            Some([cb_w, cr_w]),
-            Some([normalized_ar_spectrum(&cb_w), normalized_ar_spectrum(&cr_w)]),
-        ),
-        _ => (None, None, None),
-    };
+    let (chroma_coeffs, chroma_weights, target_chroma_spec) =
+        unpack_reconciled_chroma_with_spec(reconciled.chroma);
 
     let mask = chroma_pass_mask(
-        chroma_coeffs.as_ref(),
+        active_chroma_coeffs(chroma_coeffs.as_ref(), chroma_active),
         reconciled.ar_shift,
         reconciled.grain_scale_shift,
         chroma_cache,
@@ -625,6 +622,7 @@ fn build_frozen_run_state(
     Ok(Some(FrozenRunState {
         ar_coeffs: reconciled.luma_coeffs,
         luma_weights: reconciled.luma_weights,
+        chroma_active,
         chroma_coeffs,
         chroma_weights,
         ar_shift: reconciled.ar_shift,
@@ -639,20 +637,86 @@ fn build_frozen_run_state(
     }))
 }
 
-pub(super) fn chroma_pass_mask(
+fn unit_eligible(parts: &[InitPart], index: usize, chroma_on: bool) -> bool {
+    borrow_part(parts, index, |part| part.strength).is_some()
+        || (chroma_on
+            && (borrow_part(parts, index, |part| part.chroma[0].target).is_some()
+                || borrow_part(parts, index, |part| part.chroma[1].target).is_some()))
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "internal helper unpacking reconciled chroma coefficients and weights"
+)]
+pub(super) fn unpack_reconciled_chroma(
+    chroma: [Option<([i32; AR_COEFFS], [f64; AR_COEFFS])>; CHROMA_PLANES],
+) -> (
+    Option<[[i32; AR_COEFFS]; CHROMA_PLANES]>,
+    Option<[[f64; AR_COEFFS]; CHROMA_PLANES]>,
+) {
+    if chroma[0].is_none() && chroma[1].is_none() {
+        return (None, None);
+    }
+    let (cb_c, cb_w) = chroma[0].unwrap_or(([0; AR_COEFFS], [0.0; AR_COEFFS]));
+    let (cr_c, cr_w) = chroma[1].unwrap_or(([0; AR_COEFFS], [0.0; AR_COEFFS]));
+    (Some([cb_c, cr_c]), Some([cb_w, cr_w]))
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "internal helper unpacking reconciled chroma coeffs, weights, and spectra"
+)]
+fn unpack_reconciled_chroma_with_spec(
+    chroma: [Option<([i32; AR_COEFFS], [f64; AR_COEFFS])>; CHROMA_PLANES],
+) -> (
+    Option<[[i32; AR_COEFFS]; CHROMA_PLANES]>,
+    Option<[[f64; AR_COEFFS]; CHROMA_PLANES]>,
+    Option<[Vec<f64>; CHROMA_PLANES]>,
+) {
+    let (coeffs, weights) = unpack_reconciled_chroma(chroma);
+    let specs = weights.map(|[cb_w, cr_w]| [normalized_ar_spectrum(&cb_w), normalized_ar_spectrum(&cr_w)]);
+    (coeffs, weights, specs)
+}
+
+pub(super) fn active_chroma_coeffs(
     chroma_coeffs: Option<&[[i32; AR_COEFFS]; CHROMA_PLANES]>,
+    chroma_active: [bool; CHROMA_PLANES],
+) -> [Option<&[i32; AR_COEFFS]>; CHROMA_PLANES] {
+    match chroma_coeffs {
+        Some(coeffs) => [
+            chroma_active[0].then_some(&coeffs[0]),
+            chroma_active[1].then_some(&coeffs[1]),
+        ],
+        None => [None, None],
+    }
+}
+
+pub(super) fn chroma_pass_mask(
+    chroma_coeffs: [Option<&[i32; AR_COEFFS]>; CHROMA_PLANES],
     ar_shift: u32,
     grain_scale_shift: u32,
     cache: &mut ChromaTemplateCache,
 ) -> Option<[bool; FGSE_SEEDS.len()]> {
-    let [cb, cr] = chroma_coeffs?;
-    let cb_mask = *cache.pass_mask(cb, ar_shift, grain_scale_shift, ChromaPlane::Cb);
-    let cr_mask = *cache.pass_mask(cr, ar_shift, grain_scale_shift, ChromaPlane::Cr);
-    let mut combined = [false; FGSE_SEEDS.len()];
-    for i in 0..FGSE_SEEDS.len() {
-        combined[i] = cb_mask[i] && cr_mask[i];
+    let planes = [ChromaPlane::Cb, ChromaPlane::Cr];
+    let mut combined: Option<[bool; FGSE_SEEDS.len()]> = None;
+
+    for (slot, plane) in planes.iter().enumerate() {
+        let Some(coeffs) = chroma_coeffs[slot] else {
+            continue;
+        };
+        let mask = *cache.pass_mask(coeffs, ar_shift, grain_scale_shift, *plane);
+        combined = Some(match combined {
+            Some(mut current) => {
+                for (dst, src) in current.iter_mut().zip(mask.iter()) {
+                    *dst = *dst && *src;
+                }
+                current
+            },
+            None => mask,
+        });
     }
-    Some(combined)
+
+    combined
 }
 
 fn build_frame_flat_pixels(scenes: &[&SceneGrain], parts: &[InitPart], edges: &[f32]) -> HashMap<u64, f64> {
