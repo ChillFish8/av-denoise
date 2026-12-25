@@ -45,6 +45,56 @@ const FINE_BAND_COEFFS: f64 = 40.0;
 /// Total DCT coefficients across mid and fine bands.
 const TOTAL_BAND_COEFFS: f64 = MID_BAND_COEFFS + FINE_BAND_COEFFS;
 
+/// Minimum fine-band spatial sigma (8-bit codes) required for spatial-only grain plausibility.
+const CLEAN_SPATIAL_FINE_FLOOR: f64 = 0.35;
+
+/// Maximum raw `Q_0.15(E_mid) / Q_0.15(E_fine)` ratio considered plausible physical film grain.
+const MAX_SPATIAL_GRAIN_R_COARSE: f64 = 11.0;
+
+/// Exact 17-point 2D separable AR(1) `8x8` DCT-II calibration table for `rho = 0.00..=0.80` in
+/// `0.05` steps: `(r_coarse, alpha_ar1, spatial_dof_ar1, dc_boost_ar1)`.
+const AR1_TABLE: [(f64, f64, f64, f64); 17] = [
+    (1.000, 1.0000, 58.00, 1.0000),
+    (1.139, 1.0004, 57.66, 1.0015),
+    (1.297, 1.0021, 56.65, 1.0033),
+    (1.478, 1.0053, 55.01, 1.0055),
+    (1.684, 1.0100, 52.80, 1.0082),
+    (1.920, 1.0166, 50.11, 1.0115),
+    (2.191, 1.0252, 47.06, 1.0155),
+    (2.502, 1.0363, 43.75, 1.0204),
+    (2.860, 1.0505, 40.30, 1.0266),
+    (3.272, 1.0685, 36.81, 1.0345),
+    (3.747, 1.0914, 33.37, 1.0446),
+    (4.295, 1.1207, 30.05, 1.0576),
+    (4.926, 1.1586, 26.91, 1.0749),
+    (5.652, 1.2084, 23.98, 1.0982),
+    (6.484, 1.2754, 21.27, 1.1305),
+    (7.434, 1.3684, 18.78, 1.1766),
+    (8.506, 1.5000, 16.48, 1.2459),
+];
+
+fn interp_ar1_table(r_coarse: f64, column: fn(&(f64, f64, f64, f64)) -> f64) -> f64 {
+    if !r_coarse.is_finite() || r_coarse <= AR1_TABLE[0].0 {
+        return column(&AR1_TABLE[0]);
+    }
+
+    let last = AR1_TABLE.len() - 1;
+    if r_coarse >= AR1_TABLE[last].0 {
+        return column(&AR1_TABLE[last]);
+    }
+
+    for pair in AR1_TABLE.windows(2) {
+        let low = &pair[0];
+        let high = &pair[1];
+        if r_coarse <= high.0 {
+            let weight = (r_coarse - low.0) / (high.0 - low.0);
+            return column(low) + weight * (column(high) - column(low));
+        }
+    }
+
+    column(&AR1_TABLE[last])
+}
+
 /// Snapshot of clip-level spatial calibration and intra-scene calm baseline for one window fit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CalibrationSnapshot {
@@ -67,25 +117,69 @@ pub(crate) fn spatial_energy(sample: &CellSample) -> f64 {
 
 /// Satterthwaite effective degrees of freedom of [spatial_energy] for spectral slope `r_coarse`.
 pub(crate) fn spatial_dof(r_coarse: f64) -> f64 {
-    let safe_r = if r_coarse.is_finite() { r_coarse } else { 1.0 }.clamp(0.25, 25.0);
-    let numerator = (MID_BAND_COEFFS * safe_r + FINE_BAND_COEFFS).powi(2);
-    let denominator = MID_BAND_COEFFS * safe_r * safe_r + FINE_BAND_COEFFS;
-
-    numerator / denominator
+    interp_ar1_table(r_coarse, |row| row.2)
 }
 
 /// Analytical cold-start spatial-to-temporal calibration factor from `r_coarse = E_mid / E_fine`.
 pub(crate) fn cold_start_alpha(r_coarse: f64) -> f64 {
-    let safe_r = if r_coarse.is_finite() { r_coarse } else { 1.0 };
-    if safe_r <= 1.0 {
+    interp_ar1_table(r_coarse, |row| row.1).clamp(1.0, 1.50)
+}
+
+/// Texture-gated `8x8` temporal DC-removal attenuation correction for coarse AR(1) grain.
+pub(crate) fn temporal_dc_boost(r_coarse: f64, sigma_t_raw: f64, sigma_s_raw: Option<f64>) -> f64 {
+    let base_boost = interp_ar1_table(r_coarse, |row| row.3).clamp(1.0, 1.25);
+    if base_boost <= 1.0 || sigma_t_raw <= 0.0 || !sigma_t_raw.is_finite() {
         return 1.0;
     }
 
-    let num =
-        MID_BAND_COEFFS * safe_r + FINE_BAND_COEFFS + 2.0 * safe_r.powf(1.25) + 3.0 * safe_r.powf(-0.25);
-    let den = 63.0 * (MID_BAND_COEFFS * safe_r + FINE_BAND_COEFFS) / TOTAL_BAND_COEFFS;
+    let Some(sigma_s) = sigma_s_raw.filter(|value| value.is_finite() && *value > 0.0) else {
+        return 1.0;
+    };
 
-    (num / den).sqrt().clamp(0.85, 1.50)
+    let ratio = sigma_s / sigma_t_raw;
+    let t = ((1.25 - ratio) / 0.20).clamp(0.0, 1.0);
+    let weight = t * t * (3.0 - 2.0 * t);
+
+    1.0 + weight * (base_boost - 1.0)
+}
+
+/// Returns whether unclipped spatial DCT energies look like plausible physical film grain rather
+/// than clean rich texture or 8-bit quantization noise.
+pub(crate) fn spatial_grain_plausible(samples: &[CellSample], limits: (f32, f32)) -> bool {
+    let (low, high) = limits;
+    let mut mid_keys: Vec<u32> = Vec::new();
+    let mut fine_keys: Vec<u32> = Vec::new();
+
+    for sample in samples {
+        let inside = sample.luma_min > low && sample.luma_max < high;
+        if !inside {
+            continue;
+        }
+
+        if sample.spatial_mid.is_finite()
+            && sample.spatial_fine.is_finite()
+            && sample.spatial_mid >= 0.0
+            && sample.spatial_fine >= 0.0
+        {
+            mid_keys.push(f32_total_key(sample.spatial_mid));
+            fine_keys.push(f32_total_key(sample.spatial_fine));
+        }
+    }
+
+    if fine_keys.is_empty() {
+        return false;
+    }
+
+    let q_mid = quantile_u32_in_place(&mut mid_keys, LOWER_ENVELOPE_Q);
+    let q_fine = quantile_u32_in_place(&mut fine_keys, LOWER_ENVELOPE_Q);
+    if !q_fine.is_finite() || q_fine <= 0.0 || !q_mid.is_finite() {
+        return false;
+    }
+
+    let fine_factor = chi2_quantile_factor(FINE_BAND_COEFFS, LOWER_ENVELOPE_Q);
+    let sigma_fine_est = (q_fine / fine_factor).sqrt();
+
+    sigma_fine_est >= CLEAN_SPATIAL_FINE_FLOOR && (q_mid / q_fine) <= MAX_SPATIAL_GRAIN_R_COARSE
 }
 
 /// C1-continuous log-space soft minimum between positive `temporal` and `spatial_guard`.
@@ -144,7 +238,10 @@ pub(crate) fn estimate_r_coarse(samples: &[CellSample], limits: (f32, f32)) -> f
         return 1.0;
     }
 
-    (q_mid / q_fine).clamp(0.25, 25.0)
+    let mid_mean_est = q_mid / chi2_quantile_factor(MID_BAND_COEFFS, LOWER_ENVELOPE_Q);
+    let fine_mean_est = q_fine / chi2_quantile_factor(FINE_BAND_COEFFS, LOWER_ENVELOPE_Q);
+
+    (mid_mean_est / fine_mean_est).clamp(0.25, 25.0)
 }
 
 /// Computes a frame's calm weight in `0.0..=1.0` from valid temporal coverage and median motion.
@@ -290,10 +387,11 @@ impl SpatialCalibrator {
             let med_looks = median_u32_in_place(&mut looks_bins[bin]);
             let t_dof = effective_temporal_dof(f64::from(med_looks), r_coarse);
             let t_factor = chi2_quantile_factor(t_dof, LOWER_ENVELOPE_Q);
-            let sigma_t = (q_t / t_factor).max(0.0).sqrt();
+            let sigma_t_raw = (q_t / t_factor).max(0.0).sqrt();
 
             let q_s = quantile_u32_in_place(&mut spatial_bins[bin], LOWER_ENVELOPE_Q);
             let sigma_s = (q_s / sp_factor).max(0.0).sqrt();
+            let sigma_t = sigma_t_raw * temporal_dc_boost(r_coarse, sigma_t_raw, Some(sigma_s));
 
             if sigma_t > 0.0 && sigma_s > 0.0 {
                 ratios.push((sigma_t / sigma_s).clamp(0.5, 2.5));

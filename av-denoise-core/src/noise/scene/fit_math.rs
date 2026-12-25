@@ -11,7 +11,7 @@ const RADIX_BINS: usize = 2048;
 const RADIX_MASK: usize = RADIX_BINS - 1;
 
 /// Base white-noise spatial-MAD effective degrees of freedom for `looks = 2..=5`.
-const TEMPORAL_DOF_TABLE: [f64; 4] = [23.5, 61.5, 101.0, 142.0];
+const TEMPORAL_DOF_TABLE: [f64; 4] = [31.0, 61.5, 101.0, 142.0];
 
 /// Returns the piecewise-linear saturation hat weights at knots `0.5` and `1.0`.
 #[inline(always)]

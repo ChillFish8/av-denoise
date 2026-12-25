@@ -8,8 +8,11 @@ use crate::noise::scene::calibrate::{
     frame_calm_weight,
     softmin_log,
     spatial_dof,
+    spatial_grain_plausible,
+    temporal_dc_boost,
 };
 use crate::noise::scene::fit::{CellSample, fit_scene_calibrated};
+use crate::noise::scene::fit_math::effective_temporal_dof;
 use crate::noise::scene::tests::samples::{LIMITS, Noise, plain_sample};
 
 fn chi2_sample(noise: &mut Noise, dof: f64) -> f64 {
@@ -70,22 +73,25 @@ fn motion_breakdown_and_static_in_motion_picks_calibrated_spatial() {
     let mut noise = Noise::new(502);
     let true_sigma = 4.0_f64;
     let r_coarse = 4.0_f64;
-    let sp_dof = spatial_dof(r_coarse);
-    let t_dof = crate::noise::scene::fit_math::effective_temporal_dof(5.0, r_coarse);
-    // Coarse grain: mid = 4 * fine, with raw spatial sigma = true_sigma / 1.12.
-    let raw_sp_var = (true_sigma / 1.12).powi(2);
+    let t_dof = effective_temporal_dof(5.0, r_coarse);
+    // Coarse grain: mid = 4 * fine, with raw spatial sigma = true_sigma / 1.12 and 8x8 temporal
+    // DC attenuation matching `temporal_dc_boost(r_coarse, ...)`.
+    let raw_sp_sigma = true_sigma / 1.12;
+    let raw_sp_var = raw_sp_sigma * raw_sp_sigma;
     let fine_var = raw_sp_var * 58.0 / (18.0 * r_coarse + 40.0);
     let mid_var = r_coarse * fine_var;
+    let dc_boost = temporal_dc_boost(r_coarse, true_sigma, Some(raw_sp_sigma));
+    let raw_t_sigma = true_sigma / dc_boost;
 
     let mut calibrator = SpatialCalibrator::new();
     for frame in 0..4_u64 {
         let calm_samples: Vec<CellSample> = (0..8_000)
             .map(|_| {
                 let luma = noise.uniform(22.0, 228.0);
-                let mut sample = plain_sample(true_sigma * true_sigma * chi2_sample(&mut noise, t_dof), luma);
-                let sp_wobble = chi2_sample(&mut noise, sp_dof);
-                sample.spatial_mid = (mid_var * sp_wobble) as f32;
-                sample.spatial_fine = (fine_var * sp_wobble) as f32;
+                let mut sample =
+                    plain_sample(raw_t_sigma * raw_t_sigma * chi2_sample(&mut noise, t_dof), luma);
+                sample.spatial_mid = (mid_var * chi2_sample(&mut noise, 18.0)) as f32;
+                sample.spatial_fine = (fine_var * chi2_sample(&mut noise, 40.0)) as f32;
                 sample.conf_mean = 0.95;
                 sample
             })
@@ -104,9 +110,8 @@ fn motion_breakdown_and_static_in_motion_picks_calibrated_spatial() {
         .map(|_| {
             let luma = noise.uniform(22.0, 228.0);
             let mut sample = plain_sample(256.0 * chi2_sample(&mut noise, 142.0), luma);
-            let sp_wobble = chi2_sample(&mut noise, sp_dof);
-            sample.spatial_mid = (mid_var * sp_wobble) as f32;
-            sample.spatial_fine = (fine_var * sp_wobble) as f32;
+            sample.spatial_mid = (mid_var * chi2_sample(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (fine_var * chi2_sample(&mut noise, 40.0)) as f32;
             sample.motion = 10.0;
             sample
         })
@@ -426,4 +431,222 @@ fn coloured_motion_breakdown_and_calm_clamped_frames_cannot_bypass_guards() {
         clamped_sat <= clamp_ceiling * 1.45,
         "clamped saturated sigma {clamped_sat:.3} bypassed calm baseline clamp"
     );
+}
+
+#[test]
+fn exact_ar1_table_matches_analytical_alpha_dof_and_dc_boost() {
+    assert_eq!(cold_start_alpha(1.0), 1.0);
+    assert!(
+        (cold_start_alpha(7.434) - 1.3684).abs() < 1.0e-3,
+        "expected ~1.3684, got {}",
+        cold_start_alpha(7.434)
+    );
+    assert_eq!(cold_start_alpha(25.0), 1.50);
+
+    assert_eq!(spatial_dof(1.0), 58.0);
+    assert!(
+        (spatial_dof(7.434) - 18.78).abs() < 1.0e-2,
+        "expected ~18.78, got {}",
+        spatial_dof(7.434)
+    );
+    assert!(
+        (spatial_dof(6.484) - 21.27).abs() < 1.0e-2,
+        "expected ~21.27, got {}",
+        spatial_dof(6.484)
+    );
+
+    let coarse_boost = temporal_dc_boost(7.434, 10.0, Some(8.6));
+    assert!(
+        (coarse_boost - 1.1766).abs() < 1.0e-3,
+        "expected ~1.1766, got {coarse_boost}"
+    );
+    assert_eq!(
+        temporal_dc_boost(7.434, 3.0, Some(10.0)).to_bits(),
+        1.0_f64.to_bits(),
+        "textured foliage must not get DC boost"
+    );
+    assert_eq!(
+        temporal_dc_boost(1.0, 10.0, Some(10.0)).to_bits(),
+        1.0_f64.to_bits(),
+        "white noise must not get DC boost"
+    );
+}
+
+#[test]
+fn confirmed_zero_temporal_returns_zero_without_falling_back_to_spatial() {
+    let mut noise = Noise::new(601);
+    for &level in &[0.0_f64, 1.0e-12_f64] {
+        let samples: Vec<CellSample> = (0..8_000)
+            .map(|_| {
+                let luma = noise.uniform(22.0, 228.0);
+                let mut sample = plain_sample(level, luma);
+                sample.looks = 5.0;
+                sample.spatial_mid = 30.0;
+                sample.spatial_fine = 30.0;
+                sample
+            })
+            .collect();
+        let cal = CalibrationSnapshot {
+            alpha_spatial: 1.0,
+            scene_calm_sigma: None,
+        };
+        let fit = fit_scene_calibrated(&samples, LIMITS, cal, 1.0);
+        let pred = fit.predict_sigma(128.0, 0.0, 0.0, 0.0);
+        assert_eq!(
+            pred, 0.0,
+            "confirmed-zero temporal (level={level}) should predict 0.0, got {pred}"
+        );
+    }
+}
+
+#[test]
+fn quantized_low_grain_with_38_percent_zero_cells_does_not_collapse() {
+    let mut noise = Noise::new(602);
+    let samples: Vec<CellSample> = (0..8_000)
+        .map(|index| {
+            let luma = noise.uniform(22.0, 228.0);
+            let level = if index % 100 < 38 {
+                0.0
+            } else {
+                0.25 * chi2_sample(&mut noise, 31.0)
+            };
+            let mut sample = plain_sample(level, luma);
+            sample.looks = 2.0;
+            sample.spatial_mid = (0.25 * chi2_sample(&mut noise, 58.0)) as f32;
+            sample.spatial_fine = (0.25 * chi2_sample(&mut noise, 58.0)) as f32;
+            sample
+        })
+        .collect();
+    let cal = CalibrationSnapshot {
+        alpha_spatial: 1.0,
+        scene_calm_sigma: None,
+    };
+    let fit = fit_scene_calibrated(&samples, LIMITS, cal, 1.0);
+    let pred = fit.predict_sigma(128.0, 0.0, 0.0, 0.0);
+    assert!(
+        (0.35..=0.70).contains(&pred),
+        "quantized low grain (38% zero cells) should predict in 0.35..=0.70, got {pred}"
+    );
+}
+
+#[test]
+fn spatial_grain_plausible_rejects_clean_richtex_and_cel_while_keeping_static_frozen() {
+    let mut noise = Noise::new(603);
+    let cal = CalibrationSnapshot {
+        alpha_spatial: 1.0,
+        scene_calm_sigma: None,
+    };
+
+    // Clean rich texture: raw_r_coarse = 30.0 > 11.0.
+    let richtex: Vec<CellSample> = (0..8_000)
+        .map(|_| {
+            let luma = noise.uniform(22.0, 228.0);
+            let mut sample = plain_sample(f64::NAN, luma);
+            sample.looks = 1.0;
+            sample.spatial_mid = 60.0;
+            sample.spatial_fine = 2.0;
+            sample
+        })
+        .collect();
+    assert!(!spatial_grain_plausible(&richtex, LIMITS));
+    assert_eq!(
+        fit_scene_calibrated(&richtex, LIMITS, cal, 0.0).predict_sigma(128.0, 0.0, 0.0, 0.0),
+        0.0
+    );
+
+    // Clean cel: sigma_fine_est < 0.35.
+    let cel: Vec<CellSample> = (0..8_000)
+        .map(|_| {
+            let luma = noise.uniform(22.0, 228.0);
+            let mut sample = plain_sample(f64::NAN, luma);
+            sample.looks = 1.0;
+            sample.spatial_mid = 0.03;
+            sample.spatial_fine = 0.03;
+            sample
+        })
+        .collect();
+    assert!(!spatial_grain_plausible(&cel, LIMITS));
+    assert_eq!(
+        fit_scene_calibrated(&cel, LIMITS, cal, 0.0).predict_sigma(128.0, 0.0, 0.0, 0.0),
+        0.0
+    );
+
+    // StaticFrozen white (sigma = 12c).
+    let frozen_white: Vec<CellSample> = (0..8_000)
+        .map(|_| {
+            let luma = noise.uniform(22.0, 228.0);
+            let mut sample = plain_sample(f64::NAN, luma);
+            sample.looks = 1.0;
+            sample.spatial_mid = (144.0 * chi2_sample(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (144.0 * chi2_sample(&mut noise, 40.0)) as f32;
+            sample
+        })
+        .collect();
+    assert!(spatial_grain_plausible(&frozen_white, LIMITS));
+    let pred_white =
+        fit_scene_calibrated(&frozen_white, LIMITS, cal, 0.0).predict_sigma(128.0, 0.0, 0.0, 0.0);
+    assert!(
+        (pred_white - 12.0).abs() <= 1.2,
+        "StaticFrozen white should predict near 12.0, got {pred_white}"
+    );
+
+    // StaticFrozen AR(1) rho = 0.75 (sigma = 12c, raw_r_coarse ~ 6.59 <= 11.0, sigma_fine ~ 4.34 >= 0.35).
+    let frozen_ar1: Vec<CellSample> = (0..8_000)
+        .map(|_| {
+            let luma = noise.uniform(22.0, 228.0);
+            let mut sample = plain_sample(f64::NAN, luma);
+            sample.looks = 1.0;
+            let fine_var = 4.34_f64 * 4.34;
+            let mid_var = fine_var * 7.434;
+            sample.spatial_mid = (mid_var * chi2_sample(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (fine_var * chi2_sample(&mut noise, 40.0)) as f32;
+            sample
+        })
+        .collect();
+    assert!(spatial_grain_plausible(&frozen_ar1, LIMITS));
+    let cal_ar1 = CalibrationSnapshot {
+        alpha_spatial: cold_start_alpha(7.434),
+        scene_calm_sigma: None,
+    };
+    let pred_ar1 =
+        fit_scene_calibrated(&frozen_ar1, LIMITS, cal_ar1, 0.0).predict_sigma(128.0, 0.0, 0.0, 0.0);
+    assert!(
+        (pred_ar1 - 12.0).abs() <= 1.5,
+        "StaticFrozen AR(1) should predict near 12.0, got {pred_ar1}"
+    );
+}
+
+#[test]
+fn noisy_scene_with_20_percent_flat_matte_cells_keeps_true_sigma() {
+    let mut noise = Noise::new(604);
+    let samples: Vec<CellSample> = (0..8_000)
+        .map(|index| {
+            let luma = noise.uniform(22.0, 228.0);
+            let level = 36.0 * chi2_sample(&mut noise, 142.0);
+            let mut sample = plain_sample(level, luma);
+            if index % 5 == 0 {
+                sample.spatial_mid = 0.0;
+                sample.spatial_fine = 0.0;
+            } else {
+                sample.spatial_mid = (36.0 * chi2_sample(&mut noise, 58.0)) as f32;
+                sample.spatial_fine = (36.0 * chi2_sample(&mut noise, 58.0)) as f32;
+            }
+            sample
+        })
+        .collect();
+    let cal = CalibrationSnapshot {
+        alpha_spatial: 1.0,
+        scene_calm_sigma: None,
+    };
+    let fit = fit_scene_calibrated(&samples, LIMITS, cal, 1.0);
+    let pred = fit.predict_sigma(128.0, 0.0, 0.0, 0.0);
+    assert!(
+        (pred - 6.0).abs() <= 0.6,
+        "noisy scene with 20% flat matte cells should predict within +/-10% of 6.0, got {pred}"
+    );
+}
+
+#[test]
+fn looks_two_temporal_dof_is_calibrated_to_31() {
+    assert_eq!(effective_temporal_dof(2.0, 1.0), 31.0);
 }

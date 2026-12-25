@@ -65,6 +65,13 @@ pub(super) fn curve_log_level(luma: f64) -> f64 {
     left_log + (right_log - left_log) * blend
 }
 
+/// Draws one approximate normalized chi-squared sample `chi2(dof) / dof`.
+fn chi2_ratio(noise: &mut Noise, dof: f64) -> f64 {
+    let z = noise.gaussian();
+    let term = 2.0 / (9.0 * dof);
+    (1.0 - term + z * term.sqrt()).max(0.1).powi(3)
+}
+
 /// A cell of random luma and chroma reading `level` times log noise.
 pub(super) fn coloured_sample(noise: &mut Noise, level: impl Fn(f64, &CellSample) -> f64) -> CellSample {
     let luma = noise.uniform(LUMA_RANGE.0, LUMA_RANGE.1);
@@ -77,8 +84,8 @@ pub(super) fn coloured_sample(noise: &mut Noise, level: impl Fn(f64, &CellSample
     let wobble = (LOG_NOISE * noise.gaussian()).exp();
     let true_level = level(luma, &sample);
     sample.level = (true_level * wobble) as f32;
-    sample.spatial_mid = sample.level;
-    sample.spatial_fine = sample.level;
+    sample.spatial_mid = (true_level * chi2_ratio(noise, 18.0)) as f32;
+    sample.spatial_fine = (true_level * chi2_ratio(noise, 40.0)) as f32;
 
     sample
 }

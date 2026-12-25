@@ -7,6 +7,8 @@ use super::calibrate::{
     softmin_log,
     spatial_dof,
     spatial_energy,
+    spatial_grain_plausible,
+    temporal_dc_boost,
 };
 #[cfg(any(test, feature = "bench-api"))]
 use super::calibrate::{cold_start_alpha, frame_calm_weight};
@@ -259,11 +261,16 @@ struct ChromaBinPoint {
     count: usize,
 }
 
+/// Temporal variance ceiling (8-bit codes squared) treated as confirmed zero, absorbing `f32`
+/// `group_variance` rounding on clean panning stacks.
+const CONFIRMED_ZERO_LEVEL: f64 = 1.0e-8;
+
 /// Accumulator for one uniform luma bin.
 #[derive(Default)]
 struct LumaBinAccum {
     level_keys: Vec<u32>,
-    looks_keys: Vec<u32>,
+    pos_level_keys: Vec<u32>,
+    pos_looks_keys: Vec<u32>,
     spatial_keys: Vec<u32>,
     luma_sum: f64,
     luma_count: usize,
@@ -295,8 +302,41 @@ pub fn fit_scene(samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
     fit_scene_calibrated(samples, limits, cal, calm_weight)
 }
 
+/// Computes a bin or frame temporal sigma, returning `Some(0.0)` when the median temporal level
+/// confirms zero noise, and evaluating `Q_0.15` over strictly positive cells otherwise.
+fn bin_temporal_sigma(
+    all_levels: &mut [u32],
+    pos_levels: &mut [u32],
+    pos_looks: &mut [u32],
+    r_coarse: f64,
+    floor: f64,
+) -> Option<f64> {
+    if all_levels.len() < MIN_BIN_CELLS {
+        return None;
+    }
+
+    if quantile_u32_in_place(all_levels, 0.50) <= CONFIRMED_ZERO_LEVEL {
+        return Some(0.0);
+    }
+
+    if pos_levels.len() < MIN_BIN_CELLS {
+        return None;
+    }
+
+    let quantile = quantile_u32_in_place(pos_levels, LOWER_ENVELOPE_Q);
+    let median_looks = median_u32_in_place(pos_looks);
+    let dof = effective_temporal_dof(f64::from(median_looks), r_coarse);
+    let factor = chi2_quantile_factor(dof, LOWER_ENVELOPE_Q);
+
+    Some((quantile / factor).max(floor).sqrt())
+}
+
 /// Combines optional temporal and spatial bin sigmas via dual-domain [softmin_log].
 fn combine_bin_sigmas(temporal: Option<f64>, spatial: Option<f64>, alpha_spatial: f64) -> Option<f64> {
+    if matches!(temporal, Some(sigma_t) if sigma_t <= 0.0) {
+        return Some(0.0);
+    }
+
     match (temporal, spatial) {
         (Some(sigma_t), Some(sigma_s)) => Some(softmin_log(sigma_t, GAMMA_TOL * alpha_spatial * sigma_s)),
         (Some(sigma_t), None) => Some(sigma_t),
@@ -341,7 +381,8 @@ pub(crate) fn fit_scene_calibrated(
 
     let mut bins: [LumaBinAccum; LUMA_BINS] = std::array::from_fn(|_| LumaBinAccum::default());
     let mut all_usable_levels: Vec<u32> = Vec::new();
-    let mut all_usable_looks: Vec<u32> = Vec::new();
+    let mut all_pos_levels: Vec<u32> = Vec::new();
+    let mut all_pos_looks: Vec<u32> = Vec::new();
     let mut all_usable_spatial: Vec<u32> = Vec::new();
     let mut all_finite_levels: Vec<u32> = Vec::new();
     let mut any_unclipped_finite = false;
@@ -362,7 +403,7 @@ pub(crate) fn fit_scene_calibrated(
             any_unclipped_finite = true;
         }
 
-        let has_temporal = level_finite && sample.level > 0.0;
+        let has_temporal = level_finite && sample.level >= 0.0;
         let has_spatial = sp_energy > 0.0;
         if !has_temporal && !has_spatial {
             continue;
@@ -374,11 +415,15 @@ pub(crate) fn fit_scene_calibrated(
 
         if has_temporal {
             let level_key = f32_total_key(sample.level);
-            let looks_key = f32_total_key(sample.looks);
             bins[bin_idx].level_keys.push(level_key);
-            bins[bin_idx].looks_keys.push(looks_key);
             all_usable_levels.push(level_key);
-            all_usable_looks.push(looks_key);
+            if f64::from(sample.level) > CONFIRMED_ZERO_LEVEL {
+                let looks_key = f32_total_key(sample.looks);
+                bins[bin_idx].pos_level_keys.push(level_key);
+                bins[bin_idx].pos_looks_keys.push(looks_key);
+                all_pos_levels.push(level_key);
+                all_pos_looks.push(looks_key);
+            }
         }
 
         if has_spatial {
@@ -400,9 +445,18 @@ pub(crate) fn fit_scene_calibrated(
         return SceneFit::flat(sigma);
     }
 
+    if usable_temporal == 0 && cal.scene_calm_sigma.is_none() && !spatial_grain_plausible(samples, limits) {
+        return SceneFit::flat(0.0);
+    }
+
     if usable_temporal < MIN_BIN_CELLS && usable_spatial < MIN_BIN_CELLS {
         let sigma_raw = if usable_temporal > 0 {
-            quantile_u32_in_place(&mut all_usable_levels, 0.5).max(0.0).sqrt()
+            let med = quantile_u32_in_place(&mut all_usable_levels, 0.5);
+            if med <= CONFIRMED_ZERO_LEVEL {
+                0.0
+            } else {
+                med.max(0.0).sqrt()
+            }
         } else {
             cal.alpha_spatial
                 * quantile_u32_in_place(&mut all_usable_spatial, 0.5)
@@ -414,25 +468,30 @@ pub(crate) fn fit_scene_calibrated(
         return SceneFit::flat(sigma);
     }
 
-    let mut points: Vec<LumaBinPoint> = Vec::with_capacity(LUMA_BINS);
+    let mut raw_points: Vec<(f64, f64, usize)> = Vec::with_capacity(LUMA_BINS);
     for bin in &mut bins {
         let t_count = bin.level_keys.len();
         let s_count = bin.spatial_keys.len();
-        let sigma_t = if t_count >= MIN_BIN_CELLS {
-            let quantile = quantile_u32_in_place(&mut bin.level_keys, LOWER_ENVELOPE_Q);
-            let median_looks = median_u32_in_place(&mut bin.looks_keys);
-            let dof = effective_temporal_dof(f64::from(median_looks), r_coarse);
-            let factor = chi2_quantile_factor(dof, LOWER_ENVELOPE_Q);
-            Some((quantile / factor).max(LEVEL_FLOOR).sqrt())
-        } else {
-            None
-        };
         let sigma_s = if s_count >= MIN_BIN_CELLS {
             let quantile = quantile_u32_in_place(&mut bin.spatial_keys, LOWER_ENVELOPE_Q);
             Some((quantile / sp_factor).max(LEVEL_FLOOR).sqrt())
         } else {
             None
         };
+        let sigma_t_raw = bin_temporal_sigma(
+            &mut bin.level_keys,
+            &mut bin.pos_level_keys,
+            &mut bin.pos_looks_keys,
+            r_coarse,
+            LEVEL_FLOOR,
+        );
+        let sigma_t = sigma_t_raw.map(|raw| {
+            if raw > 0.0 {
+                raw * temporal_dc_boost(r_coarse, raw, sigma_s)
+            } else {
+                0.0
+            }
+        });
 
         let Some(sigma) = combine_bin_sigmas(sigma_t, sigma_s, cal.alpha_spatial) else {
             continue;
@@ -442,12 +501,28 @@ pub(crate) fn fit_scene_calibrated(
         let luma_norm = (mean_luma / f64::from(CODE_RANGE)).clamp(0.0, 1.0);
         let count = t_count.max(s_count);
 
-        points.push(LumaBinPoint {
+        raw_points.push((luma_norm, sigma, count));
+    }
+
+    let total_bin_cells: usize = raw_points.iter().map(|(_, _, count)| *count).sum();
+    let zero_bin_cells: usize = raw_points
+        .iter()
+        .filter(|(_, sigma, _)| *sigma <= 0.0)
+        .map(|(_, _, count)| *count)
+        .sum();
+    if !raw_points.is_empty() && zero_bin_cells * 2 >= total_bin_cells {
+        return SceneFit::flat(0.0);
+    }
+
+    let points: Vec<LumaBinPoint> = raw_points
+        .into_iter()
+        .filter(|(_, sigma, _)| *sigma > 0.0)
+        .map(|(luma_norm, sigma, count)| LumaBinPoint {
             luma_norm,
             eta: sigma.ln(),
             weight: (count as f64).sqrt(),
-        });
-    }
+        })
+        .collect();
 
     let luma_span = if points.len() >= 2 {
         let min_y = points
@@ -464,21 +539,26 @@ pub(crate) fn fit_scene_calibrated(
     };
 
     if points.len() < MIN_POPULATED_LUMA_BINS || luma_span < MIN_LUMA_SPAN {
-        let sigma_t = if usable_temporal >= MIN_BIN_CELLS {
-            let quantile = quantile_u32_in_place(&mut all_usable_levels, LOWER_ENVELOPE_Q);
-            let median_looks = median_u32_in_place(&mut all_usable_looks);
-            let dof = effective_temporal_dof(f64::from(median_looks), r_coarse);
-            let factor = chi2_quantile_factor(dof, LOWER_ENVELOPE_Q);
-            Some((quantile / factor).max(0.0).sqrt())
-        } else {
-            None
-        };
         let sigma_s = if usable_spatial >= MIN_BIN_CELLS {
             let quantile = quantile_u32_in_place(&mut all_usable_spatial, LOWER_ENVELOPE_Q);
             Some((quantile / sp_factor).max(0.0).sqrt())
         } else {
             None
         };
+        let sigma_t_raw = bin_temporal_sigma(
+            &mut all_usable_levels,
+            &mut all_pos_levels,
+            &mut all_pos_looks,
+            r_coarse,
+            0.0,
+        );
+        let sigma_t = sigma_t_raw.map(|raw| {
+            if raw > 0.0 {
+                raw * temporal_dc_boost(r_coarse, raw, sigma_s)
+            } else {
+                0.0
+            }
+        });
         let sigma_raw = combine_bin_sigmas(sigma_t, sigma_s, cal.alpha_spatial).unwrap_or(0.0);
         let scale = calm_clamp_scale(sigma_raw, calm_weight, cal.scene_calm_sigma);
         let sigma = ((sigma_raw * scale) as f32).min(MAX_SIGMA_CODES);
@@ -703,7 +783,13 @@ fn fit_chroma_stage(
     for bin in &mut bins {
         let t_count = bin.norm_level_keys.len();
         let s_count = bin.norm_spatial_keys.len();
-        let sigma_t_res = if t_count >= MIN_BIN_CELLS {
+        let sigma_s_res = if s_count >= MIN_BIN_CELLS {
+            let quantile = quantile_u32_in_place(&mut bin.norm_spatial_keys, LOWER_ENVELOPE_Q);
+            Some((quantile / sp_factor).max(LEVEL_FLOOR).sqrt())
+        } else {
+            None
+        };
+        let sigma_t_res_raw = if t_count >= MIN_BIN_CELLS {
             let quantile = quantile_u32_in_place(&mut bin.norm_level_keys, LOWER_ENVELOPE_Q);
             let median_looks = median_u32_in_place(&mut bin.looks_keys);
             let dof = effective_temporal_dof(f64::from(median_looks), r_coarse);
@@ -712,12 +798,7 @@ fn fit_chroma_stage(
         } else {
             None
         };
-        let sigma_s_res = if s_count >= MIN_BIN_CELLS {
-            let quantile = quantile_u32_in_place(&mut bin.norm_spatial_keys, LOWER_ENVELOPE_Q);
-            Some((quantile / sp_factor).max(LEVEL_FLOOR).sqrt())
-        } else {
-            None
-        };
+        let sigma_t_res = sigma_t_res_raw.map(|raw| raw * temporal_dc_boost(r_coarse, raw, sigma_s_res));
 
         let Some(sigma_res) = combine_bin_sigmas(sigma_t_res, sigma_s_res, alpha_spatial) else {
             continue;
