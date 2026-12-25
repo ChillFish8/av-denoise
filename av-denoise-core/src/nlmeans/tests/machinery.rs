@@ -4,19 +4,19 @@ use crate::gpu::GpuClient;
 use crate::motion::neighbour_idx_for_k;
 use crate::nlmeans::*;
 use crate::options::*;
-use crate::testing::signals::noisy_copy;
+use crate::testing::models::fbm_texture;
 
 const RADIUS: u32 = 2;
 const SIZE: u32 = 128;
 
-/// A noisy world read at a horizontal offset of `shift` and clamped at the edges.
+/// A textured world read at a horizontal offset of `shift` and clamped at the edges.
 ///
-/// Increasing `shift` by one moves the content one pixel right. Dense 2D noise gives every candidate
-/// offset a distinct SAD, so the block match has one clear minimum at the planted shift. Content that
-/// varies only along x ties every vertical offset, and the tie-break can then let a wrong vertical
-/// offset pass the 1 px checks.
+/// Increasing `shift` by one moves the content one pixel right. Multi-scale 2D fBm gives every
+/// candidate offset a distinct match across all pyramid levels, so the motion pass has one clear
+/// minimum at the planted shift. Content that varies only along x ties every vertical offset, and
+/// the tie-break can then let a wrong vertical offset pass the 1 px checks.
 fn translating_frame(size: u32, shift: i32) -> Vec<f32> {
-    let world = noisy_copy(size, 0.5, 0.2, 777);
+    let world = fbm_texture(size, size, 777);
     let mut frame = vec![0.0f32; (size * size) as usize];
     for y in 0..size {
         for x in 0..size {

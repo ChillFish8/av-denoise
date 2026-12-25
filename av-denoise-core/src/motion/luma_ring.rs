@@ -88,7 +88,7 @@ impl SharedScenePass {
 
         let mut entries = Vec::new();
         for &lag in &self.held {
-            if lag == 0 || lag.unsigned_abs() > span {
+            if lag == 0 || lag.unsigned_abs() > 2 {
                 continue;
             }
             let slice = lag_slice(lag, span);

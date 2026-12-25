@@ -1,56 +1,57 @@
-use super::signals::{correlated_noisy_frame, noisy_field_over};
-use crate::engine::SampleFormat;
-use crate::gpu::GpuClient;
-use crate::motion::global::producer::PairModelProducer;
-use crate::motion::shared::{ModelRing, SharedMotion};
-
-/// Model ring slots, enough for every test front's look-ahead and window.
-const RING_DEPTH: u32 = 32;
+use super::signals::noisy_field_over;
+use crate::tune::tests::fixtures::hashed_unit;
 
 /// The sigma of the texture [pan_clip] slides.
 const TEXTURE_SIGMA: f32 = 24.0 / 255.0;
 
-/// Fits the camera models of a luma stream into a ring that seeded fronts read.
-///
-/// It numbers frames from 0 as a stream starts, as the engine does.
-pub(crate) struct ModelFitter {
-    client: GpuClient,
-    producer: PairModelProducer,
-    next_frame: u32,
-}
+/// Multi-scale lattice spacings for [pan_clip] so the sliding texture carries energy across every
+/// pyramid level instead of collapsing to pure 1-pixel grain.
+const PAN_OCTAVES: [f64; 6] = [2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 
-impl ModelFitter {
-    pub(crate) fn new(client: &GpuClient, width: u32, height: u32) -> Self {
-        let producer = PairModelProducer::new(client, width, height, SampleFormat::F32, RING_DEPTH)
-            .expect("build pair model producer");
+pub(crate) fn fbm_texture(width: u32, height: u32, seed: u32) -> Vec<f32> {
+    let smoothstep = |t: f64| t * t * (3.0 - 2.0 * t);
+    let lattice = |cx: i64, cy: i64, oct_seed: u32| -> f64 {
+        let col = (cx as u32).wrapping_mul(0x8DA6_B343);
+        let row = (cy as u32).wrapping_mul(0xD816_3841);
+        f64::from(hashed_unit(col ^ row, oct_seed))
+    };
+    let sample_octave = |x: f64, y: f64, cell: f64, oct_seed: u32| -> f64 {
+        let gx = x / cell;
+        let gy = y / cell;
+        let x0 = gx.floor() as i64;
+        let y0 = gy.floor() as i64;
+        let tx = smoothstep(gx - x0 as f64);
+        let ty = smoothstep(gy - y0 as f64);
+        let c00 = lattice(x0, y0, oct_seed);
+        let c10 = lattice(x0 + 1, y0, oct_seed);
+        let c01 = lattice(x0, y0 + 1, oct_seed);
+        let c11 = lattice(x0 + 1, y0 + 1, oct_seed);
+        let top = c00 + (c10 - c00) * tx;
+        let bot = c01 + (c11 - c01) * tx;
+        top + (bot - top) * ty
+    };
 
-        Self {
-            client: client.clone(),
-            producer,
-            next_frame: 0,
+    let pixels = (width * height) as usize;
+    let mut raw = Vec::with_capacity(pixels);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = 0.0;
+            for (octave, &cell) in PAN_OCTAVES.iter().enumerate() {
+                let oct_seed = seed.wrapping_add((octave as u32 + 1).wrapping_mul(0x9E37_79B9));
+                sum += sample_octave(f64::from(x), f64::from(y), cell, oct_seed);
+            }
+            raw.push(sum);
         }
     }
 
-    /// The models as a pass that searches luma motion reads them.
-    pub(crate) fn motion(&self) -> SharedMotion {
-        let ring = ModelRing::from_buffer(self.producer.models().clone(), RING_DEPTH);
+    let count = raw.len() as f64;
+    let mean = raw.iter().sum::<f64>() / count;
+    let variance = raw.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count;
+    let scale = f64::from(TEXTURE_SIGMA) / variance.sqrt().max(1e-9);
 
-        SharedMotion {
-            ring,
-            luma_motion: None,
-        }
-    }
-
-    /// Fits the model of the pair ending at the next stream frame, whose luma plane is `luma`.
-    pub(crate) fn fit(&mut self, luma: &[f32]) {
-        let buffer = self.client.upload(luma).expect("upload luma plane");
-        let frame = self.next_frame;
-
-        self.producer
-            .push(&self.client, &buffer, frame)
-            .expect("the pair model fits");
-        self.next_frame += 1;
-    }
+    raw.into_iter()
+        .map(|v| (0.5 + (v - mean) * scale).clamp(0.05, 0.95) as f32)
+        .collect()
 }
 
 /// One frame of a [pan_clip], its luma plane and its interleaved chroma planes.
@@ -88,9 +89,7 @@ pub(crate) fn pan_clip(shape: PanShape, count: usize, seed: u32) -> Vec<PanFrame
     let travel = count as u32 - 1;
     let texture_width = shape.width + shift_x * travel;
     let texture_height = shape.height + shift_y * travel;
-    // The blur scales the variance by 0.375, as [correlated_noisy_frame] documents.
-    let texture_sigma_pre = TEXTURE_SIGMA / 0.375f32.sqrt();
-    let texture = correlated_noisy_frame(texture_width, texture_height, 0.5, texture_sigma_pre, seed);
+    let texture = fbm_texture(texture_width, texture_height, seed);
     let (chroma_width, chroma_height) = shape.chroma_dims();
     let (scale_x, scale_y) = shape.chroma_scale;
 
@@ -195,9 +194,8 @@ pub(crate) struct NeighbourFit {
 /// The confidence every neighbour of a followed pan stays above.
 const CONFIDENT: f32 = 0.8;
 
-/// The share of blocks a followed pan matches, and a missed one stays below.
+/// The share of blocks a followed pan matches.
 const FOLLOWED: f32 = 0.9;
-const MISSED: f32 = 0.5;
 
 /// 1 for each block whose vector is within a pixel of `expected`, otherwise 0.
 pub(crate) fn matched_flags(vectors: &[[i32; 2]], expected: [i32; 2]) -> Vec<f32> {
@@ -218,12 +216,4 @@ pub(crate) fn assert_follows(fits: &[NeighbourFit], label: &str) {
             "{label}: neighbour {neighbour} fits {fit:?}, all {fits:?}"
         );
     }
-}
-
-pub(crate) fn assert_premise_misses(fits: &[NeighbourFit], label: &str) {
-    let missed = fits.iter().any(|fit| fit.matched < MISSED);
-    assert!(
-        missed,
-        "test premise: an unseeded {label} search misses the pan, got {fits:?}"
-    );
 }

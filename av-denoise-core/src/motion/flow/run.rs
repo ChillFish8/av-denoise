@@ -18,15 +18,12 @@ use super::subpixel::run_ic_subpixel;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::motion::MotionCtx;
-use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
-use crate::motion::pass::params::FINE;
+use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::lag_slice;
 
 /// Adjacent-pair bidirectional optical flow engine with on-demand multi-lag composition.
 pub(crate) struct FlowPass {
     guide_layout: GuideLayout,
-    pass_grid: PassGrid,
-    align: StorageAlign,
     guides: GuideRing,
     repeat_scratch: RepeatScratch,
     pm_scratch: PatchMatchScratch,
@@ -52,7 +49,6 @@ impl FlowPass {
     ) -> Result<Self, GpuError> {
         let align = StorageAlign::from_gpu_client(client);
         let guide_layout = GuideLayout::new(width, height);
-        let pass_grid = PassGrid::for_level(width, height, &FINE);
         let grid = fine_motion_ctx(width, height, temporal_radius.max(1), align);
         let ring_depth = ring_depth.max(2);
         let ring_layout = FlowRingLayout::new(&grid, ring_depth, align);
@@ -73,8 +69,6 @@ impl FlowPass {
 
         Ok(Self {
             guide_layout,
-            pass_grid,
-            align,
             guides,
             repeat_scratch,
             pm_scratch,
@@ -103,7 +97,13 @@ impl FlowPass {
     /// Allocates a depth-1, span-4 scratch buffer set for `compose_scene_lags`.
     #[cfg(test)]
     pub(crate) fn alloc_scene_lags(&self, client: &GpuClient) -> Result<ComposedSceneLags, GpuError> {
-        ComposedSceneLags::new(client, &self.pass_grid, self.align)
+        let grid = crate::motion::pass::grid::PassGrid::for_level(
+            self.guide_layout.width,
+            self.guide_layout.height,
+            &crate::motion::pass::params::FINE,
+        );
+        let align = StorageAlign::from_gpu_client(client);
+        ComposedSceneLags::new(client, &grid, align)
     }
 
     /// Ingests frame `frame`'s luma plane, building its Stage 0 guide and solving Stages 1 to 5
@@ -323,7 +323,7 @@ impl FlowPass {
         out: &ComposedSceneLags,
     ) -> Result<(), GpuError> {
         let vec_stride = out.layout.vector_stride();
-        let conf_stride = out.layout.cost_stride();
+        let conf_stride = out.layout.confidence_stride();
         let stats_stride = (out.layout.stats_stride_bytes / WORD_BYTES) as u32;
         let span = out.layout.span();
 

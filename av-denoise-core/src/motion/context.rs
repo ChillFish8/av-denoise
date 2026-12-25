@@ -5,10 +5,13 @@ use crate::engine::align::StorageAlign;
 pub(crate) struct MotionCtx {
     pub blksize: u32,
     pub step: u32,
+    #[cfg(any(test, feature = "bench-api"))]
     pub search_radius: u32,
     /// The search radius of the coarse pass, on the smallest pyramid level.
+    #[cfg(any(test, feature = "bench-api"))]
     pub coarse_search_radius: u32,
     /// How many times wider a coarse block is than the content one fine block covers.
+    #[cfg(any(test, feature = "bench-api"))]
     pub coarse_block_factor: u32,
     pub pyramid_levels: u32,
     pub blocks_x: u32,
@@ -30,11 +33,16 @@ impl MotionCtx {
         height: u32,
         align: StorageAlign,
     ) -> Self {
+        #[cfg(not(any(test, feature = "bench-api")))]
+        let _ = search_radius;
         Self {
             blksize,
             step,
+            #[cfg(any(test, feature = "bench-api"))]
             search_radius,
+            #[cfg(any(test, feature = "bench-api"))]
             coarse_search_radius: search_radius,
+            #[cfg(any(test, feature = "bench-api"))]
             coarse_block_factor: 1,
             pyramid_levels,
             blocks_x: width.div_ceil(step).max(1),
@@ -44,6 +52,7 @@ impl MotionCtx {
     }
 
     /// This geometry with the coarse pass searching `radius` with blocks `block_factor` times wider.
+    #[cfg(any(test, feature = "bench-api"))]
     pub fn with_coarse_search(self, radius: u32, block_factor: u32) -> Self {
         Self {
             coarse_search_radius: radius,
@@ -54,8 +63,12 @@ impl MotionCtx {
 
     /// This block grid with a single pyramid level searching `radius`.
     pub fn single_level(&self, radius: u32) -> Self {
+        #[cfg(not(any(test, feature = "bench-api")))]
+        let _ = radius;
         Self {
+            #[cfg(any(test, feature = "bench-api"))]
             search_radius: radius,
+            #[cfg(any(test, feature = "bench-api"))]
             coarse_search_radius: radius,
             pyramid_levels: 1,
             ..self.clone()
@@ -93,20 +106,16 @@ impl MotionCtx {
     }
 
     /// The unpadded `i32` count of one pair-field direction, two per block.
+    #[cfg(test)]
     pub(crate) fn pair_direction_len(&self) -> u32 {
         self.blocks_x * self.blocks_y * 2
     }
 
     /// The per-direction pair-field stride in bytes, padded to the alignment.
+    #[cfg(test)]
     pub(crate) fn pair_direction_bytes(&self) -> u64 {
         let unpadded = self.pair_direction_len() as u64 * size_of::<i32>() as u64;
         self.align.pad_bytes(unpadded)
-    }
-
-    /// [Self::pair_direction_bytes] in `i32` elements.
-    #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-    pub(crate) fn pair_direction_stride(&self) -> u32 {
-        (self.pair_direction_bytes() / size_of::<i32>() as u64) as u32
     }
 }
 

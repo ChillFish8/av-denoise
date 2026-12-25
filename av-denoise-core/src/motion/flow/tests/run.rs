@@ -294,3 +294,36 @@ fn flow_pass_handles_odd_dimensions_and_4k_l4_layout() {
     let pass_4k = FlowPass::new(&client, 3840, 2160, 2, 4, FlowParams::default()).expect("4k");
     assert!(pass_4k.guide_layout().has_l4());
 }
+
+#[test]
+fn flow_pass_static_flat_high_grain_does_not_false_cut() {
+    use crate::testing::signals::noisy_field_over;
+
+    let client = test_gpu_client();
+    let (width, height) = (160u32, 160u32);
+    let flat_clean = vec![0.5f32; (width * height) as usize];
+    let mut pass = FlowPass::new(&client, width, height, 2, 8, FlowParams::default()).expect("flat");
+    for frame in 0..3u64 {
+        let noisy = noisy_field_over(&flat_clean, width, height, 0.06, 100 + frame as u32);
+        let buf = client.upload(&noisy).expect("upload flat");
+        pass.add_frame(&client, frame, &buf).expect("add flat");
+    }
+
+    let slot = pass.pair_slot(1).expect("slot 1") as usize;
+    let flags: Vec<u32> = client.read(pass.pair_ring().flags).expect("flags flat");
+    let flag_stride = pass.pair_ring().layout.flags_stride_words() as usize;
+    let conf: Vec<f32> = client.read(pass.pair_ring().conf_fwd).expect("conf flat");
+    let conf_stride = pass.pair_ring().layout.conf_stride_words() as usize;
+    let conf_slice = &conf[slot * conf_stride..(slot + 1) * conf_stride];
+    let pos_share = conf_slice.iter().filter(|&&c| c > 0.25).count() as f32 / conf_slice.len() as f32;
+
+    assert_eq!(
+        flags[slot * flag_stride] & PAIR_FLAG_CUT,
+        0,
+        "static flat high-grain clip must not false-cut"
+    );
+    assert!(
+        pos_share > 0.50,
+        "static flat high-grain clip must keep high confident share, got {pos_share}"
+    );
+}

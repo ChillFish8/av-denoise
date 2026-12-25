@@ -1,8 +1,6 @@
 use super::{MOTION_PARITY_SIZES, hashed_values};
-use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::gpu::{WORD_BYTES, aligned_slot_words};
-use crate::motion::MODEL_WORDS;
 use crate::motion::chroma_map::Subsampling;
 use crate::motion::context::{
     MotionCtx,
@@ -10,11 +8,10 @@ use crate::motion::context::{
     mv_field_byte_offset,
     pair_direction_byte_offset,
 };
-use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::{LumaMotionRing, RingRole};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::PAIR_STATS_WORDS;
-use crate::motion::shared::{ModelRing, SharedMotion};
+use crate::motion::shared::SharedMotion;
 use crate::testing::test_gpu_client;
 
 const ALIGNMENTS: [u64; 6] = [4, 16, 32, 64, 128, 256];
@@ -137,31 +134,13 @@ fn gpu_luma_ring_tags_window_and_reading_slots() {
 }
 
 #[test]
-fn gpu_model_ring_and_shared_motion_track_roles_and_reset() {
+fn gpu_shared_motion_tracks_roles_and_reset() {
     let gpu = test_gpu_client();
     let align = StorageAlign::from_gpu_client(&gpu);
-    let depth = 5;
-    let model_ring = ModelRing::new(&gpu, depth).expect("model ring allocates");
-
-    assert_eq!(model_ring.depth(), depth);
-    assert_eq!(model_ring.words(), (depth * MODEL_WORDS) as usize);
-    assert_eq!(model_ring.slot(7), 2);
-
-    let initial: Vec<f32> = gpu.read(model_ring.buffer()).expect("model ring reads back");
-    let expected_zeroes = vec![0.0_f32; model_ring.words()];
-    assert_eq!(initial, expected_zeroes);
-
-    let producer = PairModelProducer::new(&gpu, 64, 48, SampleFormat::U8, depth);
-    let producer = producer.expect("pair model producer allocates");
-    let models_buffer = producer.models().clone();
-    let wrapped = ModelRing::from_buffer(models_buffer, depth);
-    assert_eq!(wrapped.words(), model_ring.words());
 
     let luma_ring = test_ring(align);
-    let (luma, chroma) = SharedMotion::pair(wrapped, Some(luma_ring.clone()));
+    let (luma, chroma) = SharedMotion::pair(Some(luma_ring.clone()));
 
-    assert_eq!(luma.ring.depth(), depth);
-    assert_eq!(chroma.ring.depth(), depth);
     assert!(!luma.reads_luma_motion());
     assert!(chroma.reads_luma_motion());
     assert!(matches!(luma.luma_motion, Some(RingRole::Writer(_))));

@@ -2,6 +2,7 @@
 pub(crate) const PAIR_FLAG_CUT: u32 = 1 << 0;
 
 /// Pair flag bit marking a held repeat frame with zero motion.
+#[cfg(test)]
 pub(crate) const PAIR_FLAG_REPEAT: u32 = 1 << 1;
 
 /// Pair stats word index holding accumulated pair flags.

@@ -3,14 +3,7 @@ mod copy;
 mod grain;
 mod io;
 mod motion;
-mod motion_cut;
-mod motion_fine;
-mod motion_fit;
 mod motion_match;
-mod motion_pass;
-mod motion_producer;
-mod motion_search;
-mod motion_stats;
 mod nlmeans_bilateral;
 mod nlmeans_chain;
 mod nlmeans_memory;
@@ -35,7 +28,6 @@ pub const SEARCH_RADIUS: u32 = 2;
 pub const Q_X: i32 = 1;
 pub const Q_Y: i32 = 0;
 pub const BILATERAL_SIGMA_R: f32 = 0.02;
-pub const PAN: usize = 5;
 
 /// The logical channel count and row label of each channel mode.
 pub const CHANNELS: &[(u32, &str)] = &[(1, "luma"), (2, "chroma")];
@@ -48,9 +40,6 @@ const WARMUPS: usize = 10;
 
 /// Back-to-back dispatches in one profile window, one row each.
 const DISPATCHES: [u32; 3] = [1, 2, 8];
-
-/// The spread of the stats bench's grain, 8 code values in 8 bits.
-const GRAIN_SPREAD: f32 = 8.0 / 255.0;
 
 const NAME_WIDTH: usize = 44;
 const TIME_WIDTH: usize = 12;
@@ -127,27 +116,6 @@ pub fn window_noise_words() -> Vec<f32> {
     let words = values.to_words();
 
     words.to_vec()
-}
-
-/// A textured 1080p plane moved right by `shift` pixels, with uniform grain from `seed`.
-pub fn grained_plane(shift: usize, seed: u32) -> Vec<f32> {
-    let mut data = Vec::with_capacity((WIDTH * HEIGHT) as usize);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let source_x = x as f32 - shift as f32;
-            let coarse = (source_x * 0.05).sin() * (y as f32 * 0.03).cos();
-            let fine = (source_x * 0.31).cos() * (y as f32 * 0.23).sin();
-            let base = 0.5 + 0.2 * coarse + 0.05 * fine;
-            let index = y * WIDTH + x;
-            let seed_mix = seed.wrapping_mul(0x9E37_79B9);
-            let keyed = index ^ seed_mix;
-            let mixed = keyed.wrapping_mul(2_654_435_761);
-            let unit = mixed as f32 / u32::MAX as f32 - 0.5;
-            data.push(base + unit * GRAIN_SPREAD);
-        }
-    }
-
-    data
 }
 
 thread_local! {
@@ -306,15 +274,8 @@ const SUITES: &[(&str, SuiteFn)] = &[
     ("noise", noise::run_all),
     ("motion", motion::run_all),
     ("motion_match", motion_match::run_all),
-    ("motion_pass", motion_pass::run_all),
-    ("motion_stats", motion_stats::run_all),
-    ("motion_search", motion_search::run_all),
-    ("motion_fine", motion_fine::run_all),
-    ("motion_cut", motion_cut::run_all),
     ("copy", copy::run_all),
-    ("motion_fit", motion_fit::run_all),
     ("collab", collab::run_all),
-    ("motion_producer", motion_producer::run_all),
     ("grain", grain::run_all),
     ("nlmeans_pixel", nlmeans_pixel::run_all),
     ("nlmeans_window", nlmeans_window::run_all),

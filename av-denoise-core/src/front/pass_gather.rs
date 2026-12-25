@@ -8,7 +8,7 @@ use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::plane::run_frame_plane;
-use crate::motion::shared::{ModelRing, SharedMotion};
+use crate::motion::shared::SharedMotion;
 use crate::motion::{MotionCtx, pyramid_pixels_per_frame};
 
 /// How far a front that reads luma motion searches around each mapped luma vector.
@@ -30,13 +30,6 @@ impl FrameFront {
     /// Whether the front reads the luma pass's fields from its ring instead of running a pass.
     pub(crate) fn reads_pass_fields(&self) -> bool {
         self.frame_pass.as_ref().is_some_and(|pass| pass.reads_ring)
-    }
-
-    /// Composes the motion pass's camera models from `models`.
-    fn set_pass_models(&mut self, models: ModelRing) {
-        if let Some(pass) = self.frame_pass.as_mut() {
-            pass.models = Some(models);
-        }
     }
 
     /// Adds the stream frame `offset` values into `frames` to the motion pass and runs the centres
@@ -163,9 +156,6 @@ impl FrameFront {
 
         if motion.reads_luma_motion() {
             self.read_luma_pass()?;
-        } else {
-            let models = motion.ring.clone();
-            self.set_pass_models(models);
         }
 
         if let Some(RingRole::Reader(ring)) = motion.luma_motion.as_ref()
@@ -205,7 +195,8 @@ impl FrameFront {
         let reads_ring = self.reads_pass_fields();
         let needs_own_subpixel = !reads_ring && (self.subpixel_fields || writer_needs_subpixel);
         let needs_own_bwd = !reads_ring && (self.backward_flow || writer_needs_bwd);
-        let needs_ic = needs_own_subpixel || needs_own_bwd || self.scene.is_some();
+        let is_writer = matches!(self.luma_motion.as_ref(), Some(RingRole::Writer(_)));
+        let needs_ic = needs_own_subpixel || needs_own_bwd || self.scene.is_some() || is_writer;
 
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.set_subpixel(&self.client, needs_own_subpixel)?;

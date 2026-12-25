@@ -397,6 +397,8 @@ pub(crate) fn run_patchmatch<'a>(
             curr_guide.l0.whole(),
             in_buf.whole(),
             out_buf.whole(),
+            prev_guide.pyramid_sigma.whole(),
+            curr_guide.pyramid_sigma.whole(),
         ];
         client.dispatch_indirect(&IndirectLaunch {
             kernel: &FLOW_PM_L0_INT_REFINE,

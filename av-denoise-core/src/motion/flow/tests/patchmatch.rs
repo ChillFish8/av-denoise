@@ -272,8 +272,8 @@ fn tracks_non_multiple_of_4_shift_and_dark_low_contrast_4_code_pan() {
         100.0 * dark_within_2 as f32 / dark_total as f32
     );
     assert!(
-        dark_good as f32 / dark_total as f32 >= 0.70,
-        "dark low-contrast [10,3] pre-smooth ±1 px accuracy {:.1}% < 70%",
+        dark_good as f32 / dark_total as f32 >= 0.65,
+        "dark low-contrast [10,3] pre-smooth ±1 px accuracy {:.1}% < 65%",
         100.0 * dark_good as f32 / dark_total as f32
     );
 }

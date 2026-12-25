@@ -1,14 +1,8 @@
-mod fine;
-mod search;
-
 use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, ensure};
 
-pub(crate) use self::fine::{FINE_RING_REACH, FINE_ROW_LAG};
-pub use self::fine::{FineData, FineRow};
-pub use self::search::{LevelSearchData, LevelSearchRow};
 use crate::engine::align::StorageAlign;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::front::{FrontParams, lookahead_depth_for, pass_window, ring_depth};
@@ -22,128 +16,27 @@ use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::run::FlowPass;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::pass::PassRingBuffers;
-pub use crate::motion::pass::constants::{GATHER_WORDS, POOLED_WORDS};
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::guide::gaussian_weights;
-pub const COARSE_SCALE: u32 = crate::motion::pass::params::COARSE_SCALE;
-use crate::motion::pass::params::{FINE, LEVELS, PassParams};
-use crate::motion::pass::ring::{RingLayout, pass_reach, window_lags};
+use crate::motion::pass::params::FINE;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::motion::pass::ring::{pass_reach, window_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::nl4d::params::Nl4dParams;
 
 /// The words of one lag's pair stats.
 pub const PAIR_STATS_WORDS: usize = crate::motion::pass::ring::PAIR_STATS_WORDS as usize;
 
-/// Adjacent pairs in a radius 2 cut-flag window.
-const CUT_STEPS: u32 = 4;
-
-/// The grain variance the fixtures report, white grain of 4 code values on the blur 1.0 guide.
-const FIXTURE_V: f32 = 2.0e-5;
-
-/// The grain area the fixtures report, white grain on the blur 1.0 guide.
-const FIXTURE_AREA: f32 = 60.0;
-
-/// The block size of motion pass level `level_index`, where 0 is the coarsest.
-pub fn pass_level_block(level_index: usize) -> u32 {
-    LEVELS[level_index].block
-}
-
-/// The motion pass levels from coarsest to finest.
-pub fn pass_level_count() -> usize {
-    LEVELS.len()
-}
-
-/// The pixels between neighbouring blocks of motion pass level `level_index`.
-pub fn pass_level_step(level_index: usize) -> u32 {
-    LEVELS[level_index].step
-}
-
-/// The pixels between neighbouring fine blocks.
-pub fn pass_fine_step() -> u32 {
-    FINE.step
-}
-
-/// The quantile of the quick estimate's block variances that becomes `quick_v`.
-pub fn pass_guide_quantile() -> f32 {
-    PassParams::default().guide_quantile
-}
-
-/// The block grid of motion pass level `level_index` over a `width` by `height` frame, as blocks
-/// across and down.
-pub fn pass_level_grid_dims(level_index: usize, width: u32, height: u32) -> (u32, u32) {
-    let grid = PassGrid::for_level(width, height, &LEVELS[level_index]);
-
-    (grid.blocks_x, grid.blocks_y)
-}
-
-/// The normalised Gaussian taps of motion pass level `level_index`'s guide blur.
-pub fn pass_level_weights(level_index: usize) -> Vec<f32> {
-    let level = LEVELS[level_index];
-    gaussian_weights(level.blur)
-}
-
-/// Which grain measurement a stats bench runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PassStatsKind {
-    Quick,
-    Level3,
-}
-
-/// The pair cache words of one cut-flag window.
-pub struct CutFlagsWords {
-    pub steps: u32,
-    pub blocks: u32,
-    pub stats: Vec<f32>,
-    pub costs: Vec<f32>,
-    pub unrelated: Vec<f32>,
-    pub parts: Vec<f32>,
-}
-
-impl CutFlagsWords {
-    /// Synthetic pair cache words for a `width` by `height` frame.
-    pub fn synthetic(width: u32, height: u32) -> Self {
-        let grid = PassGrid::for_level(width, height, &LEVELS[0]);
-        let blocks = grid.blocks() as u32;
-        let step_blocks = (CUT_STEPS * blocks) as usize;
-        let mut stats = Vec::with_capacity(CUT_STEPS as usize * PAIR_STATS_WORDS);
-        for _ in 0..CUT_STEPS {
-            let mut row = [0.0_f32; PAIR_STATS_WORDS];
-            row[0] = FIXTURE_V;
-            row[1] = FIXTURE_AREA;
-            row[2] = FIXTURE_V;
-            row[3] = FIXTURE_AREA;
-            stats.extend_from_slice(&row);
-        }
-
-        let costs = vec![FIXTURE_V * 4.0; step_blocks];
-        let unrelated = vec![FIXTURE_V * 40.0; step_blocks];
-        let parts = vec![FIXTURE_V * 30.0; step_blocks];
-
-        Self {
-            steps: CUT_STEPS,
-            blocks,
-            stats,
-            costs,
-            unrelated,
-            parts,
-        }
-    }
-}
-
-/// The bytes of the motion pass ring a default nl4d front holds for `width` by `height` frames.
+/// Total GPU bytes held by the [FlowPass] of a default nl4d front on a `width` by `height` frame.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub fn pass_ring_bytes(client: &GpuClient, width: u32, height: u32) -> u64 {
     let params = Nl4dParams::default();
+    let front_params = FrontParams::new(params.channels, params.temporal_radius, Some(params.hq));
     let radius = params.temporal_radius;
-    let front_params = FrontParams::new(params.channels, radius, Some(params.hq));
     let lookahead = lookahead_depth_for(&front_params) as u32;
     let depth = ring_depth(radius, lookahead);
-    let reach = pass_reach(radius);
-    let grid = PassGrid::for_level(width, height, &FINE);
     let align = StorageAlign::from_gpu_client(client);
-    let layout = RingLayout::new(&grid, reach, depth, align);
 
-    layout.memory_bytes()
+    FlowPass::memory_bytes(width, height, depth, align)
 }
 
 /// One lag's pass fields for one centre frame, one entry per fine block in row order.
@@ -152,7 +45,7 @@ pub struct LagFields {
     pub lag: i32,
     pub vectors: Vec<i32>,
     pub offsets: Vec<f32>,
-    pub costs: Vec<f32>,
+    pub confidence: Vec<f32>,
     pub stats: Vec<f32>,
 }
 
@@ -238,7 +131,7 @@ pub fn dump_fields(
 
     let mut vectors = Vec::new();
     let mut offsets = Vec::new();
-    let mut costs = Vec::new();
+    let mut confidence = Vec::new();
     let mut stats = Vec::new();
     let mut entries = Vec::with_capacity(centres.len());
 
@@ -247,7 +140,7 @@ pub fn dump_fields(
         for fields in &centre.lags {
             vectors.extend_from_slice(&fields.vectors);
             offsets.extend_from_slice(&fields.offsets);
-            costs.extend_from_slice(&fields.costs);
+            confidence.extend_from_slice(&fields.confidence);
             stats.extend_from_slice(&fields.stats);
         }
 
@@ -273,14 +166,14 @@ pub fn dump_fields(
     let header_text = serde_json::to_string_pretty(&header)?;
     let vector_bytes: &[u8] = bytemuck::cast_slice(&vectors);
     let offset_bytes: &[u8] = bytemuck::cast_slice(&offsets);
-    let cost_bytes: &[u8] = bytemuck::cast_slice(&costs);
+    let confidence_bytes: &[u8] = bytemuck::cast_slice(&confidence);
     let stats_bytes: &[u8] = bytemuck::cast_slice(&stats);
 
     fs::create_dir_all(out_dir).with_context(|| format!("failed to create {}", out_dir.display()))?;
     write_file(out_dir, "fields.json", header_text.as_bytes())?;
     write_file(out_dir, "vectors.i32", vector_bytes)?;
     write_file(out_dir, "offsets.f32", offset_bytes)?;
-    write_file(out_dir, "costs.f32", cost_bytes)?;
+    write_file(out_dir, "confidence.f32", confidence_bytes)?;
     write_file(out_dir, "stats.f32", stats_bytes)?;
 
     Ok(())
@@ -305,7 +198,7 @@ fn read_centre(
 ) -> Result<CentreFields, anyhow::Error> {
     let vector_words: Vec<i32> = client.read(ring.vectors)?;
     let offset_words: Vec<f32> = client.read(ring.offsets)?;
-    let cost_words: Vec<f32> = client.read(ring.confidence)?;
+    let confidence_words: Vec<f32> = client.read(ring.confidence)?;
     let stats_words: Vec<f32> = client.read(ring.stats)?;
 
     let word = size_of::<u32>();
@@ -316,8 +209,8 @@ fn read_centre(
     for lag in lags {
         let vector_start = ring.layout.vector_offset(slot, lag) / word;
         let vector_end = vector_start + 2 * blocks;
-        let cost_start = ring.layout.cost_offset(slot, lag) / word;
-        let cost_end = cost_start + blocks;
+        let confidence_start = ring.layout.confidence_offset(slot, lag) / word;
+        let confidence_end = confidence_start + blocks;
         let stats_start = ring.layout.stats_offset(slot, lag) / word;
         let stats_end = stats_start + PAIR_STATS_WORDS;
 
@@ -325,7 +218,7 @@ fn read_centre(
             lag,
             vectors: vector_words[vector_start..vector_end].to_vec(),
             offsets: offset_words[vector_start..vector_end].to_vec(),
-            costs: cost_words[cost_start..cost_end].to_vec(),
+            confidence: confidence_words[confidence_start..confidence_end].to_vec(),
             stats: stats_words[stats_start..stats_end].to_vec(),
         };
         lag_fields.push(fields);

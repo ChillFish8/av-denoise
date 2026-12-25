@@ -1,10 +1,6 @@
-use crate::engine::SampleFormat;
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::global::producer::PairModelProducer;
-use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::neighbour_idx_for_k;
-use crate::motion::shared::{ModelRing, SharedMotion};
 use crate::nl4d::Nl4dParams;
 use crate::options::{ChannelMode, HqParams};
 use crate::testing::signals::seeded_unit_gaussian;
@@ -83,46 +79,6 @@ pub(super) fn upload_gpu_planes(client: &GpuClient, interleaved: &[f32], channel
     }
 
     buffers
-}
-
-pub(super) struct GpuModelFitter {
-    client: GpuClient,
-    producer: PairModelProducer,
-    ring: ModelRing,
-    next_frame: u32,
-}
-
-impl GpuModelFitter {
-    pub(super) fn new(client: &GpuClient, width: u32, height: u32) -> Self {
-        let depth = 32;
-        let producer =
-            PairModelProducer::new(client, width, height, SampleFormat::F32, depth).expect("model producer");
-        let ring = ModelRing::from_buffer(producer.models().clone(), depth);
-
-        Self {
-            client: client.clone(),
-            producer,
-            ring,
-            next_frame: 0,
-        }
-    }
-
-    pub(super) fn motion(&self) -> SharedMotion {
-        let (motion, _) = SharedMotion::pair(self.ring.clone(), None);
-        motion
-    }
-
-    pub(super) fn motion_pair(&self, luma_ring: LumaMotionRing) -> (SharedMotion, SharedMotion) {
-        SharedMotion::pair(self.ring.clone(), Some(luma_ring))
-    }
-
-    pub(super) fn fit(&mut self, luma: &[f32]) {
-        let buffer = self.client.upload(luma).expect("upload luma");
-        self.producer
-            .push(&self.client, &buffer, self.next_frame)
-            .expect("model push");
-        self.next_frame += 1;
-    }
 }
 
 /// A ring of `2 * radius + 1` frames with the centre frame at physical slot `radius`.

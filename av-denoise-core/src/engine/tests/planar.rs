@@ -12,7 +12,6 @@ use crate::engine::planar::{
     GRAY_WARNING,
     build_colour_blocks,
     build_luma_motion_ring,
-    build_pair_model_producer,
     build_pass,
     stream_warning,
 };
@@ -30,8 +29,6 @@ use crate::engine::{
 };
 use crate::error::Error;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::motion::global::producer::PairModelProducer;
-use crate::motion::shared::SharedMotion;
 use crate::nl4d::Nl4dOptions;
 use crate::nlmeans::{NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions};
 use crate::noise::colour::ColourGrid;
@@ -169,19 +166,17 @@ fn build(client: &GpuClient, spec: &EngineSpec) -> Result<Box<dyn Engine>, Error
     spec.build(client, default_kernels)
 }
 
-/// A pass engine that reads the camera models a producer fits from the clip's luma, and the block
-/// colour of the clip's frames, as the passes of a merged engine do.
+/// A pass engine that reads the block colour of the clip's frames, as the passes of a merged engine
+/// do.
 struct SeededPass {
-    client: GpuClient,
     pass: FramePass,
-    producer: Option<PairModelProducer>,
     colour: Option<ColourBlocks>,
     /// The clip's planes, by stream frame.
     planes: Vec<Vec<GpuBuffer>>,
 }
 
 impl SeededPass {
-    /// Fits the model and measures the block colour of the frame the pass takes next.
+    /// Measures the block colour of the frame the pass takes next.
     fn fit(&mut self) -> Result<(), Error> {
         let frame = self.pass.next_frame();
         let handles = &self.planes[frame as usize];
@@ -191,28 +186,18 @@ impl SeededPass {
             colour.queue(trio, frame)?;
         }
 
-        let Some(producer) = self.producer.as_mut() else {
-            return Ok(());
-        };
-
-        producer.push(&self.client, &handles[0], frame)?;
         Ok(())
     }
 }
 
-/// The pass of `spec` cleaning luma when `luma`, otherwise chroma, fed the models of `clip`.
+/// The pass of `spec` cleaning luma when `luma`, otherwise chroma.
 fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes]) -> SeededPass {
     let (luma_pass, chroma_pass) = spec.passes();
     let pass = if luma { luma_pass } else { chroma_pass };
     let pass = pass.expect("the spec has this pass");
 
-    let (producer, ring) = build_pair_model_producer(client, spec).expect("the producer builds");
-    let motion = ring.map(|ring| {
-        let (luma_motion, _) = SharedMotion::pair(ring, None);
-        luma_motion
-    });
     let kernels = EngineKernels::default();
-    let mut pass = build_pass(client, &pass, kernels, motion, false).expect("build pass");
+    let mut pass = build_pass(client, &pass, kernels, None, false).expect("build pass");
 
     let colour = build_colour_blocks(client, spec).expect("colour blocks");
     if let Some(blocks) = colour.as_ref() {
@@ -227,13 +212,7 @@ fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes
 
     let planes = clip.iter().map(|frame| upload(client, frame)).collect();
 
-    SeededPass {
-        client: client.clone(),
-        pass,
-        producer,
-        colour,
-        planes,
-    }
+    SeededPass { pass, colour, planes }
 }
 
 fn to_codes(samples: &[f32]) -> Vec<u8> {

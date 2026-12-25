@@ -9,7 +9,6 @@ use crate::motion::flow::run::FlowPass;
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::ring::{PAIR_STATS_WORDS, pass_reach};
-use crate::motion::shared::ModelRing;
 
 /// Extra pair slots kept beyond the active window and lookahead so `±2` scene lags stay resident.
 const FLOW_RING_MARGIN: u32 = 4;
@@ -147,9 +146,6 @@ pub(crate) struct FramePass {
     subpixel: Option<GpuBuffer>,
     /// The vectors a look-ahead noise reading follows, one field on the fine grid.
     pub(super) reading_vectors: GpuBuffer,
-    /// Legacy camera model ring placeholder (removed in Task 9).
-    #[expect(dead_code, reason = "retired with PairModelProducer in Task 9")]
-    pub(super) models: Option<ModelRing>,
 }
 
 impl FramePass {
@@ -194,7 +190,6 @@ impl FramePass {
             vectors,
             subpixel: None,
             reading_vectors,
-            models: None,
         })
     }
 

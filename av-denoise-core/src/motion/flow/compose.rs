@@ -4,6 +4,7 @@ use super::ring::FlowRingBuffers;
 use crate::engine::align::StorageAlign;
 use crate::gpu::shader_index::FLOW_COMPOSE_LAGS;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
+#[cfg(any(test, feature = "bench-api"))]
 use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::ring::RingLayout;
@@ -161,6 +162,7 @@ impl ComposedSceneLags {
         })
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn as_pass_ring(&self) -> PassRingBuffers<'_> {
         PassRingBuffers {
             vectors: &self.vectors,

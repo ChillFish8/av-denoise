@@ -3,10 +3,8 @@ use std::time::{Duration, Instant};
 
 use av_denoise_core::bench_api::flow_run::BenchFlowRun;
 use av_denoise_core::bench_api::io::GpuClient;
-use av_denoise_core::bench_api::motion::BenchPairModelProducer;
-use av_denoise_core::bench_api::motion_pass_run::BenchPassRun;
 use av_denoise_core::bench_api::{ChannelMode, Device, HostIo, NlmDenoiser, NlmParams};
-use av_denoise_core::{HqParams, PrefilterMode, SampleFormat};
+use av_denoise_core::{HqParams, PrefilterMode};
 use clap::Parser;
 
 const WIDTH: u32 = 1920;
@@ -17,8 +15,7 @@ const WARMUP_PIPELINE: usize = 2;
 const ITERS_PIPELINE: usize = 200;
 
 const TEMPORAL_RADIUS: u32 = 1;
-const PRODUCER_RING_DEPTH: u32 = 8;
-const PRODUCER_PAN: usize = 6;
+const FLOW_PAN: usize = 6;
 
 fn make_synthetic_frame(width: u32, height: u32, channels: u32) -> Vec<f32> {
     let mut data = Vec::with_capacity((width * height * channels) as usize);
@@ -143,46 +140,6 @@ fn bench_eager(
     })
 }
 
-fn panned(frame: &[f32]) -> Vec<f32> {
-    let width = WIDTH as usize;
-    let mut moved = Vec::with_capacity(frame.len());
-    for row in frame.chunks(width) {
-        for x in 0..width {
-            let source = x.saturating_sub(PRODUCER_PAN);
-            moved.push(row[source]);
-        }
-    }
-
-    moved
-}
-
-fn bench_pair_model_producer(client: &GpuClient, backend: &str) -> BenchResult {
-    let mut producer =
-        BenchPairModelProducer::new(client, WIDTH, HEIGHT, SampleFormat::F32, PRODUCER_RING_DEPTH)
-            .expect("producer init");
-
-    let still = make_synthetic_frame(WIDTH, HEIGHT, 1);
-    let moved = panned(&still);
-    let buffers = [
-        client.upload(&still).expect("upload still"),
-        client.upload(&moved).expect("upload moved"),
-    ];
-    let mut frame = 0u32;
-
-    run_pipeline_bench(
-        "pair_model_producer_1080p",
-        backend,
-        client,
-        WARMUP_PIPELINE,
-        ITERS_PIPELINE,
-        || {
-            let plane = &buffers[frame as usize % buffers.len()];
-            producer.push(client, plane, frame).unwrap();
-            frame += 1;
-        },
-    )
-}
-
 fn run_pipelines(backend: &str, client: &GpuClient) {
     println!();
     println!("--- {backend}: temporal pipeline (with vs without MC) ---");
@@ -221,42 +178,6 @@ fn run_mc_radius_comparison(backend: &str, client: &GpuClient) {
     println!();
 }
 
-fn run_producer(backend: &str, client: &GpuClient) {
-    println!();
-    println!("--- {backend}: pair model producer ---");
-
-    let result = bench_pair_model_producer(client, backend);
-    result.print();
-}
-
-fn bench_pass_run(client: &GpuClient, backend: &str) -> BenchResult {
-    let still = make_synthetic_frame(WIDTH, HEIGHT, 1);
-    let moved = panned(&still);
-    let frames = [still.as_slice(), moved.as_slice()];
-    let cube_threads = client.properties().max_workgroup_size[0].min(256);
-    let mut fixture =
-        BenchPassRun::new(client, WIDTH, HEIGHT, &frames, cube_threads).expect("the motion pass builds");
-
-    run_pipeline_bench(
-        "pass_run/1080p/radius2",
-        backend,
-        client,
-        WARMUP_PIPELINE,
-        ITERS_PIPELINE,
-        || {
-            fixture.launch(client).unwrap();
-        },
-    )
-}
-
-fn run_pass(backend: &str, client: &GpuClient) {
-    println!();
-    println!("--- {backend}: shared motion pass ---");
-
-    let result = bench_pass_run(client, backend);
-    result.print();
-}
-
 fn bench_flow_run(
     client: &GpuClient,
     backend: &str,
@@ -269,7 +190,7 @@ fn bench_flow_run(
     let mut moved = Vec::with_capacity(still.len());
     for row in still.chunks(width as usize) {
         for x in 0..width as usize {
-            moved.push(row[x.saturating_sub(PRODUCER_PAN)]);
+            moved.push(row[x.saturating_sub(FLOW_PAN)]);
         }
     }
     let frames = [still.as_slice(), moved.as_slice()];
@@ -295,8 +216,6 @@ fn run_flow(backend: &str, client: &GpuClient) {
 }
 
 fn run_all(backend: &str, client: &GpuClient) {
-    run_producer(backend, client);
-    run_pass(backend, client);
     run_flow(backend, client);
     run_pipelines(backend, client);
     run_mc_radius_comparison(backend, client);

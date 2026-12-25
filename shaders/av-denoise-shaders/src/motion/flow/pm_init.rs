@@ -1,7 +1,6 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::repeat::{STATE_HAS_NON_REPEAT, STATE_LAST_NON_REPEAT_SLOT};
 #[cfg(target_arch = "spirv")]
 use super::ternary_census_dist;
 #[cfg(target_arch = "spirv")]
@@ -30,8 +29,8 @@ const TGT_LEN: usize = (TGT_SIDE * TGT_SIDE) as usize;
 const INV_CENSUS_3X3: f32 = 1.0 / 288.0;
 
 /// Small per-coarse-pixel L1 magnitude tie-breaker in `flow_pm_init_coarse` so flat/periodic
-/// regions prefer small displacements over random far-away noise dips.
-const COARSE_MAG_PENALTY: f32 = 0.002;
+/// and 1D-aperture regions prefer small displacements over random far-away noise dips.
+const COARSE_MAG_PENALTY: f32 = 0.0003;
 
 /// Reciprocal of 9 for 3x3 patch averages.
 const INV_9: f32 = 1.0 / 9.0;
@@ -256,9 +255,9 @@ pub fn flow_pm_init_coarse(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] ring_flow_fwd: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] ring_flow_bwd: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] repeat_state: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] _ring_flow_fwd: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] _ring_flow_bwd: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] _repeat_state: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flow: &mut [f32],
     #[spirv(workgroup)] ref_luma: &mut [f32; REF_LEN],
     #[spirv(workgroup)] ref_census: &mut [u32; REF_LEN],
@@ -359,54 +358,6 @@ pub fn flow_pm_init_coarse(
         vy += 1;
     }
 
-    if read_unchecked(repeat_state, STATE_HAS_NON_REPEAT) != 0 {
-        let prev_slot = read_unchecked(repeat_state, STATE_LAST_NON_REPEAT_SLOT);
-        let l1_x = ((px as f32 + 0.5) * (push.level_scale * 0.25)) as u32;
-        let l1_y = ((py as f32 + 0.5) * (push.level_scale * 0.25)) as u32;
-        let cl1_x = l1_x.min(push.l1_width - 1);
-        let cl1_y = l1_y.min(push.l1_height - 1);
-        let ring_idx = prev_slot * push.flow_stride_words + (cl1_y * push.l1_width + cl1_x) * 2;
-        let (rx_val, ry_val) = if dir == 0 {
-            (
-                read_unchecked(ring_flow_fwd, ring_idx),
-                read_unchecked(ring_flow_fwd, ring_idx + 1),
-            )
-        } else {
-            (
-                read_unchecked(ring_flow_bwd, ring_idx),
-                read_unchecked(ring_flow_bwd, ring_idx + 1),
-            )
-        };
-        let inv_scale = 1.0 / push.level_scale;
-        let tvx = to_i32_fast(fround(rx_val * inv_scale));
-        let tvy = to_i32_fast(fround(ry_val * inv_scale));
-        let cost = eval_patch_cost_global(
-            dir,
-            prev_luma,
-            prev_census,
-            curr_luma,
-            curr_census,
-            push.width,
-            push.height,
-            push.level_offset,
-            px as i32,
-            py as i32,
-            tvx,
-            tvy,
-            0.0,
-            0.0,
-            push.weight_census,
-            push.weight_mrsad,
-            0.0,
-            push.smooth_cap,
-        );
-        if cost < best_cost {
-            best_cost = cost;
-            best_vx = tvx;
-            best_vy = tvy;
-        }
-    }
-
     let out_idx = dir * push.dir_stride_words + (py * push.width + px) * 3;
     write_unchecked(out_flow, out_idx, best_vx as f32);
     write_unchecked(out_flow, out_idx + 1, best_vy as f32);
@@ -428,9 +379,9 @@ pub fn flow_pm_init_level(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] parent_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] ring_flow_fwd: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] ring_flow_bwd: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] repeat_state: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] _ring_flow_fwd: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] _ring_flow_bwd: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] _repeat_state: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] out_flow: &mut [f32],
 ) {
     let px = global.x;
@@ -537,56 +488,6 @@ pub fn flow_pm_init_level(
             }
         }
         n += 1;
-    }
-
-    if read_unchecked(repeat_state, STATE_HAS_NON_REPEAT) != 0 {
-        let prev_slot = read_unchecked(repeat_state, STATE_LAST_NON_REPEAT_SLOT);
-        let l1_x = ((px as f32 + 0.5) * (push.level_scale * 0.25)) as u32;
-        let l1_y = ((py as f32 + 0.5) * (push.level_scale * 0.25)) as u32;
-        let cl1_x = l1_x.min(push.l1_width - 1);
-        let cl1_y = l1_y.min(push.l1_height - 1);
-        let ring_idx = prev_slot * push.flow_stride_words + (cl1_y * push.l1_width + cl1_x) * 2;
-        let (rx_val, ry_val) = if dir == 0 {
-            (
-                read_unchecked(ring_flow_fwd, ring_idx),
-                read_unchecked(ring_flow_fwd, ring_idx + 1),
-            )
-        } else {
-            (
-                read_unchecked(ring_flow_bwd, ring_idx),
-                read_unchecked(ring_flow_bwd, ring_idx + 1),
-            )
-        };
-        let inv_scale = 1.0 / push.level_scale;
-        let tvx = to_i32_fast(fround(rx_val * inv_scale));
-        let tvy = to_i32_fast(fround(ry_val * inv_scale));
-        if tvx != best_vx || tvy != best_vy {
-            let cost = eval_patch_cost_global(
-                dir,
-                prev_luma,
-                prev_census,
-                curr_luma,
-                curr_census,
-                push.width,
-                push.height,
-                push.level_offset,
-                px as i32,
-                py as i32,
-                tvx,
-                tvy,
-                med_x,
-                med_y,
-                push.weight_census,
-                push.weight_mrsad,
-                push.weight_smooth,
-                push.smooth_cap,
-            );
-            if cost < best_cost {
-                best_cost = cost;
-                best_vx = tvx;
-                best_vy = tvy;
-            }
-        }
     }
 
     let out_idx = dir * push.dir_stride_words + (py * push.width + px) * 3;

@@ -204,7 +204,9 @@ pub fn flow_guide_downsample(
             + read_unchecked(pyramid_luma, row0 + x1)
             + read_unchecked(pyramid_luma, row1 + x0)
             + read_unchecked(pyramid_luma, row1 + x1));
-    let sigma_avg = 0.125
+    // Spatial correlation from the 5x5 bilateral prefilter makes 2x2 downsampled noise decay
+    // slower than 0.5x per level (~0.64x), preventing spurious Census trits at L2/L3 on grain.
+    let sigma_avg = 0.16
         * (read_unchecked(pyramid_sigma, row0 + x0)
             + read_unchecked(pyramid_sigma, row0 + x1)
             + read_unchecked(pyramid_sigma, row1 + x0)

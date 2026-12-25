@@ -3,7 +3,7 @@ use crate::front::lookahead_frames;
 use crate::nlmeans::tests::helpers::make_client;
 use crate::nlmeans::*;
 use crate::options::*;
-use crate::testing::models::{ModelFitter, PanShape, pan_clip};
+use crate::testing::models::{PanShape, pan_clip};
 
 const WIDTH: u32 = 192;
 const HEIGHT: u32 = 128;
@@ -58,15 +58,11 @@ fn hq_compensates_a_pan_without_a_flag() {
         sigma: SIGMA,
     };
     let frames = pan_clip(shape, FRAMES, 7);
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let params = pass_params();
     let mut denoiser = NlmDenoiser::new(&client, params, WIDTH, HEIGHT).expect("build denoiser");
-    let motion = fitter.motion();
-    denoiser.set_shared_motion(motion).expect("set shared motion");
 
     let mut outputs = 0;
     for frame in &frames {
-        fitter.fit(&frame.luma);
         denoiser.push_frame(&frame.luma);
         let output = denoiser.denoise().expect("denoise failed");
         outputs += usize::from(output.is_some());

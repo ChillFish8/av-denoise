@@ -2,8 +2,7 @@ use super::reference::{HostMember, HostStack, host_cell_readings};
 use super::runner::Readings;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
-use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, fbm_frames_at, grain};
-use crate::motion::pass::tests::reference::Plane;
+use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, Plane, add, fbm_frames, fbm_frames_at, grain};
 use crate::noise::scene::cells::cell_fields::{FIELDS, LAG1, LAG2, LEVEL, LOOKS};
 use crate::tune::tests::fixtures::hashed_unit;
 

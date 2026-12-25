@@ -5,7 +5,6 @@ pub(crate) mod compensate;
 mod context;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod flow;
-pub(crate) mod global;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod luma_ring;
 pub(crate) mod pass;
@@ -23,24 +22,16 @@ pub(crate) use self::chroma_map::FieldLayout;
 pub(crate) use self::chroma_map::Subsampling;
 pub(crate) use self::context::{MotionCtx, confidence_byte_offset, neighbour_idx_for_k};
 #[cfg(any(test, feature = "bench-api"))]
-pub(crate) use self::global::HIGH_PASS_RADIUS;
-pub use self::global::{AFFINE_WORDS, FIT_LANES, FIT_THREADS, MODEL_WORDS, compose_gaps};
-#[cfg(any(test, feature = "bench-api"))]
-pub use self::global::{
-    FIT_INLIER_CAP,
-    FIT_STAGE_GATE,
-    FIT_STAGE_POLISH,
-    FIT_STAGE_SCORE,
-    FIT_STAGE_SOLVE,
-    FIT_STAGE_WEIGH,
-};
-pub(crate) use self::global::{PRODUCER_BLKSIZE, PRODUCER_STEP};
 pub use self::pyramid::MAX_PYRAMID_LEVELS;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::pyramid::level_dims;
 pub(crate) use self::pyramid::pyramid_pixels_per_frame;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuError, KernelEntry};
+
+/// The `f32` words of one affine camera model (`m00, m01, m10, m11, tx, ty`).
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub const AFFINE_WORDS: u32 = 6;
 
 /// The side of the square workgroup every motion image kernel runs.
 #[cfg(any(feature = "vulkan", feature = "metal"))]

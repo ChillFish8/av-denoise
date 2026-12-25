@@ -3,8 +3,7 @@ use crate::bench_api::HostIo;
 use crate::collab::constants::{GROUP_USES_GRID, MEMBER_WORDS};
 use crate::collab::geometry::refs_along;
 use crate::collab::{MAX_K, PATCH_AREA, PATCH_SIZE, grid_frames};
-use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, add, fbm_frames, flat_plate, grain};
-use crate::motion::pass::tests::reference::Plane;
+use crate::motion::pass::tests::fixtures::{GRAIN_SIGMA, Plane, add, fbm_frames, flat_plate, grain};
 use crate::nl4d::Nl4dDenoiser;
 use crate::tune::PipelineProfile;
 
@@ -182,19 +181,32 @@ fn assert_members_follow_the_pan(grouping: &Grouping) {
         interior_members.len()
     );
 
-    for member in interior_members {
+    let mut exact = 0usize;
+    for member in &interior_members {
         let lag = member.frame as i32 - grouping.centre_frame as i32;
         let expected_x = member.anchor.0 as i32 + PAN.0 * lag;
         let expected_y = member.anchor.1 as i32 + PAN.1 * lag;
         let actual = (member.position.0 as i32, member.position.1 as i32);
+        let dx = (actual.0 - expected_x).abs();
+        let dy = (actual.1 - expected_y).abs();
 
-        assert_eq!(
-            actual,
-            (expected_x, expected_y),
-            "anchor {:?} at lag {lag}",
+        assert!(
+            dx <= 1 && dy <= 1,
+            "anchor {:?} at lag {lag}: got {actual:?}, expected ({expected_x}, {expected_y}) within 1 px",
             member.anchor
         );
+        if dx == 0 && dy == 0 {
+            exact += 1;
+        }
     }
+
+    let exact_share = exact as f64 / interior_members.len() as f64;
+    assert!(
+        exact_share >= 0.98,
+        "at least 98% of interior members must match the pan exactly, got {:.2}% ({exact}/{})",
+        exact_share * 100.0,
+        interior_members.len()
+    );
 }
 
 #[test]

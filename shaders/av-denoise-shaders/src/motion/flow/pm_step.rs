@@ -393,8 +393,8 @@ pub fn flow_pm_refine(
     if (push.iter_flags & 2) != 0 {
         let mut r = 0_u32;
         while r < 2 {
-            let seed = push.frame_idx.wrapping_mul(0x9E37_79B9)
-                ^ px.wrapping_mul(73_856_093)
+            // Omit `frame_idx` so adjacent-pair flow is shift-invariant across stream reseeds.
+            let seed = px.wrapping_mul(73_856_093)
                 ^ py.wrapping_mul(19_349_663)
                 ^ dir.wrapping_mul(83_492_791)
                 ^ r.wrapping_mul(0x85EB_CA6B);
@@ -445,7 +445,7 @@ pub fn flow_pm_refine(
     clippy::too_many_arguments,
     reason = "evaluates 14x14 L0 mean-removed SAD at one integer candidate"
 )]
-fn eval_l0_mrsad_8x8(
+fn eval_l0_mrsad_14x14(
     dir: u32,
     prev_l0: &[f32],
     curr_l0: &[f32],
@@ -457,6 +457,7 @@ fn eval_l0_mrsad_8x8(
     vy: i32,
     anchor_x: i32,
     anchor_y: i32,
+    smooth_weight: f32,
 ) -> f32 {
     let max_x = width as i32 - 1;
     let max_y = height as i32 - 1;
@@ -521,12 +522,16 @@ fn eval_l0_mrsad_8x8(
         row2 += 1;
     }
 
-    let smooth = fmin(((vx - anchor_x).abs() + (vy - anchor_y).abs()) as f32, 4.0) * 0.0003;
+    let smooth = fmin(((vx - anchor_x).abs() + (vy - anchor_y).abs()) as f32, 4.0) * smooth_weight;
     sad * (1.0 / 196.0) + smooth
 }
 
 /// Refines `4 * v_L1` to full-resolution integer accuracy on `L0` via a 2-step `±2` then `±1`
-/// 8x8 mean-removed SAD search, eliminating `L1`'s 4-px quantization gap.
+/// 14x14 mean-removed SAD search, eliminating `L1`'s 4-px quantization gap.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
+)]
 #[spirv(compute(threads(16, 16, 1)))]
 pub fn flow_pm_l0_int_refine(
     #[spirv(global_invocation_id)] global: UVec3,
@@ -535,6 +540,8 @@ pub fn flow_pm_l0_int_refine(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] in_flow_l1: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] curr_sigma: &[f32],
 ) {
     let bx = global.x;
     let by = global.y;
@@ -544,7 +551,19 @@ pub fn flow_pm_l0_int_refine(
 
     let dir = global.z;
     let base = dir * push.dir_stride_words;
-    let self_idx = base + (by * push.l1_width + bx) * 3;
+    let block_idx = by * push.l1_width + bx;
+    let self_idx = base + block_idx * 3;
+    let local_sigma = if dir == 0 {
+        read_unchecked(prev_sigma, block_idx)
+    } else {
+        read_unchecked(curr_sigma, block_idx)
+    };
+    let excess_sigma = if local_sigma > 0.010 {
+        local_sigma - 0.010
+    } else {
+        0.0
+    };
+    let smooth_weight = 0.0003 + 0.25 * excess_sigma;
     let anchor_x = to_i32_fast(fround(read_unchecked(in_flow_l1, self_idx))) * 4;
     let anchor_y = to_i32_fast(fround(read_unchecked(in_flow_l1, self_idx + 1))) * 4;
 
@@ -575,7 +594,7 @@ pub fn flow_pm_l0_int_refine(
     let origin_y = (by * 4) as i32 - 5;
     let mut best_vx = anchor_x;
     let mut best_vy = anchor_y;
-    let mut best_cost = eval_l0_mrsad_8x8(
+    let mut best_cost = eval_l0_mrsad_14x14(
         dir,
         prev_l0,
         curr_l0,
@@ -587,10 +606,11 @@ pub fn flow_pm_l0_int_refine(
         best_vy,
         med_x,
         med_y,
+        smooth_weight,
     );
 
     if med_x != best_vx || med_y != best_vy {
-        let med_cost = eval_l0_mrsad_8x8(
+        let med_cost = eval_l0_mrsad_14x14(
             dir,
             prev_l0,
             curr_l0,
@@ -602,6 +622,7 @@ pub fn flow_pm_l0_int_refine(
             med_y,
             med_x,
             med_y,
+            smooth_weight,
         );
         if med_cost < best_cost {
             best_cost = med_cost;
@@ -611,7 +632,7 @@ pub fn flow_pm_l0_int_refine(
     }
 
     if best_vx != 0 || best_vy != 0 {
-        let zero_cost = eval_l0_mrsad_8x8(
+        let zero_cost = eval_l0_mrsad_14x14(
             dir,
             prev_l0,
             curr_l0,
@@ -623,6 +644,7 @@ pub fn flow_pm_l0_int_refine(
             0,
             med_x,
             med_y,
+            smooth_weight,
         );
         if zero_cost < best_cost {
             best_cost = zero_cost;
@@ -642,7 +664,7 @@ pub fn flow_pm_l0_int_refine(
                 if ox != 0 || oy != 0 {
                     let cand_x = cx + ox;
                     let cand_y = cy + oy;
-                    let cost = eval_l0_mrsad_8x8(
+                    let cost = eval_l0_mrsad_14x14(
                         dir,
                         prev_l0,
                         curr_l0,
@@ -654,6 +676,7 @@ pub fn flow_pm_l0_int_refine(
                         cand_y,
                         med_x,
                         med_y,
+                        smooth_weight,
                     );
                     if cost < best_cost {
                         best_cost = cost;

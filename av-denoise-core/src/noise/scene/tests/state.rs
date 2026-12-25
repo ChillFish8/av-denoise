@@ -843,7 +843,7 @@ fn gpu_scene_reading_two_channel_chroma_independent_sigmas_and_maps() {
         };
         let pair_stats = (frame > 0).then(|| {
             let offset = composed.layout.stats_offset(0, -1) as u64;
-            let bytes = u64::from(PAIR_STATS_WORDS) * WORD_BYTES;
+            let bytes = PAIR_STATS_WORDS * WORD_BYTES;
             composed.stats.range(offset, bytes)
         });
         scene

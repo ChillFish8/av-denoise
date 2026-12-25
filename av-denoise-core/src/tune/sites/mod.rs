@@ -3,10 +3,6 @@ mod collab;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod collab_search_verify;
 mod collab_split;
-pub(crate) mod motion_common;
-mod motion_level3;
-mod motion_quick_search;
-mod motion_subpixel;
 mod window;
 
 use std::collections::BTreeMap;
@@ -27,15 +23,6 @@ pub use self::collab_split::{COLLAB_FILTER, COLLAB_SEARCH, FilterCandidate, Sear
 pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};
 #[cfg(any(test, feature = "bench-api"))]
 pub use self::collab_split::{SEARCH_VARIANT_COUNT, SEARCH_VARIANTS};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::motion_level3::MotionLevel3Site;
-pub use self::motion_level3::{Level3Candidate, MOTION_LEVEL3};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::motion_quick_search::MotionQuickSearchSite;
-pub use self::motion_quick_search::{MOTION_QUICK_SEARCH, QuickSearchCandidate};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::motion_subpixel::MotionSubpixelSite;
-pub use self::motion_subpixel::{MOTION_SUBPIXEL, SubpixelCandidate};
 pub use self::window::WindowCandidate;
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
@@ -62,9 +49,6 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         COLLAB_FUSED => CollabVariant::from_name(name).is_some(),
         COLLAB_SEARCH => SearchVariant::from_name(name).is_some(),
         COLLAB_FILTER => FilterCandidate::from_name(name).is_some(),
-        MOTION_LEVEL3 => Level3Candidate::from_name(name).is_some(),
-        MOTION_QUICK_SEARCH => QuickSearchCandidate::from_name(name).is_some(),
-        MOTION_SUBPIXEL => SubpixelCandidate::from_name(name).is_some(),
         _ => false,
     }
 }
@@ -107,18 +91,6 @@ fn matches_collab_search(name: &str) -> bool {
 
 fn matches_collab_filter(name: &str) -> bool {
     name.starts_with("collab_filter_")
-}
-
-fn matches_motion_subpixel(name: &str) -> bool {
-    name == "pass_subpixel" || name.starts_with("pass_subpixel_")
-}
-
-fn matches_motion_level3(name: &str) -> bool {
-    name == "pass_level_search_level3" || name.starts_with("pass_level_search_level3_")
-}
-
-fn matches_motion_quick_search(name: &str) -> bool {
-    name == "pass_quick_search" || name.starts_with("pass_quick_search_")
 }
 
 pub(crate) type ShaderMatcher = fn(&str) -> bool;
@@ -170,9 +142,6 @@ fn build_site_catalog() -> BTreeMap<String, u64> {
     insert_site::<CollabVariant>(&mut catalog, COLLAB_FUSED, matches_collab_fused);
     insert_site::<SearchVariant>(&mut catalog, COLLAB_SEARCH, matches_collab_search);
     insert_site::<FilterCandidate>(&mut catalog, COLLAB_FILTER, matches_collab_filter);
-    insert_site::<SubpixelCandidate>(&mut catalog, MOTION_SUBPIXEL, matches_motion_subpixel);
-    insert_site::<Level3Candidate>(&mut catalog, MOTION_LEVEL3, matches_motion_level3);
-    insert_site::<QuickSearchCandidate>(&mut catalog, MOTION_QUICK_SEARCH, matches_motion_quick_search);
     catalog
 }
 
@@ -191,8 +160,5 @@ pub(crate) fn site_shader_matchers() -> Vec<(&'static str, ShaderMatcher)> {
         (COLLAB_FUSED, matches_collab_fused),
         (COLLAB_SEARCH, matches_collab_search),
         (COLLAB_FILTER, matches_collab_filter),
-        (MOTION_SUBPIXEL, matches_motion_subpixel),
-        (MOTION_LEVEL3, matches_motion_level3),
-        (MOTION_QUICK_SEARCH, matches_motion_quick_search),
     ]
 }

@@ -741,7 +741,7 @@ mod tests {
         assert!(cut_clip.expected_cuts[pos2]);
         for frame in &cut_clip.frames {
             for &sample in frame {
-                assert!(sample >= 18.0 / 255.0 - 1e-6 && sample <= 35.0 / 255.0 + 1e-6);
+                assert!((18.0 / 255.0 - 1e-6..=35.0 / 255.0 + 1e-6).contains(&sample));
             }
         }
 

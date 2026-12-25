@@ -4,16 +4,8 @@
 pub mod flow_run;
 pub mod grain_autocov;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_fit;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod motion_match;
 pub mod motion_pass;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_pass_kernels;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_pass_run;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-pub mod motion_producer;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub mod nl4d;
 pub mod noise_colour;
@@ -114,8 +106,6 @@ pub mod noise {
 
 pub mod motion {
     #[cfg(any(feature = "vulkan", feature = "metal"))]
-    use crate::engine::SampleFormat;
-    #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::engine::align::StorageAlign;
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::gpu::{GpuBuffer, GpuClient, GpuError};
@@ -124,25 +114,13 @@ pub mod motion {
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::motion::compensate::run_compensate;
     #[cfg(any(feature = "vulkan", feature = "metal"))]
-    use crate::motion::global::kernels::run_block_means;
-    #[cfg(any(feature = "vulkan", feature = "metal"))]
-    pub use crate::motion::global::kernels::{
-        high_pass_into,
-        run_box_rows,
-        run_high_pass_cols,
-        run_model_identity,
-    };
-    #[cfg(any(feature = "vulkan", feature = "metal"))]
-    use crate::motion::global::producer::PairModelProducer;
-    #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::motion::pyramid::{run_pyramid_build, run_pyramid_downscale};
-    pub use crate::motion::{AFFINE_WORDS, MAX_PYRAMID_LEVELS, MODEL_WORDS};
+    pub use crate::motion::{AFFINE_WORDS, MAX_PYRAMID_LEVELS};
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     use crate::motion::{FieldLayout, MotionCtx, Subsampling, pyramid_pixels_per_frame};
 
-    pub const HIGH_PASS_RADIUS: u32 = crate::motion::HIGH_PASS_RADIUS;
-    pub const PRODUCER_BLKSIZE: u32 = crate::motion::PRODUCER_BLKSIZE;
-    pub const PRODUCER_STEP: u32 = crate::motion::PRODUCER_STEP;
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    const BENCH_BLKSIZE: u32 = 16;
 
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     const SEARCH_RADIUS: u32 = 4;
@@ -153,50 +131,16 @@ pub mod motion {
         shift_y: 1,
     };
 
-    /// Wrapper around [PairModelProducer] for benchmark binaries.
-    #[cfg(any(feature = "vulkan", feature = "metal"))]
-    pub struct BenchPairModelProducer(PairModelProducer);
-
-    #[cfg(any(feature = "vulkan", feature = "metal"))]
-    impl BenchPairModelProducer {
-        pub fn new(
-            client: &GpuClient,
-            width: u32,
-            height: u32,
-            input: SampleFormat,
-            depth: u32,
-        ) -> Result<Self, GpuError> {
-            let producer = PairModelProducer::new(client, width, height, input, depth)?;
-            Ok(Self(producer))
-        }
-
-        pub fn push(&mut self, client: &GpuClient, luma: &GpuBuffer, frame: u32) -> Result<(), GpuError> {
-            self.0.push(client, luma, frame)
-        }
-
-        pub fn models(&self) -> &GpuBuffer {
-            self.0.models()
-        }
-    }
-
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     fn bench_ctx(client: &GpuClient, step: u32, levels: u32, width: u32, height: u32) -> MotionCtx {
         let align = StorageAlign::from_gpu_client(client);
 
-        MotionCtx::new(
-            PRODUCER_BLKSIZE,
-            step,
-            SEARCH_RADIUS,
-            levels,
-            width,
-            height,
-            align,
-        )
+        MotionCtx::new(BENCH_BLKSIZE, step, SEARCH_RADIUS, levels, width, height, align)
     }
 
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     pub fn pyramid_words(client: &GpuClient, width: u32, height: u32, levels: u32) -> usize {
-        let ctx = bench_ctx(client, PRODUCER_BLKSIZE, levels, width, height);
+        let ctx = bench_ctx(client, BENCH_BLKSIZE, levels, width, height);
         pyramid_pixels_per_frame(width, height, levels, ctx.align)
     }
 
@@ -209,7 +153,7 @@ pub mod motion {
         height: u32,
         channels: u32,
     ) -> Result<(), GpuError> {
-        let ctx = bench_ctx(client, PRODUCER_BLKSIZE, 1, width, height);
+        let ctx = bench_ctx(client, BENCH_BLKSIZE, 1, width, height);
         run_pyramid_build(client, &ctx, width, height, 1, 0, full_res, pyramid, channels)
     }
 
@@ -220,7 +164,7 @@ pub mod motion {
         width: u32,
         height: u32,
     ) -> Result<(), GpuError> {
-        let ctx = bench_ctx(client, PRODUCER_BLKSIZE, 2, width, height);
+        let ctx = bench_ctx(client, BENCH_BLKSIZE, 2, width, height);
         run_pyramid_downscale(client, &ctx, width, height, 1, 0, pyramid)
     }
 
@@ -241,25 +185,6 @@ pub mod motion {
     ) -> Result<(), GpuError> {
         let ctx = bench_ctx(client, step, 1, width, height);
         run_compensate(client, &ctx, channels, width, height, 1, 0, 0, src, dst, mv_field)
-    }
-
-    #[cfg(any(feature = "vulkan", feature = "metal"))]
-    pub fn means_sad_words(client: &GpuClient, width: u32, height: u32, step: u32) -> usize {
-        let ctx = bench_ctx(client, step, 1, width, height);
-        3 * ctx.conf_stride() as usize
-    }
-
-    #[cfg(any(feature = "vulkan", feature = "metal"))]
-    pub fn block_means(
-        client: &GpuClient,
-        luma: &GpuBuffer,
-        sad: &GpuBuffer,
-        width: u32,
-        height: u32,
-        step: u32,
-    ) -> Result<(), GpuError> {
-        let ctx = bench_ctx(client, step, 1, width, height);
-        run_block_means(client, &ctx, width, height, luma, sad)
     }
 
     #[cfg(any(feature = "vulkan", feature = "metal"))]

@@ -9,7 +9,7 @@ use crate::motion::shared::SharedMotion;
 use crate::motion::{MotionCtx, Subsampling};
 use crate::nlmeans::*;
 use crate::options::*;
-use crate::testing::models::{ModelFitter, matched_flags, mean_over_blocks, stays_inside};
+use crate::testing::models::{matched_flags, mean_over_blocks, stays_inside};
 use crate::testing::signals::{flat_chroma, panning_luma};
 
 const WIDTH: u32 = 192;
@@ -46,12 +46,9 @@ fn chroma_ctx(client: &GpuClient) -> MotionCtx {
     fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align)
 }
 
-fn shared_motion(fitter: &ModelFitter, role: RingRole) -> SharedMotion {
-    let motion = fitter.motion();
-
+fn shared_motion(role: RingRole) -> SharedMotion {
     SharedMotion {
         luma_motion: Some(role),
-        ..motion
     }
 }
 
@@ -68,7 +65,6 @@ fn read_words(client: &GpuClient, buffer: &GpuBuffer) -> Vec<i32> {
 /// reading luma motion when `shared`.
 fn chroma_motion(shared: bool) -> ChromaMotion {
     let client = make_client();
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let chroma_ctx = chroma_ctx(&client);
     let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
     let ring = LumaMotionRing::new(
@@ -89,8 +85,8 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
     if shared {
         let writer = RingRole::Writer(ring.clone());
         let reader = RingRole::Reader(ring);
-        let luma_motion = shared_motion(&fitter, writer);
-        let chroma_motion = shared_motion(&fitter, reader);
+        let luma_motion = shared_motion(writer);
+        let chroma_motion = shared_motion(reader);
         luma.set_shared_motion(luma_motion).expect("set luma motion");
         chroma
             .set_shared_motion(chroma_motion)
@@ -100,7 +96,6 @@ fn chroma_motion(shared: bool) -> ChromaMotion {
     let luma_clip = panning_luma(WIDTH, HEIGHT, PAN, SIGMA, FRAMES);
     let chroma_clip = flat_chroma(CHROMA_WIDTH, CHROMA_HEIGHT, SIGMA, FRAMES);
     for (luma_frame, chroma_frame) in luma_clip.iter().zip(&chroma_clip) {
-        fitter.fit(luma_frame);
         luma.push_frame(luma_frame);
         luma.denoise().expect("luma denoise");
         chroma.push_frame(chroma_frame);
@@ -173,7 +168,6 @@ fn nlmeans_chroma_uses_luma_vectors() {
 #[test]
 fn subpixel_plumbing_populates_ring_view_for_own_pass_and_guides_only_writer() {
     let client = make_client();
-    let mut fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let chroma_ctx = chroma_ctx(&client);
     let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
     let ring = LumaMotionRing::new(
@@ -200,8 +194,8 @@ fn subpixel_plumbing_populates_ring_view_for_own_pass_and_guides_only_writer() {
 
     let writer = RingRole::Writer(ring.clone());
     let reader = RingRole::Reader(ring);
-    let luma_motion = shared_motion(&fitter, writer);
-    let chroma_motion = shared_motion(&fitter, reader);
+    let luma_motion = shared_motion(writer);
+    let chroma_motion = shared_motion(reader);
     luma.set_shared_motion(luma_motion).expect("set luma motion");
     chroma
         .set_shared_motion(chroma_motion)
@@ -216,7 +210,6 @@ fn subpixel_plumbing_populates_ring_view_for_own_pass_and_guides_only_writer() {
     let mut standalone_subpixel = None;
 
     for (luma_frame, chroma_frame) in luma_clip.iter().zip(&chroma_clip) {
-        fitter.fit(luma_frame);
         luma.push_frame(luma_frame);
         luma.submit_machinery(TEMPORAL_RADIUS)
             .expect("luma submit_machinery");

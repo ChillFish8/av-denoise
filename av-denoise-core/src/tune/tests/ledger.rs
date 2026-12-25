@@ -21,15 +21,9 @@ use crate::tune::sites::{
     COLLAB_SEARCH,
     CollabVariant,
     FilterCandidate,
-    Level3Candidate,
-    MOTION_LEVEL3,
-    MOTION_QUICK_SEARCH,
-    MOTION_SUBPIXEL,
     NLM_ACCUMULATE,
     NLM_WINDOW,
-    QuickSearchCandidate,
     SearchVariant,
-    SubpixelCandidate,
     WindowCandidate,
     candidate_known,
     site_catalog,
@@ -81,9 +75,6 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<WindowCandidate>();
     assert_all_known::<AccumulateCandidate>();
     assert_all_known::<CollabVariant>();
-    assert_all_known::<Level3Candidate>();
-    assert_all_known::<QuickSearchCandidate>();
-    assert_all_known::<SubpixelCandidate>();
 }
 
 #[test]
@@ -399,9 +390,6 @@ fn site_catalog_covers_every_known_site_with_at_least_one_shader() {
         COLLAB_FUSED,
         COLLAB_SEARCH,
         COLLAB_FILTER,
-        MOTION_SUBPIXEL,
-        MOTION_LEVEL3,
-        MOTION_QUICK_SEARCH,
     ];
 
     assert_eq!(catalog.len(), expected_sites.len());
@@ -415,9 +403,6 @@ fn site_catalog_covers_every_known_site_with_at_least_one_shader() {
     assert_all_known::<CollabVariant>();
     assert_all_known::<SearchVariant>();
     assert_all_known::<FilterCandidate>();
-    assert_all_known::<SubpixelCandidate>();
-    assert_all_known::<Level3Candidate>();
-    assert_all_known::<QuickSearchCandidate>();
 
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     {

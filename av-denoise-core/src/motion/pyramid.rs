@@ -9,6 +9,7 @@ use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES
 /// The hard ceiling on a pyramid's levels.
 ///
 /// Each extra level halves the resolution again and adds a kernel launch per neighbour.
+#[cfg(any(test, feature = "bench-api"))]
 pub const MAX_PYRAMID_LEVELS: u32 = 3;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -65,6 +66,7 @@ pub(crate) fn pyramid_slot_pixels(width: u32, height: u32, level: u32, align: St
 }
 
 /// Where `level` starts in the flat pyramid buffer, in values.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn pyramid_level_offset(
     width: u32,
     height: u32,

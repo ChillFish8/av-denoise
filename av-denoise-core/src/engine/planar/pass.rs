@@ -2,7 +2,6 @@ use std::ops::Range;
 
 use crate::engine::align::StorageAlign;
 use crate::engine::{
-    BufferSize,
     ChromaLayout,
     EngineSpec,
     EngineTiming,
@@ -14,33 +13,18 @@ use crate::engine::{
     WindowSpan,
 };
 use crate::error::Error;
-use crate::front::{FrontParams, check_u32_indexable, lookahead_frames, reads_scene};
+use crate::front::{FrontParams, lookahead_frames, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::grain::GrainChunk;
-use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::shared::{ModelRing, SharedMotion};
-use crate::motion::{
-    FIT_LANES,
-    FIT_THREADS,
-    MAX_PYRAMID_LEVELS,
-    MODEL_WORDS,
-    MotionCtx,
-    PRODUCER_BLKSIZE,
-    PRODUCER_STEP,
-    pyramid_pixels_per_frame,
-};
+use crate::motion::shared::SharedMotion;
 use crate::nl4d::engine::Nl4d;
 use crate::nlmeans::engine::Nlmeans;
 use crate::nlmeans::resolve_params;
 use crate::noise::colour_blocks::{ColourBlocks, ColourSource};
 use crate::options::ChannelMode;
 use crate::tune::EngineKernels;
-
-const MODEL_RING_MARGIN: u32 = 2;
-const PRODUCER_PYRAMID_SLOTS: u32 = 2;
-const PRODUCER_SEARCH_RADIUS: u32 = 4;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum PlaneGroup {
@@ -307,84 +291,6 @@ fn pass_measures_colour(pass: &PassSpec) -> bool {
         },
         PassSpec::Nl4d { options, geometry } => Nl4d::measures_colour_for(options, geometry.channels),
     }
-}
-
-fn checked_times(count: Option<u64>, factor: u64) -> Option<u64> {
-    count.and_then(|count| count.checked_mul(factor))
-}
-
-fn producer_buffer_sizes(
-    client: &GpuClient,
-    luma_width: u32,
-    luma_height: u32,
-    depth: u32,
-) -> Vec<BufferSize> {
-    let align = StorageAlign::from_gpu_client(client);
-    let ctx = MotionCtx::new(
-        PRODUCER_BLKSIZE,
-        PRODUCER_STEP,
-        PRODUCER_SEARCH_RADIUS,
-        MAX_PYRAMID_LEVELS,
-        luma_width,
-        luma_height,
-        align,
-    );
-
-    let slots = u64::from(PRODUCER_PYRAMID_SLOTS);
-    let per_frame = pyramid_pixels_per_frame(luma_width, luma_height, ctx.pyramid_levels, align);
-    let per_frame = u64::try_from(per_frame).ok();
-    let pyramid = checked_times(per_frame, slots);
-
-    let blocks = u64::from(ctx.blocks_x).checked_mul(u64::from(ctx.blocks_y));
-    let field_bytes = checked_times(blocks, 2 * size_of::<i32>() as u64);
-    let field_bytes = field_bytes.and_then(|bytes| align.checked_pad_bytes(bytes));
-    let field = field_bytes.map(|bytes| bytes / size_of::<i32>() as u64);
-    let sad_bytes = checked_times(blocks, size_of::<f32>() as u64);
-    let sad_bytes = sad_bytes.and_then(|bytes| align.checked_pad_bytes(bytes));
-    let sad_stride = sad_bytes.map(|bytes| bytes / size_of::<f32>() as u64);
-    let sad = checked_times(sad_stride, 3);
-    let plane = u64::from(luma_width) * u64::from(luma_height);
-
-    let partial_count = blocks.map(|blocks| blocks.div_ceil(u64::from(FIT_THREADS)));
-    let partials = checked_times(partial_count, u64::from(FIT_LANES));
-    let ring = u64::from(depth) * u64::from(MODEL_WORDS);
-
-    vec![
-        ("pair model pyramid", pyramid),
-        ("pair model field", field),
-        ("pair model SAD", sad),
-        ("pair model luma", Some(plane)),
-        ("pair model luma rows", Some(plane)),
-        ("pair model fit weights", blocks),
-        ("pair model fit partials", partials),
-        ("pair model ring", Some(ring)),
-    ]
-}
-
-pub(crate) fn build_pair_model_producer(
-    client: &GpuClient,
-    spec: &EngineSpec,
-) -> Result<(Option<PairModelProducer>, Option<ModelRing>), Error> {
-    let luma_pass = luma_motion_pass_for(spec);
-    let luma_motion = luma_pass.and_then(|pass| pass_motion_radius(&pass));
-    let Some(radius) = luma_motion else {
-        return Ok((None, None));
-    };
-
-    let geometry = spec.geometry();
-    let held = spec.max_held_frames() as u32;
-    let window = 2 * radius + 1;
-    let depth = held + window + MODEL_RING_MARGIN;
-
-    let sizes = producer_buffer_sizes(client, geometry.width, geometry.height, depth);
-    let indexable = check_u32_indexable(&sizes);
-    indexable.map_err(Error::InvalidGeometry)?;
-
-    let producer = PairModelProducer::new(client, geometry.width, geometry.height, geometry.input, depth)?;
-    let models = producer.models().clone();
-    let ring = ModelRing::from_buffer(models, depth);
-
-    Ok((Some(producer), Some(ring)))
 }
 
 pub(crate) fn build_luma_motion_ring(

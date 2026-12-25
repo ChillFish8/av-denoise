@@ -25,15 +25,15 @@ impl Default for FlowParams {
             census_tau_scale: CENSUS_TAU_SCALE,
             weight_census: 0.65,
             weight_mrsad: 0.35,
-            weight_smooth: 0.012,
+            weight_smooth: 0.015,
             smooth_cap: 4.0,
             ic_iters: 4,
             ic_min_active_trits: 20,
             ic_beta: 0.02,
             fb_tau0: 1.0,
             fb_alpha: 0.05,
-            cut_valid_ratio: 0.35,
-            cut_edge_ratio: 0.25,
+            cut_valid_ratio: 0.25,
+            cut_edge_ratio: 0.15,
         }
     }
 }

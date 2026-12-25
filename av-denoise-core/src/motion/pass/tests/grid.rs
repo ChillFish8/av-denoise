@@ -1,5 +1,5 @@
 use crate::motion::pass::grid::PassGrid;
-use crate::motion::pass::params::{FINE, LEVELS, PassParams};
+use crate::motion::pass::params::{FINE, LevelSpec};
 
 #[test]
 fn fine_grid_covers_1080p_at_stride_four() {
@@ -9,24 +9,15 @@ fn fine_grid_covers_1080p_at_stride_four() {
 
 #[test]
 fn level_blocks_overlap_by_half() {
-    let grid = PassGrid::for_level(256, 256, &LEVELS[0]);
+    let coarse = LevelSpec { block: 64, step: 32 };
+    let grid = PassGrid::for_level(256, 256, &coarse);
     assert_eq!(grid.block_origin(0, 0), (-16, -16));
     assert_eq!(grid.block_origin(1, 0), (16, -16));
 }
 
 #[test]
 fn partial_blocks_round_up() {
-    let grid = PassGrid::for_level(100, 50, &LEVELS[2]);
+    let level = LevelSpec { block: 16, step: 8 };
+    let grid = PassGrid::for_level(100, 50, &level);
     assert_eq!((grid.blocks_x, grid.blocks_y), (13, 7));
-}
-
-#[test]
-fn default_params_use_the_fitted_constants() {
-    let params = PassParams::default();
-    assert_eq!(params.lambda_flat, 2.0);
-    assert_eq!(params.recalc_radius, 2);
-    assert_eq!(params.lk_rounds, 3);
-    assert_eq!(params.cut_factor, 8.0);
-    assert_eq!(params.cut_mismatch, 0.5);
-    assert_eq!(params.cut_part_factor, 0.0);
 }

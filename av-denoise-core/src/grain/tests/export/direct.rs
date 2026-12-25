@@ -40,7 +40,6 @@ use super::{
     total_pixels,
 };
 use crate::bench_api::HostIo;
-use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
@@ -60,10 +59,9 @@ use crate::grain::segment::SceneGrain;
 use crate::grain::tests::mirror::{StillStream, mirror_still_chunks};
 use crate::grain::tests::synthetic::{ar_field, entry_count, gaussian_field, left_weights, table_text};
 use crate::grain::{FitOptions, GrainGeometry, MeasuredPlanes};
-use crate::motion::global::producer::PairModelProducer;
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::motion::shared::{ModelRing, SharedMotion};
+use crate::motion::shared::SharedMotion;
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams, StabilizeStrength};
 use crate::options::ChannelMode;
 use crate::testing::signals::centre;
@@ -456,12 +454,7 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     let reading_slots = lookahead_frames(radius);
     let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true, false)
         .expect("luma motion ring");
-    let model_depth = 32;
-    let mut producer =
-        PairModelProducer::new(&client, GRID_WIDTH, GRID_HEIGHT, SampleFormat::F32, model_depth)
-            .expect("model producer");
-    let model_ring = ModelRing::from_buffer(producer.models().clone(), model_depth);
-    let (luma_motion, chroma_motion) = SharedMotion::pair(model_ring, Some(ring));
+    let (luma_motion, chroma_motion) = SharedMotion::pair(Some(ring));
 
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
     let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)
@@ -471,11 +464,7 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     chroma.set_shared_motion(chroma_motion).expect("chroma motion");
 
     let clip = tiled_pan(pan);
-    for (frame_index, (luma_frame, chroma_frame)) in clip.iter().enumerate() {
-        let luma_buf = upload(&client, luma_frame);
-        producer
-            .push(&client, &luma_buf, frame_index as u32)
-            .expect("model push");
+    for (luma_frame, chroma_frame) in &clip {
         luma.push_frame(luma_frame);
         luma.denoise().expect("luma denoise");
 
@@ -606,12 +595,7 @@ fn subpixel_panning_420_luma_and_chroma_export_recovers_unbiased_lags() {
     let reading_slots = lookahead_frames(radius);
     let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true, false)
         .expect("luma motion ring");
-    let model_depth = 32;
-    let mut producer =
-        PairModelProducer::new(&client, GRID_WIDTH, GRID_HEIGHT, SampleFormat::F32, model_depth)
-            .expect("model producer");
-    let model_ring = ModelRing::from_buffer(producer.models().clone(), model_depth);
-    let (luma_motion, chroma_motion) = SharedMotion::pair(model_ring, Some(ring));
+    let (luma_motion, chroma_motion) = SharedMotion::pair(Some(ring));
 
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
     let mut chroma = Nl4dDenoiser::new(&client, chroma_params, GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT)
@@ -645,10 +629,6 @@ fn subpixel_panning_420_luma_and_chroma_export_recovers_unbiased_lags() {
             .flat_map(|(&cb, &cr)| [cb, cr])
             .collect();
 
-        let luma_buf = upload(&client, &luma_frame);
-        producer
-            .push(&client, &luma_buf, frame_index)
-            .expect("model push");
         luma.push_frame(&luma_frame);
         luma.denoise().expect("luma denoise");
 

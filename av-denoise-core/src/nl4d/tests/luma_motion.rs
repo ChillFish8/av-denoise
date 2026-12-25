@@ -1,4 +1,4 @@
-use super::helpers::{GpuModelFitter, make_client};
+use super::helpers::make_client;
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
 use crate::front::lookahead_frames;
@@ -7,6 +7,7 @@ use crate::motion::Subsampling;
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
+use crate::motion::shared::SharedMotion;
 use crate::nl4d::denoiser::buffer_sizes;
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
 use crate::options::ChannelMode;
@@ -57,14 +58,13 @@ fn stream_passes(shared: bool) -> (Nl4dDenoiser, Nl4dDenoiser) {
     let client = make_client();
     let luma_params = Nl4dParams::default();
     let chroma_params = chroma_params();
-    let mut fitter = GpuModelFitter::new(&client, WIDTH, HEIGHT);
     let ring = ring(&client, &chroma_params);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, WIDTH, HEIGHT).expect("luma pass");
     let mut chroma =
         Nl4dDenoiser::new(&client, chroma_params, CHROMA_WIDTH, CHROMA_HEIGHT).expect("chroma pass");
 
     if shared {
-        let (luma_motion, chroma_motion) = fitter.motion_pair(ring);
+        let (luma_motion, chroma_motion) = SharedMotion::pair(Some(ring));
         luma.set_shared_motion(luma_motion).expect("luma motion");
         chroma.set_shared_motion(chroma_motion).expect("chroma motion");
     }
@@ -72,7 +72,6 @@ fn stream_passes(shared: bool) -> (Nl4dDenoiser, Nl4dDenoiser) {
     let luma_clip = panning_luma(WIDTH, HEIGHT, PAN, SIGMA, FRAMES);
     let chroma_clip = flat_chroma(CHROMA_WIDTH, CHROMA_HEIGHT, SIGMA, FRAMES);
     for (luma_frame, chroma_frame) in luma_clip.iter().zip(&chroma_clip) {
-        fitter.fit(luma_frame);
         luma.push_frame(luma_frame);
         luma.denoise().expect("luma denoise");
         chroma.push_frame(chroma_frame);
@@ -175,20 +174,18 @@ fn stream_shared_reads(chroma_clip: &[Vec<f32>], mut after_read: impl FnMut(usiz
     let luma_params = Nl4dParams::default();
     let chroma_params = chroma_params();
     let reach = pass_reach(luma_params.temporal_radius) as usize;
-    let mut fitter = GpuModelFitter::new(&client, WIDTH, HEIGHT);
     let ring = ring(&client, &chroma_params);
     let mut luma = Nl4dDenoiser::new(&client, luma_params, WIDTH, HEIGHT).expect("luma pass");
     let mut chroma =
         Nl4dDenoiser::new(&client, chroma_params, CHROMA_WIDTH, CHROMA_HEIGHT).expect("chroma pass");
 
-    let (luma_motion, chroma_motion) = fitter.motion_pair(ring);
+    let (luma_motion, chroma_motion) = SharedMotion::pair(Some(ring));
     luma.set_shared_motion(luma_motion).expect("luma motion");
     chroma.set_shared_motion(chroma_motion).expect("chroma motion");
 
     let luma_clip = panning_frames(WIDTH, HEIGHT, PAN, FRAMES, SIGMA, 5);
     let frames = luma_clip.iter().zip(chroma_clip);
     for (index, (luma_frame, chroma_frame)) in frames.enumerate() {
-        fitter.fit(luma_frame);
         luma.push_frame(luma_frame);
         luma.denoise().expect("luma denoise");
         chroma.push_frame(chroma_frame);

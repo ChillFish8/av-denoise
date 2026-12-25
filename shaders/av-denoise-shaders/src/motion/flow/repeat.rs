@@ -39,9 +39,6 @@ const INV_LOG_HIST_RANGE: f32 = 1.0 / 18.420_681;
 /// Absolute MSE threshold below which a pair is treated as an exact/lossless held repeat.
 const ABS_REPEAT_MSE: f32 = (0.25 / 255.0) * (0.25 / 255.0);
 
-/// Relative MSE threshold against rolling non-repeat `D_ref`.
-const REL_REPEAT_FACTOR: f32 = 0.05;
-
 /// Word offset of `count` in `RepeatScratch::state`.
 pub const STATE_COUNT: u32 = 8;
 
@@ -217,31 +214,9 @@ pub fn flow_repeat_decide(
         };
 
         let count = read_unchecked(state, STATE_COUNT).min(8);
-        let mut sorted = [0.0_f32; 8];
-        let mut i = 0_u32;
-        while i < count {
-            let val = f32::from_bits(read_unchecked(state, i));
-            let mut pos = i;
-            while pos > 0 && read_unchecked(&sorted, pos - 1) > val {
-                let prev = read_unchecked(&sorted, pos - 1);
-                write_unchecked(&mut sorted, pos, prev);
-                pos -= 1;
-            }
-            write_unchecked(&mut sorted, pos, val);
-            i += 1;
-        }
-
-        let d_ref = if count == 0 {
-            0.0_f32
-        } else if (count & 1) == 1 {
-            read_unchecked(&sorted, count >> 1)
-        } else {
-            let hi = read_unchecked(&sorted, count >> 1);
-            let lo = read_unchecked(&sorted, (count >> 1) - 1);
-            0.5 * (lo + hi)
-        };
-
-        let is_repeat = d_pair < ABS_REPEAT_MSE || (count > 0 && d_pair < REL_REPEAT_FACTOR * d_ref);
+        // Use the absolute MSE threshold so held-frame detection is shift-invariant across
+        // stream reseeds and never false-triggers after a scene cut or flash.
+        let is_repeat = d_pair < ABS_REPEAT_MSE;
 
         let flag_idx = push.pair_slot * push.flags_stride_words;
         if is_repeat {

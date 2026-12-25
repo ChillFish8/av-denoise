@@ -1,4 +1,4 @@
-use super::helpers::{GpuModelFitter, make_client};
+use super::helpers::make_client;
 use crate::bench_api::HostIo;
 use crate::front::lookahead_frames;
 use crate::nl4d::denoiser::CompletedRegion;
@@ -8,7 +8,6 @@ use crate::testing::models::{
     PanFrame,
     PanShape,
     assert_follows,
-    assert_premise_misses,
     matched_flags,
     mean_over_blocks,
     pan_clip,
@@ -35,22 +34,16 @@ fn shape(shift: u32) -> PanShape {
     }
 }
 
-/// A denoiser fed every frame of `frames`, seeded from the camera models when `seeded`.
+/// A denoiser fed every frame of `frames`.
 ///
 /// Returns the denoiser after its last submit and every frame it put out.
-fn run_stream(frames: &[PanFrame], seeded: bool) -> (Nl4dDenoiser, Vec<Vec<f32>>) {
+fn run_stream(frames: &[PanFrame]) -> (Nl4dDenoiser, Vec<Vec<f32>>) {
     let client = make_client();
     let params = Nl4dParams::default();
-    let mut fitter = GpuModelFitter::new(&client, WIDTH, HEIGHT);
     let mut denoiser = Nl4dDenoiser::new(&client, params, WIDTH, HEIGHT).expect("construction failed");
-    if seeded {
-        let motion = fitter.motion();
-        denoiser.set_shared_motion(motion).expect("set motion");
-    }
 
     let mut outputs = Vec::new();
     for frame in frames {
-        fitter.fit(&frame.luma);
         denoiser.push_frame(&frame.luma);
 
         let output = denoiser.denoise().expect("denoise failed");
@@ -112,8 +105,8 @@ fn neighbour_fits(snapshot: &MotionSnapshot, offsets: &[i32]) -> Vec<NeighbourFi
 }
 
 /// The fits of the centred pass and of the last tail pass, whose neighbours are all behind.
-fn pass_fits(frames: &[PanFrame], seeded: bool) -> (Vec<NeighbourFit>, Vec<NeighbourFit>) {
-    let (mut denoiser, mut outputs) = run_stream(frames, seeded);
+fn pass_fits(frames: &[PanFrame]) -> (Vec<NeighbourFit>, Vec<NeighbourFit>) {
+    let (mut denoiser, mut outputs) = run_stream(frames);
     let radius = Nl4dParams::default().temporal_radius as i32;
 
     let centred = denoiser.motion_snapshot().expect("snapshot").expect("a pass ran");
@@ -135,10 +128,7 @@ fn nl4d_direct_matches_a_pan_beyond_reach() {
     let fast_shape = shape(FAST_PAN);
     let frames = pan_clip(fast_shape, FRAMES, 21);
 
-    let (unseeded_centred, _) = pass_fits(&frames, false);
-    assert_premise_misses(&unseeded_centred, "nl4d");
-
-    let (centred, tail) = pass_fits(&frames, true);
+    let (centred, tail) = pass_fits(&frames);
     assert_follows(&centred, "centred pass");
     assert_follows(&tail, "tail pass");
 }
@@ -151,18 +141,18 @@ fn bits(frames: &[Vec<f32>]) -> Vec<Vec<u32>> {
 }
 
 #[test]
-fn a_static_nl4d_stream_is_bit_identical_to_unseeded() {
+fn a_static_nl4d_stream_is_deterministic() {
     let still_shape = shape(0);
     let frames = pan_clip(still_shape, FRAMES, 22);
 
-    let (mut unseeded_denoiser, mut unseeded) = run_stream(&frames, false);
-    run_tail(&mut unseeded_denoiser, &mut unseeded);
-    let (mut seeded_denoiser, mut seeded) = run_stream(&frames, true);
-    run_tail(&mut seeded_denoiser, &mut seeded);
+    let (mut first_denoiser, mut first) = run_stream(&frames);
+    run_tail(&mut first_denoiser, &mut first);
+    let (mut second_denoiser, mut second) = run_stream(&frames);
+    run_tail(&mut second_denoiser, &mut second);
 
-    assert_eq!(seeded.len(), FRAMES, "every frame comes out");
+    assert_eq!(first.len(), FRAMES, "every frame comes out");
     assert!(
-        bits(&seeded) == bits(&unseeded),
-        "a static stream must match the unseeded output bit for bit"
+        bits(&first) == bits(&second),
+        "a static stream must be bit-identical across runs"
     );
 }
