@@ -107,6 +107,7 @@ impl SceneReading {
         let WindowFit {
             fits,
             sigmas,
+            persist_sigmas,
             calm_weight,
             readable,
         } = fitted;
@@ -143,6 +144,7 @@ impl SceneReading {
             centre,
             last,
             sigmas,
+            persist_sigmas,
             curves,
             calm_weight,
         });
@@ -252,21 +254,24 @@ impl SceneReading {
             return WindowFit {
                 fits: vec![first.0, second.0],
                 sigmas: [first.1, second.1],
-                calm_weight: first.2,
-                readable: first.3 || second.3,
+                persist_sigmas: [first.2, second.2],
+                calm_weight: first.3,
+                readable: first.4 || second.4,
             };
         }
 
         let mut fits = Vec::with_capacity(self.cells.len());
         let mut sigmas = [0.0_f32; 2];
+        let mut persist_sigmas = [0.0_f32; 2];
         let mut calm_weight = 0.0_f32;
         let mut readable = false;
 
         for (channel, history) in self.cells.iter().enumerate() {
-            let (fit, sigma, ch_calm, channel_readable) =
+            let (fit, sigma, persist_sigma, ch_calm, channel_readable) =
                 fit_channel_now(centre, history, &self.cuts, self.limits, snapshots[channel]);
             fits.push(fit);
             sigmas[channel] = sigma;
+            persist_sigmas[channel] = persist_sigma;
             if channel == 0 {
                 calm_weight = ch_calm;
             }
@@ -276,6 +281,7 @@ impl SceneReading {
         WindowFit {
             fits,
             sigmas,
+            persist_sigmas,
             calm_weight,
             readable,
         }
@@ -447,7 +453,7 @@ fn fit_channel_now(
     cuts: &CutHistory,
     limits: (f32, f32),
     calibration: CalibrationSnapshot,
-) -> (SceneFit, f32, f32, bool) {
+) -> (SceneFit, f32, f32, f32, bool) {
     let samples = window_samples(centre, history, cuts, NOISE_WINDOW_RADIUS);
     let centre_samples = history.sampled_arc(centre).expect("the centre is recorded");
     let centre_readings = history.readings(centre).expect("the centre is recorded");

@@ -98,6 +98,7 @@ struct FittedCentre {
     /// The last frame of the window.
     last: u64,
     sigmas: [f32; 2],
+    persist_sigmas: [f32; 2],
     curves: [[f32; 5]; 2],
     calm_weight: f32,
 }
@@ -309,6 +310,11 @@ impl SceneReading {
     pub(crate) fn last_reading(&self) -> Option<([f32; 2], [[f32; 5]; 2], f32)> {
         self.fitted
             .map(|fitted| (fitted.sigmas, fitted.curves, fitted.calm_weight))
+    }
+
+    /// The last fitted centre's CPU-only persistence/spatial `sigma_hint` per channel.
+    pub(crate) fn last_persist_sigmas(&self) -> Option<[f32; 2]> {
+        self.fitted.map(|fitted| fitted.persist_sigmas)
     }
 
     /// Forgets every frame, so frame indices may name new pictures.

@@ -2589,7 +2589,7 @@ pub(crate) const FLOW_CUT_DECIDE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb0fb1c139260f90c,
+    source_hash: 0xf76113bd0b57b603,
 };
 
 pub(crate) const FLOW_EDGE_AWARE_SMOOTH: KernelEntry = KernelEntry {
@@ -2614,7 +2614,7 @@ pub(crate) const FLOW_EDGE_AWARE_SMOOTH: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1e9b9214ce00edb1,
+    source_hash: 0x50320deade17c7bb,
 };
 
 pub(crate) const FLOW_EMIT_ZERO: KernelEntry = KernelEntry {
@@ -2664,7 +2664,7 @@ pub(crate) const FLOW_FB_CONSISTENCY: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc781e732ac94a167,
+    source_hash: 0x0617c97c9e88be82,
 };
 
 pub(crate) const FLOW_GUIDE_CHROMA_L1: KernelEntry = KernelEntry {
@@ -2714,7 +2714,7 @@ pub(crate) const FLOW_GUIDE_DOWNSAMPLE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf283c72d1d00b16f,
+    source_hash: 0x00e8f2d6d4cbeb0f,
 };
 
 pub(crate) const FLOW_GUIDE_PREFILTER: KernelEntry = KernelEntry {
@@ -2739,7 +2739,7 @@ pub(crate) const FLOW_GUIDE_PREFILTER: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe01a4c91039d770c,
+    source_hash: 0xa31880ae24b5ddaf,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL: KernelEntry = KernelEntry {
@@ -2764,7 +2764,7 @@ pub(crate) const FLOW_IC_SUBPIXEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x4b9d4eaf6c638dd4,
+    source_hash: 0x7b0e57cfd5b93781,
 };
 
 pub(crate) const FLOW_PM_INIT_COARSE: KernelEntry = KernelEntry {
@@ -2864,7 +2864,7 @@ pub(crate) const FLOW_PM_PROPAGATE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x75001d9a4ba3e52a,
+    source_hash: 0xaa2928d087f7b3ca,
 };
 
 pub(crate) const FLOW_PM_REFINE: KernelEntry = KernelEntry {
@@ -2889,7 +2889,7 @@ pub(crate) const FLOW_PM_REFINE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xbc5ef384355f51c1,
+    source_hash: 0xc50797d3d1d4d021,
 };
 
 pub(crate) const FLOW_REPEAT_DECIDE: KernelEntry = KernelEntry {

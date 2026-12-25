@@ -266,7 +266,7 @@ fn adaptive_bilateral_preserves_sigma_under_dark_and_coarse_ar1_grain() {
     let l1_h = layout.l1().height as usize;
     let l1_count = l1_w * l1_h;
 
-    let cases: [(&str, f32, f32, f32, u32); 8] = [
+    let cases: [(&str, f32, f32, f32, u32); 9] = [
         ("dark_white_6", 26.0 / 255.0, 6.0 / 255.0, 0.0, 301),
         ("dark_white_12", 26.0 / 255.0, 12.0 / 255.0, 0.0, 302),
         ("dark_white_20", 26.0 / 255.0, 20.0 / 255.0, 0.0, 303),
@@ -275,6 +275,7 @@ fn adaptive_bilateral_preserves_sigma_under_dark_and_coarse_ar1_grain() {
         ("mid_ar1_0.04", 0.5, 0.04, 0.5, 306),
         ("mid_ar1_0.08", 0.5, 0.08, 0.5, 307),
         ("mid_ar1_0.12", 0.5, 0.12, 0.5, 308),
+        ("mid_ar1_0.75", 0.5, 10.0 / 255.0, 0.75, 309),
     ];
 
     for (label, base, sigma, rho, seed) in cases {
@@ -338,11 +339,16 @@ fn adaptive_bilateral_preserves_sigma_under_dark_and_coarse_ar1_grain() {
             .filter(|&&desc| active_trit_count(desc) <= 2)
             .count();
         let quiet_ratio = quiet_blocks as f32 / l1_count as f32;
+        let n = interior_sigma.len();
         assert!(
             quiet_ratio >= 0.92,
-            "{label}: expected >= 92% quiet Census blocks, got {:.1}% (median_sigma={median_sigma:.5}, \
+            "{label}: expected >= 92% quiet Census blocks, got {:.1}% (p10={:.5} p25={:.5} p50={:.5} p90={:.5}, \
              empirical_l1_std={empirical_l1_std:.5})",
-            quiet_ratio * 100.0
+            quiet_ratio * 100.0,
+            interior_sigma[n / 10],
+            interior_sigma[n / 4],
+            median_sigma,
+            interior_sigma[n * 9 / 10],
         );
     }
 }

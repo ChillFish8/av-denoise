@@ -83,9 +83,11 @@ impl Nl4dDenoiser {
         grain.save_vectors(client, fields, centre_slot, next_neighbour)?;
 
         let reading = self.front.scene().and_then(|scene| scene.last_reading());
+        let persist_hints = self.front.scene().and_then(|scene| scene.last_persist_sigmas());
         let pinned = self.front.pinned_sigma().unwrap_or(0.0);
         let calm_weight = reading.map_or(1.0_f32, |(_, _, calm)| calm);
         grain.keep_calm(calm_weight, centre_slot);
+        grain.keep_persist_hints(persist_hints.unwrap_or([pinned; 2]), centre_slot);
 
         match self.channels {
             ChannelMode::Luma => {

@@ -417,7 +417,7 @@ pub fn flow_fb_consistency(
             )
         };
         let sigma_l2 = 0.5 * (sigma_l2_src + sigma_l2_dst);
-        let noise_guard_l2 = fmax(PHOTO_LUMA_MIN, 2.2 * sigma_l2);
+        let noise_guard_l2 = fmax(PHOTO_LUMA_MIN, 2.6 * sigma_l2);
         l2_photo_textured = rms_sig_l2 > noise_guard_l2;
         l2_photo_mismatch =
             l2_photo_textured && rms_diff_l2 > noise_guard_l2 && rms_diff_l2 > 0.75 * rms_sig_l2;
@@ -546,8 +546,10 @@ pub fn flow_cut_decide(
     let active_edge_total = read_unchecked(repeat_state, STATE_CUT_COUNTERS + 1);
     let active_edge_valid = read_unchecked(repeat_state, STATE_CUT_COUNTERS + 2);
 
-    let low_valid = (valid_count as f32) < push.cut_valid_ratio * (push.total_blocks as f32);
-    let low_edge = active_edge_total >= 32
+    let total_blocks_f = push.total_blocks as f32;
+    let min_edge_blocks = fmax(32.0, 0.02 * total_blocks_f);
+    let low_valid = (valid_count as f32) < push.cut_valid_ratio * total_blocks_f;
+    let low_edge = (active_edge_total as f32) >= min_edge_blocks
         && (active_edge_valid as f32) < push.cut_edge_ratio * (active_edge_total as f32);
     let is_cut = low_valid || low_edge;
 

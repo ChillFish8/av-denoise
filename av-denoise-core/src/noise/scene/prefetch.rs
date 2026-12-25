@@ -3,7 +3,7 @@ use std::thread::JoinHandle;
 #[cfg(test)]
 use std::thread::ThreadId;
 
-use super::calibrate::{CalibrationSnapshot, frame_calm_weight, spatial_energy};
+use super::calibrate::{CalibrationSnapshot, frame_calm_weight, spatial_energy, spatial_grain_sigma_hint};
 use super::fit::{CellSample, SceneFit, fit_scene_calibrated};
 use super::map::frame_sigma;
 
@@ -26,6 +26,8 @@ pub(super) struct WindowFit {
     pub(super) fits: Vec<SceneFit>,
     /// The frame sigmas of the window's centre, normalised so 1 is 255 codes.
     pub(super) sigmas: [f32; 2],
+    /// CPU-only persistence/spatial `sigma_hint` per channel, floored by plausible spatial grain.
+    pub(super) persist_sigmas: [f32; 2],
     /// Channel 0's calm weight in `0.0..=1.0` at the window's centre.
     pub(super) calm_weight: f32,
     /// Whether any cell of the window read a temporal or spatial level.
@@ -119,21 +121,24 @@ fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut [Vec<CellSample>; 2
         return WindowFit {
             fits: vec![first.0, second.0],
             sigmas: [first.1, second.1],
-            calm_weight: first.2,
-            readable: first.3 || second.3,
+            persist_sigmas: [first.2, second.2],
+            calm_weight: first.3,
+            readable: first.4 || second.4,
         };
     }
 
     let mut fits = Vec::with_capacity(job.channels.len());
     let mut sigmas = [0.0_f32; 2];
+    let mut persist_sigmas = [0.0_f32; 2];
     let mut calm_weight = 0.0_f32;
     let mut readable = false;
 
     for (channel, channel_job) in job.channels.iter().enumerate() {
-        let (fit, sigma, ch_calm, channel_readable) =
+        let (fit, sigma, persist_sigma, ch_calm, channel_readable) =
             fit_prefetch_channel(channel_job, &mut scratch_samples[0], job.limits);
         fits.push(fit);
         sigmas[channel] = sigma;
+        persist_sigmas[channel] = persist_sigma;
         if channel == 0 {
             calm_weight = ch_calm;
         }
@@ -143,6 +148,7 @@ fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut [Vec<CellSample>; 2
     WindowFit {
         fits,
         sigmas,
+        persist_sigmas,
         calm_weight,
         readable,
     }
@@ -152,7 +158,7 @@ fn fit_prefetch_channel(
     channel_job: &ChannelJob,
     scratch_samples: &mut Vec<CellSample>,
     limits: (f32, f32),
-) -> (SceneFit, f32, f32, bool) {
+) -> (SceneFit, f32, f32, f32, bool) {
     scratch_samples.clear();
     let total: usize = channel_job.sample_frames.iter().map(|slice| slice.len()).sum();
     scratch_samples.reserve(total);
@@ -176,13 +182,14 @@ pub(super) fn fit_channel_window(
     readings: &[f32],
     limits: (f32, f32),
     calibration: CalibrationSnapshot,
-) -> (SceneFit, f32, f32, bool) {
+) -> (SceneFit, f32, f32, f32, bool) {
     let calm_weight = frame_calm_weight(centre_samples, limits);
     let fit = fit_scene_calibrated(samples, limits, calibration, calm_weight);
     let sigma = frame_sigma(&fit, readings, limits);
+    let persist_sigma = sigma.max(spatial_grain_sigma_hint(samples, limits));
     let readable = samples
         .iter()
         .any(|sample| sample.level.is_finite() || spatial_energy(sample) > 0.0);
 
-    (fit, sigma, calm_weight, readable)
+    (fit, sigma, persist_sigma, calm_weight, readable)
 }

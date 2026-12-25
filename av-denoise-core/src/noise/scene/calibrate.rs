@@ -182,6 +182,48 @@ pub(crate) fn spatial_grain_plausible(samples: &[CellSample], limits: (f32, f32)
     sigma_fine_est >= CLEAN_SPATIAL_FINE_FLOOR && (q_mid / q_fine) <= MAX_SPATIAL_GRAIN_R_COARSE
 }
 
+/// Estimates the normalised (`0..1`) spatial grain standard deviation from unclipped cell
+/// energies when [spatial_grain_plausible] holds, or `0.0` otherwise.
+///
+/// Used as a CPU-only floor on the `sigma_hint` passed to `grain_project` and
+/// `grain_spatial_measure` so strongly temporally correlated grain (where temporal `sigma_t`
+/// under-reports the spatial residual left in the denoised frame) still passes strict `noise_ok`
+/// without loosening the gate on textured fresh-grain scenes.
+pub(crate) fn spatial_grain_sigma_hint(samples: &[CellSample], limits: (f32, f32)) -> f32 {
+    if !spatial_grain_plausible(samples, limits) {
+        return 0.0;
+    }
+
+    let (low, high) = limits;
+    let mut sp_keys: Vec<u32> = Vec::new();
+    for sample in samples {
+        let inside = sample.luma_min > low && sample.luma_max < high;
+        if !inside {
+            continue;
+        }
+
+        let sp_energy = spatial_energy(sample);
+        if sp_energy > 0.0 {
+            sp_keys.push(f32_total_key(sp_energy as f32));
+        }
+    }
+
+    if sp_keys.is_empty() {
+        return 0.0;
+    }
+
+    let r_coarse = estimate_r_coarse(samples, limits);
+    let sp_factor = chi2_quantile_factor(spatial_dof(r_coarse), LOWER_ENVELOPE_Q);
+    let q_sp = quantile_u32_in_place(&mut sp_keys, LOWER_ENVELOPE_Q);
+    let sigma_codes = cold_start_alpha(r_coarse) * (q_sp / sp_factor).max(0.0).sqrt();
+    let sigma_norm = (sigma_codes / 255.0) as f32;
+    if sigma_norm.is_finite() && sigma_norm > 0.0 {
+        sigma_norm
+    } else {
+        0.0
+    }
+}
+
 /// C1-continuous log-space soft minimum between positive `temporal` and `spatial_guard`.
 pub(crate) fn softmin_log(temporal: f64, spatial_guard: f64) -> f64 {
     if temporal <= 0.0 || !temporal.is_finite() {

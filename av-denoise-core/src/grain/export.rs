@@ -314,24 +314,35 @@ impl GpuTableMeasure {
 
         let planes = self.plans.len() as u32;
         for (plane, base_plan) in self.plans.iter().enumerate() {
-            let plan = TablePlan {
+            let temporal_plan = TablePlan {
                 sigma_hint: sigma.plane_sigma(frame.frame_slot, plane),
                 ..*base_plan
             };
+            let spatial_plan = TablePlan {
+                sigma_hint: sigma.persist_hint(frame.frame_slot, plane),
+                ..*base_plan
+            };
             let frame_plane = chunk_frames * planes + plane as u32;
-            run_grain_measure_plan(client, geometry, &grain_frame, &plan, &buffers, frame_plane)?;
+            run_grain_measure_plan(
+                client,
+                geometry,
+                &grain_frame,
+                &temporal_plan,
+                &buffers,
+                frame_plane,
+            )?;
             run_grain_spatial_measure_plan(
                 client,
                 geometry,
                 &grain_frame,
-                &plan,
+                &spatial_plan,
                 &spatial_buffers,
                 frame_plane,
             )?;
 
             let removed_plan = RemovedPlan {
-                channel: plan.channel,
-                luma_binned: plan.luma_band,
+                channel: temporal_plan.channel,
+                luma_binned: temporal_plan.luma_band,
             };
             run_grain_removed_plan(
                 client,
@@ -452,7 +463,7 @@ impl GpuPersistenceMeasure {
 
         for (plane, channel_state) in self.channels.iter().enumerate() {
             let plan = PersistPlan {
-                sigma_hint: sigma.plane_sigma(frame.frame_slot, plane),
+                sigma_hint: sigma.persist_hint(frame.frame_slot, plane),
                 ..channel_state.plan
             };
             let channel = PersistChannel {
@@ -525,6 +536,11 @@ impl GrainExport {
     /// Stores the centre frame's sigma and 5-knot curves into ring slot `centre_slot`.
     pub(crate) fn keep_sigma(&mut self, values: &[f32], centre_slot: u32) {
         self.sigma.keep(values, centre_slot);
+    }
+
+    /// Stores the centre frame's CPU-only persistence/spatial `sigma_hint` into `centre_slot`.
+    pub(crate) fn keep_persist_hints(&mut self, hints: [f32; 2], centre_slot: u32) {
+        self.sigma.keep_persist_hints(hints, centre_slot);
     }
 
     /// Stores the centre frame's motion calm weight into ring slot `centre_slot`.

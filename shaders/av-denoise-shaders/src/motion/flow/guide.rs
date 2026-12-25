@@ -7,6 +7,7 @@ use crate::helpers::{
     clamp_fast,
     fexp,
     fmax,
+    fmin,
     fsqrt,
     read_unchecked,
     sclamp,
@@ -180,7 +181,8 @@ pub fn flow_guide_prefilter(
     #[spirv(workgroup)] l0_tile: &mut [f32; TILE_LEN],
     #[spirv(workgroup)] hist1: &mut [u32; HIST_BINS],
     #[spirv(workgroup)] hist2: &mut [u32; HIST_BINS],
-    #[spirv(workgroup)] tile_params: &mut [f32; 2],
+    #[spirv(workgroup)] tile_params: &mut [f32; 4],
+    #[spirv(workgroup)] l1_vals: &mut [f32; 16],
 ) {
     if local_idx < HIST_BINS as u32 {
         write_unchecked(hist1, local_idx, 0);
@@ -235,24 +237,22 @@ pub fn flow_guide_prefilter(
         let s2 = 1.4826 * med2;
         let ratio = s2 / fmax(s1, 1.0e-6);
 
-        // 2D separable AR(1) grain has E[s2/s1] = (1 + rho)(3 - rho^2)/(3 - rho) (1.65 at rho=0.50,
-        // 1.90 at rho=0.75); stay flat at 0.60 through 1.84 so rho=0.50 is unaffected, then extend
-        // to 0.78 for coarse rho=0.75 grain before tapering to 0 at 2.32 for smooth/1D texture.
-        let rho_est = if s1 < 0.004 || ratio <= 1.05 || ratio >= 2.32 {
+        // 2D separable AR(1) grain has E[s2/s1] = (1 + rho)(3 - rho^2)/(3 - rho) (~1.65 at rho=0.50);
+        // cap rho_est at 0.60 here and let the direct L1 2x2 mixed-difference floor handle coarser
+        // correlation (e.g. rho=0.75) without inflating rho=0.50 textured pans.
+        let s1_weight = clamp_fast((s1 - 0.0012) * (1.0 / 0.0018), 0.0, 1.0);
+        let rho_raw = if ratio <= 1.05 || ratio >= 2.80 {
             0.0
         } else if ratio <= 1.35 {
             (ratio - 1.05) * (1.0 / 1.20)
         } else if ratio <= 1.65 {
             0.25 + (ratio - 1.35) * (0.35 / 0.30)
-        } else if ratio <= 1.84 {
+        } else if ratio <= 2.32 {
             0.60
-        } else if ratio <= 1.98 {
-            0.60 + (ratio - 1.84) * (0.18 / 0.14)
-        } else if ratio <= 2.02 {
-            0.78
         } else {
-            0.78 * (2.32 - ratio) * (1.0 / 0.30)
+            0.60 * (2.80 - ratio) * (1.0 / 0.48)
         };
+        let rho_est = s1_weight * rho_raw;
 
         let c0 = 3.0 / ((1.0 - rho_est) * (3.0 - rho_est));
         let sigma_0 = s1 * c0;
@@ -266,6 +266,8 @@ pub fn flow_guide_prefilter(
 
         write_unchecked(tile_params, 0, inv_two_sigma_r_sq);
         write_unchecked(tile_params, 1, sig_l1_tile);
+        write_unchecked(tile_params, 2, s1);
+        write_unchecked(tile_params, 3, s2);
     }
 
     sync_cube();
@@ -304,8 +306,11 @@ pub fn flow_guide_prefilter(
     sync_cube();
 
     if (local.x & 3) == 0 && (local.y & 3) == 0 {
-        let block_x = group.x * 4 + (local.x >> 2);
-        let block_y = group.y * 4 + (local.y >> 2);
+        let sub_bx = local.x >> 2;
+        let sub_by = local.y >> 2;
+        let block_x = group.x * 4 + sub_bx;
+        let block_y = group.y * 4 + sub_by;
+        let mut l1_val = 0.0_f32;
         if block_x < push.l1_width && block_y < push.l1_height {
             let mut luma_sum = 0.0_f32;
             let mut count = 0.0_f32;
@@ -328,8 +333,98 @@ pub fn flow_guide_prefilter(
             }
 
             let inv_count = 1.0 / fmax(count, 1.0);
+            l1_val = luma_sum * inv_count;
             let out_idx = block_y * push.l1_width + block_x;
-            write_unchecked(pyramid_luma, push.l1_offset + out_idx, luma_sum * inv_count);
+            write_unchecked(pyramid_luma, push.l1_offset + out_idx, l1_val);
+        }
+        write_unchecked(l1_vals, sub_by * 4 + sub_bx, l1_val);
+    }
+
+    sync_cube();
+
+    if local_idx == 0 {
+        let base_sig_l1 = read_unchecked(tile_params, 1);
+        let s1 = read_unchecked(tile_params, 2);
+        let s2 = read_unchecked(tile_params, 3);
+        let ratio = s2 / fmax(s1, 1.0e-6);
+        let full_tile = (group.x * 4 + 4 <= push.l1_width) && (group.y * 4 + 4 <= push.l1_height);
+        let mut final_sig_l1 = base_sig_l1;
+        // Direct L1 2x2 mixed-difference floor for correlated grain tiles (cancels linear ramps
+        // and 1D edges, and rejects high-contrast textured tiles via noise-relative `l1_range`).
+        if full_tile && s1 > 0.0015 && ratio > 1.25 && ratio < 3.20 {
+            let mut l1_lo = f32::INFINITY;
+            let mut l1_hi = f32::NEG_INFINITY;
+            let mut k = 0_u32;
+            while k < 16 {
+                let v = read_unchecked(l1_vals, k);
+                l1_lo = fmin(l1_lo, v);
+                l1_hi = fmax(l1_hi, v);
+                k += 1;
+            }
+            let mut quads = [0.0_f32; 9];
+            let mut q_idx = 0_u32;
+            let mut by = 0_u32;
+            while by < 3 {
+                let mut bx = 0_u32;
+                while bx < 3 {
+                    let v00 = read_unchecked(l1_vals, by * 4 + bx);
+                    let v01 = read_unchecked(l1_vals, by * 4 + bx + 1);
+                    let v10 = read_unchecked(l1_vals, (by + 1) * 4 + bx);
+                    let v11 = read_unchecked(l1_vals, (by + 1) * 4 + bx + 1);
+                    let diff = ((v00 - v01) - (v10 - v11)).abs() * 0.5;
+                    write_unchecked(&mut quads, q_idx, diff);
+                    q_idx += 1;
+                    bx += 1;
+                }
+                by += 1;
+            }
+            let mut i = 1_u32;
+            while i < 9 {
+                let key = read_unchecked(&quads, i);
+                let mut j = i;
+                while j > 0 {
+                    let prev = read_unchecked(&quads, j - 1);
+                    if prev > key {
+                        write_unchecked(&mut quads, j, prev);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                write_unchecked(&mut quads, j, key);
+                i += 1;
+            }
+            // Middle-5 trimmed mean of 9 half-normal samples (E[mean(q[2..=6])] = 0.697 * sigma)
+            // cuts tile-to-tile variance roughly in half compared to the median of 9.
+            let trim_mean = 0.2
+                * (read_unchecked(&quads, 2)
+                    + read_unchecked(&quads, 3)
+                    + read_unchecked(&quads, 4)
+                    + read_unchecked(&quads, 5)
+                    + read_unchecked(&quads, 6));
+            let s_l1_quad = 1.435 * trim_mean;
+            let q_ratio = s_l1_quad / fmax(s1, 1.0e-6);
+            let l1_range = l1_hi - l1_lo;
+            let coarse_t = clamp_fast((q_ratio - 1.00) * (1.0 / 0.30), 0.0, 1.0);
+            let heavy_t = clamp_fast((s1 - 0.025) * 8.0, 0.0, 1.0);
+            let l1_range_limit = fmin(0.42, 0.24 + 0.16 * coarse_t + 0.18 * heavy_t);
+            // `q_ratio` is ~0.15 for white, ~0.75 for rho=0.50, and ~1.50 for rho=0.75.
+            if q_ratio > 0.45 && s_l1_quad <= 1.45 * s2 && l1_range <= l1_range_limit {
+                let mult = 1.55 + 2.55 * coarse_t + 0.45 * heavy_t;
+                let direct_floor = fmin(mult * s_l1_quad, 4.1 * s2);
+                final_sig_l1 = fmax(base_sig_l1, direct_floor);
+            }
+        }
+        write_unchecked(tile_params, 1, final_sig_l1);
+    }
+
+    sync_cube();
+
+    if (local.x & 3) == 0 && (local.y & 3) == 0 {
+        let block_x = group.x * 4 + (local.x >> 2);
+        let block_y = group.y * 4 + (local.y >> 2);
+        if block_x < push.l1_width && block_y < push.l1_height {
+            let out_idx = block_y * push.l1_width + block_x;
             write_unchecked(
                 pyramid_sigma,
                 push.sigma_offset + out_idx,

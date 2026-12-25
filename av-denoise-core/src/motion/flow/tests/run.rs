@@ -716,3 +716,45 @@ fn isoluminant_chroma_lines_track_motion_without_false_cuts() {
         }
     }
 }
+
+#[test]
+fn coarse_ar1_075_static_stays_calm_with_zero_false_cuts() {
+    let client = test_gpu_client();
+    let (width, height) = (384u32, 256u32);
+    let mut pass = FlowPass::new(&client, width, height, 2, 8, FlowParams::default()).expect("new");
+    let sigma = 10.0_f32 / 255.0;
+    for frame in 0..4u64 {
+        let noise = ar1_noise(width, height, sigma, 0.75, 1700 + frame as u32);
+        let plane: Vec<f32> = noise.into_iter().map(|n| (0.5 + n).clamp(0.0, 1.0)).collect();
+        let buf = client.upload(&plane).expect("upload");
+        pass.add_frame(&client, frame, &buf).expect("add");
+    }
+    let flags: Vec<u32> = client.read(pass.pair_ring().flags).expect("flags");
+    let fwd: Vec<f32> = client.read(pass.pair_ring().flow_fwd).expect("fwd");
+    let conf: Vec<f32> = client.read(pass.pair_ring().conf_fwd).expect("conf");
+    let flag_stride = pass.pair_ring().layout.flags_stride_words() as usize;
+    let flow_stride = pass.pair_ring().layout.flow_stride_words() as usize;
+    let conf_stride = pass.pair_ring().layout.conf_stride_words() as usize;
+
+    for pair_frame in 1..4u64 {
+        let slot = pass.pair_slot(pair_frame).expect("slot") as usize;
+        let is_cut = flags[slot * flag_stride] & PAIR_FLAG_CUT;
+        let med_conf = interior_median_conf(&pass, &conf, pair_frame);
+        let mut mags: Vec<f32> = fwd[slot * flow_stride..(slot + 1) * flow_stride]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[vx, vy]| vx.hypot(vy))
+            .collect();
+        mags.sort_by(f32::total_cmp);
+        let med_mv = mags[mags.len() / 2];
+        let pos_conf = conf[slot * conf_stride..(slot + 1) * conf_stride]
+            .iter()
+            .filter(|&&c| c > 0.0)
+            .count();
+        assert!(
+            is_cut == 0 && med_mv <= 1.5,
+            "pair {pair_frame}: is_cut={is_cut} med_conf={med_conf:.3} med_mv={med_mv:.3} pos_conf={pos_conf}/{conf_stride}"
+        );
+    }
+}
