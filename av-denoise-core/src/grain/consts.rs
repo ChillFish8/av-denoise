@@ -74,6 +74,19 @@ pub(crate) const SPATIAL_CONTAM_PEAK_MULT: f64 = 4.0;
 pub(crate) const SPATIAL_CONTAM_AR1_EXCESS: f64 = 2.0;
 /// Upper clamp on `rho1_spat` when computing the reference isotropic 2D AR(1) peak ratio.
 pub(crate) const SPATIAL_CONTAM_AR1_MAX_RHO1: f64 = 0.85;
+/// Maximum bit depth affected by 8-bit dark-shadow quantization AR dilution.
+pub(crate) const DARK_SHADOW_SNR_MAX_BITS: u32 = 8;
+/// Maximum pixel-weighted median std (`1.25` 8-bit codes) treated as dark-shadow quantization
+/// diluted when a higher-SNR midtone/highlight curve exists.
+pub(crate) const DARK_SHADOW_MAX_ANCHOR: f64 = 1.25 / 255.0;
+/// Minimum ratio `curve_mid_peak / pixel_anchor` required to engage SNR-weighted AR pooling.
+pub(crate) const DARK_SHADOW_PEAK_RATIO: f64 = 1.40;
+/// Minimum strength-group lower std (`1.0` 8-bit code) eligible for SNR-weighted AR pooling,
+/// excluding quantization-diluted shadow groups (`g6` and `g7`).
+pub(crate) const DARK_SHADOW_MIN_GROUP_STD: f64 = 1.0 / 255.0;
+/// Maximum strength-group upper std as a multiple of `curve_mid_peak` eligible for SNR-weighted
+/// AR pooling, rejecting `~2x` textured outliers.
+pub(crate) const DARK_SHADOW_MAX_GROUP_HIGH_MULT: f64 = 1.75;
 /// Minimum smooth pixels in a luma bin for it to contribute to a knot's removed-grain ceiling.
 pub(crate) const MIN_REMOVED_BIN_PIXELS: f64 = 1_024.0;
 /// Minimum total smooth pixels supporting a knot (or chroma bin 0) before applying the ceiling.

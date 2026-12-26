@@ -11,6 +11,7 @@ use super::{
     SceneGrain,
     Segment,
     Texture,
+    luma_ar_snr_hint,
     prefer_spatial_ar,
     slice_median,
     solve_texture_with_source,
@@ -74,6 +75,8 @@ fn pool_run_textures(
     let mut luma = TableSums::zeroed();
     let mut luma_spatial = TableSums::zeroed();
     let mut luma_p1_values = Vec::new();
+    let mut max_luma = [0.0_f64; CURVE_KNOTS];
+    let mut has_luma_strength = false;
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_p1_values = [Vec::new(), Vec::new()];
@@ -82,6 +85,12 @@ fn pool_run_textures(
         luma_spatial.add(&part.spatial_table);
         if let Some(p1) = part.lag1_persistence {
             luma_p1_values.push(p1);
+        }
+        if let Some(curve) = part.strength {
+            has_luma_strength = true;
+            for (slot, &value) in max_luma.iter_mut().zip(&curve) {
+                *slot = slot.max(value);
+            }
         }
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
@@ -94,8 +103,15 @@ fn pool_run_textures(
 
     let luma_p1 = slice_median(&luma_p1_values).or(Some(PERSIST_RECOVER_MAX_P1));
     let prefer_luma = prefer_spatial_ar(&luma, &luma_spatial, luma_p1, edges);
-    let luma_texture =
-        solve_texture_with_source(&luma, &luma_spatial, prefer_luma, edges, options.fine_noise);
+    let snr_hint = luma_ar_snr_hint(has_luma_strength.then_some(&max_luma), options.bit_depth);
+    let luma_texture = solve_texture_with_source(
+        &luma,
+        &luma_spatial,
+        prefer_luma,
+        edges,
+        options.fine_noise,
+        snr_hint,
+    );
 
     let cb_p1 = slice_median(&chroma_p1_values[0]).or(Some(PERSIST_RECOVER_MAX_P1));
     let prefer_cb = prefer_spatial_ar(&chroma[0], &chroma_spatial[0], cb_p1, edges);
@@ -132,7 +148,15 @@ fn frozen_scene_texture(
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_p1_values = [Vec::new(), Vec::new()];
-    for part in parts.iter().filter(|part| in_group(part)) {
+    let mut max_luma = [0.0f64; CURVE_KNOTS];
+    let mut max_chroma = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
+    let mut has_luma_strength = false;
+    let mut has_chroma_target = [false; CHROMA_PLANES];
+
+    for (index, part) in parts.iter().enumerate() {
+        if !in_group(part) {
+            continue;
+        }
         luma.add(&part.table);
         luma_spatial.add(&part.spatial_table);
         if let Some(p1) = part.lag1_persistence {
@@ -145,12 +169,36 @@ fn frozen_scene_texture(
                 chroma_p1_values[slot].push(p1);
             }
         }
+        if let Some(curve) = borrow(parts, index, |part| part.strength) {
+            has_luma_strength = true;
+            for (slot, &value) in max_luma.iter_mut().zip(&curve) {
+                *slot = slot.max(value);
+            }
+        }
+        if options.chroma {
+            for plane_idx in 0..CHROMA_PLANES {
+                if let Some(curve) = borrow(parts, index, |part| part.chroma[plane_idx].target) {
+                    has_chroma_target[plane_idx] = true;
+                    for (slot, &value) in max_chroma[plane_idx].iter_mut().zip(&curve) {
+                        *slot = slot.max(value);
+                    }
+                }
+            }
+        }
     }
 
     let first_part = parts.iter().position(in_group);
     let luma_p1 = slice_median(&luma_p1_values).or(Some(PERSIST_RECOVER_MAX_P1));
     let prefer_luma = prefer_spatial_ar(&luma, &luma_spatial, luma_p1, edges);
-    let scene_luma = solve_texture_with_source(&luma, &luma_spatial, prefer_luma, edges, options.fine_noise);
+    let snr_hint = luma_ar_snr_hint(has_luma_strength.then_some(&max_luma), options.bit_depth);
+    let scene_luma = solve_texture_with_source(
+        &luma,
+        &luma_spatial,
+        prefer_luma,
+        edges,
+        options.fine_noise,
+        snr_hint,
+    );
     let luma_texture = scene_luma
         .or(run_pooled.luma)
         .or_else(|| first_part.and_then(|first| borrow(parts, first, |part| part.texture)));
@@ -181,35 +229,6 @@ fn frozen_scene_texture(
         run_pooled.chroma[1],
         edges,
     );
-
-    // Reconcile `(ar_coeffs, ar_shift, grain_scale_shift)` once for this `(run, scene)` using
-    // the elementwise maximum target curve across all segments of this scene in the run.
-    let mut max_luma = [0.0f64; CURVE_KNOTS];
-    let mut max_chroma = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
-    let mut has_luma_strength = false;
-    let mut has_chroma_target = [false; CHROMA_PLANES];
-
-    for (index, part) in parts.iter().enumerate() {
-        if !in_group(part) {
-            continue;
-        }
-        if let Some(curve) = borrow(parts, index, |part| part.strength) {
-            has_luma_strength = true;
-            for (slot, &v) in max_luma.iter_mut().zip(&curve) {
-                *slot = slot.max(v);
-            }
-        }
-        if options.chroma {
-            for plane_idx in 0..CHROMA_PLANES {
-                if let Some(curve) = borrow(parts, index, |part| part.chroma[plane_idx].target) {
-                    has_chroma_target[plane_idx] = true;
-                    for (slot, &v) in max_chroma[plane_idx].iter_mut().zip(&curve) {
-                        *slot = slot.max(v);
-                    }
-                }
-            }
-        }
-    }
 
     let reconciled = (has_luma_strength || has_chroma_target[0] || has_chroma_target[1]).then(|| {
         let luma_w = if has_luma_strength {

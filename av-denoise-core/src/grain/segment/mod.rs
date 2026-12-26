@@ -33,6 +33,11 @@ use super::consts::{
     BUCKETS_PER_GROUP,
     CHROMA_PLANES,
     CURVE_KNOTS,
+    DARK_SHADOW_MAX_ANCHOR,
+    DARK_SHADOW_MAX_GROUP_HIGH_MULT,
+    DARK_SHADOW_MIN_GROUP_STD,
+    DARK_SHADOW_PEAK_RATIO,
+    DARK_SHADOW_SNR_MAX_BITS,
     DRIFT,
     FADE_EXIT_SIGMA,
     FRAME_RECORD_LEN,
@@ -427,6 +432,18 @@ pub(crate) fn fresh_prefer_spatial(
     prefer_spatial_ar(temporal, spatial, lag1_persistence, edges)
 }
 
+/// Returns the segment's midtone/highlight peak sigma (`max(k1, k2, k3)`) when `bit_depth <= 8`,
+/// enabling SNR-weighted AR pooling on dark-shadow-dominated 8-bit scenes.
+pub(crate) fn luma_ar_snr_hint(strength: Option<&[f64; CURVE_KNOTS]>, bit_depth: Option<u32>) -> Option<f64> {
+    if !bit_depth.is_some_and(|bits| bits <= DARK_SHADOW_SNR_MAX_BITS) {
+        return None;
+    }
+
+    let curve = strength?;
+    let peak = curve[1].max(curve[2]).max(curve[3]);
+    (peak.is_finite() && peak > DARK_SHADOW_MIN_GROUP_STD).then_some(peak)
+}
+
 /// Solves luma AR weights for a fresh segment, preferring `SPAT(16x16)` when uncontaminated.
 pub(crate) fn solve_luma_weights_for_fresh(
     temporal: &TableSums,
@@ -434,9 +451,10 @@ pub(crate) fn solve_luma_weights_for_fresh(
     lag1_persistence: Option<f64>,
     edges: &[f32],
     fine_noise: f64,
+    snr_hint: Option<f64>,
 ) -> Option<[f64; AR_COEFFS]> {
     let prefer_spatial = prefer_spatial_ar(temporal, spatial, lag1_persistence, edges);
-    solve_luma_weights_with_source(temporal, spatial, prefer_spatial, edges, fine_noise)
+    solve_luma_weights_with_source(temporal, spatial, prefer_spatial, edges, fine_noise, snr_hint)
 }
 
 /// Solves luma AR weights from either `spatial` (`16x16` plane-detrended) or `temporal` (`8x8`
@@ -448,14 +466,15 @@ pub(crate) fn solve_luma_weights_with_source(
     prefer_spatial: bool,
     edges: &[f32],
     fine_noise: f64,
+    snr_hint: Option<f64>,
 ) -> Option<[f64; AR_COEFFS]> {
     let solve_spatial = || {
-        let record = pooled_record(spatial, edges)?;
+        let record = pooled_record_for_ar(spatial, edges, snr_hint)?;
         let corrected = undo_plane_removal_16(&record);
         solve_safe_luma_ar(&corrected, fine_noise)
     };
     let solve_temporal = || {
-        let record = pooled_record(temporal, edges)?;
+        let record = pooled_record_for_ar(temporal, edges, snr_hint)?;
         let corrected = undo_mean_removal(&record);
         solve_safe_luma_ar(&corrected, fine_noise)
     };
@@ -474,8 +493,10 @@ pub(super) fn solve_texture_with_source(
     prefer_spatial: bool,
     edges: &[f32],
     fine_noise: f64,
+    snr_hint: Option<f64>,
 ) -> Option<Texture> {
-    let table_weights = solve_luma_weights_with_source(temporal, spatial, prefer_spatial, edges, fine_noise)?;
+    let table_weights =
+        solve_luma_weights_with_source(temporal, spatial, prefer_spatial, edges, fine_noise, snr_hint)?;
     Some(Texture { table_weights })
 }
 
@@ -534,14 +555,142 @@ pub(crate) fn pooled_record(stats: &TableSums, edges: &[f32]) -> Option<Vec<f64>
         return None;
     }
 
+    pooled_record_around_anchor(stats, edges, BAND_LOW * anchor, BAND_HIGH * anchor)
+}
+
+/// Sums autocovariance groups for AR fitting, applying linear-SNR-weighted (`pixels * group_mid`)
+/// higher-SNR pooling when `snr_hint` indicates an 8-bit dark-shadow-dominated scene whose
+/// pixel-weighted anchor is quantization-diluted relative to its midtone/highlight grain.
+///
+/// Falls back cleanly to standard [pooled_record] whenever the scene is not diluted or the
+/// higher-SNR band contains fewer than [MIN_AR_PIXELS] pixels.
+pub(crate) fn pooled_record_for_ar(
+    stats: &TableSums,
+    edges: &[f32],
+    snr_hint: Option<f64>,
+) -> Option<Vec<f64>> {
+    let pixel_anchor = anchor_std_of(stats, edges)?;
+    if !pixel_anchor.is_finite() || pixel_anchor <= 0.0 {
+        return None;
+    }
+
+    if let Some(curve_peak) = snr_hint
+        && curve_peak.is_finite()
+        && pixel_anchor < DARK_SHADOW_MAX_ANCHOR
+        && curve_peak >= DARK_SHADOW_PEAK_RATIO * pixel_anchor
+        && let Some(snr_record) = pooled_record_high_snr(stats, edges, pixel_anchor, curve_peak)
+    {
+        return Some(snr_record);
+    }
+
+    pooled_record_around_anchor(stats, edges, BAND_LOW * pixel_anchor, BAND_HIGH * pixel_anchor)
+}
+
+fn pooled_record_high_snr(
+    stats: &TableSums,
+    edges: &[f32],
+    pixel_anchor: f64,
+    curve_peak: f64,
+) -> Option<Vec<f64>> {
+    let shadow_floor = DARK_SHADOW_MIN_GROUP_STD.max(pixel_anchor);
+    if curve_peak < shadow_floor {
+        return None;
+    }
+
+    let max_group_high = DARK_SHADOW_MAX_GROUP_HIGH_MULT * curve_peak;
+    let mut total_weight = 0.0_f64;
+    let mut eligible_pixels = 0.0_f64;
+    let mut group_weights = [0.0_f64; STRENGTH_GROUPS];
+
+    for group in 0..STRENGTH_GROUPS {
+        let group_low = f64::from(edges[group * BUCKETS_PER_GROUP]);
+        let group_high = f64::from(edges[(group + 1) * BUCKETS_PER_GROUP]);
+        if group_low < shadow_floor || group_high > max_group_high {
+            continue;
+        }
+        let pixels = stats.pixels[group];
+        let lag0 = stats.group_autocov(group)[0];
+        if !pixels.is_finite() || pixels <= 0.0 || !lag0.is_finite() || lag0 <= 0.0 {
+            continue;
+        }
+        let group_mid = (group_low * group_high).sqrt();
+        let weight = pixels * group_mid;
+        group_weights[group] = weight;
+        total_weight += weight;
+        eligible_pixels += pixels;
+    }
+
+    if eligible_pixels < MIN_AR_PIXELS || total_weight <= 0.0 {
+        return None;
+    }
+
+    let half = 0.5 * total_weight;
+    let mut cumulative = 0.0_f64;
+    let mut snr_anchor = None;
+    for group in 0..STRENGTH_GROUPS {
+        let weight = group_weights[group];
+        if weight <= 0.0 {
+            continue;
+        }
+        let prev = cumulative;
+        cumulative += weight;
+        if cumulative >= half {
+            let frac = ((half - prev) / weight).clamp(0.0, 1.0);
+            let lo = f64::from(edges[group * BUCKETS_PER_GROUP]);
+            let hi = f64::from(edges[(group + 1) * BUCKETS_PER_GROUP]);
+            let interp = if lo > 0.0 && hi > lo {
+                lo * (hi / lo).powf(frac)
+            } else {
+                lo + (hi - lo) * frac
+            };
+            snr_anchor = Some(interp.clamp(shadow_floor, curve_peak));
+            break;
+        }
+    }
+
+    let anchor = snr_anchor?;
     let band_low = BAND_LOW * anchor;
     let band_high = BAND_HIGH * anchor;
+
+    let mut record = vec![0.0_f64; LAG_COUNT + 1];
+    for group in 0..STRENGTH_GROUPS {
+        if group_weights[group] <= 0.0 {
+            continue;
+        }
+        let group_low = f64::from(edges[group * BUCKETS_PER_GROUP]);
+        let group_high = f64::from(edges[(group + 1) * BUCKETS_PER_GROUP]);
+        if group_high < band_low || group_low > band_high {
+            continue;
+        }
+        for (sum, &extra) in record.iter_mut().zip(stats.group_autocov(group)) {
+            *sum += extra;
+        }
+        record[LAG_COUNT] += stats.pixels[group];
+    }
+
+    if record[LAG_COUNT] < MIN_AR_PIXELS {
+        return None;
+    }
+
+    Some(record)
+}
+
+fn pooled_record_around_anchor(
+    stats: &TableSums,
+    edges: &[f32],
+    band_low: f64,
+    band_high: f64,
+) -> Option<Vec<f64>> {
     let mut record = vec![0.0f64; LAG_COUNT + 1];
 
     for group in 0..STRENGTH_GROUPS {
-        let group_low = edges[group * BUCKETS_PER_GROUP] as f64;
-        let group_high = edges[(group + 1) * BUCKETS_PER_GROUP] as f64;
+        let group_low = f64::from(edges[group * BUCKETS_PER_GROUP]);
+        let group_high = f64::from(edges[(group + 1) * BUCKETS_PER_GROUP]);
         if group_high < band_low || group_low > band_high {
+            continue;
+        }
+        let pixels = stats.pixels[group];
+        if !pixels.is_finite() || pixels <= 0.0 {
             continue;
         }
 
@@ -549,7 +698,7 @@ pub(crate) fn pooled_record(stats: &TableSums, edges: &[f32]) -> Option<Vec<f64>
             *sum += extra;
         }
 
-        record[LAG_COUNT] += stats.pixels[group];
+        record[LAG_COUNT] += pixels;
     }
 
     if record[LAG_COUNT] < MIN_AR_PIXELS {
@@ -707,12 +856,14 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
         for segment in segment_scene(scene) {
             let p1 = segment_lag1_persistence(&scene.chunks[segment.chunks.clone()], FRAME_RECORD_LEN, 0);
             let strength = segment_luma_strength_with_p1(&segment, p1, edges);
+            let snr_hint = luma_ar_snr_hint(strength.as_ref(), options.bit_depth);
             let texture = solve_luma_weights_for_fresh(
                 &segment.table,
                 &segment.spatial_table,
                 p1,
                 edges,
                 options.fine_noise,
+                snr_hint,
             )
             .map(|table_weights| Texture { table_weights });
             let chroma = if options.chroma {

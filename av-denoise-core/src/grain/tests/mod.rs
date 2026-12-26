@@ -1,3 +1,4 @@
+mod ar_selection;
 mod cases;
 mod chroma;
 mod coarseness_and_recovery;
@@ -35,4 +36,3 @@ mod spatial_measure;
 mod synthetic;
 mod table;
 mod template;
-mod v3_polish;

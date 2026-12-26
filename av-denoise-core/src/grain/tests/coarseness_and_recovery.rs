@@ -494,7 +494,7 @@ fn fresh_run_prefers_spatial_ar_when_uncontaminated_and_falls_back_on_contaminat
         fresh_prefer_spatial(&temporal, &spatial, Some(0.05), &edges),
         "uncontaminated fresh run must prefer SPAT(16x16)"
     );
-    let solved = solve_luma_weights_for_fresh(&temporal, &spatial, Some(0.05), &edges, 0.0)
+    let solved = solve_luma_weights_for_fresh(&temporal, &spatial, Some(0.05), &edges, 0.0, None)
         .expect("solve spatial weights");
     assert!(
         solved[offset_lane(0, -1)] > 0.30 && solved[offset_lane(-1, 0)] > 0.30,
@@ -517,7 +517,7 @@ fn fresh_run_prefers_spatial_ar_when_uncontaminated_and_falls_back_on_contaminat
         !fresh_prefer_spatial(&temporal, &spatial_contam, Some(0.05), &edges),
         "contaminated spatial anchor must fall back to TEMP(8x8)"
     );
-    let fallback = solve_luma_weights_for_fresh(&temporal, &spatial_contam, Some(0.05), &edges, 0.0)
+    let fallback = solve_luma_weights_for_fresh(&temporal, &spatial_contam, Some(0.05), &edges, 0.0, None)
         .expect("solve temporal fallback");
     assert!(
         fallback[offset_lane(0, -1)].abs() < 0.15,

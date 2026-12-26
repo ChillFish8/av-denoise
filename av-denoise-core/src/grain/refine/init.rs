@@ -35,6 +35,7 @@ use crate::grain::segment::{
     BAND_LOW,
     SceneGrain,
     anchor_std_of,
+    luma_ar_snr_hint,
     prefer_spatial_ar,
     segment_lag1_persistence,
     segment_luma_strength_with_p1,
@@ -365,12 +366,14 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
         for segment in segment_scene(scene) {
             let p1 = segment_lag1_persistence(&scene.chunks[segment.chunks.clone()], FRAME_RECORD_LEN, 0);
             let strength = segment_luma_strength_with_p1(&segment, p1, edges);
+            let snr_hint = luma_ar_snr_hint(strength.as_ref(), options.bit_depth);
             let luma_weights = solve_luma_weights_for_fresh(
                 &segment.table,
                 &segment.spatial_table,
                 p1,
                 edges,
                 options.fine_noise,
+                snr_hint,
             );
             let chroma = if options.chroma {
                 let covered = scene
@@ -449,6 +452,8 @@ fn pool_run_weights(
     let mut luma = TableSums::zeroed();
     let mut luma_spatial = TableSums::zeroed();
     let mut luma_p1_values = Vec::new();
+    let mut max_luma = [0.0_f64; CURVE_KNOTS];
+    let mut has_luma_strength = false;
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_p1_values = [Vec::new(), Vec::new()];
@@ -458,6 +463,12 @@ fn pool_run_weights(
         luma_spatial.add(&part.spatial_table);
         if let Some(p1) = part.lag1_persistence {
             luma_p1_values.push(p1);
+        }
+        if let Some(curve) = part.strength {
+            has_luma_strength = true;
+            for (slot, &value) in max_luma.iter_mut().zip(&curve) {
+                *slot = slot.max(value);
+            }
         }
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
@@ -470,8 +481,15 @@ fn pool_run_weights(
 
     let luma_p1 = slice_median(&luma_p1_values).or(Some(PERSIST_RECOVER_MAX_P1));
     let prefer_luma = prefer_spatial_ar(&luma, &luma_spatial, luma_p1, edges);
-    let pooled_luma_w =
-        solve_luma_weights_with_source(&luma, &luma_spatial, prefer_luma, edges, options.fine_noise);
+    let snr_hint = luma_ar_snr_hint(has_luma_strength.then_some(&max_luma), options.bit_depth);
+    let pooled_luma_w = solve_luma_weights_with_source(
+        &luma,
+        &luma_spatial,
+        prefer_luma,
+        edges,
+        options.fine_noise,
+        snr_hint,
+    );
 
     let cb_p1 = slice_median(&chroma_p1_values[0]).or(Some(PERSIST_RECOVER_MAX_P1));
     let prefer_cb = prefer_spatial_ar(&chroma_sums[0], &chroma_spatial[0], cb_p1, edges);
@@ -558,8 +576,15 @@ fn build_frozen_run_state(
     let first_part = parts.iter().position(in_group);
     let luma_p1 = slice_median(&luma_p1_values).or(Some(PERSIST_RECOVER_MAX_P1));
     let prefer_luma = prefer_spatial_ar(&luma, &luma_spatial, luma_p1, edges);
-    let scene_luma_w =
-        solve_luma_weights_with_source(&luma, &luma_spatial, prefer_luma, edges, options.fine_noise);
+    let snr_hint = luma_ar_snr_hint(has_luma_strength.then_some(&max_luma), options.bit_depth);
+    let scene_luma_w = solve_luma_weights_with_source(
+        &luma,
+        &luma_spatial,
+        prefer_luma,
+        edges,
+        options.fine_noise,
+        snr_hint,
+    );
     let luma_w = if has_luma_strength {
         scene_luma_w
             .or_else(|| run_pooled.and_then(|rp| rp.luma))
