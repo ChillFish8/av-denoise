@@ -16,12 +16,14 @@ use av_denoise::{
     PlaneOptions,
     PrefilterMode,
     Preset,
+    StabilizeSmoothing,
     Subsampling,
     TuningMode,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
     parse_prefilter,
     parse_stabilize_strength,
+    validate_stabilize_options,
 };
 use vapoursynth::format::{ColorFamily, SampleType};
 use vapoursynth::prelude::Property;
@@ -214,6 +216,7 @@ pub struct RawParams {
     pub luma_lambda_ht_scale: Option<f64>,
     pub chroma_lambda_ht_scale: Option<f64>,
     pub stabilize_strength: Option<String>,
+    pub stabilize_smoothing: Option<i64>,
     pub avds: Option<String>,
 }
 
@@ -265,6 +268,7 @@ fn reject_mismatched_params(raw: &RawParams, algorithm_kind: AlgorithmKind) -> R
         ("frame_spectrum", raw.frame_spectrum.is_some()),
         ("pooled_threshold", raw.pooled_threshold.is_some()),
         ("stabilize_strength", raw.stabilize_strength.is_some()),
+        ("stabilize_smoothing", raw.stabilize_smoothing.is_some()),
         ("avds", raw.avds.is_some()),
     ];
 
@@ -493,6 +497,13 @@ fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
         Some(name) => parse_stabilize_strength(name)?,
     };
 
+    let stabilize_smoothing = match raw.stabilize_smoothing {
+        None => Nl4dOptions::default().stabilize_smoothing,
+        Some(level) => StabilizeSmoothing::try_from(level)?,
+    };
+
+    validate_stabilize_options(stabilize, stabilize_smoothing)?;
+
     let options = Nl4dOptions {
         sigma: raw.sigma.map(|value| value as f32),
         sigma_scale: raw
@@ -517,6 +528,7 @@ fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
             None => Nl4dOptions::default().pooled_threshold,
         },
         stabilize,
+        stabilize_smoothing,
         grain_data: raw.avds.is_some(),
         ..Nl4dOptions::default()
     };
