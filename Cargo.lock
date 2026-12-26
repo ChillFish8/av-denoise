@@ -352,6 +352,7 @@ dependencies = [
 name = "av1-fgs"
 version = "0.1.0"
 dependencies = [
+ "tempfile",
  "thiserror",
  "tracing",
 ]
