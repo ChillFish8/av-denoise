@@ -611,7 +611,7 @@ fn pan_burst_low_calm_chunk_does_not_split_segment_or_shift_curve() {
 #[test]
 fn removed_grain_ceiling_caps_inflated_curve_when_sufficient_smooth_pixels() {
     use crate::grain::chunk::RemovedSums;
-    use crate::grain::consts::{CURVE_KNOTS, REMOVED_BINS};
+    use crate::grain::consts::{CURVE_KNOTS, REMOVED_BINS, REMOVED_CEILING_KAPPA};
     use crate::grain::segment::apply_removed_ceiling_luma;
 
     let inflated = [8.0 / 255.0; CURVE_KNOTS];
@@ -625,7 +625,7 @@ fn removed_grain_ceiling_caps_inflated_curve_when_sufficient_smooth_pixels() {
     }
 
     let capped = apply_removed_ceiling_luma(inflated, &removed);
-    let expected_cap = 1.08 * removed_sigma;
+    let expected_cap = REMOVED_CEILING_KAPPA * removed_sigma;
     for (knot, &value) in capped.iter().enumerate() {
         assert!(
             (value - expected_cap).abs() < 1.0e-6,

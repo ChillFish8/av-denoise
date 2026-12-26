@@ -1,5 +1,6 @@
 mod cases;
 mod chroma;
+mod coarseness_and_recovery;
 mod curve_guard;
 mod diff_measure;
 #[cfg(feature = "vulkan")]

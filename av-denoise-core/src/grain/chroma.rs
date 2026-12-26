@@ -1,11 +1,28 @@
 use super::chunk::{GrainChunk, RemovedSums, TableSums};
-use super::consts::{AR_COEFFS, CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
+use super::consts::{
+    AR_COEFFS,
+    CHROMA_PLANES,
+    CHROMA_RECORD_LEN,
+    CHROMA_SIGMA_LEN,
+    CURVE_KNOTS,
+    CURVE_LUMA_KNOTS,
+    LAG_RECORD_LEN,
+};
 #[cfg(test)]
 use super::fit::quantise_at;
 use super::fit::{scaling_peak, scaling_points_at, undo_mean_removal, undo_plane_removal_16};
 use super::guard::solve_safe_chroma_ar;
 use super::seeds::SeedSigmas;
-use super::segment::{PlaneEntry, apply_removed_ceiling_chroma, pooled_record, weighted_curve_median};
+use super::segment::{
+    PlaneEntry,
+    apply_persistence_recovery,
+    apply_removed_ceiling_chroma,
+    pooled_record,
+    segment_lag1_persistence,
+    slice_median,
+    weighted_curve_median,
+    weighted_median,
+};
 use super::template::{ChromaPlane, TemplatePlane};
 
 /// A chroma plane's fitted texture.
@@ -116,9 +133,14 @@ fn plane_parts(
         }
     }
 
+    let p1 = segment_lag1_persistence(chunks, CHROMA_RECORD_LEN, plane_index * LAG_RECORD_LEN);
     let texture = chroma_texture_with_source(&stats, &spatial_stats, false, edges);
-    let target = weighted_curve_median(&curves, &curve_weights, &sigmas, &sigma_weights)
-        .map(|curve| apply_removed_ceiling_chroma(curve, &removed));
+    let target = weighted_curve_median(&curves, &curve_weights, &sigmas, &sigma_weights).map(|curve| {
+        let capped = apply_removed_ceiling_chroma(curve, &removed);
+        let base_sigma =
+            weighted_median(&sigmas, &sigma_weights).unwrap_or_else(|| slice_median(&capped).unwrap_or(0.0));
+        apply_persistence_recovery(capped, base_sigma, &spatial_stats, p1, edges)
+    });
 
     ChromaParts {
         table: stats,

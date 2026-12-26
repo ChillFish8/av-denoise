@@ -37,7 +37,19 @@ pub(crate) const MIN_SPLIT_CALM: f64 = 0.50;
 /// Lower clamp on per-frame calm weights in weighted medians.
 pub(crate) const MIN_FRAME_CALM_WEIGHT: f64 = 0.05;
 /// Headroom multiplier for the smooth-cell removed-grain variance ceiling.
-pub(crate) const REMOVED_CEILING_KAPPA: f64 = 1.08;
+pub(crate) const REMOVED_CEILING_KAPPA: f64 = 1.35;
+/// Minimum tent weight at a luma knot for a removed-grain bin to support that knot (`+/-32` codes).
+pub(crate) const MIN_REMOVED_KNOT_WEIGHT: f64 = 0.50;
+/// Minimum lag-1 persistence before persistence-aware target strength recovery engages.
+pub(crate) const PERSIST_RECOVER_MIN_P1: f64 = 0.30;
+/// Lag-1 persistence at which persistence-aware strength recovery reaches full theoretical headroom.
+pub(crate) const PERSIST_RECOVER_FULL_P1: f64 = 0.45;
+/// Maximum persistence value used in `1 / sqrt(1 - p1)` temporal-cancellation recovery.
+pub(crate) const PERSIST_RECOVER_MAX_P1: f64 = 0.90;
+/// Hard ceiling on the persistence-recovery target multiplier.
+pub(crate) const MAX_PERSIST_BOOST: f64 = 2.5;
+/// Minimum normalized base sigma (`0.30` 8-bit codes) required before persistence recovery runs.
+pub(crate) const MIN_PERSIST_RECOVER_SIGMA: f64 = 0.30 / 255.0;
 /// Minimum smooth pixels in a luma bin for it to contribute to a knot's removed-grain ceiling.
 pub(crate) const MIN_REMOVED_BIN_PIXELS: f64 = 1_024.0;
 /// Minimum total smooth pixels supporting a knot (or chroma bin 0) before applying the ceiling.

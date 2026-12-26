@@ -1,4 +1,5 @@
 mod plan;
+mod strength;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -12,6 +13,18 @@ use self::plan::{
     seeded_entry,
     segment_chroma,
 };
+pub(crate) use self::strength::{
+    apply_persistence_recovery,
+    apply_removed_ceiling_chroma,
+    chunk_luma_sigmas_with_calm,
+    segment_lag1_persistence,
+    segment_luma_strength_with_p1,
+    slice_median,
+    weighted_curve_median,
+    weighted_median,
+};
+#[cfg(test)]
+pub(crate) use self::strength::{apply_removed_ceiling_luma, curve_median};
 use super::chroma::{ChromaParts, ChromaScaling, ChromaTexture};
 use super::chunk::{GrainChunk, RemovedSums, TableSums};
 use super::consts::{
@@ -19,20 +32,13 @@ use super::consts::{
     BUCKETS_PER_GROUP,
     CHROMA_PLANES,
     CURVE_KNOTS,
-    CURVE_LUMA_KNOTS,
     DRIFT,
+    FRAME_RECORD_LEN,
     LAG_COUNT,
-    LUMA_SIGMA_LEN,
     MIN_AR_PIXELS,
-    MIN_FRAME_CALM_WEIGHT,
-    MIN_REMOVED_BIN_PIXELS,
-    MIN_REMOVED_KNOT_PIXELS,
     MIN_SPLIT_CALM,
-    REMOVED_BINS,
-    REMOVED_CEILING_KAPPA,
     STRENGTH_GROUPS,
 };
-use super::curve_guard::guard_leveraged_curve;
 use super::fit::{bucket_edges, undo_mean_removal, undo_plane_removal_16};
 use super::guard::{ReconciledAr, solve_safe_luma_ar};
 use super::modes::GrainRun;
@@ -41,7 +47,7 @@ use super::repeat::CpuSeedScorer;
 use super::repeat::{ChromaTemplateCache, SeedScorer, SeedScores};
 use super::seeds::{FGSE_SEEDS, SeedSigmas};
 use super::table::FitOptions;
-use super::template::{ChromaPlane, median_of};
+use super::template::ChromaPlane;
 
 /// The grain chunks of one scene, in frame order.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,219 +175,6 @@ pub(crate) struct EntryPlan {
     targets: Vec<(u8, f64)>,
     /// The Cb and then the Cr plane, each `None` when that plane has no chroma grain.
     chroma: [Option<ChromaScaling>; CHROMA_PLANES],
-}
-
-/// Extracts positive luma frame sigmas, 5-knot curves, and aligned calm weights from one luma
-/// chunk.
-pub(crate) fn chunk_luma_sigmas_with_calm(
-    chunk: &GrainChunk,
-) -> (Vec<f64>, Vec<f64>, Vec<[f64; CURVE_KNOTS]>, Vec<f64>) {
-    let mut sigmas = Vec::new();
-    let mut sigma_weights = Vec::new();
-    let mut curves = Vec::new();
-    let mut curve_weights = Vec::new();
-    let calm = chunk.frame_calm_weights();
-    let (frames, _) = chunk.frame_sigma.as_chunks::<LUMA_SIGMA_LEN>();
-    for (frame_index, frame) in frames.iter().enumerate() {
-        let weight = calm.get(frame_index).copied().unwrap_or(1.0);
-        let sigma = f64::from(frame[0]);
-        let mut curve = [0.0_f64; CURVE_KNOTS];
-        for (slot, &value) in curve.iter_mut().zip(&frame[1..]) {
-            *slot = f64::from(value);
-        }
-
-        let sigma_positive = sigma.is_finite() && sigma > 0.0;
-        let curve_positive =
-            curve.iter().all(|value| value.is_finite()) && curve.iter().any(|&value| value > 0.0);
-        if sigma_positive {
-            sigmas.push(sigma);
-            sigma_weights.push(weight);
-        }
-
-        if sigma_positive || curve_positive {
-            curves.push(curve);
-            curve_weights.push(weight);
-        }
-    }
-
-    (sigmas, sigma_weights, curves, curve_weights)
-}
-
-/// Weighted median of `values` using per-entry `weights` clamped to `MIN_FRAME_CALM_WEIGHT..=1.0`.
-pub(crate) fn weighted_median(values: &[f64], weights: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-
-    let mut pairs: Vec<(f64, f64)> = values
-        .iter()
-        .enumerate()
-        .map(|(index, &value)| {
-            let raw_weight = weights.get(index).copied().unwrap_or(1.0);
-            let weight = if raw_weight.is_finite() {
-                raw_weight.clamp(MIN_FRAME_CALM_WEIGHT, 1.0)
-            } else {
-                1.0
-            };
-            (value, weight)
-        })
-        .collect();
-    pairs.sort_by(|left, right| left.0.total_cmp(&right.0));
-
-    let total_weight: f64 = pairs.iter().map(|&(_, weight)| weight).sum();
-    let half = 0.5 * total_weight;
-    let tie_eps = 1.0e-12 * total_weight;
-    let mut cumulative = 0.0;
-    for (index, &(value, weight)) in pairs.iter().enumerate() {
-        cumulative += weight;
-        if (cumulative - half).abs() <= tie_eps {
-            if let Some(&(next_value, _)) = pairs.get(index + 1) {
-                return Some(0.5 * (value + next_value));
-            }
-            return Some(value);
-        }
-        if cumulative > half {
-            return Some(value);
-        }
-    }
-
-    pairs.last().map(|&(value, _)| value)
-}
-
-/// Per-knot calm-weighted median of `curves`, followed by [guard_leveraged_curve] as a harmless
-/// safeguard for legacy `.avds` v2.0 files.
-pub(crate) fn weighted_curve_median(
-    curves: &[[f64; CURVE_KNOTS]],
-    curve_weights: &[f64],
-    sigmas: &[f64],
-    sigma_weights: &[f64],
-) -> Option<[f64; CURVE_KNOTS]> {
-    if curves.is_empty() {
-        return None;
-    }
-
-    let mut result = [0.0_f64; CURVE_KNOTS];
-    let mut scratch = Vec::with_capacity(curves.len());
-    for (knot, slot) in result.iter_mut().enumerate() {
-        scratch.clear();
-        for curve in curves {
-            scratch.push(curve[knot]);
-        }
-        *slot = weighted_median(&scratch, curve_weights)?;
-    }
-
-    let frame_sigma = weighted_median(sigmas, sigma_weights);
-    Some(guard_leveraged_curve(result, frame_sigma))
-}
-
-/// Tent weight in `0.0..=1.0` of 8-bit luma `luma_code` at knot `knot` of [CURVE_LUMA_KNOTS].
-fn knot_weight(luma_code: f64, knot: usize) -> f64 {
-    let center = f64::from(CURVE_LUMA_KNOTS[knot]);
-    if luma_code <= center {
-        if knot == 0 {
-            return 1.0;
-        }
-        let left = f64::from(CURVE_LUMA_KNOTS[knot - 1]);
-        ((luma_code - left) / (center - left)).clamp(0.0, 1.0)
-    } else {
-        if knot + 1 >= CURVE_KNOTS {
-            return 1.0;
-        }
-        let right = f64::from(CURVE_LUMA_KNOTS[knot + 1]);
-        ((right - luma_code) / (right - center)).clamp(0.0, 1.0)
-    }
-}
-
-/// Caps each luma curve knot by `REMOVED_CEILING_KAPPA` times the smooth-cell removed-grain std
-/// whenever supporting luma bins meet the pixel floors.
-pub(crate) fn apply_removed_ceiling_luma(
-    mut curve: [f64; CURVE_KNOTS],
-    removed: &RemovedSums,
-) -> [f64; CURVE_KNOTS] {
-    for (knot, slot) in curve.iter_mut().enumerate() {
-        let mut total_count = 0.0;
-        let mut weighted_var = 0.0;
-        for bin in 0..REMOVED_BINS {
-            let luma_center = (bin as f64 + 0.5) * 255.0 / REMOVED_BINS as f64;
-            if knot_weight(luma_center, knot) < 0.25 {
-                continue;
-            }
-            let count = removed.count[bin];
-            if !count.is_finite() || count < MIN_REMOVED_BIN_PIXELS {
-                continue;
-            }
-            let sum = removed.sum[bin];
-            let sum_sq = removed.sum_sq[bin];
-            let variance = ((sum_sq - sum * sum / count).max(0.0)) / (count - 1.0);
-            if variance.is_finite() {
-                total_count += count;
-                weighted_var += count * variance;
-            }
-        }
-
-        if total_count >= MIN_REMOVED_KNOT_PIXELS {
-            let ceiling = REMOVED_CEILING_KAPPA * (weighted_var / total_count).sqrt();
-            if ceiling.is_finite() && ceiling > 0.0 {
-                *slot = slot.min(ceiling);
-            }
-        }
-    }
-
-    curve
-}
-
-/// Caps all five chroma curve knots by `REMOVED_CEILING_KAPPA` times the pooled bin-0 smooth-cell
-/// removed-grain std whenever bin 0 meets [MIN_REMOVED_KNOT_PIXELS].
-pub(crate) fn apply_removed_ceiling_chroma(
-    mut curve: [f64; CURVE_KNOTS],
-    removed: &RemovedSums,
-) -> [f64; CURVE_KNOTS] {
-    let count = removed.count[0];
-    if count.is_finite() && count >= MIN_REMOVED_KNOT_PIXELS {
-        let sum = removed.sum[0];
-        let sum_sq = removed.sum_sq[0];
-        let variance = ((sum_sq - sum * sum / count).max(0.0)) / (count - 1.0);
-        let ceiling = REMOVED_CEILING_KAPPA * variance.sqrt();
-        if ceiling.is_finite() && ceiling > 0.0 {
-            for slot in &mut curve {
-                *slot = slot.min(ceiling);
-            }
-        }
-    }
-
-    curve
-}
-
-/// Median of a slice of values, `None` when empty.
-pub(crate) fn slice_median(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-
-    let mut copy = values.to_vec();
-    let median = median_of(&mut copy);
-    Some(median)
-}
-
-/// Per-knot median of a list of 5-knot curves, `None` when empty.
-#[cfg(test)]
-pub(crate) fn curve_median(curves: &[[f64; CURVE_KNOTS]]) -> Option<[f64; CURVE_KNOTS]> {
-    if curves.is_empty() {
-        return None;
-    }
-
-    let mut result = [0.0_f64; CURVE_KNOTS];
-    let mut scratch = Vec::with_capacity(curves.len());
-    for (knot, slot) in result.iter_mut().enumerate() {
-        scratch.clear();
-        for curve in curves {
-            scratch.push(curve[knot]);
-        }
-
-        *slot = median_of(&mut scratch);
-    }
-
-    Some(result)
 }
 
 /// Splits a scene into segments, closing one when a calm chunk's grain drifts past [DRIFT].
@@ -713,13 +506,8 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
     let mut parts = Vec::new();
     for (scene_index, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
-            let strength = weighted_curve_median(
-                &segment.curves,
-                &segment.curve_calm_weights,
-                &segment.sigmas,
-                &segment.calm_weights,
-            )
-            .map(|curve| apply_removed_ceiling_luma(curve, &segment.removed));
+            let p1 = segment_lag1_persistence(&scene.chunks[segment.chunks.clone()], FRAME_RECORD_LEN, 0);
+            let strength = segment_luma_strength_with_p1(&segment, p1, edges);
             let texture = solve_texture_with_source(
                 &segment.table,
                 &segment.spatial_table,

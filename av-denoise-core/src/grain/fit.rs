@@ -218,25 +218,22 @@ fn plane_bias_matrix_16() -> &'static [[f64; LAG_COUNT]; LAG_COUNT] {
     })
 }
 
-/// Undoes the plane-detrending bias of `16x16` spatial AR autocovariance records.
-///
-/// The result holds unbiased `rho` scaled by the measured zero-lag sum, then the unchanged pixel
-/// count.
-pub(crate) fn undo_plane_removal_16(record: &[f64]) -> Vec<f64> {
-    let mut corrected = record.to_vec();
+/// Fixed-point solver for the unbiased correlation `rho` and converged zero-lag plane-detrending
+/// bias `bias_0` from a `16x16` plane-detrended spatial AR record.
+fn solve_unbiased_rho_16(record: &[f64]) -> Option<([f64; LAG_COUNT], f64)> {
     if record.len() < LAG_COUNT {
-        return corrected;
+        return None;
     }
 
     let zero_lag = record[0];
     if !zero_lag.is_finite() || zero_lag <= 0.0 {
-        return corrected;
+        return None;
     }
 
     let mut measured = [0.0_f64; LAG_COUNT];
     for (dst, &sum) in measured.iter_mut().zip(&record[..LAG_COUNT]) {
         if !sum.is_finite() {
-            return corrected;
+            return None;
         }
         *dst = sum / zero_lag;
     }
@@ -261,15 +258,60 @@ pub(crate) fn undo_plane_removal_16(record: &[f64]) -> Vec<f64> {
         rho = next;
     }
 
-    if !rho.iter().all(|value| value.is_finite()) {
-        return corrected;
-    }
+    let bias_0: f64 = bias_matrix[0]
+        .iter()
+        .zip(&rho)
+        .map(|(coeff, &rho_val)| coeff * rho_val)
+        .sum();
+    let all_finite = bias_0.is_finite() && rho.iter().all(|value| value.is_finite());
+    all_finite.then_some((rho, bias_0))
+}
 
+/// Undoes the plane-detrending bias of `16x16` spatial AR autocovariance records.
+///
+/// The result holds unbiased `rho` scaled by the measured zero-lag sum, then the unchanged pixel
+/// count.
+pub(crate) fn undo_plane_removal_16(record: &[f64]) -> Vec<f64> {
+    let mut corrected = record.to_vec();
+    let Some((rho, _)) = solve_unbiased_rho_16(record) else {
+        return corrected;
+    };
+
+    let zero_lag = record[0];
     for (sum, &value) in corrected.iter_mut().zip(&rho) {
         *sum = value * zero_lag;
     }
 
     corrected
+}
+
+/// Recovers the unbiased per-pixel 46-lag autocovariance from a `16x16` plane-detrended spatial
+/// AR record (`[lag_0..lag_45, pixels]`).
+pub(crate) fn unbiased_spatial_autocov_16(record: &[f64]) -> Option<[f64; LAG_COUNT]> {
+    if record.len() <= LAG_COUNT {
+        return None;
+    }
+
+    let zero_lag = record[0];
+    let pixels = record[LAG_COUNT];
+    if !zero_lag.is_finite() || zero_lag <= 0.0 || !pixels.is_finite() || pixels <= 0.0 {
+        return None;
+    }
+
+    let (rho, bias_0) = solve_unbiased_rho_16(record)?;
+    let r0_true = (zero_lag / pixels) / (1.0 - bias_0).max(0.25);
+    if !r0_true.is_finite() || r0_true <= 0.0 {
+        return None;
+    }
+
+    let cov = rho.map(|corr| r0_true * corr);
+    cov.iter().all(|value| value.is_finite()).then_some(cov)
+}
+
+/// Recovers the unbiased per-pixel variance from a `16x16` plane-detrended spatial AR record
+/// (`[lag_0..lag_45, pixels]`).
+pub(crate) fn unbiased_spatial_variance_16(record: &[f64]) -> Option<f64> {
+    unbiased_spatial_autocov_16(record).map(|cov| cov[0])
 }
 
 /// Recovers the unbiased per-pixel 46-lag autocovariance `C_base` from a cell-mean-removed

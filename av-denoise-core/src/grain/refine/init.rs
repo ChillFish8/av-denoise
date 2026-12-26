@@ -19,6 +19,7 @@ use crate::grain::consts::{
     BUCKETS_PER_GROUP,
     CHROMA_PLANES,
     CURVE_KNOTS,
+    FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
     LAG_COUNT,
     STRENGTH_GROUPS,
@@ -33,10 +34,10 @@ use crate::grain::segment::{
     BAND_LOW,
     SceneGrain,
     anchor_std_of,
-    apply_removed_ceiling_luma,
+    segment_lag1_persistence,
+    segment_luma_strength_with_p1,
     segment_scene,
     solve_luma_weights_with_source,
-    weighted_curve_median,
 };
 use crate::grain::table::FitOptions;
 use crate::grain::template::ChromaPlane;
@@ -357,13 +358,8 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
     let mut parts = Vec::new();
     for (scene_idx, scene) in scenes.iter().enumerate() {
         for segment in segment_scene(scene) {
-            let strength = weighted_curve_median(
-                &segment.curves,
-                &segment.curve_calm_weights,
-                &segment.sigmas,
-                &segment.calm_weights,
-            )
-            .map(|curve| apply_removed_ceiling_luma(curve, &segment.removed));
+            let p1 = segment_lag1_persistence(&scene.chunks[segment.chunks.clone()], FRAME_RECORD_LEN, 0);
+            let strength = segment_luma_strength_with_p1(&segment, p1, edges);
             let luma_weights = solve_luma_weights_with_source(
                 &segment.table,
                 &segment.spatial_table,
