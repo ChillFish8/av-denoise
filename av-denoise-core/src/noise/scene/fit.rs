@@ -77,12 +77,12 @@ const LUMA_DOWNWARD_POLE_MARGIN: f64 = 1.50;
 /// Maximum upward log-sigma distance above the weighted median before a luma bin is screened.
 const LUMA_UPWARD_POLE_MARGIN: f64 = 1.80;
 
-/// Maximum normalized luma distance beyond the populated bin range `[min_y, max_y]` over which
+/// Maximum normalized luma distance beyond the populated bin range `min_y..=max_y` over which
 /// the 3-parameter luma curve is extrapolated when sampling export knots (`~32` 8-bit codes).
 const MAX_LUMA_EXTRAP_REACH: f64 = 0.125;
 
 /// Maximum downward log-sigma drop permitted when extrapolating an export knot outside the
-/// populated luma bin range `[min_y, max_y]` (`exp(-0.80) = 0.45x`).
+/// populated luma bin range `min_y..=max_y` (`exp(-0.80) = 0.45x`).
 const MAX_EDGE_EXTRAP_DROP: f64 = 0.80;
 
 /// The Cb and Cr code of a neutral grey.
@@ -330,7 +330,7 @@ pub(super) fn combine_bin_sigmas(
     }
 }
 
-/// Computes the intra-scene calm clamp scale factor in `(0, 1]` when a degraded frame jumps
+/// Computes the intra-scene calm clamp scale factor between 0 and 1 when a degraded frame jumps
 /// above `CALM_CLAMP_RATIO * baseline`.
 fn calm_clamp_scale(sigma_raw: f64, calm_weight: f32, baseline: Option<f64>) -> f64 {
     if calm_weight >= CALM_BASELINE_MIN || sigma_raw <= 0.0 || !sigma_raw.is_finite() {

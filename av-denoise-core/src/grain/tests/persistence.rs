@@ -110,10 +110,9 @@ fn persist_on_rust_gpu(case: &PersistCase) -> PersistOutput {
     );
     reduced.expect("the persist reduce queues");
 
-    let partials = client.read(&partials).expect("read the partials");
     let record = client.read(&record).expect("read the record");
 
-    PersistOutput { partials, record }
+    PersistOutput { record }
 }
 
 #[test]
@@ -183,7 +182,7 @@ fn grain_project_accepts_wide_ramp_and_static_frozen_with_sigma_hint_and_rejects
             .count()
     };
 
-    // 1. WideRamp (0.50 codes/px) with clean denoised ramp passes every cell.
+    // WideRamp (0.50 codes/px) with clean denoised ramp passes every cell.
     let mut ramp_out = vec![0.0_f32; pixels];
     let mut ramp_in = vec![0.0_f32; pixels];
     for y in 0..height {
@@ -196,7 +195,7 @@ fn grain_project_accepts_wide_ramp_and_static_frozen_with_sigma_hint_and_rejects
     }
     assert_eq!(count_flagged(&ramp_in, &ramp_out, 0.0), cells);
 
-    // 2. StaticFrozen (out_t == input): without sigma_hint all cells fail; with sigma_hint = sigma
+    // StaticFrozen (out_t == input): without sigma_hint all cells fail; with sigma_hint = sigma
     //    the grain-like triangle accepts > 50% of cells (exact range(64 N(0,1)) < 5.0 rate is ~64%).
     assert_eq!(
         count_flagged(&ramp_in, &ramp_in, 0.0),
@@ -209,7 +208,7 @@ fn grain_project_accepts_wide_ramp_and_static_frozen_with_sigma_hint_and_rejects
         "StaticFrozen with sigma_hint should flag > 50% of cells, got {frozen_flagged}/{cells}"
     );
 
-    // 3. 10/255 edge step in every cell fails even with sigma_hint = 0.0.
+    // 10/255 edge step in every cell fails even with sigma_hint = 0.0.
     let mut edge_out = vec![0.0_f32; pixels];
     for y in 0..height {
         for x in 0..width {
@@ -219,7 +218,7 @@ fn grain_project_accepts_wide_ramp_and_static_frozen_with_sigma_hint_and_rejects
     }
     assert_eq!(count_flagged(&ramp_in, &edge_out, 0.0), 0);
 
-    // 4. Weak static texture (amplitude 0.8 * sigma) with denoised texture preserved in out_t fails.
+    // Weak static texture (amplitude 0.8 * sigma) with denoised texture preserved in out_t fails.
     let mut tex_out = vec![0.0_f32; pixels];
     let mut tex_in = vec![0.0_f32; pixels];
     for y in 0..height {

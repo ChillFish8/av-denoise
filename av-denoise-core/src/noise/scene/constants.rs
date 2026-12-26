@@ -10,7 +10,7 @@ pub const STACK_MEMBERS: u32 = 4;
 pub const MEMBER_WORDS: u32 = 5;
 
 /// Minimum forward-backward confidence required for a member lag to join a cell stack.
-#[expect(dead_code, reason = "mirrors CONF_SCENE_MIN in scene_cell_readings shader")]
+#[cfg(test)]
 pub const CONF_SCENE_MIN: f32 = 0.25;
 
 /// Units in one cube of `scene_cell_readings`, one per pixel of a cell.

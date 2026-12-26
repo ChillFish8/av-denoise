@@ -46,7 +46,7 @@ fn parallax_discontinuity_snaps_mv_without_smearing() {
     let preset = StabilizeStrength::High.preset();
     let sigma_est = 1.0 / 255.0;
 
-    // 1. Matched moving foreground: MV-discontinuity snap skips the 0.50 wake so BOTH border pixels
+    // Matched moving foreground: MV-discontinuity snap skips the 0.50 wake so BOTH border pixels
     //    (col=15 static and col=16 moving) blend cleanly without smearing across the parallax edge.
     let mut matched_frames = Vec::with_capacity(3 * frame_elems);
     matched_frames.extend_from_slice(&nb_matched_fg);
@@ -74,7 +74,7 @@ fn parallax_discontinuity_snaps_mv_without_smearing() {
         "right parallax border (col=16) should snap to +6 and blend cleanly, got {right_border}"
     );
 
-    // 2. Mismatched foreground: col=16 stays bit-exact centre (0.80) with zero cross-boundary smear.
+    // Mismatched foreground: col=16 stays bit-exact centre (0.80) with zero cross-boundary smear.
     let mut mismatched_frames = Vec::with_capacity(3 * frame_elems);
     mismatched_frames.extend_from_slice(&nb_mismatched_fg);
     mismatched_frames.extend_from_slice(&centre);
@@ -114,7 +114,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         StabilizeStrength::VeryHigh,
     ];
 
-    // 1. 20/255 1-px moving specular dot -> bit-exact centre across all 5 presets at sigma=0 and 10/255.
+    // 20/255 1-px moving specular dot -> bit-exact centre across all 5 presets at sigma=0 and 10/255.
     let dot_idx = (16 * width + 16) as usize;
     let mut dot_centre = vec![0.35_f32; frame_elems];
     let mut dot_nb = vec![0.35_f32; frame_elems];
@@ -147,7 +147,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         }
     }
 
-    // 2. 15/255 1-px moving hair strand -> bit-exact centre across VeryLow..High at max sigma and VeryHigh at 2.0c.
+    // 15/255 1-px moving hair strand -> bit-exact centre across VeryLow..High at max sigma and VeryHigh at 2.0c.
     let mut hair_centre = vec![0.35_f32; frame_elems];
     let mut hair_nb = vec![0.35_f32; frame_elems];
     for row in 6..26 {
@@ -186,7 +186,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         );
     }
 
-    // 3. 10/255 1-px moving step edge -> bit-exact centre across VeryLow..Medium at 2.0c and High at 1.5c.
+    // 10/255 1-px moving step edge -> bit-exact centre across VeryLow..Medium at 2.0c and High at 1.5c.
     let mut edge_centre = vec![0.35_f32; frame_elems];
     let mut edge_nb = vec![0.35_f32; frame_elems];
     for row in 0..height {
@@ -305,7 +305,7 @@ fn nan_confidence_and_oob_warp_zero_weight() {
     frames.extend(vec![0.40_f32; frame_elems]);
     frames.extend(vec![0.40_f32 + 0.5 / 255.0; frame_elems]);
 
-    // 1. NaN confidence under smooth MV (span <= 0.5) and snapped MV (span > 0.5).
+    // NaN confidence under smooth MV (span <= 0.5) and snapped MV (span > 0.5).
     let smooth_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     let mut snapped_mv = smooth_mv.clone();
     for nb_k in 0..geom.neighbours as usize {
@@ -340,7 +340,7 @@ fn nan_confidence_and_oob_warp_zero_weight() {
         );
     }
 
-    // 2. OOB warps (sx < -0.5 and sx > width - 0.5) -> zero weight even with conf = 1.0.
+    // OOB warps (sx < -0.5 and sx > width - 0.5) -> zero weight even with conf = 1.0.
     let mut oob_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     let blocks = (geom.blocks_x * geom.blocks_y) as usize;
     for block_idx in 0..blocks {
@@ -428,7 +428,7 @@ fn detail_cap_invariant_across_radius_r1_to_r8_and_half_pixel_pan() {
     let frame_elems = (width * height) as usize;
     let center_px = (16 * width + 16) as usize;
 
-    // 1. Horizontal stripe texture (sigma_max >= 9.5/255) constant along x, all neighbours at f_frac = 0.5.
+    // Horizontal stripe texture (sigma_max >= 9.5/255) constant along x, all neighbours at f_frac = 0.5.
     for (strength, expected_cap) in [
         (StabilizeStrength::Medium, 0.28_f32),
         (StabilizeStrength::High, 0.32_f32),
@@ -484,7 +484,7 @@ fn detail_cap_invariant_across_radius_r1_to_r8_and_half_pixel_pan() {
         }
     }
 
-    // 2. Half-pixel pan (R=2): lags ±1 at f_frac=0.5 (offset -0.4c), lags ±2 at f_frac=0.0 (offset +0.4c).
+    // Half-pixel pan (R=2): lags ±1 at f_frac=0.5 (offset -0.4c), lags ±2 at f_frac=0.0 (offset +0.4c).
     // Exact integer lags ±2 keep w_detail=1.0 and must dominate nb_mean (> centre).
     let geom = make_fir_geom(width, height, 1, 2);
     let mut frames = vec![0.0_f32; 5 * frame_elems];
@@ -538,7 +538,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
     let preset = StabilizeStrength::High.preset();
     let sigma_est = 2.0 / 255.0;
 
-    // 1. Symmetric 2.5/255 per-frame linear fade: ±1 = ∓2.5c, ±2 = ∓5.0c -> residual lag < 1e-4,
+    // Symmetric 2.5/255 per-frame linear fade: ±1 = ∓2.5c, ±2 = ∓5.0c -> residual lag < 1e-4,
     // and adding symmetric grain noise confirms stabilisation remains active (total_blend > 0.4).
     let base = 0.45_f32;
     let step = 2.5 / 255.0;
@@ -603,7 +603,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
         "asymmetric fade lag {asym_lag} exceeded bound {max_asym_lag}"
     );
 
-    // 2. 1.5/255 (<= FADE_DEADZONE) tile grain swimming -> fade_shift == 0.0 (exact zero-shift pull).
+    // 1.5/255 (<= FADE_DEADZONE) tile grain swimming -> fade_shift == 0.0 (exact zero-shift pull).
     let mut swim_frames = Vec::with_capacity(5 * frame_elems);
     swim_frames.extend(vec![base - 1.5 / 255.0; 2 * frame_elems]);
     swim_frames.extend(vec![base; frame_elems]);
@@ -626,7 +626,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
         swim_out[0]
     );
 
-    // 3. >= 9.0/255 exposure flash -> exact w_fade == 0.0 (bit-exact centre).
+    // >= 9.0/255 exposure flash -> exact w_fade == 0.0 (bit-exact centre).
     let mut flash_frames = Vec::with_capacity(5 * frame_elems);
     flash_frames.extend(vec![base + 10.0 / 255.0; 2 * frame_elems]);
     flash_frames.extend(vec![base; frame_elems]);

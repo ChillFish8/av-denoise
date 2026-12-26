@@ -146,72 +146,120 @@ pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
     corrected
 }
 
+const PLANE_SIDE: i32 = 16;
+const PLANE_AREA: f64 = 256.0;
+const PLANE_COORD_SS: f64 = 5440.0;
+
+fn plane_projection_kernel(rx: f64, ry: f64, qx: f64, qy: f64) -> f64 {
+    1.0 / PLANE_AREA + (rx * qx + ry * qy) / PLANE_COORD_SS
+}
+
+fn accumulate_halo_cross_terms(row: &mut [f64; LAG_COUNT], dx: i32, dy: i32) {
+    let dx_f = f64::from(dx);
+    let dy_f = f64::from(dy);
+
+    // Term 1a & 1b: mean_{p in C} sum_{q in C} [K(p, q) R(q - p - d) + K(p + d, q) R(q - p)].
+    for py in 0..PLANE_SIDE {
+        let vp = f64::from(py) - 7.5;
+        let qy_min = (py - 6).max(0);
+        let qy_max = (py + 6).min(PLANE_SIDE - 1);
+        for px in 0..PLANE_SIDE {
+            let up = f64::from(px) - 7.5;
+            let qx_min = (px - 12).max(0);
+            let qx_max = (px + 12).min(PLANE_SIDE - 1);
+            accumulate_halo_pixel(
+                row,
+                (px, py, up, vp),
+                (dx, dy, dx_f, dy_f),
+                (qx_min..=qx_max, qy_min..=qy_max),
+            );
+        }
+    }
+}
+
+fn accumulate_halo_pixel(
+    row: &mut [f64; LAG_COUNT],
+    point: (i32, i32, f64, f64),
+    lag: (i32, i32, f64, f64),
+    ranges: (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>),
+) {
+    let (px, py, up, vp) = point;
+    let (dx, dy, dx_f, dy_f) = lag;
+    let (qx_range, qy_range) = ranges;
+
+    for qy in qy_range {
+        let oy = qy - py;
+        let vq = f64::from(qy) - 7.5;
+        for qx in qx_range.clone() {
+            let ox = qx - px;
+            let uq = f64::from(qx) - 7.5;
+
+            if let Some(lane) = measured_lane(oy - dy, ox - dx) {
+                row[lane] += plane_projection_kernel(up, vp, uq, vq) / PLANE_AREA;
+            }
+            if let Some(lane) = measured_lane(oy, ox) {
+                row[lane] += plane_projection_kernel(up + dx_f, vp + dy_f, uq, vq) / PLANE_AREA;
+            }
+        }
+    }
+}
+
+fn subtract_projection_cross_terms(row: &mut [f64; LAG_COUNT], dx: i32, dy: i32) {
+    let dx_f = f64::from(dx);
+    let dy_f = f64::from(dy);
+
+    // Term 2: -sum_{q1, q2 in C} W_d(q1, q2) R(q2 - q1).
+    for q1y in 0..PLANE_SIDE {
+        let v1 = f64::from(q1y) - 7.5;
+        let q2y_range = (q1y - 3).max(0)..=(q1y + 3).min(PLANE_SIDE - 1);
+        for q1x in 0..PLANE_SIDE {
+            let u1 = f64::from(q1x) - 7.5;
+            let q2x_range = (q1x - 6).max(0)..=(q1x + 6).min(PLANE_SIDE - 1);
+            subtract_projection_pixel(
+                row,
+                (q1x, q1y, u1, v1),
+                (dx_f, dy_f),
+                (q2x_range, q2y_range.clone()),
+            );
+        }
+    }
+}
+
+fn subtract_projection_pixel(
+    row: &mut [f64; LAG_COUNT],
+    point: (i32, i32, f64, f64),
+    lag: (f64, f64),
+    ranges: (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>),
+) {
+    let (q1x, q1y, u1, v1) = point;
+    let (dx_f, dy_f) = lag;
+    let (q2x_range, q2y_range) = ranges;
+
+    for q2y in q2y_range {
+        let v2 = f64::from(q2y) - 7.5;
+        for q2x in q2x_range.clone() {
+            let Some(lane) = measured_lane(q2y - q1y, q2x - q1x) else {
+                continue;
+            };
+            let u2 = f64::from(q2x) - 7.5;
+            let w_d = (1.0 / PLANE_AREA) * (1.0 / PLANE_AREA + (dx_f * u2 + dy_f * v2) / PLANE_COORD_SS)
+                + (u1 * u2 + v1 * v2) / (PLANE_AREA * PLANE_COORD_SS);
+            row[lane] -= w_d;
+        }
+    }
+}
+
 /// Exact `46 x 46` plane-projection bias matrix for `16x16` plane-detrended autocovariance,
 /// including non-orthogonal shifted halo cross-terms `K(p + d, q)`.
 fn plane_bias_matrix_16() -> &'static [[f64; LAG_COUNT]; LAG_COUNT] {
     static MATRIX: OnceLock<[[f64; LAG_COUNT]; LAG_COUNT]> = OnceLock::new();
     MATRIX.get_or_init(|| {
-        const SIDE: i32 = 16;
-        const AREA: f64 = 256.0;
-        const COORD_SS: f64 = 5440.0;
         let mut matrix = [[0.0_f64; LAG_COUNT]; LAG_COUNT];
-
-        let kernel =
-            |rx: f64, ry: f64, qx: f64, qy: f64| -> f64 { 1.0 / AREA + (rx * qx + ry * qy) / COORD_SS };
 
         for (lag_idx, &(dy, dx)) in LAGS.iter().enumerate() {
             let row = &mut matrix[lag_idx];
-            let dx_f = f64::from(dx);
-            let dy_f = f64::from(dy);
-
-            // Term 1a & 1b: mean_{p in C} sum_{q in C} [K(p, q) R(q - p - d) + K(p + d, q) R(q - p)].
-            for py in 0..SIDE {
-                let vp = f64::from(py) - 7.5;
-                for px in 0..SIDE {
-                    let up = f64::from(px) - 7.5;
-                    for qy in 0..SIDE {
-                        let oy = qy - py;
-                        if oy.abs() > 6 {
-                            continue;
-                        }
-                        let vq = f64::from(qy) - 7.5;
-                        for qx in 0..SIDE {
-                            let ox = qx - px;
-                            if ox.abs() > 12 {
-                                continue;
-                            }
-                            let uq = f64::from(qx) - 7.5;
-
-                            if let Some(lane) = measured_lane(oy - dy, ox - dx) {
-                                row[lane] += kernel(up, vp, uq, vq) / AREA;
-                            }
-                            if let Some(lane) = measured_lane(oy, ox) {
-                                row[lane] += kernel(up + dx_f, vp + dy_f, uq, vq) / AREA;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Term 2: -sum_{q1, q2 in C} W_d(q1, q2) R(q2 - q1).
-            for q1y in 0..SIDE {
-                let v1 = f64::from(q1y) - 7.5;
-                for q1x in 0..SIDE {
-                    let u1 = f64::from(q1x) - 7.5;
-                    for q2y in (q1y - 3).max(0)..=(q1y + 3).min(SIDE - 1) {
-                        let v2 = f64::from(q2y) - 7.5;
-                        for q2x in (q1x - 6).max(0)..=(q1x + 6).min(SIDE - 1) {
-                            let Some(lane) = measured_lane(q2y - q1y, q2x - q1x) else {
-                                continue;
-                            };
-                            let u2 = f64::from(q2x) - 7.5;
-                            let w_d = (1.0 / AREA) * (1.0 / AREA + (dx_f * u2 + dy_f * v2) / COORD_SS)
-                                + (u1 * u2 + v1 * v2) / (AREA * COORD_SS);
-                            row[lane] -= w_d;
-                        }
-                    }
-                }
-            }
+            accumulate_halo_cross_terms(row, dx, dy);
+            subtract_projection_cross_terms(row, dx, dy);
         }
 
         matrix

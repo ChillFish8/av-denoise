@@ -631,17 +631,13 @@ pub(super) fn seeded_entry(
     } else {
         scaling_points_at(&plan.targets, luma_sigma, scaling_shift)
     };
-    let absent_plane = || PlaneEntry {
-        ar_coeffs: [0; AR_COEFFS],
-        points: vec![(0, 0), (255, 0)],
-    };
     let cb_entry = match (&plan.chroma[0], plane_sigmas[0]) {
         (Some(cb), Some(cb_sigma)) => cb.entry_at(cb_sigma, scaling_shift),
-        _ => absent_plane(),
+        _ => absent_plane_entry(),
     };
     let cr_entry = match (&plan.chroma[1], plane_sigmas[1]) {
         (Some(cr), Some(cr_sigma)) => cr.entry_at(cr_sigma, scaling_shift),
-        _ => absent_plane(),
+        _ => absent_plane_entry(),
     };
 
     FittedEntry {
@@ -654,6 +650,13 @@ pub(super) fn seeded_entry(
         scaling_shift,
         points,
         chroma: Some([cb_entry, cr_entry]),
+    }
+}
+
+fn absent_plane_entry() -> PlaneEntry {
+    PlaneEntry {
+        ar_coeffs: [0; AR_COEFFS],
+        points: vec![(0, 0), (255, 0)],
     }
 }
 

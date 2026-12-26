@@ -90,6 +90,65 @@ fn solve_5x5(
     Some(x)
 }
 
+struct WlsNormalEquations {
+    normal: [[f64; CURVE_KNOTS]; CURVE_KNOTS],
+    rhs: [f64; CURVE_KNOTS],
+    hat_weight: [f64; CURVE_KNOTS],
+    core_count: [u64; CURVE_KNOTS],
+    total_binned: u64,
+}
+
+fn accumulate_wls_normal_equations(stats: &PlaneStats, inv_max_sq: f64) -> WlsNormalEquations {
+    let mut normal = [[0.0f64; CURVE_KNOTS]; CURVE_KNOTS];
+    let mut rhs = [0.0f64; CURVE_KNOTS];
+    let mut hat_weight = [0.0f64; CURVE_KNOTS];
+    let mut core_count = [0u64; CURVE_KNOTS];
+    let mut total_binned = 0u64;
+
+    for (y_idx, bin) in stats.bins.iter().enumerate() {
+        if bin.count < MIN_BIN_PIXELS {
+            continue;
+        }
+        let n = bin.count as f64;
+        total_binned += bin.count;
+
+        let var_y = ((bin.sum_sq as f64 - (bin.sum as f64).powi(2) / n).max(0.0) / (n - 1.0)) * inv_max_sq;
+        let c4 = 1.0 - 1.0 / (4.0 * (n - 1.0));
+        let sigma_y = var_y.sqrt() / c4;
+
+        let y_u8 = y_idx as u8;
+        let mut phi = [0.0f64; CURVE_KNOTS];
+        for (k, slot) in phi.iter_mut().enumerate() {
+            let weight = luma_hat(y_u8, k);
+            *slot = weight;
+            hat_weight[k] += n * weight;
+            if weight >= 0.25 {
+                core_count[k] += bin.count;
+            }
+        }
+
+        for j in 0..CURVE_KNOTS {
+            if phi[j] == 0.0 {
+                continue;
+            }
+            rhs[j] += n * phi[j] * sigma_y;
+            for k in 0..CURVE_KNOTS {
+                if phi[k] != 0.0 {
+                    normal[j][k] += n * phi[j] * phi[k];
+                }
+            }
+        }
+    }
+
+    WlsNormalEquations {
+        normal,
+        rhs,
+        hat_weight,
+        core_count,
+        total_binned,
+    }
+}
+
 pub(super) fn finalize_plane(stats: &PlaneStats, max_val: f64) -> DiffPlaneMeasurement {
     let inv_max_sq = 1.0 / (max_val * max_val);
 
@@ -111,46 +170,13 @@ pub(super) fn finalize_plane(stats: &PlaneStats, max_val: f64) -> DiffPlaneMeasu
     };
 
     // 5-knot piecewise-linear WLS fit over bins with count >= MIN_BIN_PIXELS.
-    let mut normal = [[0.0f64; CURVE_KNOTS]; CURVE_KNOTS];
-    let mut rhs = [0.0f64; CURVE_KNOTS];
-    let mut hat_weight = [0.0f64; CURVE_KNOTS];
-    let mut core_count = [0u64; CURVE_KNOTS];
-    let mut total_binned = 0u64;
-
-    for (y_idx, bin) in stats.bins.iter().enumerate() {
-        if bin.count < MIN_BIN_PIXELS {
-            continue;
-        }
-        let n = bin.count as f64;
-        total_binned += bin.count;
-
-        let var_y = ((bin.sum_sq as f64 - (bin.sum as f64).powi(2) / n).max(0.0) / (n - 1.0)) * inv_max_sq;
-        let c4 = 1.0 - 1.0 / (4.0 * (n - 1.0));
-        let sigma_y = var_y.sqrt() / c4;
-
-        let y_u8 = y_idx as u8;
-        let mut phi = [0.0f64; CURVE_KNOTS];
-        for (k, slot) in phi.iter_mut().enumerate() {
-            let w = luma_hat(y_u8, k);
-            *slot = w;
-            hat_weight[k] += n * w;
-            if w >= 0.25 {
-                core_count[k] += bin.count;
-            }
-        }
-
-        for j in 0..CURVE_KNOTS {
-            if phi[j] == 0.0 {
-                continue;
-            }
-            rhs[j] += n * phi[j] * sigma_y;
-            for k in 0..CURVE_KNOTS {
-                if phi[k] != 0.0 {
-                    normal[j][k] += n * phi[j] * phi[k];
-                }
-            }
-        }
-    }
+    let WlsNormalEquations {
+        mut normal,
+        mut rhs,
+        hat_weight,
+        core_count,
+        total_binned,
+    } = accumulate_wls_normal_equations(stats, inv_max_sq);
 
     // Minimal fixed rank-deficiency regularization: first-difference smoothness + weak flat anchor.
     for k in 0..CURVE_KNOTS - 1 {

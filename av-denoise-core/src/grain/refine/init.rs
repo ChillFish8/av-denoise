@@ -178,7 +178,7 @@ impl ClosedLoopFitter {
                 let chroma_targets = [0, 1].map(|slot| {
                     clamped
                         .chroma
-                        .then(|| borrow_part(&parts, index, |p| p.chroma[slot].target))
+                        .then(|| borrow_part(&parts, index, |part| part.chroma[slot].target))
                         .flatten()
                         .map(|curve| scale_curve(&curve, clamped.strength))
                 });
@@ -190,7 +190,26 @@ impl ClosedLoopFitter {
                     ]
                 });
 
-                let (
+                let Some(resolved) = resolve_unit_ar_and_pool(
+                    frozen_run_id,
+                    &frozen_runs,
+                    &parts,
+                    index,
+                    luma_absent,
+                    &target_luma,
+                    &chroma_targets,
+                    &mut chroma_active,
+                    &mut chroma_cache,
+                    &mut scores,
+                    scorer,
+                    &mut done,
+                    total,
+                    on_progress,
+                )?
+                else {
+                    continue;
+                };
+                let ResolvedUnitAr {
                     ar_coeffs,
                     luma_weights,
                     chroma_coeffs,
@@ -200,82 +219,7 @@ impl ClosedLoopFitter {
                     fresh_pool,
                     target_luma_spec,
                     target_chroma_spec,
-                ) = if let Some(run_id) = frozen_run_id {
-                    let Some(run_state) = frozen_runs.get(&run_id) else {
-                        continue;
-                    };
-                    for (slot, active) in chroma_active.iter_mut().enumerate() {
-                        *active = *active && run_state.chroma_active[slot];
-                    }
-                    let has_chroma = chroma_active[0] || chroma_active[1];
-                    (
-                        run_state.ar_coeffs,
-                        run_state.luma_weights,
-                        if has_chroma { run_state.chroma_coeffs } else { None },
-                        if has_chroma {
-                            run_state.chroma_weights
-                        } else {
-                            None
-                        },
-                        run_state.ar_shift,
-                        run_state.grain_scale_shift,
-                        Vec::new(),
-                        run_state.target_luma_spec.clone(),
-                        if has_chroma {
-                            run_state.target_chroma_spec.clone()
-                        } else {
-                            None
-                        },
-                    )
-                } else {
-                    let raw_luma_w = if luma_absent {
-                        [0.0; AR_COEFFS]
-                    } else {
-                        borrow_part(&parts, index, |part| part.luma_weights).unwrap_or([0.0; AR_COEFFS])
-                    };
-                    let luma_t = curve_targets(&target_luma);
-                    let cb_w = borrow_part(&parts, index, |part| part.chroma[0].texture)
-                        .map_or([0.0; AR_COEFFS], |tex| tex.weights);
-                    let cr_w = borrow_part(&parts, index, |part| part.chroma[1].texture)
-                        .map_or([0.0; AR_COEFFS], |tex| tex.weights);
-                    let cb_t = chroma_targets[0].as_ref().map(curve_targets);
-                    let cr_t = chroma_targets[1].as_ref().map(curve_targets);
-                    let chroma_input = [
-                        cb_t.as_deref().map(|t| (&cb_w, t)),
-                        cr_t.as_deref().map(|t| (&cr_w, t)),
-                    ];
-                    let reconciled = reconcile_ar_and_shift(&raw_luma_w, &luma_t, chroma_input);
-
-                    let (c_coeffs, c_weights, c_spec) = unpack_reconciled_chroma_with_spec(reconciled.chroma);
-                    let chroma_mask = chroma_pass_mask(
-                        active_chroma_coeffs(c_coeffs.as_ref(), chroma_active),
-                        reconciled.ar_shift,
-                        reconciled.grain_scale_shift,
-                        &mut chroma_cache,
-                    );
-                    let pool = scores.vetted_fresh_pool(
-                        &reconciled.luma_coeffs,
-                        reconciled.ar_shift,
-                        reconciled.grain_scale_shift,
-                        chroma_mask.as_ref().map(|m| m.as_slice()),
-                        scorer,
-                    )?;
-                    done += 1;
-                    on_progress(done, total);
-                    let luma_spec = normalized_ar_spectrum(&reconciled.luma_weights);
-
-                    (
-                        reconciled.luma_coeffs,
-                        reconciled.luma_weights,
-                        c_coeffs,
-                        c_weights,
-                        reconciled.ar_shift,
-                        reconciled.grain_scale_shift,
-                        pool,
-                        luma_spec,
-                        c_spec,
-                    )
-                };
+                } = resolved;
 
                 let (window_first, window_last) =
                     select_snr_window(piece_first, piece_last, refine.window_frames, &frame_flat_pixels);
@@ -779,6 +723,137 @@ pub(super) fn chroma_pass_mask(
     combined
 }
 
+struct ResolvedUnitAr {
+    ar_coeffs: [i32; AR_COEFFS],
+    luma_weights: [f64; AR_COEFFS],
+    chroma_coeffs: Option<[[i32; AR_COEFFS]; CHROMA_PLANES]>,
+    chroma_weights: Option<[[f64; AR_COEFFS]; CHROMA_PLANES]>,
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    fresh_pool: Vec<u16>,
+    target_luma_spec: Vec<f64>,
+    target_chroma_spec: Option<[Vec<f64>; CHROMA_PLANES]>,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "resolves frozen or fresh unit AR coefficients, chroma masks, and vetted seed pools"
+)]
+fn resolve_unit_ar_and_pool(
+    frozen_run_id: Option<FrozenGroupKey>,
+    frozen_runs: &HashMap<FrozenGroupKey, FrozenRunState>,
+    parts: &[InitPart],
+    index: usize,
+    luma_absent: bool,
+    target_luma: &[f64; CURVE_KNOTS],
+    chroma_targets: &[Option<[f64; CURVE_KNOTS]>; CHROMA_PLANES],
+    chroma_active: &mut [bool; CHROMA_PLANES],
+    chroma_cache: &mut ChromaTemplateCache,
+    scores: &mut SeedScores,
+    scorer: &mut dyn SeedScorer,
+    done: &mut usize,
+    total: usize,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<Option<ResolvedUnitAr>, anyhow::Error> {
+    if let Some(run_id) = frozen_run_id {
+        let Some(run_state) = frozen_runs.get(&run_id) else {
+            return Ok(None);
+        };
+        for (slot, active) in chroma_active.iter_mut().enumerate() {
+            *active = *active && run_state.chroma_active[slot];
+        }
+        let has_chroma = chroma_active[0] || chroma_active[1];
+        return Ok(Some(ResolvedUnitAr {
+            ar_coeffs: run_state.ar_coeffs,
+            luma_weights: run_state.luma_weights,
+            chroma_coeffs: if has_chroma { run_state.chroma_coeffs } else { None },
+            chroma_weights: if has_chroma {
+                run_state.chroma_weights
+            } else {
+                None
+            },
+            ar_shift: run_state.ar_shift,
+            grain_scale_shift: run_state.grain_scale_shift,
+            fresh_pool: Vec::new(),
+            target_luma_spec: run_state.target_luma_spec.clone(),
+            target_chroma_spec: if has_chroma {
+                run_state.target_chroma_spec.clone()
+            } else {
+                None
+            },
+        }));
+    }
+
+    let raw_luma_w = if luma_absent {
+        [0.0; AR_COEFFS]
+    } else {
+        borrow_part(parts, index, |part| part.luma_weights).unwrap_or([0.0; AR_COEFFS])
+    };
+    let luma_targets = curve_targets(target_luma);
+    let cb_weights =
+        borrow_part(parts, index, |part| part.chroma[0].texture).map_or([0.0; AR_COEFFS], |tex| tex.weights);
+    let cr_weights =
+        borrow_part(parts, index, |part| part.chroma[1].texture).map_or([0.0; AR_COEFFS], |tex| tex.weights);
+    let cb_targets = chroma_targets[0].as_ref().map(curve_targets);
+    let cr_targets = chroma_targets[1].as_ref().map(curve_targets);
+    let chroma_input = [
+        cb_targets.as_deref().map(|targets| (&cb_weights, targets)),
+        cr_targets.as_deref().map(|targets| (&cr_weights, targets)),
+    ];
+    let reconciled = reconcile_ar_and_shift(&raw_luma_w, &luma_targets, chroma_input);
+
+    let (chroma_coeffs, chroma_weights, target_chroma_spec) =
+        unpack_reconciled_chroma_with_spec(reconciled.chroma);
+    let chroma_mask = chroma_pass_mask(
+        active_chroma_coeffs(chroma_coeffs.as_ref(), *chroma_active),
+        reconciled.ar_shift,
+        reconciled.grain_scale_shift,
+        chroma_cache,
+    );
+    let fresh_pool = scores.vetted_fresh_pool(
+        &reconciled.luma_coeffs,
+        reconciled.ar_shift,
+        reconciled.grain_scale_shift,
+        chroma_mask.as_ref().map(|mask| mask.as_slice()),
+        scorer,
+    )?;
+    *done += 1;
+    on_progress(*done, total);
+    let target_luma_spec = normalized_ar_spectrum(&reconciled.luma_weights);
+
+    Ok(Some(ResolvedUnitAr {
+        ar_coeffs: reconciled.luma_coeffs,
+        luma_weights: reconciled.luma_weights,
+        chroma_coeffs,
+        chroma_weights,
+        ar_shift: reconciled.ar_shift,
+        grain_scale_shift: reconciled.grain_scale_shift,
+        fresh_pool,
+        target_luma_spec,
+        target_chroma_spec,
+    }))
+}
+
+fn frame_table_flat_pixels(frame_table: &[f32; FRAME_TABLE_LEN], median: Option<f64>, edges: &[f32]) -> f64 {
+    let mut px = 0.0f64;
+    let (records, _) = frame_table.as_chunks::<AUTOCOV_LEN>();
+    for (group, record) in records.iter().enumerate().take(STRENGTH_GROUPS) {
+        let include = match median {
+            Some(med) if med.is_finite() && med > 0.0 => {
+                let group_low = edges[group * BUCKETS_PER_GROUP] as f64;
+                let group_high = edges[(group + 1) * BUCKETS_PER_GROUP] as f64;
+                group_high >= BAND_LOW * med && group_low <= BAND_HIGH * med
+            },
+            _ => true,
+        };
+        if include {
+            px += f64::from(record[LAG_COUNT]);
+        }
+    }
+
+    px
+}
+
 fn build_frame_flat_pixels(scenes: &[&SceneGrain], parts: &[InitPart], edges: &[f32]) -> HashMap<u64, f64> {
     let mut out = HashMap::new();
     for scene in scenes {
@@ -804,22 +879,7 @@ fn build_frame_flat_pixels(scenes: &[&SceneGrain], parts: &[InitPart], edges: &[
             };
 
             for frame_table in tables {
-                let mut px = 0.0f64;
-                let (records, _) = frame_table.as_chunks::<AUTOCOV_LEN>();
-                for (group, record) in records.iter().enumerate().take(STRENGTH_GROUPS) {
-                    let include = match median {
-                        Some(med) if med.is_finite() && med > 0.0 => {
-                            let group_low = edges[group * BUCKETS_PER_GROUP] as f64;
-                            let group_high = edges[(group + 1) * BUCKETS_PER_GROUP] as f64;
-                            group_high >= BAND_LOW * med && group_low <= BAND_HIGH * med
-                        },
-                        _ => true,
-                    };
-                    if include {
-                        px += f64::from(record[LAG_COUNT]);
-                    }
-                }
-                out.insert(frame, px);
+                out.insert(frame, frame_table_flat_pixels(frame_table, median, edges));
                 frame += 1;
             }
             if tables.is_empty() {

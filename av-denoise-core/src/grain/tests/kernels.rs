@@ -97,22 +97,13 @@ fn save_on_rust_gpu(case: &SaveCase) -> HostSavedVectors {
     HostSavedVectors { saved_mv, saved_conf }
 }
 
-/// A measure and the chunk its partials add into.
-struct MeasurePlanOutput {
-    /// Every cell's partial.
-    measure: MeasureOutput,
-    /// The chunk after the partials' add.
-    #[expect(dead_code, reason = "kept for measure plan output")]
-    chunk: Vec<f32>,
-}
-
 /// Measures `scene` on rust-gpu into the last of [MEASURED_SLOTS] slots.
-fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasurePlanOutput {
+fn measure_plan_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasureOutput {
     measure_plan_on_rust_gpu_with_hint(scene, has_source, 0.0)
 }
 
 /// Measures `scene` on rust-gpu with an explicit `sigma_hint`.
-fn measure_plan_on_rust_gpu_with_hint(scene: &Scene, has_source: bool, sigma_hint: f32) -> MeasurePlanOutput {
+fn measure_plan_on_rust_gpu_with_hint(scene: &Scene, has_source: bool, sigma_hint: f32) -> MeasureOutput {
     let client = test_gpu_client();
     let shape = scene.shape;
     let geometry = GrainGeometry {
@@ -173,16 +164,12 @@ fn measure_plan_on_rust_gpu_with_hint(scene: &Scene, has_source: bool, sigma_hin
 
     let mut partials: Vec<f32> = client.read(&partials).expect("read the partials");
     partials.truncate(cells * PARTIAL_LEN);
-    let chunk = client.read(&autocov).expect("read the chunk");
 
-    let measure = MeasureOutput { partials };
-    MeasurePlanOutput { measure, chunk }
+    MeasureOutput { partials }
 }
 
 fn measure_on_rust_gpu(scene: &Scene, has_source: bool) -> MeasureOutput {
-    let output = measure_plan_on_rust_gpu(scene, has_source);
-
-    output.measure
+    measure_plan_on_rust_gpu(scene, has_source)
 }
 
 fn run_measure_on_rust_gpu(scene: &Scene, has_source: bool) -> Vec<f64> {
@@ -674,9 +661,7 @@ fn non_finite_motion_vector_rejects_cell_without_nan_on_rust_gpu() {
 }
 
 fn measure_with_sigma_hint(scene: &Scene, has_source: bool, sigma_hint: f32) -> MeasureOutput {
-    let output = measure_plan_on_rust_gpu_with_hint(scene, has_source, sigma_hint);
-
-    output.measure
+    measure_plan_on_rust_gpu_with_hint(scene, has_source, sigma_hint)
 }
 
 #[test]

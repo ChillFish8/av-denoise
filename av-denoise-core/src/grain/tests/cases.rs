@@ -484,11 +484,8 @@ pub(crate) struct PersistCase {
     pub(crate) record_len: usize,
 }
 
-/// The block partials and the record after a persist and its reduce.
+/// The record after a persist and its reduce.
 pub(crate) struct PersistOutput {
-    /// Each lag's sums per block of cells.
-    #[expect(dead_code, reason = "populated by persist runner")]
-    pub(crate) partials: Vec<f32>,
     /// The record after the add.
     pub(crate) record: Vec<f32>,
 }

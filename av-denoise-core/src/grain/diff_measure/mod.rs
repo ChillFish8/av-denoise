@@ -405,14 +405,14 @@ pub fn measure_temporal_lag1_corr(
                     && bc >= bounds.luma_lo
                     && bc <= bounds.luma_hi
                 {
-                    let a = i64::from(i32::from(fgs_prev.y[i]) - bp);
-                    let b = i64::from(i32::from(fgs_curr.y[i]) - bc);
+                    let diff_prev = i64::from(i32::from(fgs_prev.y[i]) - bp);
+                    let diff_curr = i64::from(i32::from(fgs_curr.y[i]) - bc);
                     count += 1;
-                    sum_a += a;
-                    sum_b += b;
-                    sum_aa += a * a;
-                    sum_bb += b * b;
-                    sum_ab += a * b;
+                    sum_a += diff_prev;
+                    sum_b += diff_curr;
+                    sum_aa += diff_prev * diff_prev;
+                    sum_bb += diff_curr * diff_curr;
+                    sum_ab += diff_prev * diff_curr;
                 }
             }
         },
@@ -425,14 +425,14 @@ pub fn measure_temporal_lag1_corr(
                     && bc >= bounds.luma_lo
                     && bc <= bounds.luma_hi
                 {
-                    let a = i64::from(read_u16_le(fgs_prev.y, i) - bp);
-                    let b = i64::from(read_u16_le(fgs_curr.y, i) - bc);
+                    let diff_prev = i64::from(read_u16_le(fgs_prev.y, i) - bp);
+                    let diff_curr = i64::from(read_u16_le(fgs_curr.y, i) - bc);
                     count += 1;
-                    sum_a += a;
-                    sum_b += b;
-                    sum_aa += a * a;
-                    sum_bb += b * b;
-                    sum_ab += a * b;
+                    sum_a += diff_prev;
+                    sum_b += diff_curr;
+                    sum_aa += diff_prev * diff_prev;
+                    sum_bb += diff_curr * diff_curr;
+                    sum_ab += diff_prev * diff_curr;
                 }
             }
         },

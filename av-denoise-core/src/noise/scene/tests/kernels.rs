@@ -411,12 +411,19 @@ fn scene_cell_readings_excludes_low_conf_fb_members_and_keeps_high_grain_confide
         .upload_read_only(&vec![0_u32; layout.stats_bytes() as usize / word])
         .expect("stats");
 
-    // Set lag -1 confidence to 0.10 (< CONF_SCENE_MIN = 0.25) and lag +1 confidence to 0.80.
-    let mut conf = vec![0.80_f32; layout.confidence_bytes() as usize / word];
+    // Set lag -1 confidence below CONF_SCENE_MIN and lag +1 confidence above it.
+    let low_conf = 0.10_f32;
+    let high_conf = 0.80_f32;
+    assert!(
+        low_conf < crate::noise::scene::constants::CONF_SCENE_MIN
+            && high_conf > crate::noise::scene::constants::CONF_SCENE_MIN,
+        "test confidences must straddle CONF_SCENE_MIN"
+    );
+    let mut conf = vec![high_conf; layout.confidence_bytes() as usize / word];
     let neg1_start = layout.confidence_offset(0, -1) / word;
     let conf_stride = layout.confidence_stride() as usize;
     for val in &mut conf[neg1_start..neg1_start + conf_stride] {
-        *val = 0.10;
+        *val = low_conf;
     }
     let confidence = gpu.upload_read_only(&conf).expect("confidence");
 

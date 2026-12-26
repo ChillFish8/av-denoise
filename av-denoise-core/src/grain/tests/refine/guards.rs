@@ -273,7 +273,7 @@ fn closed_loop_chroma_only_and_single_chroma_plane_keep_progress_and_converge() 
     let options = FitOptions::default().with_chroma(true);
     let mut scorer = FastMockScorer;
 
-    // 1. Single active chroma plane: luma = 4/255, Cb = 6/255, Cr = 0 (clean/empty).
+    // Single active chroma plane: luma = 4/255, Cb = 6/255, Cr = 0 (clean/empty).
     let luma_sigma = 4.0 / 255.0;
     let cb_sigma = 6.0 / 255.0;
     let luma_curve = [luma_sigma; CURVE_KNOTS];
@@ -350,7 +350,7 @@ fn closed_loop_chroma_only_and_single_chroma_plane_keep_progress_and_converge() 
     assert_eq!(cr_post.points, [(0, 0), (255, 0)]);
     assert_eq!(cr_post.ar_coeffs, [0; AR_COEFFS]);
 
-    // 2. Chroma-only scene: luma clean (0), Cb = 12/255, Cr = 6/255, starved AR tables (0 pixels).
+    // Chroma-only scene: luma clean (0), Cb = 12/255, Cr = 6/255, starved AR tables (0 pixels).
     let cb_only_s = 12.0 / 255.0;
     let cr_only_s = 6.0 / 255.0;
     let cb_only = [cb_only_s; CURVE_KNOTS];

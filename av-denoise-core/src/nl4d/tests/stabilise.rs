@@ -255,7 +255,7 @@ fn stabilised_reset_mid_stream_and_mid_tail_matches_fresh_engine() {
     let mut fresh = Nl4d::new(&client, opts, geom).expect("build fresh");
     let fresh_outputs = drive(&mut fresh, &client, &frames, 1);
 
-    // 1. Reset mid-stream (before finish).
+    // Reset mid-stream (before finish).
     let mut reused = Nl4d::new(&client, opts, geom).expect("build reused");
     for frame in &frames[..9] {
         let ready = push_frame(&mut reused, &client, frame, 1);
@@ -270,7 +270,7 @@ fn stabilised_reset_mid_stream_and_mid_tail_matches_fresh_engine() {
         "reset mid-stream must match fresh engine bit-identically"
     );
 
-    // 2. Reset mid-tail (after finish() + partial emit_into).
+    // Reset mid-tail (after finish() + partial emit_into).
     for frame in &frames[..8] {
         let ready = push_frame(&mut reused, &client, frame, 1);
         for _ in 0..ready {

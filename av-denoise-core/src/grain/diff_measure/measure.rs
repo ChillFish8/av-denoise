@@ -236,14 +236,14 @@ fn process_strip<R: SampleReader>(
         let row_off = y * w;
         for x in 0..w {
             let idx = row_off + x;
-            let b = R::read(base.y, idx);
-            if b >= bounds.luma_lo && b <= bounds.luma_hi {
-                let d = i64::from(R::read(fgs.y, idx) - b);
-                let y_bin = ((b >> bounds.shift_to_8) as usize).min(255);
+            let base_sample = R::read(base.y, idx);
+            if base_sample >= bounds.luma_lo && base_sample <= bounds.luma_hi {
+                let diff = i64::from(R::read(fgs.y, idx) - base_sample);
+                let y_bin = ((base_sample >> bounds.shift_to_8) as usize).min(255);
                 let bin = &mut stats.luma.bins[y_bin];
                 bin.count += 1;
-                bin.sum += d;
-                bin.sum_sq += d * d;
+                bin.sum += diff;
+                bin.sum_sq += diff * diff;
             }
         }
     }

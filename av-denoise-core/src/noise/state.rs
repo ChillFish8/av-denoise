@@ -726,9 +726,9 @@ impl NoiseState {
             names: [&'static str; 3],
             batch: Option<&'a SelectBatch>,
         ) {
-            buffers.push((names[0], batch.map(|b| &b.keys)));
-            buffers.push((names[1], batch.map(|b| &b.tags)));
-            buffers.push((names[2], batch.map(|b| &b.histogram)));
+            buffers.push((names[0], batch.map(|batch| &batch.keys)));
+            buffers.push((names[1], batch.map(|batch| &batch.tags)));
+            buffers.push((names[2], batch.map(|batch| &batch.histogram)));
         }
 
         let measurement = self.measurement.as_ref().expect("noise is measured");

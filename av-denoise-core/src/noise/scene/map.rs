@@ -13,10 +13,13 @@ use super::fit::{CODE_RANGE, SceneFit};
 use super::fit_math::{f32_total_key, median_u32_in_place};
 use super::window::cell_sample;
 
+fn bool_flag(on: bool) -> f32 {
+    if on { 1.0 } else { 0.0 }
+}
+
 /// The coefficient buffer words of `fit`.
 pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
     let mut words = [0.0f32; COEFF_WORDS as usize];
-    let flag = |on: bool| if on { 1.0 } else { 0.0 };
 
     if let Some(sigma) = fit.flat_sigma {
         words[COEFF_FLAT as usize] = 1.0;
@@ -24,9 +27,9 @@ pub(crate) fn coefficient_words(fit: &SceneFit) -> [f32; COEFF_WORDS as usize] {
         return words;
     }
 
-    words[COEFF_LUMA as usize] = flag(fit.groups.luma);
-    words[COEFF_SATURATION as usize] = flag(fit.groups.saturation);
-    words[COEFF_HUE as usize] = flag(fit.groups.hue);
+    words[COEFF_LUMA as usize] = bool_flag(fit.groups.luma);
+    words[COEFF_SATURATION as usize] = bool_flag(fit.groups.saturation);
+    words[COEFF_HUE as usize] = bool_flag(fit.groups.hue);
     words[COEFF_MAX_SIGMA as usize] = fit.max_sigma.unwrap_or(0.0);
 
     let beta_start = COEFF_BETA as usize;
@@ -83,6 +86,11 @@ pub(crate) fn frame_sigma(fit: &SceneFit, readings: &[f32], limits: (f32, f32)) 
     median / CODE_RANGE
 }
 
+#[cfg(test)]
+fn cmp_f32_total(left: &f32, right: &f32) -> std::cmp::Ordering {
+    f32_total_key(*left).cmp(&f32_total_key(*right))
+}
+
 /// The median of `values`, the mean of the middle two for an even count and 0 when empty.
 #[cfg(test)]
 pub(crate) fn median_of(values: &mut [f32]) -> f32 {
@@ -92,15 +100,14 @@ pub(crate) fn median_of(values: &mut [f32]) -> f32 {
 
     let count = values.len();
     let upper_index = count / 2;
-    let cmp = |left: &f32, right: &f32| f32_total_key(*left).cmp(&f32_total_key(*right));
-    let (below, upper_ref, _) = values.select_nth_unstable_by(upper_index, cmp);
+    let (below, upper_ref, _) = values.select_nth_unstable_by(upper_index, cmp_f32_total);
     let upper = *upper_ref;
 
     if !count.is_multiple_of(2) {
         return (upper + upper) * 0.5;
     }
 
-    let lower = below.iter().copied().max_by(cmp).unwrap_or(upper);
+    let lower = below.iter().copied().max_by(cmp_f32_total).unwrap_or(upper);
 
     (lower + upper) * 0.5
 }

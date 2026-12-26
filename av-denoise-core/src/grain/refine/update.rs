@@ -389,12 +389,12 @@ pub(super) fn compute_scalar_error_curves(
 }
 
 pub(super) fn unit_has_nonzero_cmd(unit: &TargetUnit) -> bool {
-    if !unit.luma_absent && unit.cmd_luma.iter().any(|&v| v > 0.0) {
+    if !unit.luma_absent && unit.cmd_luma.iter().any(|&value| value > 0.0) {
         return true;
     }
     if let Some(cmd_c) = unit.cmd_chroma {
         for (active, curve) in unit.chroma_active.iter().zip(cmd_c.iter()) {
-            if *active && curve.iter().any(|&v| v > 0.0) {
+            if *active && curve.iter().any(|&value| value > 0.0) {
                 return true;
             }
         }
@@ -447,8 +447,8 @@ pub(super) fn update_diff_scaling_curve(
         if !populated[k] {
             continue;
         }
-        let t = target[k];
-        let want = (t * t - base[k] * base[k]).max(0.0).sqrt();
+        let target_sigma = target[k];
+        let want = (target_sigma * target_sigma - base[k] * base[k]).max(0.0).sqrt();
         let anchor = if rolled_back { cmd[k] } else { eff[k] };
 
         let updated = if want == 0.0 {
@@ -459,7 +459,7 @@ pub(super) fn update_diff_scaling_curve(
             let g_hat = (fgs[k] / eff[k]).clamp(DIFF_GAIN_MIN, DIFF_GAIN_MAX);
             let cmd_star = want / g_hat;
             let beta = DIFF_BETA * step_scale;
-            ((1.0 - beta) * anchor + beta * cmd_star).clamp(0.0, 2.5 * t)
+            ((1.0 - beta) * anchor + beta * cmd_star).clamp(0.0, 2.5 * target_sigma)
         } else {
             damped_ratio_update(anchor, want, fgs[k], FALLBACK_ALPHA * step_scale)
         };
