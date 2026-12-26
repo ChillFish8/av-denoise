@@ -798,7 +798,9 @@ fn av1_apply_parses_defaults_and_required_paths() {
     ]);
 
     assert_eq!(apply.input, PathBuf::from("enc.ivf"));
-    assert_eq!(apply.avds, PathBuf::from("src.avds"));
+    assert_eq!(apply.avds, Some(PathBuf::from("src.avds")));
+    assert_eq!(apply.table, None);
+    assert_eq!(apply.fps, None);
     assert_eq!(apply.output, PathBuf::from("out.ivf"));
     assert_eq!(apply.export_table, None);
     assert_eq!(apply.passes, 3);
@@ -914,7 +916,7 @@ fn av1_apply_warns_only_on_explicit_cli_channel_mode_or_preset_not_env_vars() {
         assert!(explicit.channel_mode);
         assert!(explicit.preset);
 
-        let log = capture_log(|| warn_explicit_global_flags(explicit));
+        let log = capture_log(|| warn_explicit_global_flags(explicit, false));
         assert!(log.contains("--channel-mode"), "got {log}");
         assert!(log.contains("--planes"), "got {log}");
         assert!(log.contains("--preset"), "got {log}");
@@ -936,7 +938,7 @@ fn av1_apply_warns_only_on_explicit_cli_channel_mode_or_preset_not_env_vars() {
     let explicit_default = ExplicitGlobalFlags::from_matches(&default_matches);
     assert!(!explicit_default.channel_mode);
     assert!(!explicit_default.preset);
-    let log = capture_log(|| warn_explicit_global_flags(explicit_default));
+    let log = capture_log(|| warn_explicit_global_flags(explicit_default, false));
     assert!(log.is_empty(), "expected no warnings for defaults, got {log}");
 
     // Environment-variable sources (AVD_CHANNEL_MODE / AVD_PRESET) must produce zero warnings.
@@ -946,7 +948,7 @@ fn av1_apply_warns_only_on_explicit_cli_channel_mode_or_preset_not_env_vars() {
     );
     assert!(!explicit_env.channel_mode);
     assert!(!explicit_env.preset);
-    let env_log = capture_log(|| warn_explicit_global_flags(explicit_env));
+    let env_log = capture_log(|| warn_explicit_global_flags(explicit_env, false));
     assert!(
         env_log.is_empty(),
         "expected no warnings for env vars, got {env_log}"
