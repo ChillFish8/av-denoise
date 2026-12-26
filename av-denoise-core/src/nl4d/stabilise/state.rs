@@ -45,6 +45,7 @@ pub(crate) struct Stabiliser {
     saved_flow: GpuBuffer,
     saved_conf: GpuBuffer,
     saved_flags: GpuBuffer,
+    saved_sigma: Vec<f32>,
     outputs: [GpuBuffer; 2],
     next_output_slot: usize,
     has_history: bool,
@@ -97,24 +98,28 @@ impl Stabiliser {
             saved_flow,
             saved_conf,
             saved_flags,
+            saved_sigma: vec![0.0_f32; ring_frames as usize],
             outputs: [output_0, output_1],
             next_output_slot: 0,
             has_history: false,
         })
     }
 
-    /// Saves the direct 1-step backward flow, confidence, and pair flags for `ring_slot`.
+    /// Saves the direct 1-step backward flow, confidence, pair flags, and noise sigma for `ring_slot`.
     pub(crate) fn save_backward_flow(
-        &self,
+        &mut self,
         client: &GpuClient,
         ring_slot: u32,
         backward: &BackwardFlow,
+        sigma_est: f32,
     ) -> Result<(), GpuError> {
         debug_assert!(
             ring_slot < self.ring_frames,
             "ring_slot {ring_slot} outside ring_frames {}",
             self.ring_frames
         );
+
+        self.saved_sigma[ring_slot as usize] = sigma_est;
 
         let slot = u64::from(ring_slot);
         let flow_src = backward.flow.range(0, self.flow_copy_bytes);
@@ -159,10 +164,13 @@ impl Stabiliser {
             .range(slot * self.conf_slice_bytes, self.conf_slice_bytes);
         let flags_range = self.saved_flags.range(slot * self.flags_slice_bytes, WORD_BYTES);
 
+        let sigma_est = self.saved_sigma[ring_slot as usize];
+
         launch_stabilise_iir(
             client,
             &self.geom,
             self.preset,
+            sigma_est,
             self.has_history,
             StabiliseIirBindings {
                 denoised: denoised.whole(),
@@ -182,6 +190,7 @@ impl Stabiliser {
 
     /// Drops history state while keeping all GPU buffer allocations.
     pub(crate) fn reset(&mut self) {
+        self.saved_sigma.fill(0.0);
         self.next_output_slot = 0;
         self.has_history = false;
     }

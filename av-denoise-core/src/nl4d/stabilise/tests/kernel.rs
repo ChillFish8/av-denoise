@@ -16,6 +16,7 @@ fn run_gpu_iir(
     height: u32,
     channels: u32,
     preset: StabilisePreset,
+    sigma_est: f32,
     has_history: bool,
     denoised: &[f32],
     history: &[f32],
@@ -47,6 +48,7 @@ fn run_gpu_iir(
         &client,
         &geom,
         preset,
+        sigma_est,
         has_history,
         StabiliseIirBindings {
             denoised: denoised_gpu.whole(),
@@ -96,6 +98,7 @@ fn assert_iir_parity(width: u32, height: u32, channels: u32) {
     let expected = cpu_stabilise_iir(
         &geom,
         preset,
+        0.0,
         true,
         &denoised,
         &history,
@@ -108,6 +111,7 @@ fn assert_iir_parity(width: u32, height: u32, channels: u32) {
         height,
         channels,
         preset,
+        0.0,
         true,
         &denoised,
         &history,
@@ -169,6 +173,7 @@ fn static_fast_path_preserves_exact_1_tap_copy() {
         height,
         1,
         preset,
+        0.0,
         true,
         &checkerboard,
         &checkerboard,
@@ -263,12 +268,23 @@ fn catmull_rom_sharpness_beats_bilinear_without_ringing() {
         }
     }
 
-    let expected = cpu_stabilise_iir(&geom, preset, true, &denoised, &history, &flow, &confidence, 0);
+    let expected = cpu_stabilise_iir(
+        &geom,
+        preset,
+        0.0,
+        true,
+        &denoised,
+        &history,
+        &flow,
+        &confidence,
+        0,
+    );
     let actual = run_gpu_iir(
         width,
         height,
         1,
         preset,
+        0.0,
         true,
         &denoised,
         &history,
@@ -316,6 +332,7 @@ fn sub_block_single_pixel_detail_is_not_smeared_or_ghosted() {
         height,
         1,
         preset,
+        0.0,
         true,
         &denoised,
         &history,
@@ -369,12 +386,23 @@ fn motion_discontinuity_snaps_to_nearest_block() {
     }
 
     let preset = StabilizeStrength::High.preset();
-    let expected = cpu_stabilise_iir(&geom, preset, true, &denoised, &history, &flow, &confidence, 0);
+    let expected = cpu_stabilise_iir(
+        &geom,
+        preset,
+        0.0,
+        true,
+        &denoised,
+        &history,
+        &flow,
+        &confidence,
+        0,
+    );
     let actual = run_gpu_iir(
         width,
         height,
         1,
         preset,
+        0.0,
         true,
         &denoised,
         &history,
@@ -416,6 +444,7 @@ fn structure_and_motion_adaptive_alpha_damps_moving_texture_only() {
         height,
         1,
         preset,
+        0.0,
         true,
         &flat_denoised,
         &flat_history,
@@ -447,6 +476,7 @@ fn structure_and_motion_adaptive_alpha_damps_moving_texture_only() {
         height,
         1,
         preset,
+        0.0,
         true,
         &tex_denoised,
         &tex_history,
@@ -471,6 +501,7 @@ fn structure_and_motion_adaptive_alpha_damps_moving_texture_only() {
         height,
         1,
         preset,
+        0.0,
         true,
         &ramp_denoised,
         &ramp_history,
@@ -510,7 +541,7 @@ fn resets_and_repeat_flags_behave_as_specified() {
     let high_conf = vec![1.0_f32; blocks];
 
     let no_hist = run_gpu_iir(
-        width, height, 1, preset, false, &denoised, &history, &zero_flow, &high_conf, 0,
+        width, height, 1, preset, 0.0, false, &denoised, &history, &zero_flow, &high_conf, 0,
     );
     assert_eq!(
         no_hist, denoised,
@@ -522,6 +553,7 @@ fn resets_and_repeat_flags_behave_as_specified() {
         height,
         1,
         preset,
+        0.0,
         true,
         &denoised,
         &history,
@@ -536,7 +568,7 @@ fn resets_and_repeat_flags_behave_as_specified() {
 
     let low_conf = vec![preset.conf_floor; blocks];
     let low_conf_out = run_gpu_iir(
-        width, height, 1, preset, true, &denoised, &history, &zero_flow, &low_conf, 0,
+        width, height, 1, preset, 0.0, true, &denoised, &history, &zero_flow, &low_conf, 0,
     );
     assert_eq!(
         low_conf_out, denoised,
@@ -548,7 +580,7 @@ fn resets_and_repeat_flags_behave_as_specified() {
         oob_flow[block_idx * 2] = -20.0;
     }
     let oob_out = run_gpu_iir(
-        width, height, 1, preset, true, &denoised, &history, &oob_flow, &high_conf, 0,
+        width, height, 1, preset, 0.0, true, &denoised, &history, &oob_flow, &high_conf, 0,
     );
     assert_eq!(
         oob_out[(16 * width + 2) as usize],
@@ -562,6 +594,7 @@ fn resets_and_repeat_flags_behave_as_specified() {
         height,
         1,
         preset,
+        0.0,
         true,
         &denoised,
         &history,
@@ -570,7 +603,7 @@ fn resets_and_repeat_flags_behave_as_specified() {
         PAIR_FLAG_REPEAT,
     );
     let expected_repeat = run_gpu_iir(
-        width, height, 1, preset, true, &denoised, &history, &zero_flow, &high_conf, 0,
+        width, height, 1, preset, 0.0, true, &denoised, &history, &zero_flow, &high_conf, 0,
     );
     let max_repeat_diff = repeat_out
         .iter()
@@ -601,6 +634,7 @@ fn fade_compensation_tracks_slow_ramp_and_damps_large_flash() {
         height,
         1,
         preset,
+        0.0,
         true,
         &ramp_denoised,
         &history,
@@ -620,6 +654,7 @@ fn fade_compensation_tracks_slow_ramp_and_damps_large_flash() {
         height,
         1,
         preset,
+        0.0,
         true,
         &flicker_denoised,
         &history,
@@ -639,6 +674,7 @@ fn fade_compensation_tracks_slow_ramp_and_damps_large_flash() {
         height,
         1,
         preset,
+        0.0,
         true,
         &flash_denoised,
         &history,

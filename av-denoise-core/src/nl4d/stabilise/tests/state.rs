@@ -82,9 +82,12 @@ fn saved_flow_slots_respect_storage_alignment_and_ping_pong() {
         };
 
         let mut cpu_history = vec![0.0_f32; (width * height * channels) as usize];
+        let sigmas = [0.0_f32, 3.0 / 255.0, 6.0 / 255.0, 9.0 / 255.0, 12.0 / 255.0];
+        let mut slot_flows = Vec::with_capacity(ring_frames as usize);
+        let mut slot_confs = Vec::with_capacity(ring_frames as usize);
 
+        // Pre-populate all ring slots before emitting to verify per-slot sigma isolation.
         for slot in 0..ring_frames {
-            let denoised = synthetic_frame(width, height, channels, 0.2, 0.002 * (slot as f32 - 2.0));
             let mut flow_host = vec![0.0_f32; (grid.mv_field_bytes_per_neighbour() / 4) as usize];
             let mut conf_host = vec![0.0_f32; (grid.confidence_bytes_per_neighbour() / 4) as usize];
             for block_idx in 0..blocks {
@@ -100,9 +103,15 @@ fn saved_flow_slots_respect_storage_alignment_and_ping_pong() {
             };
 
             stabiliser
-                .save_backward_flow(&client, slot, &backward)
+                .save_backward_flow(&client, slot, &backward, sigmas[slot as usize])
                 .expect("save backward flow");
 
+            slot_flows.push(flow_host);
+            slot_confs.push(conf_host);
+        }
+
+        for slot in 0..ring_frames {
+            let denoised = synthetic_frame(width, height, channels, 0.2, 0.002 * (slot as f32 - 2.0));
             let denoised_gpu = client.upload(&denoised).expect("upload denoised");
             let out_gpu = stabiliser
                 .stabilise_frame(&client, slot, &denoised_gpu)
@@ -113,11 +122,12 @@ fn saved_flow_slots_respect_storage_alignment_and_ping_pong() {
             let expected = cpu_stabilise_iir(
                 &geom,
                 preset,
+                sigmas[slot as usize],
                 has_history,
                 &denoised,
                 &cpu_history,
-                &flow_host[..blocks * 2],
-                &conf_host[..blocks],
+                &slot_flows[slot as usize][..blocks * 2],
+                &slot_confs[slot as usize][..blocks],
                 0,
             );
             cpu_history = expected.clone();
@@ -133,9 +143,23 @@ fn saved_flow_slots_respect_storage_alignment_and_ping_pong() {
             );
         }
 
-        // Verify reset restores has_history == false so the next frame is bit-identical to denoised.
+        // Verify reset restores has_history == false and clears saved_sigma back to 0.0.
         stabiliser.reset();
-        let fresh = synthetic_frame(width, height, channels, 0.9, 0.005);
+        let mut fresh = vec![0.5_f32; (width * height * channels) as usize];
+        let mut second = vec![0.5_f32; (width * height * channels) as usize];
+        let half_width = width / 2;
+        for row in 0..height {
+            for col in 0..width {
+                let sign = if col < half_width { 1.0_f32 } else { -1.0_f32 };
+                let delta = sign * (1.4 / 255.0);
+                for lane in 0..channels {
+                    let idx = ((row * width + col) * channels + lane) as usize;
+                    fresh[idx] = 0.5 + delta;
+                    second[idx] = 0.5 - delta;
+                }
+            }
+        }
+
         let fresh_gpu = client.upload(&fresh).expect("upload fresh");
         let after_reset = stabiliser
             .stabilise_frame(&client, 0, &fresh_gpu)
@@ -144,6 +168,53 @@ fn saved_flow_slots_respect_storage_alignment_and_ping_pong() {
         assert_eq!(
             actual_reset, fresh,
             "c={channels} frame after reset must be bit-identical to denoised"
+        );
+
+        let second_gpu = client.upload(&second).expect("upload second");
+        let after_second = stabiliser
+            .stabilise_frame(&client, 4, &second_gpu)
+            .expect("stabilise second on slot 4");
+        let actual_second: Vec<f32> = client.read(&after_second).expect("read second");
+
+        let expected_zero_sigma = cpu_stabilise_iir(
+            &geom,
+            preset,
+            0.0,
+            true,
+            &second,
+            &fresh,
+            &slot_flows[4][..blocks * 2],
+            &slot_confs[4][..blocks],
+            0,
+        );
+        let expected_stale_sigma = cpu_stabilise_iir(
+            &geom,
+            preset,
+            12.0 / 255.0,
+            true,
+            &second,
+            &fresh,
+            &slot_flows[4][..blocks * 2],
+            &slot_confs[4][..blocks],
+            0,
+        );
+        let max_zero_diff = expected_zero_sigma
+            .iter()
+            .zip(actual_second.iter())
+            .map(|(exp, act)| (exp - act).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_zero_diff < 1e-5,
+            "c={channels} slot 4 after reset must use sigma=0.0, max_abs_diff={max_zero_diff}"
+        );
+        let max_stale_diff = expected_stale_sigma
+            .iter()
+            .zip(actual_second.iter())
+            .map(|(exp, act)| (exp - act).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_stale_diff > 1e-4,
+            "c={channels} slot 4 after reset must not retain pre-reset sigma=12/255, diff={max_stale_diff}"
         );
     }
 }
@@ -207,7 +278,7 @@ fn stabiliser_cut_and_repeat_flags_propagate_through_saved_ring() {
             pair_flags: client.upload(&[flags]).expect("upload flags"),
         };
         stabiliser
-            .save_backward_flow(&client, slot, &backward)
+            .save_backward_flow(&client, slot, &backward, 0.0)
             .expect("save backward flow");
 
         let denoised_gpu = client.upload(frame).expect("upload denoised");
@@ -227,6 +298,7 @@ fn stabiliser_cut_and_repeat_flags_propagate_through_saved_ring() {
             let expected = cpu_stabilise_iir(
                 &geom,
                 preset,
+                0.0,
                 true,
                 frame,
                 &prev_output,

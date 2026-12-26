@@ -19,13 +19,21 @@ const _: () = assert!(
     NL4D_STABILISE_IIR.binding_slots() == IIR_SLOTS,
     "nl4d_stabilise_iir binds six storage buffers"
 );
+const _: () = assert!(
+    NL4D_STABILISE_IIR.push_bytes as usize == std::mem::size_of::<StabiliseIirPush>(),
+    "StabiliseIirPush byte layout must match compiled shader"
+);
+const _: () = assert!(
+    !NL4D_STABILISE_IIR.needs_f16,
+    "nl4d_stabilise_iir must not require f16 support"
+);
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct StabiliseIirPush {
     alpha_max: f32,
     detail_min_weight: f32,
-    tau_pix: f32,
+    th_mad: f32,
     conf_floor: f32,
     has_history: u32,
 }
@@ -68,6 +76,7 @@ pub(crate) fn launch_stabilise_iir(
     client: &GpuClient,
     geom: &StabiliseIirGeometry,
     preset: StabilisePreset,
+    sigma_est: f32,
     has_history: bool,
     bindings: StabiliseIirBindings<'_>,
 ) -> Result<(), GpuError> {
@@ -108,7 +117,7 @@ pub(crate) fn launch_stabilise_iir(
     let push = StabiliseIirPush {
         alpha_max: preset.alpha_max,
         detail_min_weight: preset.detail_min_weight,
-        tau_pix: preset.tau_pix,
+        th_mad: preset.resolve_th_mad(sigma_est),
         conf_floor: preset.conf_floor,
         has_history: u32::from(has_history),
     };

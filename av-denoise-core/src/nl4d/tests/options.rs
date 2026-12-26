@@ -236,65 +236,87 @@ fn stabilize_strength_presets_match_spec() {
             StabilizeStrength::VeryLow,
             0.30_f32,
             0.15_f32 / 0.30_f32,
-            1.0_f32 / 255.0_f32,
+            1.00_f32 / 255.0_f32,
+            1.75_f32 / 255.0_f32,
+            0.22_f32,
             0.60_f32,
         ),
         (
             StabilizeStrength::Low,
             0.45_f32,
             0.22_f32 / 0.45_f32,
-            1.5_f32 / 255.0_f32,
+            1.35_f32 / 255.0_f32,
+            2.35_f32 / 255.0_f32,
+            0.30_f32,
             0.50_f32,
         ),
         (
             StabilizeStrength::Medium,
             0.60_f32,
             0.28_f32 / 0.60_f32,
-            2.0_f32 / 255.0_f32,
+            1.75_f32 / 255.0_f32,
+            3.00_f32 / 255.0_f32,
+            0.38_f32,
             0.40_f32,
         ),
         (
             StabilizeStrength::High,
             0.72_f32,
             0.32_f32 / 0.72_f32,
-            2.75_f32 / 255.0_f32,
+            2.25_f32 / 255.0_f32,
+            3.75_f32 / 255.0_f32,
+            0.46_f32,
             0.30_f32,
         ),
         (
             StabilizeStrength::VeryHigh,
             0.82_f32,
             0.35_f32 / 0.82_f32,
-            3.5_f32 / 255.0_f32,
+            2.75_f32 / 255.0_f32,
+            4.50_f32 / 255.0_f32,
+            0.54_f32,
             0.25_f32,
         ),
     ];
 
     let presets: Vec<_> = expected
         .iter()
-        .map(|&(strength, alpha_max, detail_min_weight, tau_pix, conf_floor)| {
-            let preset = strength.preset();
-            assert!(
-                (preset.alpha_max - alpha_max).abs() < f32::EPSILON,
-                "{strength:?} alpha_max: got {}, want {alpha_max}",
-                preset.alpha_max
-            );
-            assert!(
-                (preset.detail_min_weight - detail_min_weight).abs() < 1e-6,
-                "{strength:?} detail_min_weight: got {}, want {detail_min_weight}",
-                preset.detail_min_weight
-            );
-            assert!(
-                (preset.tau_pix - tau_pix).abs() < f32::EPSILON,
-                "{strength:?} tau_pix: got {}, want {tau_pix}",
-                preset.tau_pix
-            );
-            assert!(
-                (preset.conf_floor - conf_floor).abs() < f32::EPSILON,
-                "{strength:?} conf_floor: got {}, want {conf_floor}",
-                preset.conf_floor
-            );
-            preset
-        })
+        .map(
+            |&(strength, alpha_max, detail_min_weight, th_mad_min, th_mad_max, sigma_scale, conf_floor)| {
+                let preset = strength.preset();
+                assert!(
+                    (preset.alpha_max - alpha_max).abs() < f32::EPSILON,
+                    "{strength:?} alpha_max: got {}, want {alpha_max}",
+                    preset.alpha_max
+                );
+                assert!(
+                    (preset.detail_min_weight - detail_min_weight).abs() < 1e-6,
+                    "{strength:?} detail_min_weight: got {}, want {detail_min_weight}",
+                    preset.detail_min_weight
+                );
+                assert!(
+                    (preset.th_mad_min - th_mad_min).abs() < f32::EPSILON,
+                    "{strength:?} th_mad_min: got {}, want {th_mad_min}",
+                    preset.th_mad_min
+                );
+                assert!(
+                    (preset.th_mad_max - th_mad_max).abs() < f32::EPSILON,
+                    "{strength:?} th_mad_max: got {}, want {th_mad_max}",
+                    preset.th_mad_max
+                );
+                assert!(
+                    (preset.sigma_scale - sigma_scale).abs() < f32::EPSILON,
+                    "{strength:?} sigma_scale: got {}, want {sigma_scale}",
+                    preset.sigma_scale
+                );
+                assert!(
+                    (preset.conf_floor - conf_floor).abs() < f32::EPSILON,
+                    "{strength:?} conf_floor: got {}, want {conf_floor}",
+                    preset.conf_floor
+                );
+                preset
+            },
+        )
         .collect();
 
     for pair in presets.windows(2) {
@@ -302,7 +324,9 @@ fn stabilize_strength_presets_match_spec() {
         assert!(
             pair[0].alpha_max * pair[0].detail_min_weight < pair[1].alpha_max * pair[1].detail_min_weight
         );
-        assert!(pair[0].tau_pix < pair[1].tau_pix);
+        assert!(pair[0].th_mad_min < pair[1].th_mad_min);
+        assert!(pair[0].th_mad_max < pair[1].th_mad_max);
+        assert!(pair[0].sigma_scale < pair[1].sigma_scale);
         assert!(pair[0].conf_floor > pair[1].conf_floor);
     }
 }

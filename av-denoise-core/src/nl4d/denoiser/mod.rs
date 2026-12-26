@@ -756,6 +756,23 @@ impl Nl4dDenoiser {
         self.front.scene_mut()
     }
 
+    /// Returns the normalized host-side noise sigma for the current pass's centre frame
+    /// without issuing any GPU readback.
+    pub(super) fn pass_stabilise_sigma(&self) -> f32 {
+        if let Some(pinned) = self.front.pinned_sigma() {
+            return pinned;
+        }
+
+        let Some((sigmas, _, _)) = self.front.scene().and_then(|scene| scene.last_reading()) else {
+            return 0.0;
+        };
+
+        match self.channels {
+            ChannelMode::Luma => sigmas[0],
+            ChannelMode::Chroma => sigmas[0].max(sigmas[1]),
+        }
+    }
+
     /// The map the filter binds, which the front's scene reading predicts when active.
     pub(super) fn luma_map_buffer(&self) -> GpuBuffer {
         match &self.luma_map {

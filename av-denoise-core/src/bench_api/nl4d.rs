@@ -237,5 +237,5 @@ pub fn stabilise_iir(
         output: buffers.output.whole(),
     };
 
-    launch_stabilise_iir(client, &geom, preset, true, bindings)
+    launch_stabilise_iir(client, &geom, preset, 6.0 / 255.0, true, bindings)
 }

@@ -60,12 +60,13 @@ impl Nl4dDenoiser {
         let neighbour_slots = view.neighbour_slots_buf.clone();
 
         let centre_frame = self.front.slot_frame(centre_slot);
-        if let Some(stabiliser) = self.stabiliser.as_ref() {
+        let sigma_est = self.pass_stabilise_sigma();
+        if let Some(stabiliser) = self.stabiliser.as_mut() {
             let backward = view
                 .backward_flow
                 .as_ref()
                 .expect("stabilisation enables backward flow fields");
-            stabiliser.save_backward_flow(&client, centre_slot, backward)?;
+            stabiliser.save_backward_flow(&client, centre_slot, backward, sigma_est)?;
         }
 
         let history = self.front.reading_history();

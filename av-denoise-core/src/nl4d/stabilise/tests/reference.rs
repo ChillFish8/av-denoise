@@ -170,6 +170,7 @@ pub(super) fn cpu_sample_catmull_rom(
 pub(super) fn cpu_stabilise_iir(
     geom: &StabiliseIirGeometry,
     preset: StabilisePreset,
+    sigma_est: f32,
     has_history: bool,
     denoised: &[f32],
     history: &[f32],
@@ -181,6 +182,8 @@ pub(super) fn cpu_stabilise_iir(
     if !has_history || (pair_flags & PAIR_FLAG_CUT) != 0 {
         return denoised[..total_elems].to_vec();
     }
+
+    let th_mad = preset.resolve_th_mad(sigma_est);
 
     let is_repeat = (pair_flags & PAIR_FLAG_REPEAT) != 0;
     let groups_x = geom.width.div_ceil(IIR_TILE);
@@ -379,8 +382,8 @@ pub(super) fn cpu_stabilise_iir(
                         h_clamped[lane] = h_shifted.clamp(lo, hi);
                     }
 
-                    let w_pixel = if d_eff < preset.tau_pix {
-                        let tau_sq = preset.tau_pix * preset.tau_pix;
+                    let w_pixel = if d_eff < th_mad {
+                        let tau_sq = th_mad * th_mad;
                         let diff_sq = d_eff * d_eff;
                         (tau_sq - diff_sq) / (tau_sq + diff_sq).max(f32::MIN_POSITIVE)
                     } else {
