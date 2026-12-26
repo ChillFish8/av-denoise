@@ -3015,7 +3015,7 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x116f7764ce5ddd04,
+    source_hash: 0xf17b3d6fc2c4d58f,
 };
 
 pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {
@@ -3090,7 +3090,7 @@ pub(crate) const GRAIN_PROJECT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe5578cadf2cb0930,
+    source_hash: 0x820b88b84c048643,
 };
 
 pub(crate) const GRAIN_REDUCE_PARTIALS: KernelEntry = KernelEntry {
@@ -3140,7 +3140,7 @@ pub(crate) const GRAIN_REMOVED_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x5d3ea8a523cca288,
+    source_hash: 0x8af31b76ddea37eb,
 };
 
 pub(crate) const GRAIN_REMOVED_REDUCE: KernelEntry = KernelEntry {
@@ -3215,7 +3215,7 @@ pub(crate) const GRAIN_SEED_FFT_COL_PSD: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x21c5ca117be23c1a,
+    source_hash: 0x0a816b6af409b268,
 };
 
 pub(crate) const GRAIN_SEED_FFT_ROW: KernelEntry = KernelEntry {
@@ -3240,7 +3240,7 @@ pub(crate) const GRAIN_SEED_FFT_ROW: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb8c4c434e2d07ce2,
+    source_hash: 0x563e19d6f82b95b7,
 };
 
 pub(crate) const GRAIN_SEED_IFFT_ROW: KernelEntry = KernelEntry {
@@ -3265,7 +3265,7 @@ pub(crate) const GRAIN_SEED_IFFT_ROW: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdbfea34ac77452fa,
+    source_hash: 0x8922264217209c5c,
 };
 
 pub(crate) const GRAIN_SPATIAL_MEASURE: KernelEntry = KernelEntry {
@@ -3290,7 +3290,7 @@ pub(crate) const GRAIN_SPATIAL_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa9533e645138df82,
+    source_hash: 0x164797db868efd67,
 };
 
 #[cfg(test)]
@@ -3918,7 +3918,7 @@ pub(crate) const NL4D_STABILISE_IIR: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdfa5d498fc81949d,
+    source_hash: 0x95749c4293ccddf9,
 };
 
 pub(crate) const NLM_ACCUMULATE_C1_32X16: KernelEntry = KernelEntry {

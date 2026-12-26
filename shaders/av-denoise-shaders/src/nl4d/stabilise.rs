@@ -62,14 +62,11 @@ const W_PIXEL_LO_RATIO: f32 = 0.5;
 /// Zero-weight cutoff ratio (`1.5 * th_mad`) for `w_pixel`.
 const W_PIXEL_HI_RATIO: f32 = 1.5;
 
-/// Minimum lower local texture standard deviation bound for detail damping smoothstep.
-const SIGMA_TEX_LO_MIN: f32 = 4.0 / 255.0;
+/// Lower local texture standard deviation bound for detail damping smoothstep.
+const SIGMA_TEX_LO: f32 = 2.75 / 255.0;
 
-/// Multiplier coupling `sigma_tex_lo` to `th_mad` above the residual-grain floor.
-const SIGMA_TEX_TH_MULT: f32 = 1.25;
-
-/// Span between `sigma_tex_lo` and `sigma_tex_hi` for detail damping smoothstep.
-const SIGMA_TEX_SPAN: f32 = 8.0 / 255.0;
+/// Upper local texture standard deviation bound for detail damping smoothstep.
+const SIGMA_TEX_HI: f32 = 9.5 / 255.0;
 
 /// Forward-backward confidence at which confidence weight saturates to 1.0.
 const CONF_FULL_WEIGHT: f32 = 0.78;
@@ -735,10 +732,8 @@ pub fn nl4d_stabilise_iir(
         0.0
     };
 
-    let sigma_tex_lo = fmax(SIGMA_TEX_LO_MIN, SIGMA_TEX_TH_MULT * params.th_mad);
-    let sigma_tex_hi = sigma_tex_lo + SIGMA_TEX_SPAN;
     let frac_factor = smoothstep(FRAC_FAST_PATH, FRAC_DAMP_HI, f_frac);
-    let tex_factor = smoothstep(sigma_tex_lo, sigma_tex_hi, sigma_max);
+    let tex_factor = smoothstep(SIGMA_TEX_LO, SIGMA_TEX_HI, sigma_max);
     let w_detail = 1.0 - (1.0 - params.detail_min_weight) * frac_factor * tex_factor;
     let alpha = params.alpha_max * w_conf * w_pixel * w_detail * w_fade;
 

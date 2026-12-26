@@ -331,7 +331,7 @@ fn detail_gate_preserves_grainy_pan_and_damps_sharp_moving_texture() {
         (out[center] - denoised[center]) / (-0.5 / 255.0)
     };
 
-    // Residual grain amplitude (sigma_3x3 ~ 2.45/255 < sigma_tex_lo = 4.0/255): w_detail == 1.0.
+    // Residual grain amplitude (sigma_3x3 ~ 2.45/255 < SIGMA_TEX_LO = 2.75/255): w_detail == 1.0.
     let alpha_grain = run_wave(3.0 / 255.0);
     assert!(
         (alpha_grain - preset.alpha_max).abs() < 1e-4,

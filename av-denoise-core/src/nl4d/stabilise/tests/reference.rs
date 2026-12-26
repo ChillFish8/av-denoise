@@ -10,9 +10,8 @@ const GAMMA_CLIP: f32 = 1.15;
 const CENTER_SPIKE_SCALE: f32 = 0.40;
 const W_PIXEL_LO_RATIO: f32 = 0.5;
 const W_PIXEL_HI_RATIO: f32 = 1.5;
-const SIGMA_TEX_LO_MIN: f32 = 4.0 / 255.0;
-const SIGMA_TEX_TH_MULT: f32 = 1.25;
-const SIGMA_TEX_SPAN: f32 = 8.0 / 255.0;
+const SIGMA_TEX_LO: f32 = 2.75 / 255.0;
+const SIGMA_TEX_HI: f32 = 9.5 / 255.0;
 const CONF_FULL_WEIGHT: f32 = 0.78;
 const CONF_HARD_OCCLUSION: f32 = -0.99;
 const FLAT_SIGMA_LO: f32 = 1.5 / 255.0;
@@ -462,10 +461,8 @@ pub(super) fn cpu_stabilise_iir(
                         0.0
                     };
 
-                    let sigma_tex_lo = SIGMA_TEX_LO_MIN.max(SIGMA_TEX_TH_MULT * th_mad);
-                    let sigma_tex_hi = sigma_tex_lo + SIGMA_TEX_SPAN;
                     let frac_factor = smoothstep(FRAC_FAST_PATH, FRAC_DAMP_HI, f_frac_frame[idx]);
-                    let tex_factor = smoothstep(sigma_tex_lo, sigma_tex_hi, sigma_max);
+                    let tex_factor = smoothstep(SIGMA_TEX_LO, SIGMA_TEX_HI, sigma_max);
                     let w_detail = 1.0 - (1.0 - preset.detail_min_weight) * frac_factor * tex_factor;
                     let alpha = preset.alpha_max * w_conf * w_pixel * w_detail * w_fade;
 
