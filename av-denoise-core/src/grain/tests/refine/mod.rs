@@ -42,6 +42,7 @@ impl SeedScorer for FastMockScorer {
                 tiling_score: 0.05 + i as f64 * 0.001,
                 axis_streak_score: 0.01,
                 block_grid_score: 0.01,
+                marginal_banding_score: 0.01,
                 clump_excess: 0.0,
                 score: 0.08 + i as f64 * 0.001,
                 passed: true,

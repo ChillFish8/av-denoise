@@ -25,6 +25,12 @@ pub(crate) const HALF_COLS: usize = 2 * MAX_LAG;
 pub(crate) const MAX_AXIS_STREAK: f64 = 0.08;
 /// Hard rejection threshold for 32x32 block grid periodicity.
 pub(crate) const MAX_BLOCK_GRID: f64 = 0.12;
+/// Hard rejection threshold for luma 1D periodic marginal banding.
+pub(crate) const MAX_MARGINAL_BANDING: f64 = 0.08;
+/// Hard rejection threshold for 4:2:0 chroma 1D periodic marginal banding.
+pub(crate) const MAX_CHROMA_MARGINAL_BANDING: f64 = 0.15;
+/// Composite score weight applied to luma 1D marginal banding.
+const MARGINAL_BANDING_WEIGHT: f64 = 1.5;
 
 /// Number of top positive lags averaged in each directional streak band.
 const STREAK_TOP_K: usize = 8;
@@ -40,6 +46,7 @@ pub struct SeedScore {
     pub tiling_score: f64,
     pub axis_streak_score: f64,
     pub block_grid_score: f64,
+    pub marginal_banding_score: f64,
     pub clump_excess: f64,
     pub score: f64,
     pub passed: bool,
@@ -424,7 +431,14 @@ fn score_one_seed_cpu(
     }
 
     let zero_lag = half_plane[0];
-    score_half_plane_autocov(seed, half_plane, zero_lag, guard.passed, guard.clump_excess)
+    score_half_plane_autocov(
+        seed,
+        half_plane,
+        zero_lag,
+        guard.passed,
+        guard.clump_excess,
+        guard.marginal_banding,
+    )
 }
 
 /// Computes the exact tiling, directional streak, 32x32 block-grid, and composite score from a
@@ -439,6 +453,7 @@ pub(crate) fn score_half_plane_autocov(
     zero_lag: f64,
     template_passed: bool,
     clump_excess: f64,
+    marginal_banding_score: f64,
 ) -> SeedScore {
     debug_assert_eq!(half_plane.len(), HALF_ROWS * HALF_COLS);
     if !zero_lag.is_finite() || zero_lag <= 0.0 {
@@ -447,6 +462,7 @@ pub(crate) fn score_half_plane_autocov(
             tiling_score: f64::INFINITY,
             axis_streak_score: f64::INFINITY,
             block_grid_score: f64::INFINITY,
+            marginal_banding_score,
             clump_excess,
             score: f64::INFINITY,
             passed: false,
@@ -526,10 +542,15 @@ pub(crate) fn score_half_plane_autocov(
         }
     }
 
-    let score = tiling_score + 2.0 * axis_streak_score + 1.5 * block_grid_score + 0.25 * clump_excess;
+    let score = tiling_score
+        + 2.0 * axis_streak_score
+        + 1.5 * block_grid_score
+        + MARGINAL_BANDING_WEIGHT * marginal_banding_score
+        + 0.25 * clump_excess;
     let passed = template_passed
         && axis_streak_score <= MAX_AXIS_STREAK
         && block_grid_score <= MAX_BLOCK_GRID
+        && marginal_banding_score <= MAX_MARGINAL_BANDING
         && score.is_finite();
 
     SeedScore {
@@ -537,6 +558,7 @@ pub(crate) fn score_half_plane_autocov(
         tiling_score,
         axis_streak_score,
         block_grid_score,
+        marginal_banding_score,
         clump_excess,
         score,
         passed,
@@ -596,7 +618,7 @@ impl ChromaTemplateCache {
                     &coeffs_f64,
                     grain_scale_shift,
                 );
-                *slot = report.passed;
+                *slot = report.passed && report.marginal_banding <= MAX_CHROMA_MARGINAL_BANDING;
             }
 
             mask

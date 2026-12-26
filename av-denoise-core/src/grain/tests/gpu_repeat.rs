@@ -50,6 +50,13 @@ fn gpu_seed_scorer_matches_cpu_seed_scorer_within_tolerance() {
                 c.block_grid_score
             );
             assert!(
+                (g.marginal_banding_score - c.marginal_banding_score).abs() < 1e-9,
+                "shift {grain_scale_shift} seed {} marginal_banding GPU={} CPU={}",
+                g.seed,
+                g.marginal_banding_score,
+                c.marginal_banding_score
+            );
+            assert!(
                 (g.score - c.score).abs() < 1e-3,
                 "shift {grain_scale_shift} seed {} composite GPU={} CPU={}",
                 g.seed,

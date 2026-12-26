@@ -58,6 +58,55 @@ const CLUMP_PATCH_SIZE: usize = 8;
 /// Stride of overlapping clump-detection patches.
 const CLUMP_PATCH_STRIDE: usize = 4;
 
+/// Number of AV1 random block offsets per axis (`0..16`).
+const AV1_MARGINAL_OFFSETS: usize = 16;
+/// Active luma template coordinate span (`2 * 15 + 32`).
+const LUMA_MARGINAL_SPAN: usize = 62;
+/// Rendered luma block period in pixels.
+const LUMA_MARGINAL_BLOCK: usize = 32;
+/// Exact sum of AV1 occupancy weights across the luma span (`16 * 32`).
+const LUMA_MARGINAL_WEIGHT_SUM: usize = 512;
+/// Active 4:2:0 chroma template coordinate span (`15 + 16`).
+const CHROMA_MARGINAL_SPAN: usize = 31;
+/// Rendered 4:2:0 chroma block period in samples.
+const CHROMA_MARGINAL_BLOCK: usize = 16;
+/// Exact sum of AV1 occupancy weights across the chroma span (`16 * 16`).
+const CHROMA_MARGINAL_WEIGHT_SUM: usize = 256;
+
+const fn build_marginal_weights<const SPAN: usize>(offsets: usize, step: usize, block: usize) -> [u8; SPAN] {
+    let mut weights = [0u8; SPAN];
+    let mut offset_idx = 0usize;
+    while offset_idx < offsets {
+        let mut phase = 0usize;
+        while phase < block {
+            weights[step * offset_idx + phase] += 1;
+            phase += 1;
+        }
+        offset_idx += 1;
+    }
+
+    weights
+}
+
+const fn marginal_weight_sum(weights: &[u8]) -> usize {
+    let mut total = 0usize;
+    let mut idx = 0usize;
+    while idx < weights.len() {
+        total += weights[idx] as usize;
+        idx += 1;
+    }
+
+    total
+}
+
+const LUMA_MARGINAL_WEIGHTS: [u8; LUMA_MARGINAL_SPAN] =
+    build_marginal_weights(AV1_MARGINAL_OFFSETS, 2, LUMA_MARGINAL_BLOCK);
+const CHROMA_MARGINAL_WEIGHTS: [u8; CHROMA_MARGINAL_SPAN] =
+    build_marginal_weights(AV1_MARGINAL_OFFSETS, 1, CHROMA_MARGINAL_BLOCK);
+
+const _: () = assert!(marginal_weight_sum(&LUMA_MARGINAL_WEIGHTS) == LUMA_MARGINAL_WEIGHT_SUM);
+const _: () = assert!(marginal_weight_sum(&CHROMA_MARGINAL_WEIGHTS) == CHROMA_MARGINAL_WEIGHT_SUM);
+
 /// Results of spectral stability, resonance, L1, and directional anisotropy checks on AR weights.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ArGuardReport {
@@ -68,7 +117,8 @@ pub(crate) struct ArGuardReport {
     pub anisotropy: f64,
 }
 
-/// Results of saturation, std range, and AR-normalized 8x8 clump checks on a rendered template.
+/// Results of saturation, std range, AR-normalized 8x8 clump, and 1D marginal banding checks on
+/// a rendered template.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TemplateGuardReport {
     pub passed: bool,
@@ -77,6 +127,7 @@ pub(crate) struct TemplateGuardReport {
     pub max_clump_mean_z: f64,
     pub max_clump_std_ratio: f64,
     pub clump_excess: f64,
+    pub marginal_banding: f64,
 }
 
 /// Quantized AR weights, shared `ar_shift`, and `grain_scale_shift` reconciled across all enabled
@@ -228,6 +279,97 @@ pub(crate) fn check_ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> ArGuardReport {
     }
 }
 
+fn population_std_slice(values: &[f64]) -> f64 {
+    let count = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / count;
+    let variance = values
+        .iter()
+        .map(|&value| {
+            let diff = value - mean;
+            diff * diff
+        })
+        .sum::<f64>()
+        / count;
+
+    variance.sqrt()
+}
+
+fn marginal_banding_for_span<const SPAN: usize, const BLOCK: usize>(
+    template: &[i32],
+    cols: usize,
+    start: usize,
+    step: usize,
+    weights: &[u8; SPAN],
+    weight_sum: usize,
+    sigma: f64,
+) -> f64 {
+    let mut row_avg = [0.0f64; SPAN];
+    let mut col_avg = [0.0f64; SPAN];
+    let inv_weight_sum = 1.0 / weight_sum as f64;
+
+    for row_offset in 0..SPAN {
+        let row_weight = f64::from(weights[row_offset]);
+        let row_slice = &template[(start + row_offset) * cols + start..][..SPAN];
+        let mut weighted_row_sum = 0.0f64;
+        for col_offset in 0..SPAN {
+            let sample = f64::from(row_slice[col_offset]);
+            weighted_row_sum += f64::from(weights[col_offset]) * sample;
+            col_avg[col_offset] += row_weight * sample;
+        }
+        row_avg[row_offset] = weighted_row_sum * inv_weight_sum;
+    }
+
+    for slot in &mut col_avg {
+        *slot *= inv_weight_sum;
+    }
+
+    let inv_offsets = 1.0 / AV1_MARGINAL_OFFSETS as f64;
+    let mut profile_y = [0.0f64; BLOCK];
+    let mut profile_x = [0.0f64; BLOCK];
+    for phase in 0..BLOCK {
+        let mut sum_y = 0.0f64;
+        let mut sum_x = 0.0f64;
+        for offset_idx in 0..AV1_MARGINAL_OFFSETS {
+            let coord = step * offset_idx + phase;
+            sum_y += row_avg[coord];
+            sum_x += col_avg[coord];
+        }
+        profile_y[phase] = sum_y * inv_offsets;
+        profile_x[phase] = sum_x * inv_offsets;
+    }
+
+    let max_profile_std = population_std_slice(&profile_y).max(population_std_slice(&profile_x));
+
+    max_profile_std / sigma
+}
+
+fn template_marginal_banding(template: &[i32], plane: TemplatePlane, sigma: f64) -> f64 {
+    if !sigma.is_finite() || sigma <= 1e-6 {
+        return f64::INFINITY;
+    }
+
+    match plane {
+        TemplatePlane::Luma => marginal_banding_for_span::<LUMA_MARGINAL_SPAN, LUMA_MARGINAL_BLOCK>(
+            template,
+            82,
+            9,
+            2,
+            &LUMA_MARGINAL_WEIGHTS,
+            LUMA_MARGINAL_WEIGHT_SUM,
+            sigma,
+        ),
+        TemplatePlane::Chroma(_) => marginal_banding_for_span::<CHROMA_MARGINAL_SPAN, CHROMA_MARGINAL_BLOCK>(
+            template,
+            44,
+            6,
+            1,
+            &CHROMA_MARGINAL_WEIGHTS,
+            CHROMA_MARGINAL_WEIGHT_SUM,
+            sigma,
+        ),
+    }
+}
+
 /// Evaluates clipping rate, interior std bounds, and AR-normalized 8x8 localized clump metrics on
 /// an 8-bit rendered grain template.
 pub(crate) fn check_template_guard(
@@ -336,6 +478,7 @@ pub(crate) fn check_template_guard(
         py += CLUMP_PATCH_STRIDE;
     }
 
+    let marginal_banding = template_marginal_banding(template, plane, sigma);
     let min_sigma = (12.0 / (1u32 << grain_scale_shift) as f64).max(3.0);
     let clump_excess =
         (max_clump_mean_z - mean_z_limit).max(0.0) + (max_clump_std_ratio - std_ratio_limit).max(0.0);
@@ -352,6 +495,7 @@ pub(crate) fn check_template_guard(
         max_clump_mean_z,
         max_clump_std_ratio,
         clump_excess,
+        marginal_banding,
     }
 }
 

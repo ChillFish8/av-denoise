@@ -82,7 +82,7 @@ impl GpuSeedScorer {
         for &seed in batch {
             let template = luma_template(coeffs, ar_shift, grain_scale_shift, seed);
             let guard = check_template_guard(&template, TemplatePlane::Luma, coeffs_f64, grain_scale_shift);
-            guards.push((guard.passed, guard.clump_excess));
+            guards.push((guard.passed, guard.clump_excess, guard.marginal_banding));
             host_templates.extend_from_slice(&template);
 
             for row in 0..16u32 {
@@ -152,7 +152,9 @@ impl GpuSeedScorer {
             let floats: &[f32] = bytemuck::cast_slice(&raw[..needed_bytes]);
             let mut half_f64 = vec![0.0f64; plane_elems];
             let mut out = Vec::with_capacity(count);
-            for (b, (&seed, &(passed, clump_excess))) in batch.iter().zip(&guards).enumerate() {
+            for (b, (&seed, &(passed, clump_excess, marginal_banding))) in
+                batch.iter().zip(&guards).enumerate()
+            {
                 let slice = &floats[b * plane_elems..(b + 1) * plane_elems];
                 for (dst, &src) in half_f64.iter_mut().zip(slice) {
                     *dst = f64::from(src);
@@ -164,6 +166,7 @@ impl GpuSeedScorer {
                     zero_lag,
                     passed,
                     clump_excess,
+                    marginal_banding,
                 ));
             }
 

@@ -1,4 +1,5 @@
 use crate::grain::consts::AR_COEFFS;
+use crate::grain::guard::check_template_guard;
 use crate::grain::repeat::{
     ChromaTemplateCache,
     CpuSeedScorer,
@@ -6,6 +7,8 @@ use crate::grain::repeat::{
     HALF_ROWS,
     MAX_AXIS_STREAK,
     MAX_BLOCK_GRID,
+    MAX_CHROMA_MARGINAL_BANDING,
+    MAX_MARGINAL_BANDING,
     SeedScore,
     SeedScorer,
     SeedScores,
@@ -16,10 +19,14 @@ use crate::grain::repeat::{
     score_half_plane_autocov,
 };
 use crate::grain::seeds::FGSE_SEEDS;
-use crate::grain::template::ChromaPlane;
+use crate::grain::template::{ChromaPlane, TemplatePlane, chroma_template};
 
 const NINETY_ONE_DAYS: [i32; AR_COEFFS] = [
     2, -7, 2, 15, 11, -4, 2, -10, 14, -5, -4, -12, 14, -6, 3, -2, 2, 81, 35, 5, 8, 6, -13, 88,
+];
+
+const SENTENCE_UNIT_12_CY: [i32; AR_COEFFS] = [
+    1, -1, -2, 6, 2, 0, 0, 1, 0, 5, -20, -8, -2, 0, -2, 1, -23, 62, 18, 0, 1, 7, -22, 77,
 ];
 
 #[test]
@@ -144,7 +151,7 @@ fn synthetic_directional_streak_and_32x32_grid_fields_are_penalized() {
     let mut horiz = vec![0.0f64; HALF_ROWS * HALF_COLS];
     horiz[0] = zero_lag;
     horiz[13..200].fill(0.15);
-    let horiz_score = score_half_plane_autocov(4, &horiz, zero_lag, true, 0.0);
+    let horiz_score = score_half_plane_autocov(4, &horiz, zero_lag, true, 0.0, 0.0);
     assert!(
         horiz_score.axis_streak_score > MAX_AXIS_STREAK,
         "expected horiz streak > {MAX_AXIS_STREAK}, got {}",
@@ -158,7 +165,7 @@ fn synthetic_directional_streak_and_32x32_grid_fields_are_penalized() {
     for d in 9..141 {
         diag[d * HALF_COLS + d] = 0.15;
     }
-    let diag_score = score_half_plane_autocov(4, &diag, zero_lag, true, 0.0);
+    let diag_score = score_half_plane_autocov(4, &diag, zero_lag, true, 0.0, 0.0);
     assert!(
         diag_score.axis_streak_score > MAX_AXIS_STREAK,
         "expected diag streak > {MAX_AXIS_STREAK}, got {}",
@@ -170,7 +177,7 @@ fn synthetic_directional_streak_and_32x32_grid_fields_are_penalized() {
     let mut grid = vec![0.0f64; HALF_ROWS * HALF_COLS];
     grid[0] = zero_lag;
     grid[32 * HALF_COLS + 64] = 0.20;
-    let grid_score = score_half_plane_autocov(4, &grid, zero_lag, true, 0.0);
+    let grid_score = score_half_plane_autocov(4, &grid, zero_lag, true, 0.0, 0.0);
     assert!(
         grid_score.block_grid_score > MAX_BLOCK_GRID,
         "expected block grid > {MAX_BLOCK_GRID}, got {}",
@@ -201,6 +208,7 @@ impl SeedScorer for CountingMockScorer {
                 tiling_score: 0.05 + (i as f64) * 0.001,
                 axis_streak_score: 0.01,
                 block_grid_score: 0.01,
+                marginal_banding_score: 0.01,
                 clump_excess: 0.0,
                 score: 0.08 + (i as f64) * 0.001,
                 passed: !self.all_fail && i < 80,
@@ -267,5 +275,108 @@ fn chroma_template_cache_filters_independently_of_luma_seed_scores_key() {
     assert_ne!(
         mask_a, mask_b,
         "different chroma AR weights should produce distinct masks"
+    );
+}
+
+#[test]
+fn marginal_banding_disqualifies_seed_and_adds_composite_weight() {
+    let mut impulse = vec![0.0f64; HALF_ROWS * HALF_COLS];
+    impulse[0] = 1.0;
+
+    let base = score_half_plane_autocov(4, &impulse, 1.0, true, 0.0, 0.0);
+    assert!(base.passed, "clean impulse with zero marginal banding must pass");
+    assert_eq!(base.marginal_banding_score, 0.0);
+
+    let mid = score_half_plane_autocov(4, &impulse, 1.0, true, 0.0, 0.05);
+    assert!(mid.passed, "marginal banding 0.05 must pass");
+    assert!(
+        (mid.score - base.score - 1.5 * 0.05).abs() < 1e-12,
+        "expected composite score delta 1.5 * 0.05, got {}",
+        mid.score - base.score
+    );
+
+    let excess = MAX_MARGINAL_BANDING + 0.01;
+    let high = score_half_plane_autocov(4, &impulse, 1.0, true, 0.0, excess);
+    assert!(!high.passed, "marginal banding above limit must disqualify seed");
+    assert!(
+        (high.score - base.score - 1.5 * excess).abs() < 1e-12,
+        "expected composite score delta 1.5 * {excess}, got {}",
+        high.score - base.score
+    );
+
+    let infinite = score_half_plane_autocov(4, &impulse, 1.0, true, 0.0, f64::INFINITY);
+    assert!(!infinite.passed, "infinite marginal banding must disqualify seed");
+    assert_eq!(infinite.score, f64::INFINITY);
+
+    let zero_lag_fail = score_half_plane_autocov(4, &impulse, 0.0, true, 0.0, 0.05);
+    assert!(!zero_lag_fail.passed, "zero_lag == 0.0 must disqualify seed");
+    assert_eq!(zero_lag_fail.score, f64::INFINITY);
+    assert_eq!(
+        zero_lag_fail.marginal_banding_score, 0.05,
+        "zero_lag early return must preserve marginal_banding_score"
+    );
+}
+
+#[test]
+fn sentence_unit_12_vetted_pool_is_full_and_unbanded() {
+    let mut scorer = CpuSeedScorer;
+    let all_scores = scorer
+        .score_seeds(&SENTENCE_UNIT_12_CY, 7, 0, &FGSE_SEEDS)
+        .expect("CPU scoring succeeds");
+
+    let mut scores = SeedScores::new();
+    let pool = scores
+        .vetted_fresh_pool(&SENTENCE_UNIT_12_CY, 7, 0, None, &mut scorer)
+        .expect("vetted pool succeeds");
+
+    assert_eq!(pool.len(), 64, "sentence Unit 12 vetted pool must have 64 seeds");
+    assert!(!pool.contains(&28), "seed 28 must not appear in vetted pool");
+
+    for &seed in &pool {
+        assert!(
+            FGSE_SEEDS.contains(&seed),
+            "seed {seed} must come from FGSE_SEEDS"
+        );
+
+        let entry = all_scores
+            .iter()
+            .find(|score| score.seed == seed)
+            .expect("seed score must exist");
+        assert!(entry.passed, "vetted seed {seed} must pass all guards");
+        assert!(
+            entry.marginal_banding_score <= MAX_MARGINAL_BANDING,
+            "vetted seed {seed} marginal_banding_score={} exceeds {MAX_MARGINAL_BANDING}",
+            entry.marginal_banding_score
+        );
+    }
+}
+
+#[test]
+fn chroma_template_cache_rejects_seeds_exceeding_chroma_marginal_banding_limit() {
+    let mut chroma_cache = ChromaTemplateCache::new();
+    let mask = *chroma_cache.pass_mask(&NINETY_ONE_DAYS, 8, 0, ChromaPlane::Cb);
+    let scale = (1u32 << 8) as f64;
+    let coeffs_f64 = NINETY_ONE_DAYS.map(|coeff| coeff as f64 / scale);
+
+    let mut filtered_only_by_banding = 0usize;
+    for (index, &seed) in FGSE_SEEDS.iter().enumerate() {
+        let template = chroma_template(&NINETY_ONE_DAYS, 8, 0, seed, ChromaPlane::Cb);
+        let report = check_template_guard(&template, TemplatePlane::Chroma(ChromaPlane::Cb), &coeffs_f64, 0);
+        let expected = report.passed && report.marginal_banding <= MAX_CHROMA_MARGINAL_BANDING;
+
+        assert_eq!(
+            mask[index], expected,
+            "chroma pass_mask mismatch for seed {seed}: passed={}, marginal_banding={}",
+            report.passed, report.marginal_banding
+        );
+
+        if report.passed && !expected {
+            filtered_only_by_banding += 1;
+        }
+    }
+
+    assert!(
+        filtered_only_by_banding > 0,
+        "expected NINETY_ONE_DAYS Cb mask to filter at least one seed solely by marginal_banding"
     );
 }

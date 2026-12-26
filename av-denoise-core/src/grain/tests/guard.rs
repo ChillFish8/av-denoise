@@ -1,3 +1,5 @@
+use std::f64::consts::TAU;
+
 use super::synthetic::{FROZEN_GRAIN, ar_field, autocov_of, chunk_at, chunk_with_record, record};
 use crate::grain::consts::{AR_COEFFS, AR_OFFSETS, CURVE_LUMA_KNOTS};
 use crate::grain::fit::{ar_spectrum, quantise_at};
@@ -13,9 +15,11 @@ use crate::grain::guard::{
     solve_safe_luma_ar,
 };
 use crate::grain::modes::grain_runs;
+use crate::grain::repeat::{MAX_CHROMA_MARGINAL_BANDING, MAX_MARGINAL_BANDING};
+use crate::grain::seeds::FGSE_SEEDS;
 use crate::grain::segment::{SceneGrain, fit_scenes};
 use crate::grain::table::FitOptions;
-use crate::grain::template::{TemplatePlane, luma_template};
+use crate::grain::template::{ChromaPlane, TemplatePlane, chroma_template, luma_template};
 
 fn offset_lane(dy: i32, dx: i32) -> usize {
     AR_OFFSETS
@@ -515,4 +519,131 @@ fn reconcile_ar_and_shift_skips_zero_strength_chroma_planes() {
         "zero-strength Cb must emit zeroed AR weights when grain_scale_shift >= 1"
     );
     assert!(reconciled_high.chroma[1].is_none(), "absent Cr must remain None");
+}
+
+#[test]
+fn synthetic_marginal_banding_is_measured_on_luma_and_chroma_templates() {
+    let zero_i32 = [0i32; AR_COEFFS];
+    let zero_f64 = [0.0f64; AR_COEFFS];
+    let seed = FGSE_SEEDS[0];
+
+    let clean_luma = luma_template(&zero_i32, 6, 0, seed);
+    let clean_report = check_template_guard(&clean_luma, TemplatePlane::Luma, &zero_f64, 0);
+    assert!(clean_report.passed, "clean white-noise luma template must pass");
+    assert!(
+        clean_report.marginal_banding < 0.05,
+        "clean white-noise luma marginal_banding must be < 0.05, got {}",
+        clean_report.marginal_banding
+    );
+
+    let mut luma_horiz = clean_luma.clone();
+    let mut luma_vert = clean_luma.clone();
+    let mut luma_period_32 = clean_luma;
+    for row in 0..73usize {
+        let wave_64_row = (30.0 * (TAU * row as f64 / 64.0).sin()).round() as i32;
+        let wave_32_row = (30.0 * (TAU * row as f64 / 32.0).sin()).round() as i32;
+        for col in 0..82usize {
+            let idx = row * 82 + col;
+            let wave_64_col = (30.0 * (TAU * col as f64 / 64.0).sin()).round() as i32;
+            luma_horiz[idx] = (luma_horiz[idx] + wave_64_row).clamp(-128, 127);
+            luma_vert[idx] = (luma_vert[idx] + wave_64_col).clamp(-128, 127);
+            luma_period_32[idx] = (luma_period_32[idx] + wave_32_row).clamp(-128, 127);
+        }
+    }
+
+    let horiz_report = check_template_guard(&luma_horiz, TemplatePlane::Luma, &zero_f64, 0);
+    assert!(
+        horiz_report.marginal_banding > MAX_MARGINAL_BANDING,
+        "luma period-64 horizontal wave must exceed {MAX_MARGINAL_BANDING}, got {}",
+        horiz_report.marginal_banding
+    );
+
+    let vert_report = check_template_guard(&luma_vert, TemplatePlane::Luma, &zero_f64, 0);
+    assert!(
+        vert_report.marginal_banding > MAX_MARGINAL_BANDING,
+        "luma period-64 vertical wave must exceed {MAX_MARGINAL_BANDING}, got {}",
+        vert_report.marginal_banding
+    );
+
+    let period_32_report = check_template_guard(&luma_period_32, TemplatePlane::Luma, &zero_f64, 0);
+    assert!(
+        period_32_report.marginal_banding < 0.05,
+        "luma period-32 wave must cancel across 16 AV1 offsets (< 0.05), got {}",
+        period_32_report.marginal_banding
+    );
+
+    let clean_chroma = chroma_template(&zero_i32, 6, 0, seed, ChromaPlane::Cb);
+    let mut chroma_horiz = clean_chroma.clone();
+    let mut chroma_vert = clean_chroma;
+    for row in 0..38usize {
+        let wave_32_row = (30.0 * (TAU * row as f64 / 32.0).sin()).round() as i32;
+        for col in 0..44usize {
+            let idx = row * 44 + col;
+            let wave_32_col = (30.0 * (TAU * col as f64 / 32.0).sin()).round() as i32;
+            chroma_horiz[idx] = (chroma_horiz[idx] + wave_32_row).clamp(-128, 127);
+            chroma_vert[idx] = (chroma_vert[idx] + wave_32_col).clamp(-128, 127);
+        }
+    }
+
+    let chroma_plane = TemplatePlane::Chroma(ChromaPlane::Cb);
+    let chroma_horiz_report = check_template_guard(&chroma_horiz, chroma_plane, &zero_f64, 0);
+    assert!(
+        chroma_horiz_report.marginal_banding > MAX_CHROMA_MARGINAL_BANDING,
+        "chroma period-32 horizontal wave must exceed {MAX_CHROMA_MARGINAL_BANDING}, got {}",
+        chroma_horiz_report.marginal_banding
+    );
+
+    let chroma_vert_report = check_template_guard(&chroma_vert, chroma_plane, &zero_f64, 0);
+    assert!(
+        chroma_vert_report.marginal_banding > MAX_CHROMA_MARGINAL_BANDING,
+        "chroma period-32 vertical wave must exceed {MAX_CHROMA_MARGINAL_BANDING}, got {}",
+        chroma_vert_report.marginal_banding
+    );
+
+    let flat_luma = vec![0i32; 73 * 82];
+    let flat_luma_report = check_template_guard(&flat_luma, TemplatePlane::Luma, &zero_f64, 0);
+    assert!(!flat_luma_report.passed, "flat luma template must fail guard");
+    assert_eq!(
+        flat_luma_report.marginal_banding,
+        f64::INFINITY,
+        "zero-sigma luma template must report infinite marginal_banding"
+    );
+
+    let flat_chroma = vec![0i32; 38 * 44];
+    let flat_chroma_report = check_template_guard(&flat_chroma, chroma_plane, &zero_f64, 0);
+    assert!(!flat_chroma_report.passed, "flat chroma template must fail guard");
+    assert_eq!(
+        flat_chroma_report.marginal_banding,
+        f64::INFINITY,
+        "zero-sigma chroma template must report infinite marginal_banding"
+    );
+
+    const SENTENCE_UNIT_12_CY: [i32; AR_COEFFS] = [
+        1, -1, -2, 6, 2, 0, 0, 1, 0, 5, -20, -8, -2, 0, -2, 1, -23, 62, 18, 0, 1, 7, -22, 77,
+    ];
+    let sentence_weights = quantized_f64(&SENTENCE_UNIT_12_CY, 7);
+    let reconciled = reconcile_ar_and_shift(&sentence_weights, &targets_at(2.0), [None, None]);
+    assert_eq!(reconciled.ar_shift, 7, "sentence Unit 12 must keep ar_shift = 7");
+    assert_eq!(
+        reconciled.grain_scale_shift, 0,
+        "sentence Unit 12 must keep grain_scale_shift = 0"
+    );
+    assert_eq!(
+        reconciled.luma_coeffs, SENTENCE_UNIT_12_CY,
+        "sentence Unit 12 must remain undamped"
+    );
+
+    const NINETY_ONE_DAYS: [i32; AR_COEFFS] = [
+        2, -7, 2, 15, 11, -4, 2, -10, 14, -5, -4, -12, 14, -6, 3, -2, 2, 81, 35, 5, 8, 6, -13, 88,
+    ];
+    let ninety_one_f64 = quantized_f64(&NINETY_ONE_DAYS, 8);
+    let passed_despite_banding = FGSE_SEEDS.iter().any(|&candidate| {
+        let template = luma_template(&NINETY_ONE_DAYS, 8, 0, candidate);
+        let report = check_template_guard(&template, TemplatePlane::Luma, &ninety_one_f64, 0);
+        report.passed && report.marginal_banding > MAX_MARGINAL_BANDING
+    });
+    assert!(
+        passed_despite_banding,
+        "TemplateGuardReport::passed must remain independent of marginal_banding"
+    );
 }
