@@ -193,75 +193,7 @@ impl SequenceHeader {
         let enable_filter_intra = reader.read_bool()?;
         let enable_intra_edge_filter = reader.read_bool()?;
 
-        let (
-            enable_interintra_compound,
-            enable_masked_compound,
-            enable_warped_motion,
-            enable_dual_filter,
-            enable_order_hint,
-            enable_jnt_comp,
-            enable_ref_frame_mvs,
-            seq_force_screen_content_tools,
-            seq_force_integer_mv,
-            order_hint_bits,
-        ) = if reduced_still_picture_header {
-            (
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                SELECT_SCREEN_CONTENT_TOOLS,
-                SELECT_INTEGER_MV,
-                0,
-            )
-        } else {
-            let enable_interintra_compound = reader.read_bool()?;
-            let enable_masked_compound = reader.read_bool()?;
-            let enable_warped_motion = reader.read_bool()?;
-            let enable_dual_filter = reader.read_bool()?;
-            let enable_order_hint = reader.read_bool()?;
-            let (enable_jnt_comp, enable_ref_frame_mvs) = if enable_order_hint {
-                (reader.read_bool()?, reader.read_bool()?)
-            } else {
-                (false, false)
-            };
-            let seq_choose_screen_content_tools = reader.read_bool()?;
-            let seq_force_screen_content_tools = if seq_choose_screen_content_tools {
-                SELECT_SCREEN_CONTENT_TOOLS
-            } else {
-                reader.read_bit()?
-            };
-            let seq_force_integer_mv = if seq_force_screen_content_tools > 0 {
-                let seq_choose_integer_mv = reader.read_bool()?;
-                if seq_choose_integer_mv {
-                    SELECT_INTEGER_MV
-                } else {
-                    reader.read_bit()?
-                }
-            } else {
-                SELECT_INTEGER_MV
-            };
-            let order_hint_bits = if enable_order_hint {
-                reader.read_bits(3)? as u8 + 1
-            } else {
-                0
-            };
-            (
-                enable_interintra_compound,
-                enable_masked_compound,
-                enable_warped_motion,
-                enable_dual_filter,
-                enable_order_hint,
-                enable_jnt_comp,
-                enable_ref_frame_mvs,
-                seq_force_screen_content_tools,
-                seq_force_integer_mv,
-                order_hint_bits,
-            )
-        };
+        let coding_tools = parse_coding_tools(&mut reader, reduced_still_picture_header)?;
 
         let enable_superres = reader.read_bool()?;
         let enable_cdef = reader.read_bool()?;
@@ -347,16 +279,16 @@ impl SequenceHeader {
             use_128x128_superblock,
             enable_filter_intra,
             enable_intra_edge_filter,
-            enable_interintra_compound,
-            enable_masked_compound,
-            enable_warped_motion,
-            enable_dual_filter,
-            enable_order_hint,
-            enable_jnt_comp,
-            enable_ref_frame_mvs,
-            seq_force_screen_content_tools,
-            seq_force_integer_mv,
-            order_hint_bits,
+            enable_interintra_compound: coding_tools.enable_interintra_compound,
+            enable_masked_compound: coding_tools.enable_masked_compound,
+            enable_warped_motion: coding_tools.enable_warped_motion,
+            enable_dual_filter: coding_tools.enable_dual_filter,
+            enable_order_hint: coding_tools.enable_order_hint,
+            enable_jnt_comp: coding_tools.enable_jnt_comp,
+            enable_ref_frame_mvs: coding_tools.enable_ref_frame_mvs,
+            seq_force_screen_content_tools: coding_tools.seq_force_screen_content_tools,
+            seq_force_integer_mv: coding_tools.seq_force_integer_mv,
+            order_hint_bits: coding_tools.order_hint_bits,
             enable_superres,
             enable_cdef,
             enable_restoration,
@@ -440,4 +372,82 @@ impl SequenceHeader {
         }
         Ok(())
     }
+}
+
+struct CodingTools {
+    enable_interintra_compound: bool,
+    enable_masked_compound: bool,
+    enable_warped_motion: bool,
+    enable_dual_filter: bool,
+    enable_order_hint: bool,
+    enable_jnt_comp: bool,
+    enable_ref_frame_mvs: bool,
+    seq_force_screen_content_tools: u8,
+    seq_force_integer_mv: u8,
+    order_hint_bits: u8,
+}
+
+fn parse_coding_tools(
+    reader: &mut BitReader<'_>,
+    reduced_still_picture_header: bool,
+) -> Result<CodingTools, Av1FgsError> {
+    if reduced_still_picture_header {
+        return Ok(CodingTools {
+            enable_interintra_compound: false,
+            enable_masked_compound: false,
+            enable_warped_motion: false,
+            enable_dual_filter: false,
+            enable_order_hint: false,
+            enable_jnt_comp: false,
+            enable_ref_frame_mvs: false,
+            seq_force_screen_content_tools: SELECT_SCREEN_CONTENT_TOOLS,
+            seq_force_integer_mv: SELECT_INTEGER_MV,
+            order_hint_bits: 0,
+        });
+    }
+
+    let enable_interintra_compound = reader.read_bool()?;
+    let enable_masked_compound = reader.read_bool()?;
+    let enable_warped_motion = reader.read_bool()?;
+    let enable_dual_filter = reader.read_bool()?;
+    let enable_order_hint = reader.read_bool()?;
+    let (enable_jnt_comp, enable_ref_frame_mvs) = if enable_order_hint {
+        (reader.read_bool()?, reader.read_bool()?)
+    } else {
+        (false, false)
+    };
+    let seq_choose_screen_content_tools = reader.read_bool()?;
+    let seq_force_screen_content_tools = if seq_choose_screen_content_tools {
+        SELECT_SCREEN_CONTENT_TOOLS
+    } else {
+        reader.read_bit()?
+    };
+    let seq_force_integer_mv = if seq_force_screen_content_tools > 0 {
+        let seq_choose_integer_mv = reader.read_bool()?;
+        if seq_choose_integer_mv {
+            SELECT_INTEGER_MV
+        } else {
+            reader.read_bit()?
+        }
+    } else {
+        SELECT_INTEGER_MV
+    };
+    let order_hint_bits = if enable_order_hint {
+        reader.read_bits(3)? as u8 + 1
+    } else {
+        0
+    };
+
+    Ok(CodingTools {
+        enable_interintra_compound,
+        enable_masked_compound,
+        enable_warped_motion,
+        enable_dual_filter,
+        enable_order_hint,
+        enable_jnt_comp,
+        enable_ref_frame_mvs,
+        seq_force_screen_content_tools,
+        seq_force_integer_mv,
+        order_hint_bits,
+    })
 }

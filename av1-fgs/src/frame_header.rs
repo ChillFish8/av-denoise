@@ -544,6 +544,65 @@ fn tile_log2(blk_size: u32, target: u32) -> u32 {
     shift
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the AV1 §5.9.15 tile_info spacing bounds"
+)]
+fn parse_tile_spacing(
+    reader: &mut BitReader<'_>,
+    sb_cols: u32,
+    sb_rows: u32,
+    max_tile_width_sb: u32,
+    min_log2_tile_cols: u32,
+    max_log2_tile_cols: u32,
+    max_log2_tile_rows: u32,
+    min_log2_tiles: u32,
+    uniform_tile_spacing_flag: bool,
+) -> Result<(u32, u32), Av1FgsError> {
+    if uniform_tile_spacing_flag {
+        let mut cols_log2 = min_log2_tile_cols;
+        while cols_log2 < max_log2_tile_cols && reader.read_bool()? {
+            cols_log2 += 1;
+        }
+        let min_log2_tile_rows = min_log2_tiles.saturating_sub(cols_log2);
+        let mut rows_log2 = min_log2_tile_rows;
+        while rows_log2 < max_log2_tile_rows && reader.read_bool()? {
+            rows_log2 += 1;
+        }
+        return Ok((cols_log2, rows_log2));
+    }
+
+    let mut widest_tile_sb = 0u32;
+    let mut start_sb = 0u32;
+    let mut tile_cols = 0u32;
+    while start_sb < sb_cols {
+        let max_width = (sb_cols - start_sb).min(max_tile_width_sb);
+        let size_sb = reader.read_ns(max_width)? + 1;
+        widest_tile_sb = widest_tile_sb.max(size_sb);
+        start_sb += size_sb;
+        tile_cols += 1;
+    }
+
+    let cols_log2 = tile_log2(1, tile_cols);
+    let max_tile_area_sb = if min_log2_tiles > 0 {
+        (sb_rows * sb_cols) >> (min_log2_tiles + 1)
+    } else {
+        sb_rows * sb_cols
+    };
+    let max_tile_height_sb = (max_tile_area_sb / widest_tile_sb.max(1)).max(1);
+    let mut start_sb = 0u32;
+    let mut tile_rows = 0u32;
+    while start_sb < sb_rows {
+        let max_height = (sb_rows - start_sb).min(max_tile_height_sb);
+        let size_sb = reader.read_ns(max_height)? + 1;
+        start_sb += size_sb;
+        tile_rows += 1;
+    }
+
+    let rows_log2 = tile_log2(1, tile_rows);
+    Ok((cols_log2, rows_log2))
+}
+
 fn parse_tile_info(
     reader: &mut BitReader<'_>,
     seq: &SequenceHeader,
@@ -572,46 +631,17 @@ fn parse_tile_info(
     let min_log2_tiles = min_log2_tile_cols.max(tile_log2(max_tile_area_sb, sb_rows * sb_cols));
 
     let uniform_tile_spacing_flag = reader.read_bool()?;
-    let (tile_cols_log2, tile_rows_log2) = if uniform_tile_spacing_flag {
-        let mut cols_log2 = min_log2_tile_cols;
-        while cols_log2 < max_log2_tile_cols && reader.read_bool()? {
-            cols_log2 += 1;
-        }
-        let min_log2_tile_rows = min_log2_tiles.saturating_sub(cols_log2);
-        let mut rows_log2 = min_log2_tile_rows;
-        while rows_log2 < max_log2_tile_rows && reader.read_bool()? {
-            rows_log2 += 1;
-        }
-        (cols_log2, rows_log2)
-    } else {
-        let mut widest_tile_sb = 0u32;
-        let mut start_sb = 0u32;
-        let mut tile_cols = 0u32;
-        while start_sb < sb_cols {
-            let max_width = (sb_cols - start_sb).min(max_tile_width_sb);
-            let size_sb = reader.read_ns(max_width)? + 1;
-            widest_tile_sb = widest_tile_sb.max(size_sb);
-            start_sb += size_sb;
-            tile_cols += 1;
-        }
-        let cols_log2 = tile_log2(1, tile_cols);
-        let max_tile_area_sb = if min_log2_tiles > 0 {
-            (sb_rows * sb_cols) >> (min_log2_tiles + 1)
-        } else {
-            sb_rows * sb_cols
-        };
-        let max_tile_height_sb = (max_tile_area_sb / widest_tile_sb.max(1)).max(1);
-        let mut start_sb = 0u32;
-        let mut tile_rows = 0u32;
-        while start_sb < sb_rows {
-            let max_height = (sb_rows - start_sb).min(max_tile_height_sb);
-            let size_sb = reader.read_ns(max_height)? + 1;
-            start_sb += size_sb;
-            tile_rows += 1;
-        }
-        let rows_log2 = tile_log2(1, tile_rows);
-        (cols_log2, rows_log2)
-    };
+    let (tile_cols_log2, tile_rows_log2) = parse_tile_spacing(
+        reader,
+        sb_cols,
+        sb_rows,
+        max_tile_width_sb,
+        min_log2_tile_cols,
+        max_log2_tile_cols,
+        max_log2_tile_rows,
+        min_log2_tiles,
+        uniform_tile_spacing_flag,
+    )?;
 
     if tile_cols_log2 > 0 || tile_rows_log2 > 0 {
         let _context_update_tile_id = reader.read_bits((tile_rows_log2 + tile_cols_log2) as u8)?;

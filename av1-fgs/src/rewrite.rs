@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 
 use crate::error::Av1FgsError;
-use crate::frame_header::{parse_uncompressed_header, rewrite_frame_obu_payload};
+use crate::frame_header::{ParsedFrameHeader, parse_uncompressed_header, rewrite_frame_obu_payload};
 use crate::frame_refs::{FrameLocation, FrameType, RefSlots};
 use crate::grain_params::FilmGrainParams;
 use crate::ivf::{IvfHeader, IvfReader, IvfWriter};
@@ -132,20 +132,206 @@ pub fn scan_ivf(path: &Path) -> Result<IvfIndex, Av1FgsError> {
     scan_ivf_reader(file)
 }
 
+/// Accumulates state while scanning Temporal Units in [scan_ivf_reader].
+#[derive(Default)]
+struct ScanState {
+    active_seq: Option<SequenceHeader>,
+    active_patched_seq_obu: Option<Vec<u8>>,
+    refs: RefSlots,
+    display_idx: u64,
+    display_width: u32,
+    display_height: u32,
+    reused_show_existing: u64,
+    frame_display_map: HashMap<FrameLocation, Option<u64>>,
+    closed_gops: Vec<ClosedGop>,
+}
+
+impl ScanState {
+    fn new() -> Self {
+        Self {
+            refs: RefSlots::new(),
+            ..Self::default()
+        }
+    }
+
+    fn handle_sequence_header(&mut self, obu: &ObuSlice<'_>) -> Result<(), Av1FgsError> {
+        let seq = SequenceHeader::parse(obu.payload)?;
+        if let Some(prev) = &self.active_seq {
+            prev.check_compatible(&seq)?;
+        }
+
+        let patched_payload = seq.patch_film_grain_present(obu.payload);
+        let mut patched_obu = Vec::with_capacity(obu.raw.len() + 4);
+        write_obu(obu.header, &patched_payload, &mut patched_obu);
+        self.active_patched_seq_obu = Some(patched_obu);
+        self.active_seq = Some(seq);
+        Ok(())
+    }
+
+    fn handle_frame_obu(
+        &mut self,
+        obu: &ObuSlice<'_>,
+        tu_idx: usize,
+        obu_idx: usize,
+        first_coded_frame_in_tu: &mut bool,
+    ) -> Result<(), Av1FgsError> {
+        let seq = self.active_seq.as_ref().ok_or_else(|| {
+            Av1FgsError::InvalidBitstream("frame header encountered before sequence header".into())
+        })?;
+        let loc = FrameLocation { tu_idx, obu_idx };
+        let parsed = parse_uncompressed_header(
+            obu.payload,
+            seq,
+            &self.refs,
+            obu.header.temporal_id,
+            obu.header.spatial_id,
+            loc,
+        )?;
+
+        if *first_coded_frame_in_tu {
+            *first_coded_frame_in_tu = false;
+            self.maybe_start_closed_gop(&parsed, tu_idx);
+        }
+
+        if parsed.show_existing_frame {
+            self.record_show_existing(&parsed)
+        } else {
+            self.record_coded_frame(&parsed, loc);
+            Ok(())
+        }
+    }
+
+    fn maybe_start_closed_gop(&mut self, parsed: &ParsedFrameHeader, tu_idx: usize) {
+        if parsed.show_existing_frame || parsed.frame_type != FrameType::Key || !parsed.show_frame {
+            return;
+        }
+        let Some(patched_seq) = &self.active_patched_seq_obu else {
+            return;
+        };
+
+        if let Some(prev_gop) = self.closed_gops.last_mut() {
+            prev_gop.end_tu_exclusive = tu_idx;
+        }
+
+        self.closed_gops.push(ClosedGop {
+            start_tu: tu_idx,
+            end_tu_exclusive: tu_idx,
+            first_display_frame: self.display_idx,
+            last_display_frame: self.display_idx,
+            patched_seq_obu: patched_seq.clone(),
+            has_frames: false,
+        });
+    }
+
+    fn record_show_existing(&mut self, parsed: &ParsedFrameHeader) -> Result<(), Av1FgsError> {
+        let map_idx = parsed
+            .frame_to_show_map_idx
+            .ok_or_else(|| Av1FgsError::InvalidBitstream("missing frame_to_show_map_idx".into()))?;
+        let target_slot = *self.refs.slot(map_idx);
+
+        if let Some(target_loc) = target_slot.owner {
+            match self.frame_display_map.get(&target_loc).copied().flatten() {
+                Some(_) => {
+                    self.reused_show_existing += 1;
+                },
+                None => {
+                    self.frame_display_map.insert(target_loc, Some(self.display_idx));
+                },
+            }
+        }
+
+        if self.display_width == 0 {
+            self.display_width = parsed.upscaled_width;
+            self.display_height = parsed.frame_height;
+        }
+
+        if parsed.frame_type == FrameType::Key {
+            self.refs.refresh_all_from(map_idx);
+        }
+
+        record_display_frame_in_gop(
+            &mut self.closed_gops,
+            self.display_idx,
+            self.active_patched_seq_obu.as_deref(),
+        );
+        self.display_idx += 1;
+        Ok(())
+    }
+
+    fn record_coded_frame(&mut self, parsed: &ParsedFrameHeader, loc: FrameLocation) {
+        self.frame_display_map.entry(loc).or_insert(None);
+
+        if parsed.show_frame {
+            if self.display_width == 0 {
+                self.display_width = parsed.upscaled_width;
+                self.display_height = parsed.frame_height;
+            }
+            self.frame_display_map.insert(loc, Some(self.display_idx));
+            record_display_frame_in_gop(
+                &mut self.closed_gops,
+                self.display_idx,
+                self.active_patched_seq_obu.as_deref(),
+            );
+            self.display_idx += 1;
+        }
+
+        if let Some(slot_state) = &parsed.next_slot_state {
+            self.refs.refresh(parsed.refresh_frame_flags, slot_state);
+        }
+    }
+
+    fn into_index(mut self, ivf_header: IvfHeader, total_tus: usize) -> Result<IvfIndex, Av1FgsError> {
+        let seq = self
+            .active_seq
+            .ok_or_else(|| Av1FgsError::InvalidBitstream("no sequence header found in ivf stream".into()))?;
+
+        if let Some(last_gop) = self.closed_gops.last_mut() {
+            last_gop.end_tu_exclusive = total_tus;
+        } else if total_tus > 0 && self.display_idx > 0 {
+            self.closed_gops.push(ClosedGop {
+                start_tu: 0,
+                end_tu_exclusive: total_tus,
+                first_display_frame: 0,
+                last_display_frame: self.display_idx - 1,
+                patched_seq_obu: self.active_patched_seq_obu.unwrap_or_default(),
+                has_frames: true,
+            });
+        }
+
+        self.closed_gops.retain(|gop| gop.has_frames);
+
+        if self.display_width == 0 {
+            self.display_width = seq.max_frame_width_minus_1 + 1;
+            self.display_height = seq.max_frame_height_minus_1 + 1;
+        }
+
+        tracing::debug!(
+            display_frames = self.display_idx,
+            display_width = self.display_width,
+            display_height = self.display_height,
+            closed_gops = self.closed_gops.len(),
+            reused_show_existing = self.reused_show_existing,
+            "scanned av1 ivf stream"
+        );
+
+        Ok(IvfIndex {
+            ivf_header,
+            sequence: seq.info(),
+            display_frame_count: self.display_idx,
+            display_width: self.display_width,
+            display_height: self.display_height,
+            reused_show_existing: self.reused_show_existing,
+            closed_gops: self.closed_gops,
+            frame_display_map: self.frame_display_map,
+        })
+    }
+}
+
 /// Scans an AV1 IVF stream from any [Read] source.
 pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsError> {
     let mut ivf = IvfReader::new(reader)?;
     let ivf_header = *ivf.header();
-
-    let mut active_seq: Option<SequenceHeader> = None;
-    let mut active_patched_seq_obu: Option<Vec<u8>> = None;
-    let mut refs = RefSlots::new();
-    let mut display_idx = 0u64;
-    let mut display_width = 0u32;
-    let mut display_height = 0u32;
-    let mut reused_show_existing = 0u64;
-    let mut frame_display_map: HashMap<FrameLocation, Option<u64>> = HashMap::new();
-    let mut closed_gops: Vec<ClosedGop> = Vec::new();
+    let mut state = ScanState::new();
     let mut tu_idx = 0usize;
 
     while let Some(pkt) = ivf.next_packet()? {
@@ -154,101 +340,9 @@ pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsErro
 
         for (obu_idx, obu) in obus.iter().enumerate() {
             match obu.header.obu_type {
-                ObuType::SequenceHeader => {
-                    let seq = SequenceHeader::parse(obu.payload)?;
-                    if let Some(prev) = &active_seq {
-                        prev.check_compatible(&seq)?;
-                    }
-                    let patched_payload = seq.patch_film_grain_present(obu.payload);
-                    let mut patched_obu = Vec::with_capacity(obu.raw.len() + 4);
-                    write_obu(obu.header, &patched_payload, &mut patched_obu);
-                    active_patched_seq_obu = Some(patched_obu);
-                    active_seq = Some(seq);
-                },
+                ObuType::SequenceHeader => state.handle_sequence_header(obu)?,
                 ObuType::FrameHeader | ObuType::Frame => {
-                    let seq = active_seq.as_ref().ok_or_else(|| {
-                        Av1FgsError::InvalidBitstream(
-                            "frame header encountered before sequence header".into(),
-                        )
-                    })?;
-                    let loc = FrameLocation { tu_idx, obu_idx };
-                    let parsed = parse_uncompressed_header(
-                        obu.payload,
-                        seq,
-                        &refs,
-                        obu.header.temporal_id,
-                        obu.header.spatial_id,
-                        loc,
-                    )?;
-
-                    if first_coded_frame_in_tu {
-                        first_coded_frame_in_tu = false;
-                        if !parsed.show_existing_frame
-                            && parsed.frame_type == FrameType::Key
-                            && parsed.show_frame
-                            && let Some(patched_seq) = &active_patched_seq_obu
-                        {
-                            if let Some(prev_gop) = closed_gops.last_mut() {
-                                prev_gop.end_tu_exclusive = tu_idx;
-                            }
-                            closed_gops.push(ClosedGop {
-                                start_tu: tu_idx,
-                                end_tu_exclusive: tu_idx,
-                                first_display_frame: display_idx,
-                                last_display_frame: display_idx,
-                                patched_seq_obu: patched_seq.clone(),
-                                has_frames: false,
-                            });
-                        }
-                    }
-
-                    if parsed.show_existing_frame {
-                        let map_idx = parsed.frame_to_show_map_idx.ok_or_else(|| {
-                            Av1FgsError::InvalidBitstream("missing frame_to_show_map_idx".into())
-                        })?;
-                        let target_slot = *refs.slot(map_idx);
-                        if let Some(target_loc) = target_slot.owner {
-                            match frame_display_map.get(&target_loc).copied().flatten() {
-                                Some(_) => {
-                                    reused_show_existing += 1;
-                                },
-                                None => {
-                                    frame_display_map.insert(target_loc, Some(display_idx));
-                                },
-                            }
-                        }
-                        if display_width == 0 {
-                            display_width = parsed.upscaled_width;
-                            display_height = parsed.frame_height;
-                        }
-                        if parsed.frame_type == FrameType::Key {
-                            refs.refresh_all_from(map_idx);
-                        }
-                        record_display_frame_in_gop(
-                            &mut closed_gops,
-                            display_idx,
-                            active_patched_seq_obu.as_deref(),
-                        );
-                        display_idx += 1;
-                    } else {
-                        frame_display_map.entry(loc).or_insert(None);
-                        if parsed.show_frame {
-                            if display_width == 0 {
-                                display_width = parsed.upscaled_width;
-                                display_height = parsed.frame_height;
-                            }
-                            frame_display_map.insert(loc, Some(display_idx));
-                            record_display_frame_in_gop(
-                                &mut closed_gops,
-                                display_idx,
-                                active_patched_seq_obu.as_deref(),
-                            );
-                            display_idx += 1;
-                        }
-                        if let Some(slot_state) = &parsed.next_slot_state {
-                            refs.refresh(parsed.refresh_frame_flags, slot_state);
-                        }
-                    }
+                    state.handle_frame_obu(obu, tu_idx, obu_idx, &mut first_coded_frame_in_tu)?;
                 },
                 ObuType::RedundantFrameHeader => {
                     // Per AV1 §5.3.1, redundant frame headers repeat the preceding frame header
@@ -260,49 +354,7 @@ pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsErro
         tu_idx += 1;
     }
 
-    let seq = active_seq
-        .ok_or_else(|| Av1FgsError::InvalidBitstream("no sequence header found in ivf stream".into()))?;
-    let total_tus = tu_idx;
-
-    if let Some(last_gop) = closed_gops.last_mut() {
-        last_gop.end_tu_exclusive = total_tus;
-    } else if total_tus > 0 && display_idx > 0 {
-        closed_gops.push(ClosedGop {
-            start_tu: 0,
-            end_tu_exclusive: total_tus,
-            first_display_frame: 0,
-            last_display_frame: display_idx - 1,
-            patched_seq_obu: active_patched_seq_obu.unwrap_or_default(),
-            has_frames: true,
-        });
-    }
-
-    closed_gops.retain(|gop| gop.has_frames);
-
-    if display_width == 0 {
-        display_width = seq.max_frame_width_minus_1 + 1;
-        display_height = seq.max_frame_height_minus_1 + 1;
-    }
-
-    tracing::debug!(
-        display_frames = display_idx,
-        display_width,
-        display_height,
-        closed_gops = closed_gops.len(),
-        reused_show_existing,
-        "scanned av1 ivf stream"
-    );
-
-    Ok(IvfIndex {
-        ivf_header,
-        sequence: seq.info(),
-        display_frame_count: display_idx,
-        display_width,
-        display_height,
-        reused_show_existing,
-        closed_gops,
-        frame_display_map,
-    })
+    state.into_index(ivf_header, tu_idx)
 }
 
 /// Streams `input`, strips any pre-existing FGS, and writes a new AV1 IVF with `grain` applied.
