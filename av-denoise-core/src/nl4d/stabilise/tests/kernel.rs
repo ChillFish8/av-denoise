@@ -728,4 +728,27 @@ fn fade_compensation_tracks_slow_ramp_and_damps_large_flash() {
         flash_out, flash_denoised,
         "large exposure flash >= FADE_DAMP_END must reset w_fade to 0"
     );
+
+    // VeryLow at clean sigma (th_mad = 1.0/255) caps fade_deadzone to th_mad so uniform
+    // flicker above 1.5/255 still stabilizes instead of locking out w_pixel to 0.
+    let very_low_preset = StabilizeStrength::VeryLow.preset();
+    let very_low_flicker = vec![0.4_f32 + 2.0 / 255.0; (width * height) as usize];
+    let very_low_out = run_gpu_iir(
+        width,
+        height,
+        1,
+        very_low_preset,
+        0.0,
+        true,
+        &very_low_flicker,
+        &history,
+        &zero_flow,
+        &high_conf,
+        0,
+    );
+    let very_low_pull = very_low_flicker[0] - very_low_out[0];
+    assert!(
+        very_low_pull > 0.1 / 255.0,
+        "VeryLow clean uniform flicker should stabilize via th_mad-capped fade_deadzone, pull={very_low_pull}"
+    );
 }

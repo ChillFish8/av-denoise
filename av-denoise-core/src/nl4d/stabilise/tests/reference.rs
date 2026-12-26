@@ -338,7 +338,8 @@ pub(super) fn cpu_stabilise_iir(
                     0.0
                 };
                 let abs_delta = delta_mu.abs();
-                let capped_excess = (abs_delta - FADE_DEADZONE).clamp(0.0, FADE_MAX - FADE_DEADZONE);
+                let fade_deadzone = FADE_DEADZONE.min(th_mad);
+                let capped_excess = (abs_delta - fade_deadzone).clamp(0.0, FADE_MAX - fade_deadzone);
                 fade_shift[lane] = if delta_mu >= 0.0 {
                     capped_excess
                 } else {

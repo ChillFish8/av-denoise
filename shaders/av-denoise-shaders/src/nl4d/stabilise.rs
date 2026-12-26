@@ -620,9 +620,10 @@ pub fn nl4d_stabilise_iir(
                 0.0
             };
             let abs_delta = fabs(delta_mu);
+            let fade_deadzone = fmin(FADE_DEADZONE, params.th_mad);
             let capped_excess = fmin(
-                fmax(abs_delta - FADE_DEADZONE, 0.0),
-                FADE_MAX - FADE_DEADZONE,
+                fmax(abs_delta - fade_deadzone, 0.0),
+                FADE_MAX - fade_deadzone,
             );
             let fade_shift = if delta_mu >= 0.0 {
                 capped_excess
