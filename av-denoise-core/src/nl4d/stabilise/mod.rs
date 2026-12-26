@@ -46,7 +46,7 @@ impl StabilisePreset {
             0.0
         };
 
-        (self.sigma_scale * sigma).clamp(self.th_mad_min, self.th_mad_max)
+        (self.th_mad_min + self.sigma_scale * sigma).clamp(self.th_mad_min, self.th_mad_max)
     }
 }
 
@@ -63,7 +63,7 @@ impl StabilizeStrength {
                 detail_min_weight: 0.15 / 0.30,
                 th_mad_min: 1.00 / 255.0,
                 th_mad_max: 1.75 / 255.0,
-                sigma_scale: 0.22,
+                sigma_scale: 0.16,
                 conf_floor: 0.60,
             },
             Self::Low => StabilisePreset {
@@ -71,7 +71,7 @@ impl StabilizeStrength {
                 detail_min_weight: 0.22 / 0.45,
                 th_mad_min: 1.35 / 255.0,
                 th_mad_max: 2.35 / 255.0,
-                sigma_scale: 0.30,
+                sigma_scale: 0.22,
                 conf_floor: 0.50,
             },
             Self::Medium => StabilisePreset {
@@ -79,7 +79,7 @@ impl StabilizeStrength {
                 detail_min_weight: 0.28 / 0.60,
                 th_mad_min: 1.75 / 255.0,
                 th_mad_max: 3.00 / 255.0,
-                sigma_scale: 0.38,
+                sigma_scale: 0.28,
                 conf_floor: 0.40,
             },
             Self::High => StabilisePreset {
@@ -87,7 +87,7 @@ impl StabilizeStrength {
                 detail_min_weight: 0.32 / 0.72,
                 th_mad_min: 2.25 / 255.0,
                 th_mad_max: 3.75 / 255.0,
-                sigma_scale: 0.46,
+                sigma_scale: 0.36,
                 conf_floor: 0.30,
             },
             Self::VeryHigh => StabilisePreset {
@@ -95,7 +95,7 @@ impl StabilizeStrength {
                 detail_min_weight: 0.35 / 0.82,
                 th_mad_min: 2.75 / 255.0,
                 th_mad_max: 4.50 / 255.0,
-                sigma_scale: 0.54,
+                sigma_scale: 0.44,
                 conf_floor: 0.25,
             },
         }
@@ -115,7 +115,7 @@ mod preset_tests {
                 0.15_f32 / 0.30_f32,
                 1.00_f32 / 255.0_f32,
                 1.75_f32 / 255.0_f32,
-                0.22_f32,
+                0.16_f32,
                 0.60_f32,
             ),
             (
@@ -124,7 +124,7 @@ mod preset_tests {
                 0.22_f32 / 0.45_f32,
                 1.35_f32 / 255.0_f32,
                 2.35_f32 / 255.0_f32,
-                0.30_f32,
+                0.22_f32,
                 0.50_f32,
             ),
             (
@@ -133,7 +133,7 @@ mod preset_tests {
                 0.28_f32 / 0.60_f32,
                 1.75_f32 / 255.0_f32,
                 3.00_f32 / 255.0_f32,
-                0.38_f32,
+                0.28_f32,
                 0.40_f32,
             ),
             (
@@ -142,7 +142,7 @@ mod preset_tests {
                 0.32_f32 / 0.72_f32,
                 2.25_f32 / 255.0_f32,
                 3.75_f32 / 255.0_f32,
-                0.46_f32,
+                0.36_f32,
                 0.30_f32,
             ),
             (
@@ -151,7 +151,7 @@ mod preset_tests {
                 0.35_f32 / 0.82_f32,
                 2.75_f32 / 255.0_f32,
                 4.50_f32 / 255.0_f32,
-                0.54_f32,
+                0.44_f32,
                 0.25_f32,
             ),
         ];
@@ -246,16 +246,31 @@ mod preset_tests {
             );
         }
 
-        let expected_at_6c = [1.32, 1.80, 2.28, 2.76, 3.24];
-        for (strength, want_codes) in strengths.into_iter().zip(expected_at_6c) {
-            let got = strength.preset().resolve_th_mad(6.0 / 255.0) * 255.0;
-            assert!(
-                (got - want_codes).abs() < 1e-4,
-                "{strength:?} at 6/255: got {got}, want {want_codes}"
-            );
+        let checkpoints = [
+            (1.0_f32, [1.16_f32, 1.57, 2.03, 2.61, 3.19]),
+            (2.0_f32, [1.32_f32, 1.79, 2.31, 2.97, 3.63]),
+            (3.0_f32, [1.48_f32, 2.01, 2.59, 3.33, 4.07]),
+            (4.0_f32, [1.64_f32, 2.23, 2.87, 3.69, 4.50]),
+            (5.0_f32, [1.75_f32, 2.35, 3.00, 3.75, 4.50]),
+        ];
+        for (sigma_codes, expected_codes) in checkpoints {
+            for (strength, want_codes) in strengths.into_iter().zip(expected_codes) {
+                let preset = strength.preset();
+                let got = preset.resolve_th_mad(sigma_codes / 255.0) * 255.0;
+                assert!(
+                    (got - want_codes).abs() < 1e-4,
+                    "{strength:?} at {sigma_codes}/255: got {got}, want {want_codes}"
+                );
+                if sigma_codes == 1.0 {
+                    assert!(
+                        got > preset.th_mad_min * 255.0,
+                        "{strength:?} at 1.0/255 must lift strictly above th_mad_min"
+                    );
+                }
+            }
         }
 
-        for sigma_codes in [0.0_f32, 2.0, 4.0, 6.0, 8.0, 12.0] {
+        for sigma_codes in [0.0_f32, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 12.0] {
             let sigma = sigma_codes / 255.0;
             let resolved: Vec<f32> = strengths
                 .into_iter()

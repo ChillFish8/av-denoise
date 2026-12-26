@@ -238,7 +238,7 @@ fn stabilize_strength_presets_match_spec() {
             0.15_f32 / 0.30_f32,
             1.00_f32 / 255.0_f32,
             1.75_f32 / 255.0_f32,
-            0.22_f32,
+            0.16_f32,
             0.60_f32,
         ),
         (
@@ -247,7 +247,7 @@ fn stabilize_strength_presets_match_spec() {
             0.22_f32 / 0.45_f32,
             1.35_f32 / 255.0_f32,
             2.35_f32 / 255.0_f32,
-            0.30_f32,
+            0.22_f32,
             0.50_f32,
         ),
         (
@@ -256,7 +256,7 @@ fn stabilize_strength_presets_match_spec() {
             0.28_f32 / 0.60_f32,
             1.75_f32 / 255.0_f32,
             3.00_f32 / 255.0_f32,
-            0.38_f32,
+            0.28_f32,
             0.40_f32,
         ),
         (
@@ -265,7 +265,7 @@ fn stabilize_strength_presets_match_spec() {
             0.32_f32 / 0.72_f32,
             2.25_f32 / 255.0_f32,
             3.75_f32 / 255.0_f32,
-            0.46_f32,
+            0.36_f32,
             0.30_f32,
         ),
         (
@@ -274,7 +274,7 @@ fn stabilize_strength_presets_match_spec() {
             0.35_f32 / 0.82_f32,
             2.75_f32 / 255.0_f32,
             4.50_f32 / 255.0_f32,
-            0.54_f32,
+            0.44_f32,
             0.25_f32,
         ),
     ];

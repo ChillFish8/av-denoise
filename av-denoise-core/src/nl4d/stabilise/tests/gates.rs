@@ -136,12 +136,12 @@ fn patch_mad_and_flat_top_stabilize_grain_while_rejecting_1px_dot_and_strand() {
         );
     }
 
-    let vh_strand_6c = run_gpu_iir(
+    let vh_strand_2c = run_gpu_iir(
         width,
         height,
         1,
         StabilizeStrength::VeryHigh.preset(),
-        6.0 / 255.0,
+        2.0 / 255.0,
         true,
         &strand_denoised,
         &strand_history,
@@ -152,12 +152,12 @@ fn patch_mad_and_flat_top_stabilize_grain_while_rejecting_1px_dot_and_strand() {
     let old_strand = (16 * width + 13) as usize;
     let new_strand = (16 * width + 15) as usize;
     assert_eq!(
-        vh_strand_6c[old_strand], strand_denoised[old_strand],
-        "VeryHigh at 6/255 must not ghost 15/255 1-px strand"
+        vh_strand_2c[old_strand], strand_denoised[old_strand],
+        "VeryHigh at 2/255 must not ghost 15/255 1-px strand"
     );
     assert_eq!(
-        vh_strand_6c[new_strand], strand_denoised[new_strand],
-        "VeryHigh at 6/255 must not smear 15/255 1-px strand"
+        vh_strand_2c[new_strand], strand_denoised[new_strand],
+        "VeryHigh at 2/255 must not smear 15/255 1-px strand"
     );
 
     let vh_strand_12c = run_gpu_iir(
@@ -203,13 +203,14 @@ fn patch_mad_and_flat_top_stabilize_grain_while_rejecting_1px_dot_and_strand() {
         StabilizeStrength::VeryLow,
         StabilizeStrength::Low,
         StabilizeStrength::Medium,
+        StabilizeStrength::High,
     ] {
         let out = run_gpu_iir(
             width,
             height,
             1,
             strength.preset(),
-            6.0 / 255.0,
+            0.0,
             true,
             &edge_denoised,
             &edge_history,
@@ -219,7 +220,31 @@ fn patch_mad_and_flat_top_stabilize_grain_while_rejecting_1px_dot_and_strand() {
         );
         assert_eq!(
             out[center], edge_denoised[center],
-            "{strength:?} at 6/255 must not ghost 10/255 moving step edge"
+            "{strength:?} at 0/255 must not ghost 10/255 moving step edge"
+        );
+    }
+
+    for strength in [
+        StabilizeStrength::VeryLow,
+        StabilizeStrength::Low,
+        StabilizeStrength::Medium,
+    ] {
+        let out = run_gpu_iir(
+            width,
+            height,
+            1,
+            strength.preset(),
+            1.5 / 255.0,
+            true,
+            &edge_denoised,
+            &edge_history,
+            &zero_flow,
+            &high_conf,
+            0,
+        );
+        assert_eq!(
+            out[center], edge_denoised[center],
+            "{strength:?} at 1.5/255 must not ghost 10/255 moving step edge"
         );
     }
 
@@ -228,7 +253,7 @@ fn patch_mad_and_flat_top_stabilize_grain_while_rejecting_1px_dot_and_strand() {
         height,
         1,
         StabilizeStrength::High.preset(),
-        6.0 / 255.0,
+        1.5 / 255.0,
         true,
         &edge_denoised,
         &edge_history,
@@ -238,7 +263,7 @@ fn patch_mad_and_flat_top_stabilize_grain_while_rejecting_1px_dot_and_strand() {
     );
     assert!(
         (edge_high[center] - edge_denoised[center]).abs() <= 0.1 / 255.0,
-        "High at 6/255 moving step edge residual exceeded 0.1/255"
+        "High at 1.5/255 moving step edge residual exceeded 0.1/255"
     );
 
     let edge_vh = run_gpu_iir(
@@ -246,7 +271,7 @@ fn patch_mad_and_flat_top_stabilize_grain_while_rejecting_1px_dot_and_strand() {
         height,
         1,
         StabilizeStrength::VeryHigh.preset(),
-        6.0 / 255.0,
+        1.12 / 255.0,
         true,
         &edge_denoised,
         &edge_history,
@@ -256,7 +281,7 @@ fn patch_mad_and_flat_top_stabilize_grain_while_rejecting_1px_dot_and_strand() {
     );
     assert!(
         (edge_vh[center] - edge_denoised[center]).abs() <= 1.5 / 255.0,
-        "VeryHigh at 6/255 moving step edge residual exceeded 1.5/255"
+        "VeryHigh at 1.12/255 moving step edge residual exceeded 1.5/255"
     );
 }
 
@@ -530,12 +555,12 @@ fn noise_adaptive_th_mad_relaxes_on_noisy_frame_and_stays_tight_on_clean() {
     }
 
     let center = (16 * width + 16) as usize;
-    let out_6c = run_gpu_iir(
+    let out_2c = run_gpu_iir(
         width,
         height,
         1,
         preset,
-        6.0 / 255.0,
+        2.0 / 255.0,
         true,
         &denoised,
         &history,
@@ -543,10 +568,10 @@ fn noise_adaptive_th_mad_relaxes_on_noisy_frame_and_stays_tight_on_clean() {
         &high_conf,
         0,
     );
-    let cpu_6c = cpu_stabilise_iir(
+    let cpu_2c = cpu_stabilise_iir(
         &geom,
         preset,
-        6.0 / 255.0,
+        2.0 / 255.0,
         true,
         &denoised,
         &history,
@@ -554,24 +579,24 @@ fn noise_adaptive_th_mad_relaxes_on_noisy_frame_and_stays_tight_on_clean() {
         &high_conf,
         0,
     );
-    let pull_6c = (out_6c[center] - denoised[center]).abs();
+    let pull_2c = (out_2c[center] - denoised[center]).abs();
     assert!(
-        pull_6c > 0.1 / 255.0,
-        "sigma=6/255 should relax th_mad and stabilize 3.0/255 pattern, pull={pull_6c}"
+        pull_2c > 0.1 / 255.0,
+        "sigma=2/255 should relax th_mad and stabilize 3.0/255 pattern, pull={pull_2c}"
     );
-    let diff_6c = out_6c
+    let diff_2c = out_2c
         .iter()
-        .zip(cpu_6c.iter())
+        .zip(cpu_2c.iter())
         .map(|(gpu, cpu)| (gpu - cpu).abs())
         .fold(0.0_f32, f32::max);
-    assert!(diff_6c < 1e-5, "sigma=6/255 GPU/CPU diff={diff_6c}");
+    assert!(diff_2c < 1e-5, "sigma=2/255 GPU/CPU diff={diff_2c}");
 
-    let out_8c = run_gpu_iir(
+    let out_4c = run_gpu_iir(
         width,
         height,
         1,
         preset,
-        8.0 / 255.0,
+        4.0 / 255.0,
         true,
         &denoised,
         &history,
@@ -579,10 +604,10 @@ fn noise_adaptive_th_mad_relaxes_on_noisy_frame_and_stays_tight_on_clean() {
         &high_conf,
         0,
     );
-    let cpu_8c = cpu_stabilise_iir(
+    let cpu_4c = cpu_stabilise_iir(
         &geom,
         preset,
-        8.0 / 255.0,
+        4.0 / 255.0,
         true,
         &denoised,
         &history,
@@ -590,17 +615,17 @@ fn noise_adaptive_th_mad_relaxes_on_noisy_frame_and_stays_tight_on_clean() {
         &high_conf,
         0,
     );
-    let pull_8c = (out_8c[center] - denoised[center]).abs();
+    let pull_4c = (out_4c[center] - denoised[center]).abs();
     assert!(
-        pull_8c > 0.5 / 255.0 && pull_8c > pull_6c,
-        "sigma=8/255 should pull more strongly than 6/255, pull_8c={pull_8c}, pull_6c={pull_6c}"
+        pull_4c > 0.5 / 255.0 && pull_4c > pull_2c,
+        "sigma=4/255 should pull more strongly than 2/255, pull_4c={pull_4c}, pull_2c={pull_2c}"
     );
-    let diff_8c = out_8c
+    let diff_4c = out_4c
         .iter()
-        .zip(cpu_8c.iter())
+        .zip(cpu_4c.iter())
         .map(|(gpu, cpu)| (gpu - cpu).abs())
         .fold(0.0_f32, f32::max);
-    assert!(diff_8c < 1e-5, "sigma=8/255 GPU/CPU diff={diff_8c}");
+    assert!(diff_4c < 1e-5, "sigma=4/255 GPU/CPU diff={diff_4c}");
 }
 
 #[test]
