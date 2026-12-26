@@ -162,18 +162,43 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # nasm builds av-scenechange's assembly and clang backs bindgen. The rest is what
-      # vcpkg needs to build BestSource, FFmpeg and dav1d.
+      # Shares exact-key vcpkg_installed caches with pr-checks.yml on Linux and macOS.
+      # On a hit, vcpkg clone, bootstrap, install, and cache saves are skipped completely.
+      - name: Restore vcpkg_installed
+        id: vcpkg-installed
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg_installed/${{ matrix.triplet }}
+          key: vcpkg-installed-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
+
+      # nasm builds av-scenechange's assembly, clang backs bindgen, and pkg-config
+      # resolves the vcpkg tree. ninja-build is only needed on a vcpkg cache miss.
       - name: Install build dependencies (Linux)
         if: runner.os == 'Linux'
+        env:
+          VCPKG_INSTALLED_HIT: ${{ steps.vcpkg-installed.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          pkgs=(nasm clang libclang-dev pkg-config)
+          if [ "${VCPKG_INSTALLED_HIT}" != "true" ]; then
+            pkgs+=(ninja-build)
+          fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm clang libclang-dev pkg-config ninja-build
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
 
       - name: Install build dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install nasm pkg-config ninja
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          VCPKG_INSTALLED_HIT: ${{ steps.vcpkg-installed.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          pkgs=(nasm pkg-config)
+          if [ "${VCPKG_INSTALLED_HIT}" != "true" ]; then
+            pkgs+=(ninja)
+          fi
+          brew install "${pkgs[@]}"
 
       - name: Install NASM (Windows)
         if: runner.os == 'Windows'
@@ -185,29 +210,32 @@ jobs:
         run: '"LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append'
 
       - name: Checkout vcpkg
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           baseline="$(jq -r '."builtin-baseline"' vcpkg.json)"
-          git clone https://github.com/microsoft/vcpkg.git "${RUNNER_TEMP}/vcpkg"
+          git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "${RUNNER_TEMP}/vcpkg"
           git -C "${RUNNER_TEMP}/vcpkg" checkout --quiet "${baseline}"
           echo "VCPKG_ROOT=${RUNNER_TEMP}/vcpkg" >> "${GITHUB_ENV}"
           echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-cache" >> "${GITHUB_ENV}"
           mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
 
-      # A cold FFmpeg and dav1d build takes 20-40 minutes. The packages are saved as soon
-      # as vcpkg finishes, so a later failure in the job does not throw them away.
-      - name: Restore vcpkg packages
-        id: vcpkg-cache
+      # A cold FFmpeg and dav1d build takes 20-40 minutes. The binary cache and
+      # vcpkg_installed tree are saved as soon as vcpkg finishes, so a later failure
+      # in the job does not throw them away.
+      - name: Restore vcpkg binary cache
+        id: vcpkg-bin-cache
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
-          key: vcpkg-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}-${{ github.run_id }}
+          key: vcpkg-bin-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
           restore-keys: |
-            vcpkg-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}-
-            vcpkg-${{ matrix.triplet }}-
+            vcpkg-bin-${{ matrix.triplet }}-
 
       - name: Build static BestSource and FFmpeg
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         shell: bash
         env:
           TRIPLET: ${{ matrix.triplet }}
@@ -219,11 +247,19 @@ jobs:
           esac
           "${VCPKG_ROOT}/vcpkg" install --triplet "${TRIPLET}" --host-triplet "${TRIPLET}"
 
-      - name: Save vcpkg packages
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true' && steps.vcpkg-bin-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
-          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+          key: ${{ steps.vcpkg-bin-cache.outputs.cache-primary-key }}
+
+      - name: Save vcpkg_installed
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg_installed/${{ matrix.triplet }}
+          key: ${{ steps.vcpkg-installed.outputs.cache-primary-key }}
 
       # avtbx-bestsource reads its archive from BESTSOURCE_LIB_DIR, and the build
       # scripts read the rest of the chain through pkg-config.
@@ -243,6 +279,12 @@ jobs:
             echo "BESTSOURCE_LIB_DIR=${prefix}/lib" >> "${GITHUB_ENV}"
             echo "PKG_CONFIG_PATH=${prefix}/lib/pkgconfig" >> "${GITHUB_ENV}"
           fi
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-binaries-${{ matrix.platform }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
+          cache-on-failure: true
 
       - name: Build the CLI
         run: cargo build --release -p av-denoise --no-default-features --features ${{ matrix.features }}
