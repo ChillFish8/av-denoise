@@ -16,7 +16,7 @@ use super::{
     REGRESSION_FACTOR,
     UnitMeasurement,
 };
-use crate::grain::chunk::{GrainChunk, TableSums};
+use crate::grain::chunk::{GrainChunk, RemovedSums, TableSums};
 use crate::grain::consts::{CHROMA_PLANES, CHROMA_SIGMA_LEN, CURVE_KNOTS, CURVE_LUMA_KNOTS};
 use crate::grain::repeat::SeedScorer;
 use crate::grain::segment::{chunk_luma_sigmas_with_calm, pooled_record, weighted_curve_median};
@@ -24,12 +24,14 @@ use crate::grain::segment::{chunk_luma_sigmas_with_calm, pooled_record, weighted
 pub(super) struct ParsedMeasurement {
     pub(super) luma_table: TableSums,
     pub(super) luma_spatial_table: TableSums,
+    pub(super) luma_removed: RemovedSums,
     pub(super) luma_sigmas: Vec<f64>,
     pub(super) meas_luma: Option<[f64; CURVE_KNOTS]>,
     pub(super) populated_luma: [bool; CURVE_KNOTS],
     pub(super) luma_meas_spec: Option<Vec<f64>>,
     pub(super) chroma_tables: Option<[TableSums; CHROMA_PLANES]>,
     pub(super) chroma_spatial_tables: Option<[TableSums; CHROMA_PLANES]>,
+    pub(super) chroma_removed: Option<[RemovedSums; CHROMA_PLANES]>,
     pub(super) chroma_sigmas: [Vec<f64>; CHROMA_PLANES],
     pub(super) meas_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
     pub(super) populated_chroma: [[bool; CURVE_KNOTS]; CHROMA_PLANES],
@@ -336,6 +338,7 @@ impl ClosedLoopFitter {
 pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> ParsedMeasurement {
     let mut luma_table = TableSums::zeroed();
     let mut luma_spatial_table = TableSums::zeroed();
+    let mut luma_removed = RemovedSums::zeroed();
     let mut luma_sigmas = Vec::new();
     let mut luma_sigma_weights = Vec::new();
     let mut luma_curves = Vec::new();
@@ -343,6 +346,7 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
     for chunk in &m.luma_chunks {
         luma_table.add(&chunk.summed_table());
         luma_spatial_table.add(&chunk.summed_spatial_table());
+        luma_removed.add(&chunk.summed_removed());
         let (s, sw, c, cw) = chunk_luma_sigmas_with_calm(chunk);
         luma_sigmas.extend(s);
         luma_sigma_weights.extend(sw);
@@ -379,6 +383,7 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
     let (
         chroma_tables,
         chroma_spatial_tables,
+        chroma_removed,
         chroma_sigmas,
         meas_chroma,
         populated_chroma,
@@ -386,6 +391,7 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
     ) = if !m.chroma_chunks.is_empty() {
         let mut tables = [TableSums::zeroed(), TableSums::zeroed()];
         let mut spatial_tables = [TableSums::zeroed(), TableSums::zeroed()];
+        let mut removed = [RemovedSums::zeroed(), RemovedSums::zeroed()];
         let mut sigmas = [Vec::new(), Vec::new()];
         let mut sigma_weights = [Vec::new(), Vec::new()];
         let mut curves = [Vec::new(), Vec::new()];
@@ -396,6 +402,9 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
             }
             for (p, spatial_table) in spatial_tables.iter_mut().enumerate() {
                 spatial_table.add(&chunk.summed_chroma_spatial_table(p));
+            }
+            for (p, rem) in removed.iter_mut().enumerate() {
+                rem.add(&chunk.summed_chroma_removed(p));
             }
             let calm = m
                 .luma_chunks
@@ -446,9 +455,18 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
         for p in 0..CHROMA_PLANES {
             specs[p] = pooled_record(&tables[p], edges).and_then(|rec| spectrum_from_record(&rec));
         }
-        (Some(tables), Some(spatial_tables), sigmas, meas_c, pop_c, specs)
+        (
+            Some(tables),
+            Some(spatial_tables),
+            Some(removed),
+            sigmas,
+            meas_c,
+            pop_c,
+            specs,
+        )
     } else {
         (
+            None,
             None,
             None,
             [Vec::new(), Vec::new()],
@@ -461,12 +479,14 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
     ParsedMeasurement {
         luma_table,
         luma_spatial_table,
+        luma_removed,
         luma_sigmas,
         meas_luma,
         populated_luma,
         luma_meas_spec,
         chroma_tables,
         chroma_spatial_tables,
+        chroma_removed,
         chroma_sigmas,
         meas_chroma,
         populated_chroma,

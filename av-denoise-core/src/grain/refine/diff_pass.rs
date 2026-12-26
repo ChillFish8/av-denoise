@@ -23,12 +23,17 @@ use super::{
     REGRESSION_FACTOR,
     UnitMeasurement,
 };
-use crate::grain::chunk::TableSums;
+use crate::grain::chunk::{RemovedSums, TableSums};
 use crate::grain::consts::{CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, LAGS, MIN_AR_PIXELS};
 use crate::grain::diff_measure::DiffUnitMeasurement;
 use crate::grain::fit::{unbiased_autocov, unbiased_spatial_autocov_16};
 use crate::grain::repeat::SeedScorer;
-use crate::grain::segment::{pooled_record, slice_median};
+use crate::grain::segment::{
+    apply_removed_ceiling_chroma,
+    apply_removed_ceiling_luma,
+    pooled_record,
+    slice_median,
+};
 
 const LANE_LAG_01: usize = 1;
 const LANE_LAG_10: usize = 13;
@@ -49,15 +54,20 @@ fn rho1_grain_weight(cov: &[f64; LAG_COUNT], full: f64, zero: f64) -> f64 {
     ((zero - rho1) / (zero - full)).clamp(0.0, 1.0)
 }
 
-/// Sanitizes a Pass-0 base measurement plane, rejecting non-grain smooth-gradient residuals via
-/// dual-table lag-1 correlation, skipping unpopulated extrapolated knots, and dropping sub-floor
-/// codec noise.
+/// Sanitizes a Pass-0 base measurement plane, rejecting clean sub-floor `TEMP`, non-grain
+/// smooth-gradient residuals, unpopulated extrapolated knots, and removed-grain ceiling outliers.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sanitizes one Pass-0 base plane using dual-table autocovariance, removed ceiling, and knot population"
+)]
 fn sanitize_base_plane(
     meas_curve: Option<[f64; CURVE_KNOTS]>,
     populated: &[bool; CURVE_KNOTS],
     sigmas: &[f64],
     temporal_table: Option<&TableSums>,
     spatial_table: Option<&TableSums>,
+    removed: Option<&RemovedSums>,
+    is_luma: bool,
     edges: &[f32],
 ) -> ([f64; CURVE_KNOTS], [f64; LAG_COUNT]) {
     let temp_cov = temporal_table
@@ -65,39 +75,77 @@ fn sanitize_base_plane(
         .and_then(|rec| unbiased_autocov(&rec))
         .filter(|cov| cov[0].is_finite() && cov[0] > 0.0);
 
-    let (grain_weight, base_autocov) = if let Some(mut cov) = temp_cov {
-        let weight = rho1_grain_weight(&cov, BASE_TEMP_GRAIN_RHO1_FULL, BASE_TEMP_GRAIN_RHO1_ZERO);
-        let weight_sq = weight * weight;
-        for lane in &mut cov {
-            *lane *= weight_sq;
-        }
-        (weight, cov)
-    } else {
-        let spat_cov = spatial_table
+    let spat_fallback = || {
+        spatial_table
             .and_then(|table| pooled_record(table, edges))
             .and_then(|rec| unbiased_spatial_autocov_16(&rec))
-            .filter(|cov| cov[0].is_finite() && cov[0] > 0.0);
+            .filter(|cov| cov[0].is_finite() && cov[0] > 0.0)
+    };
 
-        if let Some(mut cov) = spat_cov {
-            let weight = rho1_grain_weight(&cov, BASE_SPAT_GRAIN_RHO1_FULL, BASE_SPAT_GRAIN_RHO1_ZERO);
+    let (grain_weight, base_autocov, frozen_spat_rescue) = if let Some(mut cov) = temp_cov {
+        if cov[0].sqrt() < BASE_SIGMA_FLOOR {
+            // Flat TEMP(8x8) cells are sub-floor clean; only accept a base if SPAT(16x16)
+            // independently measures real above-floor frozen grain (not smooth gradients).
+            if let Some(mut spat_cov) = spat_fallback() {
+                let spat_sigma = spat_cov[0].sqrt();
+                let spat_weight =
+                    rho1_grain_weight(&spat_cov, BASE_SPAT_GRAIN_RHO1_FULL, BASE_SPAT_GRAIN_RHO1_ZERO);
+                if spat_sigma >= BASE_SIGMA_FLOOR && spat_weight > 0.0 {
+                    let weight_sq = spat_weight * spat_weight;
+                    for lane in &mut spat_cov {
+                        *lane *= weight_sq;
+                    }
+                    (spat_weight, spat_cov, true)
+                } else {
+                    return ([0.0_f64; CURVE_KNOTS], [0.0_f64; LAG_COUNT]);
+                }
+            } else {
+                return ([0.0_f64; CURVE_KNOTS], [0.0_f64; LAG_COUNT]);
+            }
+        } else {
+            let weight = rho1_grain_weight(&cov, BASE_TEMP_GRAIN_RHO1_FULL, BASE_TEMP_GRAIN_RHO1_ZERO);
             let weight_sq = weight * weight;
             for lane in &mut cov {
                 *lane *= weight_sq;
             }
-            (weight, cov)
-        } else {
-            let med = slice_median(sigmas).unwrap_or(0.0);
-            let mut cov = [0.0_f64; LAG_COUNT];
-            if med.is_finite() && med >= BASE_WHITE_FALLBACK_FLOOR {
-                cov[0] = med * med;
-            }
-            (1.0, cov)
+            (weight, cov, false)
         }
+    } else if let Some(mut cov) = spat_fallback() {
+        if cov[0].sqrt() < BASE_SIGMA_FLOOR {
+            return ([0.0_f64; CURVE_KNOTS], [0.0_f64; LAG_COUNT]);
+        }
+        let weight = rho1_grain_weight(&cov, BASE_SPAT_GRAIN_RHO1_FULL, BASE_SPAT_GRAIN_RHO1_ZERO);
+        let weight_sq = weight * weight;
+        for lane in &mut cov {
+            *lane *= weight_sq;
+        }
+        (weight, cov, true)
+    } else {
+        let med = slice_median(sigmas).unwrap_or(0.0);
+        let mut cov = [0.0_f64; LAG_COUNT];
+        if med.is_finite() && med >= BASE_WHITE_FALLBACK_FLOOR {
+            cov[0] = med * med;
+        }
+        (1.0, cov, false)
     };
+
+    let capped_curve = meas_curve.map(|curve| {
+        if frozen_spat_rescue {
+            curve
+        } else if let Some(rem) = removed {
+            if is_luma {
+                apply_removed_ceiling_luma(curve, rem)
+            } else {
+                apply_removed_ceiling_chroma(curve, rem)
+            }
+        } else {
+            curve
+        }
+    });
 
     let any_populated = populated.iter().any(|&pop| pop);
     let mut base_curve = [0.0_f64; CURVE_KNOTS];
-    if let Some(curve) = meas_curve {
+    if let Some(curve) = capped_curve {
         for knot in 0..CURVE_KNOTS {
             if any_populated && !populated[knot] {
                 continue;
@@ -109,7 +157,13 @@ fn sanitize_base_plane(
         }
     }
 
-    (base_curve, base_autocov)
+    let final_autocov = if base_curve.iter().any(|&val| val > 0.0) {
+        base_autocov
+    } else {
+        [0.0_f64; LAG_COUNT]
+    };
+
+    (base_curve, final_autocov)
 }
 
 impl ClosedLoopFitter {
@@ -129,6 +183,8 @@ impl ClosedLoopFitter {
                 &parsed.luma_sigmas,
                 Some(&parsed.luma_table),
                 Some(&parsed.luma_spatial_table),
+                Some(&parsed.luma_removed),
+                true,
                 &self.edges,
             );
 
@@ -156,6 +212,8 @@ impl ClosedLoopFitter {
                         &parsed.chroma_sigmas[p],
                         parsed.chroma_tables.as_ref().map(|tables| &tables[p]),
                         parsed.chroma_spatial_tables.as_ref().map(|tables| &tables[p]),
+                        parsed.chroma_removed.as_ref().map(|rem| &rem[p]),
+                        false,
                         &self.edges,
                     );
                     base_c[p] = curve_p;

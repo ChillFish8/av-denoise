@@ -542,7 +542,7 @@ fn offset_lane(dy: i32, dx: i32) -> usize {
         .expect("a valid lag-3 AR offset")
 }
 
-fn ar1_weights(rho: f64) -> [f64; AR_COEFFS] {
+pub(super) fn ar1_weights(rho: f64) -> [f64; AR_COEFFS] {
     let mut weights = [0.0_f64; AR_COEFFS];
     weights[offset_lane(0, -1)] = rho;
     weights[offset_lane(-1, 0)] = rho;
@@ -550,7 +550,7 @@ fn ar1_weights(rho: f64) -> [f64; AR_COEFFS] {
     weights
 }
 
-fn pack_single_frame_table(sigma: f64, rec: &[f64], edges: &[f32]) -> Vec<f32> {
+pub(super) fn pack_single_frame_table(sigma: f64, rec: &[f64], edges: &[f32]) -> Vec<f32> {
     let group = bucket_of(sigma as f32, edges) / BUCKETS_PER_GROUP;
     let mut frame_table = vec![0.0_f32; FRAME_TABLE_LEN];
     let scale = (sigma * sigma) / (rec[0] / rec[LAG_COUNT]);
@@ -562,7 +562,7 @@ fn pack_single_frame_table(sigma: f64, rec: &[f64], edges: &[f32]) -> Vec<f32> {
     frame_table
 }
 
-fn synthetic_spat16_record_with_rho(rho: f64, sigma: f64, pixels: f64) -> Vec<f64> {
+pub(super) fn synthetic_spat16_record_with_rho(rho: f64, sigma: f64, pixels: f64) -> Vec<f64> {
     let mut rec = vec![0.0_f64; LAG_COUNT + 1];
     let var = sigma * sigma;
     for (lag_idx, &(dy, dx)) in LAGS.iter().enumerate() {

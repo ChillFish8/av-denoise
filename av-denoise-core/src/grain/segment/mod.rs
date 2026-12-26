@@ -13,9 +13,12 @@ use self::plan::{
     seeded_entry,
     segment_chroma,
 };
+#[cfg(test)]
+pub(crate) use self::strength::curve_median;
 pub(crate) use self::strength::{
     apply_persistence_recovery,
     apply_removed_ceiling_chroma,
+    apply_removed_ceiling_luma,
     chunk_luma_sigmas_with_calm,
     segment_lag1_persistence,
     segment_luma_strength_with_p1,
@@ -23,8 +26,6 @@ pub(crate) use self::strength::{
     weighted_curve_median,
     weighted_median,
 };
-#[cfg(test)]
-pub(crate) use self::strength::{apply_removed_ceiling_luma, curve_median};
 use super::chroma::{ChromaParts, ChromaScaling, ChromaTexture};
 use super::chunk::{GrainChunk, RemovedSums, TableSums};
 use super::consts::{
