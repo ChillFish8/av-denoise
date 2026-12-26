@@ -23,11 +23,13 @@ use crate::grain::segment::{chunk_luma_sigmas_with_calm, pooled_record, weighted
 
 pub(super) struct ParsedMeasurement {
     pub(super) luma_table: TableSums,
+    pub(super) luma_spatial_table: TableSums,
     pub(super) luma_sigmas: Vec<f64>,
     pub(super) meas_luma: Option<[f64; CURVE_KNOTS]>,
     pub(super) populated_luma: [bool; CURVE_KNOTS],
     pub(super) luma_meas_spec: Option<Vec<f64>>,
     pub(super) chroma_tables: Option<[TableSums; CHROMA_PLANES]>,
+    pub(super) chroma_spatial_tables: Option<[TableSums; CHROMA_PLANES]>,
     pub(super) chroma_sigmas: [Vec<f64>; CHROMA_PLANES],
     pub(super) meas_chroma: Option<[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
     pub(super) populated_chroma: [[bool; CURVE_KNOTS]; CHROMA_PLANES],
@@ -333,12 +335,14 @@ impl ClosedLoopFitter {
 
 pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> ParsedMeasurement {
     let mut luma_table = TableSums::zeroed();
+    let mut luma_spatial_table = TableSums::zeroed();
     let mut luma_sigmas = Vec::new();
     let mut luma_sigma_weights = Vec::new();
     let mut luma_curves = Vec::new();
     let mut luma_curve_weights = Vec::new();
     for chunk in &m.luma_chunks {
         luma_table.add(&chunk.summed_table());
+        luma_spatial_table.add(&chunk.summed_spatial_table());
         let (s, sw, c, cw) = chunk_luma_sigmas_with_calm(chunk);
         luma_sigmas.extend(s);
         luma_sigma_weights.extend(sw);
@@ -372,84 +376,97 @@ pub(super) fn parse_unit_measurement(m: &UnitMeasurement, edges: &[f32]) -> Pars
         }
     }
 
-    let (chroma_tables, chroma_sigmas, meas_chroma, populated_chroma, chroma_meas_spec) =
-        if !m.chroma_chunks.is_empty() {
-            let mut tables = [TableSums::zeroed(), TableSums::zeroed()];
-            let mut sigmas = [Vec::new(), Vec::new()];
-            let mut sigma_weights = [Vec::new(), Vec::new()];
-            let mut curves = [Vec::new(), Vec::new()];
-            let mut curve_weights = [Vec::new(), Vec::new()];
-            for (chunk_idx, chunk) in m.chroma_chunks.iter().enumerate() {
-                for (p, table) in tables.iter_mut().enumerate() {
-                    table.add(&chunk.summed_chroma_table(p));
-                }
-                let calm = m
-                    .luma_chunks
-                    .get(chunk_idx)
-                    .map(GrainChunk::frame_calm_weights)
-                    .unwrap_or_default();
-                let (frames, _) = chunk.frame_sigma.as_chunks::<CHROMA_SIGMA_LEN>();
-                for (frame_idx, frame) in frames.iter().enumerate() {
-                    let weight = calm.get(frame_idx).copied().unwrap_or(1.0);
-                    for p in 0..CHROMA_PLANES {
-                        let s = f64::from(frame[p]);
-                        let start = CHROMA_PLANES + p * CURVE_KNOTS;
-                        let mut c = [0.0f64; CURVE_KNOTS];
-                        for (slot, &v) in c.iter_mut().zip(&frame[start..start + CURVE_KNOTS]) {
-                            *slot = f64::from(v);
-                        }
-                        let s_pos = s.is_finite() && s > 0.0;
-                        let c_pos = c.iter().all(|v| v.is_finite()) && c.iter().any(|&v| v > 0.0);
-                        if s_pos {
-                            sigmas[p].push(s);
-                            sigma_weights[p].push(weight);
-                        }
-                        if s_pos || c_pos {
-                            curves[p].push(c);
-                            curve_weights[p].push(weight);
-                        }
+    let (
+        chroma_tables,
+        chroma_spatial_tables,
+        chroma_sigmas,
+        meas_chroma,
+        populated_chroma,
+        chroma_meas_spec,
+    ) = if !m.chroma_chunks.is_empty() {
+        let mut tables = [TableSums::zeroed(), TableSums::zeroed()];
+        let mut spatial_tables = [TableSums::zeroed(), TableSums::zeroed()];
+        let mut sigmas = [Vec::new(), Vec::new()];
+        let mut sigma_weights = [Vec::new(), Vec::new()];
+        let mut curves = [Vec::new(), Vec::new()];
+        let mut curve_weights = [Vec::new(), Vec::new()];
+        for (chunk_idx, chunk) in m.chroma_chunks.iter().enumerate() {
+            for (p, table) in tables.iter_mut().enumerate() {
+                table.add(&chunk.summed_chroma_table(p));
+            }
+            for (p, spatial_table) in spatial_tables.iter_mut().enumerate() {
+                spatial_table.add(&chunk.summed_chroma_spatial_table(p));
+            }
+            let calm = m
+                .luma_chunks
+                .get(chunk_idx)
+                .map(GrainChunk::frame_calm_weights)
+                .unwrap_or_default();
+            let (frames, _) = chunk.frame_sigma.as_chunks::<CHROMA_SIGMA_LEN>();
+            for (frame_idx, frame) in frames.iter().enumerate() {
+                let weight = calm.get(frame_idx).copied().unwrap_or(1.0);
+                for p in 0..CHROMA_PLANES {
+                    let s = f64::from(frame[p]);
+                    let start = CHROMA_PLANES + p * CURVE_KNOTS;
+                    let mut c = [0.0f64; CURVE_KNOTS];
+                    for (slot, &v) in c.iter_mut().zip(&frame[start..start + CURVE_KNOTS]) {
+                        *slot = f64::from(v);
+                    }
+                    let s_pos = s.is_finite() && s > 0.0;
+                    let c_pos = c.iter().all(|v| v.is_finite()) && c.iter().any(|&v| v > 0.0);
+                    if s_pos {
+                        sigmas[p].push(s);
+                        sigma_weights[p].push(weight);
+                    }
+                    if s_pos || c_pos {
+                        curves[p].push(c);
+                        curve_weights[p].push(weight);
                     }
                 }
             }
-            let cb_med = weighted_curve_median(&curves[0], &curve_weights[0], &sigmas[0], &sigma_weights[0]);
-            let cr_med = weighted_curve_median(&curves[1], &curve_weights[1], &sigmas[1], &sigma_weights[1]);
-            let plane_meds = [cb_med, cr_med];
-            let meas_c = (cb_med.is_some() || cr_med.is_some()).then(|| {
-                [
-                    cb_med.unwrap_or([0.0; CURVE_KNOTS]),
-                    cr_med.unwrap_or([0.0; CURVE_KNOTS]),
-                ]
-            });
-            let mut pop_c = [[false; CURVE_KNOTS]; CHROMA_PLANES];
-            for (p, med) in plane_meds.iter().enumerate() {
-                if let Some(curve) = med {
-                    for k in 0..CURVE_KNOTS {
-                        pop_c[p][k] = knot_hist_ok[k] && curve[k].is_finite() && curve[k] > 0.0;
-                    }
+        }
+        let cb_med = weighted_curve_median(&curves[0], &curve_weights[0], &sigmas[0], &sigma_weights[0]);
+        let cr_med = weighted_curve_median(&curves[1], &curve_weights[1], &sigmas[1], &sigma_weights[1]);
+        let plane_meds = [cb_med, cr_med];
+        let meas_c = (cb_med.is_some() || cr_med.is_some()).then(|| {
+            [
+                cb_med.unwrap_or([0.0; CURVE_KNOTS]),
+                cr_med.unwrap_or([0.0; CURVE_KNOTS]),
+            ]
+        });
+        let mut pop_c = [[false; CURVE_KNOTS]; CHROMA_PLANES];
+        for (p, med) in plane_meds.iter().enumerate() {
+            if let Some(curve) = med {
+                for k in 0..CURVE_KNOTS {
+                    pop_c[p][k] = knot_hist_ok[k] && curve[k].is_finite() && curve[k] > 0.0;
                 }
             }
-            let mut specs = [None, None];
-            for p in 0..CHROMA_PLANES {
-                specs[p] = pooled_record(&tables[p], edges).and_then(|rec| spectrum_from_record(&rec));
-            }
-            (Some(tables), sigmas, meas_c, pop_c, specs)
-        } else {
-            (
-                None,
-                [Vec::new(), Vec::new()],
-                None,
-                [[false; CURVE_KNOTS]; 2],
-                [None, None],
-            )
-        };
+        }
+        let mut specs = [None, None];
+        for p in 0..CHROMA_PLANES {
+            specs[p] = pooled_record(&tables[p], edges).and_then(|rec| spectrum_from_record(&rec));
+        }
+        (Some(tables), Some(spatial_tables), sigmas, meas_c, pop_c, specs)
+    } else {
+        (
+            None,
+            None,
+            [Vec::new(), Vec::new()],
+            None,
+            [[false; CURVE_KNOTS]; 2],
+            [None, None],
+        )
+    };
 
     ParsedMeasurement {
         luma_table,
+        luma_spatial_table,
         luma_sigmas,
         meas_luma,
         populated_luma,
         luma_meas_spec,
         chroma_tables,
+        chroma_spatial_tables,
         chroma_sigmas,
         meas_chroma,
         populated_chroma,

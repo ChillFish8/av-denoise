@@ -12,11 +12,15 @@ use super::{
 use crate::grain::chunk::GrainChunk;
 use crate::grain::consts::{
     AR_COEFFS,
+    AR_OFFSETS,
     AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
+    CHROMA_PLANES,
+    CHROMA_SIGMA_LEN,
     CURVE_KNOTS,
     FRAME_TABLE_LEN,
     LAG_COUNT,
+    LAGS,
     LUMA_SIGMA_LEN,
 };
 use crate::grain::diff_measure::{DiffPlaneMeasurement, DiffUnitMeasurement};
@@ -529,4 +533,320 @@ fn direct_diff_unmeasurable_pass1_and_regression_rollback() {
         final_entries[0].points, entries1[0].points,
         "finalize must restore best_state after regression rollback"
     );
+}
+
+fn offset_lane(dy: i32, dx: i32) -> usize {
+    AR_OFFSETS
+        .iter()
+        .position(|&offset| offset == (dy, dx))
+        .expect("a valid lag-3 AR offset")
+}
+
+fn ar1_weights(rho: f64) -> [f64; AR_COEFFS] {
+    let mut weights = [0.0_f64; AR_COEFFS];
+    weights[offset_lane(0, -1)] = rho;
+    weights[offset_lane(-1, 0)] = rho;
+    weights[offset_lane(-1, -1)] = -(rho * rho);
+    weights
+}
+
+fn pack_single_frame_table(sigma: f64, rec: &[f64], edges: &[f32]) -> Vec<f32> {
+    let group = bucket_of(sigma as f32, edges) / BUCKETS_PER_GROUP;
+    let mut frame_table = vec![0.0_f32; FRAME_TABLE_LEN];
+    let scale = (sigma * sigma) / (rec[0] / rec[LAG_COUNT]);
+    let start = group * AUTOCOV_LEN;
+    for lag in 0..LAG_COUNT {
+        frame_table[start + lag] = (rec[lag] * scale) as f32;
+    }
+    frame_table[start + LAG_COUNT] = rec[LAG_COUNT] as f32;
+    frame_table
+}
+
+fn synthetic_spat16_record_with_rho(rho: f64, sigma: f64, pixels: f64) -> Vec<f64> {
+    let mut rec = vec![0.0_f64; LAG_COUNT + 1];
+    let var = sigma * sigma;
+    for (lag_idx, &(dy, dx)) in LAGS.iter().enumerate() {
+        let corr = rho.powi(dy.abs() + dx.abs());
+        rec[lag_idx] = var * corr * pixels;
+    }
+    rec[LAG_COUNT] = pixels;
+    rec
+}
+
+#[test]
+fn pass0_smooth_gradient_base_residual_does_not_zero_knots_or_block_lsd_convergence() {
+    let edges = bucket_edges();
+    let target = [
+        0.45 / 255.0,
+        1.40 / 255.0,
+        1.80 / 255.0,
+        1.20 / 255.0,
+        0.45 / 255.0,
+    ];
+    let base_sigma = 0.50 / 255.0;
+    let base_curve = [base_sigma; CURVE_KNOTS];
+
+    // Histogram populated only in Y = 32..=192 so knot 4 (Y=255) is unpopulated.
+    let mut mid_hist = [0_u64; 256];
+    for slot in &mut mid_hist[32..=192] {
+        *slot = 1_000;
+    }
+
+    let smooth_field = ar_field(&ar1_weights(0.917), 320, 320, 901);
+    let temp_smooth_rec = cell_mean_removed_record(&smooth_field, 320, 320);
+    let spat_smooth_rec = synthetic_spat16_record_with_rho(0.915, base_sigma, 100_000.0);
+
+    for use_spat_fallback in [false, true] {
+        let scene = SceneGrain {
+            first_frame: 0,
+            chunks: vec![synthetic_luma_chunk(24, target, &[5_000.0; 24], &white_lags())],
+            chroma_chunks: Vec::new(),
+        };
+        let options = FitOptions::default().with_static_grain(StaticGrain::Off);
+        let refine = RefineOptions {
+            max_passes: 3,
+            window_frames: 24,
+            tolerance: 0.05,
+        };
+        let mut scorer = FastMockScorer;
+        let mut sigmas = SeedSigmas::new();
+        let mut fitter = ClosedLoopFitter::new(&[scene], &options, &refine, &mut scorer).expect("fitter");
+
+        let mut frame_sigma = Vec::with_capacity(LUMA_SIGMA_LEN);
+        frame_sigma.push(base_sigma as f32);
+        frame_sigma.extend(base_curve.map(|value| value as f32));
+
+        let base_chunk = if use_spat_fallback {
+            GrainChunk {
+                frames: 1,
+                frame_tables: Vec::new(),
+                frame_spatial_tables: pack_single_frame_table(base_sigma, &spat_smooth_rec, &edges),
+                frame_sigma,
+                ..GrainChunk::empty()
+            }
+        } else {
+            GrainChunk {
+                frames: 1,
+                frame_tables: pack_single_frame_table(base_sigma, &temp_smooth_rec, &edges),
+                frame_sigma,
+                ..GrainChunk::empty()
+            }
+        };
+
+        let summary0 = fitter.apply_base_measurements(&[UnitMeasurement {
+            unit_id: 0,
+            luma_chunks: vec![base_chunk],
+            chroma_chunks: Vec::new(),
+            luma_histogram: mid_hist,
+        }]);
+        assert_eq!(summary0.converged_units, 0);
+
+        let pass0_eff = entry_eff_luma(&fitter.current_entries()[0], &mut sigmas);
+        assert!(
+            pass0_eff[0] > 0.35 / 255.0 && pass0_eff[4] > 0.35 / 255.0,
+            "use_spat_fallback={use_spat_fallback}: smooth-gradient base must not zero k0/k4, got k0={:.4}c k4={:.4}c",
+            pass0_eff[0] * 255.0,
+            pass0_eff[4] * 255.0
+        );
+        assert!(
+            pass0_eff[1] > 1.25 / 255.0,
+            "use_spat_fallback={use_spat_fallback}: smooth-gradient base must preserve k1, got {:.4}c",
+            pass0_eff[1] * 255.0
+        );
+
+        let entries = fitter.current_entries();
+        let active = fitter.active_windows();
+        let meas = mock_diff_measure_unit(
+            active[0].unit_id,
+            active[0].window_first,
+            &entries,
+            1.0,
+            None,
+            1.0,
+            &mut sigmas,
+        );
+        let summary1 = fitter
+            .apply_diff_pass_measurements(1, &[meas], &mut scorer)
+            .expect("pass 1 succeeds");
+        assert!(
+            summary1.converged_units == 1 && summary1.max_error < 0.10,
+            "use_spat_fallback={use_spat_fallback}: Pass 1 must converge cleanly (converged={}, max_error={:.4})",
+            summary1.converged_units,
+            summary1.max_error
+        );
+    }
+}
+
+#[test]
+fn pass0_sanitization_handles_starved_subfloor_tables_and_all_zero_histogram() {
+    let edges = bucket_edges();
+    let coarse_lags = lags_from_spectrum(&ar_spectrum(&ar1_weights(0.55)));
+    let options = FitOptions::default().with_static_grain(StaticGrain::Off);
+    let refine = RefineOptions {
+        max_passes: 3,
+        window_frames: 24,
+        tolerance: 0.05,
+    };
+
+    // Subcase (a): starved TEMP+SPAT tables, base = 0.42c (in [0.35c, 0.50c)), all-zero histogram.
+    {
+        let target = [1.0 / 255.0; CURVE_KNOTS];
+        let scene = SceneGrain {
+            first_frame: 0,
+            chunks: vec![synthetic_luma_chunk(24, target, &[5_000.0; 24], &coarse_lags)],
+            chroma_chunks: Vec::new(),
+        };
+        let mut scorer = FastMockScorer;
+        let mut sigmas = SeedSigmas::new();
+        let mut fitter = ClosedLoopFitter::new(&[scene], &options, &refine, &mut scorer).expect("fitter");
+
+        let base_sigma = 0.42_f64 / 255.0;
+        let mut frame_sigma = Vec::with_capacity(LUMA_SIGMA_LEN);
+        frame_sigma.push(base_sigma as f32);
+        frame_sigma.extend([base_sigma as f32; CURVE_KNOTS]);
+        let base_chunk = GrainChunk {
+            frames: 1,
+            frame_sigma,
+            ..GrainChunk::empty()
+        };
+
+        fitter.apply_base_measurements(&[UnitMeasurement {
+            unit_id: 0,
+            luma_chunks: vec![base_chunk],
+            chroma_chunks: Vec::new(),
+            luma_histogram: [0_u64; 256],
+        }]);
+
+        let expected_deficit = (target[2].powi(2) - base_sigma.powi(2)).sqrt();
+        let pass0_eff = entry_eff_luma(&fitter.current_entries()[0], &mut sigmas);
+        assert!(
+            (pass0_eff[2] - expected_deficit).abs() / expected_deficit < 0.08,
+            "all-zero histogram must not skip real 0.42c base subtraction: got {:.4}c vs {:.4}c",
+            pass0_eff[2] * 255.0,
+            expected_deficit * 255.0
+        );
+
+        let entries = fitter.current_entries();
+        let active = fitter.active_windows();
+        let meas = mock_diff_measure_unit(
+            active[0].unit_id,
+            active[0].window_first,
+            &entries,
+            1.0,
+            None,
+            1.0,
+            &mut sigmas,
+        );
+        let summary1 = fitter
+            .apply_diff_pass_measurements(1, &[meas], &mut scorer)
+            .expect("pass 1 succeeds");
+        assert!(
+            summary1.converged_units == 1 && summary1.max_error < 0.05,
+            "starved sub-0.50c base must not fabricate white C_base: converged={}, max_error={:.4}",
+            summary1.converged_units,
+            summary1.max_error
+        );
+    }
+
+    // Subcase (b): sub-floor base (0.30c < 0.35c) with white TEMP must be ignored.
+    {
+        let target = [2.0 / 255.0; CURVE_KNOTS];
+        let scene = SceneGrain {
+            first_frame: 0,
+            chunks: vec![synthetic_luma_chunk(24, target, &[5_000.0; 24], &white_lags())],
+            chroma_chunks: Vec::new(),
+        };
+        let mut scorer = FastMockScorer;
+        let mut sigmas = SeedSigmas::new();
+        let mut fitter = ClosedLoopFitter::new(&[scene], &options, &refine, &mut scorer).expect("fitter");
+        let before = entry_eff_luma(&fitter.current_entries()[0], &mut sigmas);
+
+        let sub_floor = [0.30 / 255.0; CURVE_KNOTS];
+        fitter.apply_base_measurements(&[UnitMeasurement {
+            unit_id: 0,
+            luma_chunks: vec![synthetic_luma_chunk(24, sub_floor, &[5_000.0; 24], &white_lags())],
+            chroma_chunks: Vec::new(),
+            luma_histogram: uniform_histogram(),
+        }]);
+        let after = entry_eff_luma(&fitter.current_entries()[0], &mut sigmas);
+        assert_eq!(
+            after, before,
+            "sub-floor 0.30c base must leave cmd_luma untouched"
+        );
+    }
+
+    // Subcase (c): active chroma with smooth-gradient TEMP (rho_1 >= 0.80) and 0.50c base.
+    {
+        let target_y = [2.0 / 255.0; CURVE_KNOTS];
+        let target_c = [1.5 / 255.0; CURVE_KNOTS];
+        let scene = SceneGrain {
+            first_frame: 0,
+            chunks: vec![synthetic_luma_chunk(24, target_y, &[5_000.0; 24], &white_lags())],
+            chroma_chunks: vec![synthetic_chroma_chunk(
+                24,
+                target_c,
+                target_c,
+                5_000.0,
+                &white_lags(),
+                &white_lags(),
+            )],
+        };
+        let chroma_opts = FitOptions::default()
+            .with_chroma(true)
+            .with_static_grain(StaticGrain::Off);
+        let mut scorer = FastMockScorer;
+        let mut sigmas = SeedSigmas::new();
+        let mut fitter =
+            ClosedLoopFitter::new(&[scene], &chroma_opts, &refine, &mut scorer).expect("chroma fitter");
+        let before_cb = fitter.current_entries()[0].chroma.as_ref().expect("cb").clone();
+
+        let smooth_field = ar_field(&ar1_weights(0.917), 320, 320, 902);
+        let smooth_rec = cell_mean_removed_record(&smooth_field, 320, 320);
+        let base_c = 0.50 / 255.0;
+        let plane_table = pack_single_frame_table(base_c, &smooth_rec, &edges);
+        let mut chroma_table = Vec::with_capacity(CHROMA_PLANES * FRAME_TABLE_LEN);
+        chroma_table.extend_from_slice(&plane_table);
+        chroma_table.extend_from_slice(&plane_table);
+
+        let chroma_base_chunk = GrainChunk {
+            frames: 1,
+            frame_tables: chroma_table,
+            frame_sigma: vec![base_c as f32; CHROMA_SIGMA_LEN],
+            ..GrainChunk::empty()
+        };
+
+        fitter.apply_base_measurements(&[UnitMeasurement {
+            unit_id: 0,
+            luma_chunks: vec![GrainChunk::empty()],
+            chroma_chunks: vec![chroma_base_chunk],
+            luma_histogram: uniform_histogram(),
+        }]);
+        let entries_after = fitter.current_entries();
+        let after_cb = entries_after[0].chroma.as_ref().expect("cb");
+        assert_eq!(
+            after_cb[0].points, before_cb[0].points,
+            "smooth-gradient chroma base must not subtract from chroma cmd"
+        );
+
+        let entries = fitter.current_entries();
+        let active = fitter.active_windows();
+        let meas = mock_diff_measure_unit(
+            active[0].unit_id,
+            active[0].window_first,
+            &entries,
+            1.0,
+            None,
+            1.0,
+            &mut sigmas,
+        );
+        let summary1 = fitter
+            .apply_diff_pass_measurements(1, &[meas], &mut scorer)
+            .expect("chroma pass 1");
+        assert!(
+            summary1.converged_units == 1 && summary1.max_error < 0.05,
+            "chroma Pass 1 must converge cleanly: converged={}, max_error={:.4}",
+            summary1.converged_units,
+            summary1.max_error
+        );
+    }
 }

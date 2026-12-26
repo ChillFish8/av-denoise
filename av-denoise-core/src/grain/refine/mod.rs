@@ -35,6 +35,18 @@ pub const MAX_TOLERANCE: f64 = 0.5;
 
 const MIN_KNOT_FRAC: f64 = 0.01;
 const SIGMA_FLOOR: f64 = 0.25 / 255.0;
+/// Minimum Pass-0 base sigma (`0.35` 8-bit codes) treated as real residual grain rather than
+/// 8-bit quantization / codec floor noise.
+const BASE_SIGMA_FLOOR: f64 = 0.35 / 255.0;
+/// Minimum median base sigma (`0.50` 8-bit codes) before fabricating a white-noise fallback
+/// `C_base` when both Pass-0 `TEMP(8x8)` and `SPAT(16x16)` tables lack `MIN_AR_PIXELS`.
+const BASE_WHITE_FALLBACK_FLOOR: f64 = 0.50 / 255.0;
+/// Lag-1 correlation thresholds for `TEMP(8x8)` `unbiased_autocov` smooth-gradient rejection.
+const BASE_TEMP_GRAIN_RHO1_FULL: f64 = 0.72;
+const BASE_TEMP_GRAIN_RHO1_ZERO: f64 = 0.80;
+/// Lag-1 correlation thresholds for `SPAT(16x16)` `unbiased_spatial_autocov_16` fallback.
+const BASE_SPAT_GRAIN_RHO1_FULL: f64 = 0.82;
+const BASE_SPAT_GRAIN_RHO1_ZERO: f64 = 0.90;
 const ABS_SIGMA_TOL: f64 = 0.15 / 255.0;
 const AR_LSD_TOL: f64 = 0.15;
 const SECANT_MIN_REL_STEP: f64 = 0.05;

@@ -10,12 +10,107 @@ use super::update::{
     unit_has_nonzero_cmd,
     update_diff_scaling_curve,
 };
-use super::{ClosedLoopFitter, FrozenGroupKey, PassSummary, REGRESSION_FACTOR, SIGMA_FLOOR, UnitMeasurement};
-use crate::grain::consts::{CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, MIN_AR_PIXELS};
+use super::{
+    BASE_SIGMA_FLOOR,
+    BASE_SPAT_GRAIN_RHO1_FULL,
+    BASE_SPAT_GRAIN_RHO1_ZERO,
+    BASE_TEMP_GRAIN_RHO1_FULL,
+    BASE_TEMP_GRAIN_RHO1_ZERO,
+    BASE_WHITE_FALLBACK_FLOOR,
+    ClosedLoopFitter,
+    FrozenGroupKey,
+    PassSummary,
+    REGRESSION_FACTOR,
+    UnitMeasurement,
+};
+use crate::grain::chunk::TableSums;
+use crate::grain::consts::{CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, LAGS, MIN_AR_PIXELS};
 use crate::grain::diff_measure::DiffUnitMeasurement;
-use crate::grain::fit::unbiased_autocov;
+use crate::grain::fit::{unbiased_autocov, unbiased_spatial_autocov_16};
 use crate::grain::repeat::SeedScorer;
 use crate::grain::segment::{pooled_record, slice_median};
+
+const LANE_LAG_01: usize = 1;
+const LANE_LAG_10: usize = 13;
+const _: () = assert!(LAGS[LANE_LAG_01].0 == 0 && LAGS[LANE_LAG_01].1 == 1);
+const _: () = assert!(LAGS[LANE_LAG_10].0 == 1 && LAGS[LANE_LAG_10].1 == 0);
+
+fn rho1_grain_weight(cov: &[f64; LAG_COUNT], full: f64, zero: f64) -> f64 {
+    let lag0 = cov[0];
+    if !lag0.is_finite() || lag0 <= 0.0 {
+        return 1.0;
+    }
+
+    let rho1 = 0.5 * (cov[LANE_LAG_01] + cov[LANE_LAG_10]) / lag0;
+    if !rho1.is_finite() {
+        return 1.0;
+    }
+
+    ((zero - rho1) / (zero - full)).clamp(0.0, 1.0)
+}
+
+/// Sanitizes a Pass-0 base measurement plane, rejecting non-grain smooth-gradient residuals via
+/// dual-table lag-1 correlation, skipping unpopulated extrapolated knots, and dropping sub-floor
+/// codec noise.
+fn sanitize_base_plane(
+    meas_curve: Option<[f64; CURVE_KNOTS]>,
+    populated: &[bool; CURVE_KNOTS],
+    sigmas: &[f64],
+    temporal_table: Option<&TableSums>,
+    spatial_table: Option<&TableSums>,
+    edges: &[f32],
+) -> ([f64; CURVE_KNOTS], [f64; LAG_COUNT]) {
+    let temp_cov = temporal_table
+        .and_then(|table| pooled_record(table, edges))
+        .and_then(|rec| unbiased_autocov(&rec))
+        .filter(|cov| cov[0].is_finite() && cov[0] > 0.0);
+
+    let (grain_weight, base_autocov) = if let Some(mut cov) = temp_cov {
+        let weight = rho1_grain_weight(&cov, BASE_TEMP_GRAIN_RHO1_FULL, BASE_TEMP_GRAIN_RHO1_ZERO);
+        let weight_sq = weight * weight;
+        for lane in &mut cov {
+            *lane *= weight_sq;
+        }
+        (weight, cov)
+    } else {
+        let spat_cov = spatial_table
+            .and_then(|table| pooled_record(table, edges))
+            .and_then(|rec| unbiased_spatial_autocov_16(&rec))
+            .filter(|cov| cov[0].is_finite() && cov[0] > 0.0);
+
+        if let Some(mut cov) = spat_cov {
+            let weight = rho1_grain_weight(&cov, BASE_SPAT_GRAIN_RHO1_FULL, BASE_SPAT_GRAIN_RHO1_ZERO);
+            let weight_sq = weight * weight;
+            for lane in &mut cov {
+                *lane *= weight_sq;
+            }
+            (weight, cov)
+        } else {
+            let med = slice_median(sigmas).unwrap_or(0.0);
+            let mut cov = [0.0_f64; LAG_COUNT];
+            if med.is_finite() && med >= BASE_WHITE_FALLBACK_FLOOR {
+                cov[0] = med * med;
+            }
+            (1.0, cov)
+        }
+    };
+
+    let any_populated = populated.iter().any(|&pop| pop);
+    let mut base_curve = [0.0_f64; CURVE_KNOTS];
+    if let Some(curve) = meas_curve {
+        for knot in 0..CURVE_KNOTS {
+            if any_populated && !populated[knot] {
+                continue;
+            }
+            let value = curve[knot] * grain_weight;
+            if value.is_finite() && value >= BASE_SIGMA_FLOOR {
+                base_curve[knot] = value;
+            }
+        }
+    }
+
+    (base_curve, base_autocov)
+}
 
 impl ClosedLoopFitter {
     /// Applies one-time Pass-0 `nl4d` base-grain measurements from `decoded_without_fgs`,
@@ -28,24 +123,14 @@ impl ClosedLoopFitter {
             };
             let parsed = parse_unit_measurement(m, &self.edges);
 
-            let mut base_luma = [0.0f64; CURVE_KNOTS];
-            if let Some(ml) = parsed.meas_luma {
-                for (dst, &v) in base_luma.iter_mut().zip(&ml) {
-                    if v.is_finite() && v > 0.0 {
-                        *dst = v;
-                    }
-                }
-            }
-            let med_base_y = slice_median(&parsed.luma_sigmas).unwrap_or(0.0);
-            let base_luma_autocov = pooled_record(&parsed.luma_table, &self.edges)
-                .and_then(|rec| unbiased_autocov(&rec))
-                .unwrap_or_else(|| {
-                    let mut cov = [0.0f64; LAG_COUNT];
-                    if med_base_y.is_finite() && med_base_y >= SIGMA_FLOOR {
-                        cov[0] = med_base_y * med_base_y;
-                    }
-                    cov
-                });
+            let (base_luma, base_luma_autocov) = sanitize_base_plane(
+                parsed.meas_luma,
+                &parsed.populated_luma,
+                &parsed.luma_sigmas,
+                Some(&parsed.luma_table),
+                Some(&parsed.luma_spatial_table),
+                &self.edges,
+            );
 
             unit.base_luma = base_luma;
             unit.base_luma_autocov = base_luma_autocov;
@@ -63,33 +148,18 @@ impl ClosedLoopFitter {
 
             if let Some(target_c) = unit.target_chroma {
                 let mut base_c = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
-                if let Some(mc) = parsed.meas_chroma {
-                    for p in 0..CHROMA_PLANES {
-                        for k in 0..CURVE_KNOTS {
-                            let v = mc[p][k];
-                            if v.is_finite() && v > 0.0 {
-                                base_c[p][k] = v;
-                            }
-                        }
-                    }
-                }
                 let mut base_c_cov = [[0.0f64; LAG_COUNT]; CHROMA_PLANES];
                 for p in 0..CHROMA_PLANES {
-                    let med_c = slice_median(&parsed.chroma_sigmas[p]).unwrap_or(0.0);
-                    let cov = parsed
-                        .chroma_tables
-                        .as_ref()
-                        .and_then(|tables| {
-                            pooled_record(&tables[p], &self.edges).and_then(|rec| unbiased_autocov(&rec))
-                        })
-                        .unwrap_or_else(|| {
-                            let mut c = [0.0f64; LAG_COUNT];
-                            if med_c.is_finite() && med_c >= SIGMA_FLOOR {
-                                c[0] = med_c * med_c;
-                            }
-                            c
-                        });
-                    base_c_cov[p] = cov;
+                    let (curve_p, cov_p) = sanitize_base_plane(
+                        parsed.meas_chroma.map(|mc| mc[p]),
+                        &parsed.populated_chroma[p],
+                        &parsed.chroma_sigmas[p],
+                        parsed.chroma_tables.as_ref().map(|tables| &tables[p]),
+                        parsed.chroma_spatial_tables.as_ref().map(|tables| &tables[p]),
+                        &self.edges,
+                    );
+                    base_c[p] = curve_p;
+                    base_c_cov[p] = cov_p;
                 }
                 unit.base_chroma = Some(base_c);
                 unit.base_chroma_autocov = Some(base_c_cov);
