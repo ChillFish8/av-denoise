@@ -7,16 +7,17 @@ use super::compose::{
     compose_lags,
 };
 use super::consistency::run_fb_consistency_and_cut;
+#[cfg(test)]
 use super::constants::PAIR_FLAG_CUT;
 use super::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use super::params::FlowParams;
 use super::patchmatch::{PatchMatchScratch, run_patchmatch};
 use super::repeat::{RepeatScratch, run_repeat_check};
-use super::ring::{BackwardFlow, FlowRing, FlowRingBuffers, FlowRingLayout};
+use super::ring::{FlowRing, FlowRingBuffers, FlowRingLayout};
 use super::smooth::run_edge_aware_smooth;
 use super::subpixel::run_ic_subpixel;
 use crate::engine::align::StorageAlign;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::lag_slice;
@@ -35,7 +36,6 @@ pub(crate) struct FlowPass {
     subpixel_enabled: bool,
     last_frame: Option<u64>,
     pair_frames: Vec<Option<u64>>,
-    neg_one_conf: GpuBuffer,
     placeholder: GpuBuffer,
 }
 
@@ -79,9 +79,6 @@ impl FlowPass {
         let flow_ring = FlowRing::new(client, ring_layout)?;
         let max_lags = (2 * temporal_radius.max(2)) as usize;
         let compose_scratch = ComposeScratch::new(client, max_lags)?;
-
-        let conf_words = (grid.confidence_bytes_per_neighbour() / WORD_BYTES) as usize;
-        let neg_one_conf = client.upload_read_only(&vec![-1.0_f32; conf_words])?;
         let placeholder = client.alloc(WORD_BYTES)?;
 
         Ok(Self {
@@ -97,7 +94,6 @@ impl FlowPass {
             subpixel_enabled: true,
             last_frame: None,
             pair_frames: vec![None; ring_depth as usize],
-            neg_one_conf,
             placeholder,
         })
     }
@@ -416,47 +412,6 @@ impl FlowPass {
         )
     }
 
-    /// Copies direct 1-step backward flow `B_{t->t-1}`, `conf_B`, and `pair_flags` for
-    /// `centre_pass_frame` into `dst`, emitting `PAIR_FLAG_CUT` (`flow = 0, conf = -1.0`) on
-    /// stream frame 0 or when the pair is absent.
-    pub(crate) fn copy_backward_flow(
-        &self,
-        client: &GpuClient,
-        centre_pass_frame: u64,
-        is_stream_start: bool,
-        dst: &BackwardFlow,
-    ) -> Result<(), GpuError> {
-        let Some(slot) = (!is_stream_start)
-            .then(|| self.pair_slot(centre_pass_frame))
-            .flatten()
-        else {
-            zero_words(client, dst.flow.whole())?;
-            client.copy(&self.neg_one_conf, &dst.confidence)?;
-            client.write_small(&dst.pair_flags, &[PAIR_FLAG_CUT])?;
-            return Ok(());
-        };
-
-        let layout = &self.flow_ring.layout;
-        client.copy_range(
-            self.flow_ring
-                .flow_bwd
-                .range(layout.flow_offset(slot), layout.flow_stride_bytes),
-            dst.flow.whole(),
-        )?;
-        client.copy_range(
-            self.flow_ring
-                .conf_bwd
-                .range(layout.conf_offset(slot), layout.conf_stride_bytes),
-            dst.confidence.whole(),
-        )?;
-        client.copy_range(
-            self.flow_ring.flags.range(layout.flags_offset(slot), WORD_BYTES),
-            dst.pair_flags.whole(),
-        )?;
-
-        Ok(())
-    }
-
     /// Clears stream state, rolling repeat history, and resident pair tags.
     pub(crate) fn reset(&mut self, client: &GpuClient) -> Result<(), GpuError> {
         self.repeat_scratch.reset(client)?;
@@ -486,6 +441,5 @@ impl FlowPass {
             + ic_active_bytes
             + ring_layout.total_bytes()
             + ComposeScratch::memory_bytes(MAX_COMPOSE_STEPS)
-            + grid.confidence_bytes_per_neighbour()
     }
 }

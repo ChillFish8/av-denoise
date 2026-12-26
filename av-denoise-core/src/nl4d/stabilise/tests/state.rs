@@ -1,322 +1,316 @@
-use super::reference::{cpu_stabilise_iir, synthetic_frame};
+use super::reference::cpu_stabilise_fir;
 use crate::engine::align::StorageAlign;
-use crate::motion::flow::constants::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
-use crate::motion::flow::ring::BackwardFlow;
+use crate::front::check_u32_indexable;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::nl4d::stabilise::kernels::StabiliseIirGeometry;
+use crate::nl4d::stabilise::kernels::StabiliseFirGeometry;
 use crate::nl4d::stabilise::{Stabiliser, StabilizeStrength, stabilise_buffer_sizes};
 use crate::testing::test_gpu_client;
 
 #[test]
-fn stabilise_buffer_sizes_omits_denoised_ring_and_block_weights() {
+fn stabilise_buffer_sizes_lists_fir_ring_without_block_weights() {
     let client = test_gpu_client();
     let align = StorageAlign::from_gpu_client(&client);
-    let width = 1920_u32;
-    let height = 1080_u32;
-    let channels = 1_u32;
-    let temporal_radius = 8_u32;
-    let grid = fine_motion_ctx(width, height, 0, align);
 
-    let sizes = stabilise_buffer_sizes(width, height, channels, temporal_radius, &grid);
-    let names: Vec<&str> = sizes.iter().map(|(name, _)| *name).collect();
-    assert_eq!(
-        names,
-        vec![
-            "stabiliser output",
-            "stabiliser saved backward flow",
-            "stabiliser saved backward confidence",
-            "stabiliser saved pair flags",
-        ],
-        "buffer size list must contain only IIR output and saved backward-flow ring"
-    );
+    for radius in [1_u32, 2, 4, 8] {
+        let grid = fine_motion_ctx(1920, 1080, radius, align);
+        let sizes = stabilise_buffer_sizes(1920, 1080, 1, radius, &grid);
 
-    let total_elems: u64 = sizes
-        .iter()
-        .map(|(name, len)| len.unwrap_or_else(|| panic!("overflow for {name}")))
-        .sum();
-    let ring_frames = u64::from(2 * temporal_radius + 1);
-    let neighbours = u64::from(2 * temporal_radius);
-    let frame_elems = u64::from(width) * u64::from(height) * u64::from(channels);
-    let blocks = u64::from(grid.blocks_x) * u64::from(grid.blocks_y);
-    let old_fir_total_elems = ring_frames * frame_elems
-        + ring_frames * neighbours * u64::from(grid.mv_stride())
-        + ring_frames * neighbours * u64::from(grid.conf_stride())
-        + neighbours * blocks
-        + frame_elems;
-    assert!(
-        total_elems * 10 < old_fir_total_elems,
-        "IIR total elements ({total_elems}) should be < 10% of old FIR buffers ({old_fir_total_elems})"
-    );
-}
-
-#[test]
-fn saved_flow_slots_respect_storage_alignment_and_ping_pong() {
-    let client = test_gpu_client();
-    let align = StorageAlign::from_gpu_client(&client);
-    let width = 37_u32;
-    let height = 29_u32;
-    let temporal_radius = 2_u32;
-    let ring_frames = 2 * temporal_radius + 1;
-    let grid = fine_motion_ctx(width, height, 0, align);
-    let blocks = (grid.blocks_x * grid.blocks_y) as usize;
-    let preset = StabilizeStrength::Medium.preset();
-
-    for channels in [1_u32, 2_u32] {
-        let mut stabiliser = Stabiliser::new(
-            &client,
-            StabilizeStrength::Medium,
-            width,
-            height,
-            channels,
-            temporal_radius,
-            &grid,
-        )
-        .expect("create stabiliser");
-
-        let geom = StabiliseIirGeometry {
-            width,
-            height,
-            channels,
-            blocks_x: grid.blocks_x,
-            blocks_y: grid.blocks_y,
-        };
-
-        let mut cpu_history = vec![0.0_f32; (width * height * channels) as usize];
-        let sigmas = [0.0_f32, 3.0 / 255.0, 6.0 / 255.0, 9.0 / 255.0, 12.0 / 255.0];
-        let mut slot_flows = Vec::with_capacity(ring_frames as usize);
-        let mut slot_confs = Vec::with_capacity(ring_frames as usize);
-
-        // Pre-populate all ring slots before emitting to verify per-slot sigma isolation.
-        for slot in 0..ring_frames {
-            let mut flow_host = vec![0.0_f32; (grid.mv_field_bytes_per_neighbour() / 4) as usize];
-            let mut conf_host = vec![0.0_f32; (grid.confidence_bytes_per_neighbour() / 4) as usize];
-            for block_idx in 0..blocks {
-                flow_host[block_idx * 2] = 0.25 * (slot as f32 - 2.0);
-                flow_host[block_idx * 2 + 1] = -0.125 * (slot as f32);
-                conf_host[block_idx] = 0.85;
-            }
-
-            let backward = BackwardFlow {
-                flow: client.upload(&flow_host).expect("upload flow"),
-                confidence: client.upload(&conf_host).expect("upload conf"),
-                pair_flags: client.upload(&[0_u32]).expect("upload flags"),
-            };
-
-            stabiliser
-                .save_backward_flow(&client, slot, &backward, sigmas[slot as usize])
-                .expect("save backward flow");
-
-            slot_flows.push(flow_host);
-            slot_confs.push(conf_host);
-        }
-
-        for slot in 0..ring_frames {
-            let denoised = synthetic_frame(width, height, channels, 0.2, 0.002 * (slot as f32 - 2.0));
-            let denoised_gpu = client.upload(&denoised).expect("upload denoised");
-            let out_gpu = stabiliser
-                .stabilise_frame(&client, slot, &denoised_gpu)
-                .expect("stabilise frame");
-            let actual: Vec<f32> = client.read(&out_gpu).expect("read output");
-
-            let has_history = slot > 0;
-            let expected = cpu_stabilise_iir(
-                &geom,
-                preset,
-                sigmas[slot as usize],
-                has_history,
-                &denoised,
-                &cpu_history,
-                &slot_flows[slot as usize][..blocks * 2],
-                &slot_confs[slot as usize][..blocks],
-                0,
-            );
-            cpu_history = expected.clone();
-
-            let max_diff = expected
-                .iter()
-                .zip(actual.iter())
-                .map(|(exp, act)| (exp - act).abs())
-                .fold(0.0_f32, f32::max);
-            assert!(
-                max_diff < 1e-5,
-                "c={channels} slot={slot} ping-pong parity failed: max_abs_diff={max_diff}"
-            );
-        }
-
-        // Verify reset restores has_history == false and clears saved_sigma back to 0.0.
-        stabiliser.reset();
-        let mut fresh = vec![0.5_f32; (width * height * channels) as usize];
-        let mut second = vec![0.5_f32; (width * height * channels) as usize];
-        let half_width = width / 2;
-        for row in 0..height {
-            for col in 0..width {
-                let sign = if col < half_width { 1.0_f32 } else { -1.0_f32 };
-                let delta = sign * (1.4 / 255.0);
-                for lane in 0..channels {
-                    let idx = ((row * width + col) * channels + lane) as usize;
-                    fresh[idx] = 0.5 + delta;
-                    second[idx] = 0.5 - delta;
-                }
-            }
-        }
-
-        let fresh_gpu = client.upload(&fresh).expect("upload fresh");
-        let after_reset = stabiliser
-            .stabilise_frame(&client, 0, &fresh_gpu)
-            .expect("stabilise after reset");
-        let actual_reset: Vec<f32> = client.read(&after_reset).expect("read after reset");
+        let names: Vec<&str> = sizes.iter().map(|&(name, _)| name).collect();
         assert_eq!(
-            actual_reset, fresh,
-            "c={channels} frame after reset must be bit-identical to denoised"
+            names,
+            vec![
+                "stabiliser denoised ring",
+                "stabiliser saved vectors",
+                "stabiliser saved confidence",
+                "stabiliser output",
+            ],
+            "R={radius} buffer names"
         );
-
-        let second_gpu = client.upload(&second).expect("upload second");
-        let after_second = stabiliser
-            .stabilise_frame(&client, 4, &second_gpu)
-            .expect("stabilise second on slot 4");
-        let actual_second: Vec<f32> = client.read(&after_second).expect("read second");
-
-        let expected_zero_sigma = cpu_stabilise_iir(
-            &geom,
-            preset,
-            0.0,
-            true,
-            &second,
-            &fresh,
-            &slot_flows[4][..blocks * 2],
-            &slot_confs[4][..blocks],
-            0,
-        );
-        let expected_stale_sigma = cpu_stabilise_iir(
-            &geom,
-            preset,
-            12.0 / 255.0,
-            true,
-            &second,
-            &fresh,
-            &slot_flows[4][..blocks * 2],
-            &slot_confs[4][..blocks],
-            0,
-        );
-        let max_zero_diff = expected_zero_sigma
-            .iter()
-            .zip(actual_second.iter())
-            .map(|(exp, act)| (exp - act).abs())
-            .fold(0.0_f32, f32::max);
         assert!(
-            max_zero_diff < 1e-5,
-            "c={channels} slot 4 after reset must use sigma=0.0, max_abs_diff={max_zero_diff}"
-        );
-        let max_stale_diff = expected_stale_sigma
-            .iter()
-            .zip(actual_second.iter())
-            .map(|(exp, act)| (exp - act).abs())
-            .fold(0.0_f32, f32::max);
-        assert!(
-            max_stale_diff > 1e-4,
-            "c={channels} slot 4 after reset must not retain pre-reset sigma=12/255, diff={max_stale_diff}"
+            check_u32_indexable(&sizes).is_ok(),
+            "1080p R={radius} FIR stabiliser buffers must stay u32-indexable"
         );
     }
 }
 
 #[test]
-fn stabiliser_cut_and_repeat_flags_propagate_through_saved_ring() {
+fn stabiliser_state_off_centre_and_short_stream_pairing() {
     let client = test_gpu_client();
     let align = StorageAlign::from_gpu_client(&client);
     let width = 32_u32;
-    let height = 32_u32;
-    let channels = 1_u32;
-    let temporal_radius = 2_u32;
-    let grid = fine_motion_ctx(width, height, 0, align);
-    let blocks = (grid.blocks_x * grid.blocks_y) as usize;
-    let preset = StabilizeStrength::High.preset();
-    let geom = StabiliseIirGeometry {
+    let height = 24_u32;
+    let radius = 2_u32;
+    let ring_frames = 2 * radius + 1;
+    let neighbours = 2 * radius;
+    let grid = fine_motion_ctx(width, height, radius, align);
+    let mv_stride = grid.mv_stride();
+    let conf_stride = grid.conf_stride();
+    let geom = StabiliseFirGeometry {
         width,
         height,
-        channels,
+        channels: 1,
         blocks_x: grid.blocks_x,
         blocks_y: grid.blocks_y,
+        neighbours,
+        mv_stride,
+        conf_stride,
+        ring_frames,
     };
 
-    let mut stabiliser = Stabiliser::new(
-        &client,
-        StabilizeStrength::High,
-        width,
-        height,
-        channels,
-        temporal_radius,
-        &grid,
-    )
-    .expect("create stabiliser");
+    let mut stabiliser = Stabiliser::new(&client, StabilizeStrength::High, width, height, 1, radius, &grid)
+        .expect("build stabiliser");
 
-    let frames: Vec<Vec<f32>> = (0..5)
-        .map(|idx| {
-            let phase = if idx >= 3 { 1.7 } else { 0.2 };
-            synthetic_frame(width, height, channels, phase, 0.002 * (idx as f32 - 1.0))
-        })
-        .collect();
+    let frame_elems = (width * height) as usize;
+    let zero_mv = client
+        .upload(&vec![0.0_f32; (neighbours * mv_stride) as usize])
+        .expect("upload zero mv");
+    let high_conf = client
+        .upload(&vec![1.0_f32; (neighbours * conf_stride) as usize])
+        .expect("upload high conf");
 
-    let flags_seq = [0_u32, 0, PAIR_FLAG_REPEAT, PAIR_FLAG_CUT, 0];
-    let mut prev_output = Vec::new();
+    // Off-centre clip start at frame 0: FrameFront supplies [1, 2, 3, 4], where lags +3 and +4 are
+    // out of radius (> 2) and must be filtered to u32::MAX, while duplicate neighbours are deduplicated.
+    // Also test short stream N=3 (frames 0, 1, 2) with per-slot saved_sigma isolation.
+    let f0 = vec![0.40_f32; frame_elems];
+    let f1 = vec![0.40_f32 + 0.5 / 255.0; frame_elems];
+    let f2 = vec![0.40_f32 + 1.0 / 255.0; frame_elems];
+    let f0_gpu = client.upload(&f0).expect("upload f0");
+    let f1_gpu = client.upload(&f1).expect("upload f1");
+    let f2_gpu = client.upload(&f2).expect("upload f2");
 
-    for (idx, (&flags, frame)) in flags_seq.iter().zip(frames.iter()).enumerate() {
-        let slot = idx as u32;
-        let mut flow_host = vec![0.0_f32; (grid.mv_field_bytes_per_neighbour() / 4) as usize];
-        let mut conf_host = vec![0.95_f32; (grid.confidence_bytes_per_neighbour() / 4) as usize];
-        if flags == PAIR_FLAG_REPEAT {
-            // Bogus large MV and zero confidence should be ignored when PAIR_FLAG_REPEAT is set.
-            for block_idx in 0..blocks {
-                flow_host[block_idx * 2] = 12.0;
-                flow_host[block_idx * 2 + 1] = -9.0;
-                conf_host[block_idx] = 0.0;
+    // Frame 0 with off-centre [1, 2, 3, 4] and duplicate 1: only slots 1 and 2 are in-radius & unique.
+    stabiliser
+        .save_fields(&client, 0, &zero_mv, &high_conf, &[1, 1, 2, 3], 0.0)
+        .expect("save frame 0");
+    stabiliser
+        .save_fields(&client, 1, &zero_mv, &high_conf, &[0, 2, 2, 2], 2.0 / 255.0)
+        .expect("save frame 1");
+    stabiliser
+        .save_fields(&client, 2, &zero_mv, &high_conf, &[0, 1, 2, 2], 4.0 / 255.0)
+        .expect("save frame 2");
+
+    stabiliser.push_denoised(&client, 0, &f0_gpu).expect("push f0");
+    assert!(!stabiliser.can_emit());
+    assert_eq!(stabiliser.pending_len(), 1);
+    stabiliser.push_denoised(&client, 1, &f1_gpu).expect("push f1");
+    assert!(!stabiliser.can_emit());
+    stabiliser.push_denoised(&client, 2, &f2_gpu).expect("push f2");
+    assert!(stabiliser.can_emit());
+    assert_eq!(stabiliser.pending_len(), 3);
+
+    // Emit frame 0: expects active neighbour slots [1, u32::MAX, 2, u32::MAX].
+    let (id0, out0_gpu) = stabiliser
+        .stabilise_next(&client)
+        .expect("stabilise 0")
+        .expect("frame 0 emitted");
+    assert_eq!(id0, 0);
+    let out0: Vec<f32> = client.read(&out0_gpu).expect("read out0");
+
+    let mut ring_host = vec![0.0_f32; ring_frames as usize * frame_elems];
+    ring_host[0..frame_elems].copy_from_slice(&f0);
+    ring_host[frame_elems..2 * frame_elems].copy_from_slice(&f1);
+    ring_host[2 * frame_elems..3 * frame_elems].copy_from_slice(&f2);
+    let mv_host = vec![0.0_f32; (neighbours * mv_stride) as usize];
+    let conf_host = vec![1.0_f32; (neighbours * conf_stride) as usize];
+    let exp0 = cpu_stabilise_fir(
+        &geom,
+        StabilizeStrength::High.preset(),
+        0.0,
+        0,
+        &ring_host,
+        &mv_host,
+        &conf_host,
+        &[1, u32::MAX, 2, u32::MAX],
+    );
+    let diff0 = out0
+        .iter()
+        .zip(exp0.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        diff0 < 1e-5,
+        "off-centre deduplicated frame 0 mismatch: max_abs_diff={diff0}"
+    );
+
+    // Reset clears ready queue and resident range cleanly; priming frame is not queued for emission.
+    stabiliser.reset();
+    assert_eq!(stabiliser.pending_len(), 0);
+    assert!(!stabiliser.can_emit());
+    assert!(
+        stabiliser
+            .stabilise_next(&client)
+            .expect("empty stabilise")
+            .is_none()
+    );
+
+    stabiliser
+        .push_priming_denoised(&client, 0, &f0_gpu)
+        .expect("push priming");
+    assert_eq!(stabiliser.pending_len(), 0);
+
+    // 1-frame clip (only frame 1 pushed, all neighbours absent/self) -> bit-exact passthrough.
+    stabiliser.reset();
+    stabiliser
+        .save_fields(&client, 0, &zero_mv, &high_conf, &[0, 0, 0, 0], 0.0)
+        .expect("save single");
+    stabiliser
+        .push_denoised(&client, 0, &f0_gpu)
+        .expect("push single");
+    let (single_id, single_gpu) = stabiliser
+        .stabilise_next(&client)
+        .expect("stabilise single")
+        .expect("single emitted");
+    assert_eq!(single_id, 0);
+    let single_out: Vec<f32> = client.read(&single_gpu).expect("read single");
+    assert_eq!(single_out, f0, "1-frame clip must passthrough bit-identically");
+}
+
+#[test]
+fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let width = 32_u32;
+    let height = 24_u32;
+
+    for radius in [2_u32, 4_u32] {
+        let ring_frames = 2 * radius + 1;
+        let neighbours = 2 * radius;
+        let grid = fine_motion_ctx(width, height, radius, align);
+        let mv_stride = grid.mv_stride();
+        let conf_stride = grid.conf_stride();
+        let geom = StabiliseFirGeometry {
+            width,
+            height,
+            channels: 1,
+            blocks_x: grid.blocks_x,
+            blocks_y: grid.blocks_y,
+            neighbours,
+            mv_stride,
+            conf_stride,
+            ring_frames,
+        };
+        let preset = StabilizeStrength::Medium.preset();
+        let mut stabiliser = Stabiliser::new(
+            &client,
+            StabilizeStrength::Medium,
+            width,
+            height,
+            1,
+            radius,
+            &grid,
+        )
+        .expect("build stabiliser");
+
+        let total_frames = (3 * ring_frames) as usize;
+        let frame_elems = (width * height) as usize;
+        let mv_host = vec![0.0_f32; (neighbours * mv_stride) as usize];
+        let conf_host = vec![0.95_f32; (neighbours * conf_stride) as usize];
+        let mv_gpu = client.upload(&mv_host).expect("upload mv");
+        let conf_gpu = client.upload(&conf_host).expect("upload conf");
+
+        let host_frames: Vec<Vec<f32>> = (0..total_frames)
+            .map(|t| {
+                let offset = ((t % 5) as f32 - 2.0) * (0.4 / 255.0);
+                vec![0.45 + offset; frame_elems]
+            })
+            .collect();
+
+        // Simulate exact Nl4dDenoiser cadence:
+        // At step t, save_fields(t) runs; once t >= R, denoised frame D(t - R) completes and is pushed;
+        // once can_emit(), S(t - 2R) emits before step t + 1 can overwrite slot (t - 2R) % ring_frames.
+        let mut emitted: Vec<(u32, Vec<f32>)> = Vec::with_capacity(total_frames);
+        let r = radius as usize;
+        let make_nbs = |centre: usize| -> Vec<u32> {
+            let lo = centre.saturating_sub(r);
+            let hi = (centre + r).min(total_frames - 1);
+            let mut nbs: Vec<u32> = (lo..=hi).filter(|&nb| nb != centre).map(|nb| nb as u32).collect();
+            nbs.resize(neighbours as usize, centre as u32);
+            nbs
+        };
+
+        for t in 0..total_frames {
+            let nbs = make_nbs(t);
+            let sigma = (t % 4) as f32 * (0.8 / 255.0);
+            stabiliser
+                .save_fields(&client, t as u32, &mv_gpu, &conf_gpu, &nbs, sigma)
+                .expect("save_fields");
+
+            if t >= r {
+                let d_frame = t - r;
+                let frame_gpu = client.upload(&host_frames[d_frame]).expect("upload denoised");
+                stabiliser
+                    .push_denoised(&client, d_frame as u32, &frame_gpu)
+                    .expect("push_denoised");
+
+                if stabiliser.can_emit() {
+                    let (id, out_gpu) = stabiliser
+                        .stabilise_next(&client)
+                        .expect("stabilise_next")
+                        .expect("ready frame");
+                    emitted.push((id, client.read(&out_gpu).expect("read out")));
+                }
             }
         }
 
-        let backward = BackwardFlow {
-            flow: client.upload(&flow_host).expect("upload flow"),
-            confidence: client.upload(&conf_host).expect("upload conf"),
-            pair_flags: client.upload(&[flags]).expect("upload flags"),
-        };
-        stabiliser
-            .save_backward_flow(&client, slot, &backward, 0.0)
-            .expect("save backward flow");
+        // Tail: push remaining R denoised frames and drain ready_frames.
+        for (d_frame, host_frame) in host_frames.iter().enumerate().skip(total_frames - r) {
+            let frame_gpu = client.upload(host_frame).expect("upload tail denoised");
+            stabiliser
+                .push_denoised(&client, d_frame as u32, &frame_gpu)
+                .expect("push tail denoised");
+            if stabiliser.can_emit() {
+                let (id, out_gpu) = stabiliser
+                    .stabilise_next(&client)
+                    .expect("stabilise tail")
+                    .expect("tail frame");
+                emitted.push((id, client.read(&out_gpu).expect("read tail out")));
+            }
+        }
+        while let Some((id, out_gpu)) = stabiliser.stabilise_next(&client).expect("drain tail") {
+            emitted.push((id, client.read(&out_gpu).expect("read drain out")));
+        }
 
-        let denoised_gpu = client.upload(frame).expect("upload denoised");
-        let out_gpu = stabiliser
-            .stabilise_frame(&client, slot, &denoised_gpu)
-            .expect("stabilise frame");
-        let actual: Vec<f32> = client.read(&out_gpu).expect("read output");
-
-        if flags == PAIR_FLAG_CUT {
-            assert_eq!(
-                actual, *frame,
-                "frame {idx} with PAIR_FLAG_CUT must be bit-identical to denoised"
-            );
-        } else if flags == PAIR_FLAG_REPEAT {
-            let zero_flow = vec![0.0_f32; blocks * 2];
-            let ones_conf = vec![1.0_f32; blocks];
-            let expected = cpu_stabilise_iir(
+        assert_eq!(emitted.len(), total_frames, "R={radius} emitted count");
+        for (t, (id, actual)) in emitted.iter().enumerate() {
+            assert_eq!(*id, t as u32, "R={radius} emitted order");
+            let mut ring_host = vec![0.0_f32; ring_frames as usize * frame_elems];
+            let lo = t.saturating_sub(r);
+            let hi = (t + r).min(total_frames - 1);
+            for (frame_idx, host_frame) in host_frames.iter().enumerate().take(hi + 1).skip(lo) {
+                let slot = frame_idx % ring_frames as usize;
+                ring_host[slot * frame_elems..(slot + 1) * frame_elems].copy_from_slice(host_frame);
+            }
+            let nbs = make_nbs(t);
+            let slots: Vec<u32> = nbs
+                .iter()
+                .map(|&nb| {
+                    if nb != t as u32 && nb.abs_diff(t as u32) <= radius {
+                        nb % ring_frames
+                    } else {
+                        u32::MAX
+                    }
+                })
+                .collect();
+            let sigma = (t % 4) as f32 * (0.8 / 255.0);
+            let expected = cpu_stabilise_fir(
                 &geom,
                 preset,
-                0.0,
-                true,
-                frame,
-                &prev_output,
-                &zero_flow,
-                &ones_conf,
-                0,
+                sigma,
+                (t as u32) % ring_frames,
+                &ring_host,
+                &mv_host,
+                &conf_host,
+                &slots,
             );
             let max_diff = expected
                 .iter()
                 .zip(actual.iter())
-                .map(|(exp, act)| (exp - act).abs())
+                .map(|(a, b)| (a - b).abs())
                 .fold(0.0_f32, f32::max);
             assert!(
                 max_diff < 1e-5,
-                "frame {idx} with PAIR_FLAG_REPEAT must match 1-tap (0, 0) blend, diff={max_diff}"
+                "R={radius} frame {t} ring-wrap mismatch: max_abs_diff={max_diff}"
             );
         }
-
-        prev_output = actual;
     }
 }

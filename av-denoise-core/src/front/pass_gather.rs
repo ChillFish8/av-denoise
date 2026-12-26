@@ -20,7 +20,6 @@ pub(crate) struct PassFields {
     pub vectors: GpuBuffer,
     pub confidence: GpuBuffer,
     pub subpixel: Option<GpuBuffer>,
-    pub backward_flow: Option<crate::motion::flow::ring::BackwardFlow>,
 }
 
 impl FrameFront {
@@ -206,31 +205,18 @@ impl FrameFront {
         self.sync_subpixel_fields()
     }
 
-    /// Enables or disables direct 1-step [BackwardFlow](crate::motion::flow::ring::BackwardFlow)
-    /// output on [RingView](super::RingView), decoupled from `2R`-neighbour `subpixel_fields`.
-    pub(crate) fn set_backward_flow(&mut self, enabled: bool) -> Result<(), GpuError> {
-        self.backward_flow = enabled;
-        self.sync_subpixel_fields()
-    }
-
     fn sync_subpixel_fields(&mut self) -> Result<(), GpuError> {
         let writer_needs_subpixel = matches!(
             self.luma_motion.as_ref(),
             Some(RingRole::Writer(ring)) if ring.has_subpixel()
         );
-        let writer_needs_bwd = matches!(
-            self.luma_motion.as_ref(),
-            Some(RingRole::Writer(ring)) if ring.has_backward_flow()
-        );
         let reads_ring = self.reads_pass_fields();
         let needs_own_subpixel = !reads_ring && (self.subpixel_fields || writer_needs_subpixel);
-        let needs_own_bwd = !reads_ring && (self.backward_flow || writer_needs_bwd);
         let is_writer = matches!(self.luma_motion.as_ref(), Some(RingRole::Writer(_)));
-        let needs_ic = needs_own_subpixel || needs_own_bwd || self.scene.is_some() || is_writer;
+        let needs_ic = needs_own_subpixel || self.scene.is_some() || is_writer;
 
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.set_subpixel(&self.client, needs_own_subpixel)?;
-            pass.set_backward_flow(&self.client, needs_own_bwd)?;
             pass.set_ic_subpixel(needs_ic);
         }
 
@@ -304,11 +290,6 @@ impl FrameFront {
 
             let confidence = ring.confidence_slot(centre_frame);
             let subpixel = ring.subpixel_slot(centre_frame);
-            let backward_flow = if self.backward_flow {
-                ring.read_backward_flow(centre_frame)
-            } else {
-                None
-            };
             let client = self.client.clone();
             let vectors = timed(&client, self, |front| {
                 front.refine_mapped_fields(centre_slot, &mapped, refine_pyramid)
@@ -318,7 +299,6 @@ impl FrameFront {
                 vectors,
                 confidence,
                 subpixel,
-                backward_flow,
             });
         }
 
@@ -336,25 +316,10 @@ impl FrameFront {
             .expect("only a front on the motion pass gathers its fields");
         pass.gather(&client, centre, &neighbours)?;
 
-        let own_backward_flow = if let Some(bwd) = pass.own().backward_flow.as_ref() {
-            let is_stream_start = centre_frame == 0;
-            pass.own()
-                .pass
-                .copy_backward_flow(&client, centre, is_stream_start, bwd)?;
-            Some(bwd.clone())
-        } else {
-            None
-        };
-
         let fields = PassFields {
             vectors: pass.gathered_vectors().clone(),
             confidence: pass.gathered_confidence().clone(),
             subpixel: pass.gathered_subpixel().cloned(),
-            backward_flow: if self.backward_flow {
-                own_backward_flow.clone()
-            } else {
-                None
-            },
         };
 
         if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
@@ -368,9 +333,6 @@ impl FrameFront {
                 centre_frame,
                 count,
             )?;
-            if let Some(bwd) = own_backward_flow.as_ref() {
-                ring.share_backward_flow(&client, bwd, &pass.grid, centre_frame)?;
-            }
         }
 
         Ok(fields)

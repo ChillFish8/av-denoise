@@ -13,7 +13,7 @@ use crate::grain::kernels::{
 use crate::grain::persistence::{PersistPlan, ProjectFrame, run_grain_project};
 pub use crate::grain::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
 use crate::nl4d::StabilizeStrength;
-use crate::nl4d::stabilise::kernels::{StabiliseIirBindings, StabiliseIirGeometry, launch_stabilise_iir};
+use crate::nl4d::stabilise::kernels::{StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
 
 /// The plane a benched grain kernel runs on.
 #[derive(Debug, Clone, Copy)]
@@ -182,7 +182,7 @@ pub fn project(
     )
 }
 
-/// The plane a benched IIR stabiliser kernel runs on.
+/// The plane a benched FIR stabiliser kernel runs on.
 #[derive(Debug, Clone, Copy)]
 pub struct StabiliseBenchPlane {
     /// The plane width in pixels.
@@ -195,47 +195,60 @@ pub struct StabiliseBenchPlane {
     pub blocks_x: u32,
     /// Fine motion grid rows.
     pub blocks_y: u32,
+    /// Symmetric temporal radius (`neighbours = 2 * temporal_radius`, `ring_frames = 2 * temporal_radius + 1`).
+    pub temporal_radius: u32,
 }
 
-/// The buffers a benched IIR stabiliser kernel reads and writes.
+/// The buffers a benched FIR stabiliser kernel reads and writes.
 pub struct StabiliseBenchBuffers<'a> {
-    /// Current denoised plane.
-    pub denoised: &'a GpuBuffer,
-    /// Previous stabilised history plane.
-    pub history: &'a GpuBuffer,
-    /// Direct 1-step backward flow field.
-    pub backward_flow: &'a GpuBuffer,
-    /// Forward-backward confidence plane.
+    /// Denoised frame ring holding `2 * temporal_radius + 1` frames.
+    pub frames: &'a GpuBuffer,
+    /// Tightly packed sub-pixel motion fields (`2 * temporal_radius` neighbours).
+    pub subpixel_mv: &'a GpuBuffer,
+    /// Tightly packed forward-backward confidence planes (`2 * temporal_radius` neighbours).
     pub confidence: &'a GpuBuffer,
-    /// Single-word pair flags buffer.
-    pub pair_flags: &'a GpuBuffer,
+    /// Ring slot indices for each neighbour (`2 * temporal_radius` words).
+    pub neighbour_slots: &'a GpuBuffer,
     /// Stabilised output plane.
     pub output: &'a GpuBuffer,
 }
 
-/// Dispatches the single-pass IIR temporal stabiliser kernel for benchmarking.
-pub fn stabilise_iir(
+/// Dispatches the single-pass symmetric multi-frame FIR temporal stabiliser kernel for benchmarking.
+pub fn stabilise_fir(
     client: &GpuClient,
     plane: &StabiliseBenchPlane,
     strength: StabilizeStrength,
     buffers: &StabiliseBenchBuffers<'_>,
 ) -> Result<(), GpuError> {
-    let geom = StabiliseIirGeometry {
+    let blocks = plane.blocks_x * plane.blocks_y;
+    let neighbours = 2 * plane.temporal_radius;
+    let ring_frames = 2 * plane.temporal_radius + 1;
+    let geom = StabiliseFirGeometry {
         width: plane.width,
         height: plane.height,
         channels: plane.channels,
         blocks_x: plane.blocks_x,
         blocks_y: plane.blocks_y,
+        neighbours,
+        mv_stride: blocks * 2,
+        conf_stride: blocks,
+        ring_frames,
     };
     let preset = strength.preset();
-    let bindings = StabiliseIirBindings {
-        denoised: buffers.denoised.whole(),
-        history: buffers.history.whole(),
-        backward_flow: buffers.backward_flow.whole(),
+    let bindings = StabiliseFirBindings {
+        frames: buffers.frames.whole(),
+        subpixel_mv: buffers.subpixel_mv.whole(),
         confidence: buffers.confidence.whole(),
-        pair_flags: buffers.pair_flags.whole(),
+        neighbour_slots: buffers.neighbour_slots.whole(),
         output: buffers.output.whole(),
     };
 
-    launch_stabilise_iir(client, &geom, preset, 6.0 / 255.0, true, bindings)
+    launch_stabilise_fir(
+        client,
+        &geom,
+        preset,
+        6.0 / 255.0,
+        plane.temporal_radius,
+        bindings,
+    )
 }

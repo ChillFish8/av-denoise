@@ -18,14 +18,14 @@ pub enum StabilizeStrength {
     VeryHigh,
 }
 
-/// Per-preset parameters for the IIR temporal stabilisation pass.
+/// Per-preset parameters for the symmetric multi-frame FIR temporal stabilisation pass.
 #[cfg_attr(
     not(any(test, feature = "vulkan", feature = "metal")),
     expect(dead_code, reason = "consumed by the GPU stabiliser stage")
 )]
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub(crate) struct StabilisePreset {
-    pub alpha_max: f32,
+    pub max_blend: f32,
     pub detail_min_weight: f32,
     pub th_mad_min: f32,
     pub th_mad_max: f32,
@@ -34,7 +34,7 @@ pub(crate) struct StabilisePreset {
 }
 
 impl StabilisePreset {
-    /// Resolves the noise-adaptive 3x3 patch MAD threshold from a normalized frame sigma estimate.
+    /// Resolves the noise-adaptive 5x5 patch MAD threshold from a normalized frame sigma estimate.
     #[cfg_attr(
         not(any(test, feature = "vulkan", feature = "metal")),
         expect(dead_code, reason = "consumed by the GPU stabiliser stage")
@@ -51,7 +51,7 @@ impl StabilisePreset {
 }
 
 impl StabilizeStrength {
-    /// Returns the IIR stabilisation parameters for this preset.
+    /// Returns the FIR stabilisation parameters for this preset.
     #[cfg_attr(
         not(any(test, feature = "vulkan", feature = "metal")),
         expect(dead_code, reason = "consumed by the GPU stabiliser stage")
@@ -59,44 +59,44 @@ impl StabilizeStrength {
     pub(crate) fn preset(self) -> StabilisePreset {
         match self {
             Self::VeryLow => StabilisePreset {
-                alpha_max: 0.30,
+                max_blend: 0.30,
                 detail_min_weight: 0.15 / 0.30,
                 th_mad_min: 1.00 / 255.0,
-                th_mad_max: 1.75 / 255.0,
+                th_mad_max: 1.80 / 255.0,
                 sigma_scale: 0.16,
-                conf_floor: 0.60,
+                conf_floor: 0.55,
             },
             Self::Low => StabilisePreset {
-                alpha_max: 0.45,
+                max_blend: 0.45,
                 detail_min_weight: 0.22 / 0.45,
-                th_mad_min: 1.35 / 255.0,
-                th_mad_max: 2.35 / 255.0,
-                sigma_scale: 0.22,
-                conf_floor: 0.50,
+                th_mad_min: 1.40 / 255.0,
+                th_mad_max: 2.50 / 255.0,
+                sigma_scale: 0.24,
+                conf_floor: 0.45,
             },
             Self::Medium => StabilisePreset {
-                alpha_max: 0.60,
+                max_blend: 0.60,
                 detail_min_weight: 0.28 / 0.60,
-                th_mad_min: 1.75 / 255.0,
-                th_mad_max: 3.00 / 255.0,
-                sigma_scale: 0.28,
-                conf_floor: 0.40,
+                th_mad_min: 1.85 / 255.0,
+                th_mad_max: 3.25 / 255.0,
+                sigma_scale: 0.32,
+                conf_floor: 0.35,
             },
             Self::High => StabilisePreset {
-                alpha_max: 0.72,
+                max_blend: 0.72,
                 detail_min_weight: 0.32 / 0.72,
-                th_mad_min: 2.25 / 255.0,
-                th_mad_max: 3.75 / 255.0,
-                sigma_scale: 0.36,
-                conf_floor: 0.30,
+                th_mad_min: 2.35 / 255.0,
+                th_mad_max: 4.05 / 255.0,
+                sigma_scale: 0.42,
+                conf_floor: 0.25,
             },
             Self::VeryHigh => StabilisePreset {
-                alpha_max: 0.82,
-                detail_min_weight: 0.35 / 0.82,
-                th_mad_min: 2.75 / 255.0,
-                th_mad_max: 4.50 / 255.0,
-                sigma_scale: 0.44,
-                conf_floor: 0.25,
+                max_blend: 0.85,
+                detail_min_weight: 0.35 / 0.85,
+                th_mad_min: 2.90 / 255.0,
+                th_mad_max: 4.85 / 255.0,
+                sigma_scale: 0.52,
+                conf_floor: 0.20,
             },
         }
     }
@@ -107,67 +107,67 @@ mod preset_tests {
     use super::*;
 
     #[test]
-    fn iir_presets_match_spec_table() {
+    fn fir_presets_match_spec_table() {
         let expected = [
             (
                 StabilizeStrength::VeryLow,
                 0.30_f32,
                 0.15_f32 / 0.30_f32,
                 1.00_f32 / 255.0_f32,
-                1.75_f32 / 255.0_f32,
+                1.80_f32 / 255.0_f32,
                 0.16_f32,
-                0.60_f32,
+                0.55_f32,
             ),
             (
                 StabilizeStrength::Low,
                 0.45_f32,
                 0.22_f32 / 0.45_f32,
-                1.35_f32 / 255.0_f32,
-                2.35_f32 / 255.0_f32,
-                0.22_f32,
-                0.50_f32,
+                1.40_f32 / 255.0_f32,
+                2.50_f32 / 255.0_f32,
+                0.24_f32,
+                0.45_f32,
             ),
             (
                 StabilizeStrength::Medium,
                 0.60_f32,
                 0.28_f32 / 0.60_f32,
-                1.75_f32 / 255.0_f32,
-                3.00_f32 / 255.0_f32,
-                0.28_f32,
-                0.40_f32,
+                1.85_f32 / 255.0_f32,
+                3.25_f32 / 255.0_f32,
+                0.32_f32,
+                0.35_f32,
             ),
             (
                 StabilizeStrength::High,
                 0.72_f32,
                 0.32_f32 / 0.72_f32,
-                2.25_f32 / 255.0_f32,
-                3.75_f32 / 255.0_f32,
-                0.36_f32,
-                0.30_f32,
+                2.35_f32 / 255.0_f32,
+                4.05_f32 / 255.0_f32,
+                0.42_f32,
+                0.25_f32,
             ),
             (
                 StabilizeStrength::VeryHigh,
-                0.82_f32,
-                0.35_f32 / 0.82_f32,
-                2.75_f32 / 255.0_f32,
-                4.50_f32 / 255.0_f32,
-                0.44_f32,
-                0.25_f32,
+                0.85_f32,
+                0.35_f32 / 0.85_f32,
+                2.90_f32 / 255.0_f32,
+                4.85_f32 / 255.0_f32,
+                0.52_f32,
+                0.20_f32,
             ),
         ];
 
-        let mut prev_alpha = 0.0_f32;
+        let mut prev_blend = 0.0_f32;
         let mut prev_detail_cap = 0.0_f32;
         let mut prev_th_min = 0.0_f32;
         let mut prev_th_max = 0.0_f32;
         let mut prev_sigma_scale = 0.0_f32;
         let mut prev_conf = 1.0_f32;
 
-        for (strength, alpha_max, detail_min_weight, th_mad_min, th_mad_max, sigma_scale, conf_floor) in
+        for (strength, max_blend, detail_min_weight, th_mad_min, th_mad_max, sigma_scale, conf_floor) in
             expected
         {
             let preset = strength.preset();
-            assert_eq!(preset.alpha_max, alpha_max, "{strength:?} alpha_max");
+            assert_eq!(preset.max_blend, max_blend, "{strength:?} max_blend");
             assert!(
                 (preset.detail_min_weight - detail_min_weight).abs() < 1e-6,
                 "{strength:?} detail_min_weight"
@@ -177,8 +177,8 @@ mod preset_tests {
             assert_eq!(preset.sigma_scale, sigma_scale, "{strength:?} sigma_scale");
             assert_eq!(preset.conf_floor, conf_floor, "{strength:?} conf_floor");
 
-            let detail_cap = preset.alpha_max * preset.detail_min_weight;
-            assert!(preset.alpha_max > prev_alpha, "{strength:?} alpha_max monotonic");
+            let detail_cap = preset.max_blend * preset.detail_min_weight;
+            assert!(preset.max_blend > prev_blend, "{strength:?} max_blend monotonic");
             assert!(detail_cap > prev_detail_cap, "{strength:?} detail_cap monotonic");
             assert!(
                 preset.th_mad_min > prev_th_min,
@@ -197,7 +197,7 @@ mod preset_tests {
                 "{strength:?} conf_floor decreasing"
             );
 
-            prev_alpha = preset.alpha_max;
+            prev_blend = preset.max_blend;
             prev_detail_cap = detail_cap;
             prev_th_min = preset.th_mad_min;
             prev_th_max = preset.th_mad_max;
@@ -247,11 +247,11 @@ mod preset_tests {
         }
 
         let checkpoints = [
-            (1.0_f32, [1.16_f32, 1.57, 2.03, 2.61, 3.19]),
-            (2.0_f32, [1.32_f32, 1.79, 2.31, 2.97, 3.63]),
-            (3.0_f32, [1.48_f32, 2.01, 2.59, 3.33, 4.07]),
-            (4.0_f32, [1.64_f32, 2.23, 2.87, 3.69, 4.50]),
-            (5.0_f32, [1.75_f32, 2.35, 3.00, 3.75, 4.50]),
+            (1.0_f32, [1.16_f32, 1.64, 2.17, 2.77, 3.42]),
+            (2.0_f32, [1.32_f32, 1.88, 2.49, 3.19, 3.94]),
+            (3.0_f32, [1.48_f32, 2.12, 2.81, 3.61, 4.46]),
+            (4.0_f32, [1.64_f32, 2.36, 3.13, 4.03, 4.85]),
+            (5.0_f32, [1.80_f32, 2.50, 3.25, 4.05, 4.85]),
         ];
         for (sigma_codes, expected_codes) in checkpoints {
             for (strength, want_codes) in strengths.into_iter().zip(expected_codes) {

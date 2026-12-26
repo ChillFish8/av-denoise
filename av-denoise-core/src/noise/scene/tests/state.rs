@@ -794,7 +794,7 @@ fn gpu_scene_reading_two_channel_chroma_independent_sigmas_and_maps() {
     let composed = ComposedSceneLags::new(&gpu, &luma_grid, align).expect("composed scene lags");
 
     let chroma_ctx = fine_motion_ctx(chroma_width, chroma_height, 0, align);
-    let luma_ring = LumaMotionRing::new(&gpu, &chroma_ctx, REACH, subsampling, frames as u32, false, false)
+    let luma_ring = LumaMotionRing::new(&gpu, &chroma_ctx, REACH, subsampling, frames as u32, false)
         .expect("luma motion ring");
     assert_eq!(luma_ring.subsampling(), subsampling);
 

@@ -1,7 +1,6 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::sampling::{fabs, sample_catmull_rom_plane, smoothstep};
 use crate::helpers::{
     clamp_fast,
     ffloor,
@@ -44,24 +43,61 @@ const FIR_SHARED_WORDS: usize = (FIR_SHARED_TEXELS as usize * 2)
 const FIR_SHARED_BYTES: usize = FIR_SHARED_WORDS * core::mem::size_of::<u32>();
 const _: () = assert!(FIR_SHARED_BYTES <= 16_384);
 
+/// Motion discontinuity threshold across the 4 covering L1 blocks in pixels.
 const MV_DISCONTINUITY_THRESH: f32 = 0.5;
+
+/// Sub-pixel fractional threshold below which warping uses an exact 1-tap load.
 const FRAC_FAST_PATH: f32 = 0.05;
+
+/// Sub-pixel fractional upper bound for detail damping smoothstep.
 const FRAC_DAMP_HI: f32 = 0.25;
+
+/// Center-pixel impulse and 1-px hair guard scale in `d_eff`.
 const CENTER_SPIKE_SCALE: f32 = 0.45;
+
+/// Flat-top deadzone upper ratio (`0.5 * th_mad`) for `w_pixel`.
 const W_PIXEL_LO_RATIO: f32 = 0.5;
+
+/// Zero-weight cutoff ratio (`1.5 * th_mad`) for `w_pixel`.
 const W_PIXEL_HI_RATIO: f32 = 1.5;
+
+/// Lower local texture standard deviation bound for detail damping smoothstep.
 const SIGMA_TEX_LO: f32 = 2.75 / 255.0;
+
+/// Upper local texture standard deviation bound for detail damping smoothstep.
 const SIGMA_TEX_HI: f32 = 9.5 / 255.0;
+
+/// Forward-backward confidence at which confidence weight saturates to 1.0.
 const CONF_FULL_WEIGHT: f32 = 0.78;
+
+/// Hard occlusion and cut cutoff below which flat-surface rescue never activates.
 const CONF_HARD_OCCLUSION: f32 = -0.99;
+
+/// Lower 3x3 local standard deviation bound for full flat-surface confidence rescue.
 const FLAT_SIGMA_LO: f32 = 1.5 / 255.0;
+
+/// Upper 3x3 local standard deviation bound where flat-surface confidence rescue reaches zero.
 const FLAT_SIGMA_HI: f32 = 3.5 / 255.0;
+
+/// `nb_valid_tile` tag for out-of-bounds warps, cuts, or hard occlusions (`conf <= -0.99`).
 const VALID_NONE: u32 = 0;
+
+/// `nb_valid_tile` tag for in-bounds FB-drift pixels (`-0.99 < conf <= conf_floor`).
 const VALID_DRIFT: u32 = 1;
+
+/// `nb_valid_tile` tag for in-bounds high-confidence pixels (`conf > conf_floor`).
 const VALID_HIGH: u32 = 2;
+
+/// Minimum high-confidence pixels in a tile required to apply fade compensation.
 const FADE_MIN_PIXELS: u32 = 16;
+
+/// Soft-threshold deadzone for tile brightness shift to ignore coarse grain swimming.
 const FADE_DEADZONE: f32 = 1.75 / 255.0;
+
+/// Maximum tile brightness shift compensated via neighbour offset before damping begins.
 const FADE_MAX: f32 = 5.0 / 255.0;
+
+/// Tile brightness shift at which fade damping reaches zero.
 const FADE_DAMP_END: f32 = 9.0 / 255.0;
 
 /// Push constants for [nl4d_stabilise_fir].
@@ -78,6 +114,178 @@ pub struct StabiliseFirParams {
     pub th_mad: f32,
     /// Minimum forward-backward confidence required for high-confidence blending and fade voting.
     pub conf_floor: f32,
+}
+
+#[inline(always)]
+fn fabs(value: f32) -> f32 {
+    if value < 0.0 { -value } else { value }
+}
+
+#[inline(always)]
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = clamp_fast((value - edge0) / (edge1 - edge0), 0.0, 1.0);
+    t * t * ffma(-2.0, t, 3.0)
+}
+
+#[inline(always)]
+fn catmull_rom_axis(frac: f32) -> (f32, f32, f32, f32) {
+    let frac_sq = frac * frac;
+    let frac_cu = frac_sq * frac;
+    let w0 = -0.5 * frac_cu + frac_sq - 0.5 * frac;
+    let w1 = 1.5 * frac_cu - 2.5 * frac_sq + 1.0;
+    let w2 = -1.5 * frac_cu + 2.0 * frac_sq + 0.5 * frac;
+    let w3 = 0.5 * frac_cu - 0.5 * frac_sq;
+    let w12 = w1 + w2;
+    let off12 = w2 / w12;
+    (w0, w12, w3, off12)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "samples one plane inside a ring buffer with explicit base offset and geometry"
+)]
+#[inline(always)]
+fn sample_bilinear_plane(
+    plane: &[f32],
+    plane_base: u32,
+    width: u32,
+    height: u32,
+    channels: u32,
+    lane: u32,
+    coord_x: f32,
+    coord_y: f32,
+) -> f32 {
+    let max_x = (width - 1) as f32;
+    let max_y = (height - 1) as f32;
+    let clamped_x = clamp_fast(coord_x, 0.0, max_x);
+    let clamped_y = clamp_fast(coord_y, 0.0, max_y);
+    let floor_x = ffloor(clamped_x);
+    let floor_y = ffloor(clamped_y);
+    let frac_x = clamped_x - floor_x;
+    let frac_y = clamped_y - floor_y;
+    let x0 = to_u32_fast(floor_x);
+    let y0 = to_u32_fast(floor_y);
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+
+    let row0 = y0 * width;
+    let row1 = y1 * width;
+    let p00 = read_unchecked(plane, plane_base + (row0 + x0) * channels + lane);
+    let p10 = read_unchecked(plane, plane_base + (row0 + x1) * channels + lane);
+    let p01 = read_unchecked(plane, plane_base + (row1 + x0) * channels + lane);
+    let p11 = read_unchecked(plane, plane_base + (row1 + x1) * channels + lane);
+
+    let top = ffma(p10 - p00, frac_x, p00);
+    let bottom = ffma(p11 - p01, frac_x, p01);
+    ffma(bottom - top, frac_y, top)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "samples one plane inside a ring buffer with explicit base offset and geometry"
+)]
+#[inline(always)]
+fn sample_catmull_rom_plane(
+    plane: &[f32],
+    plane_base: u32,
+    width: u32,
+    height: u32,
+    channels: u32,
+    lane: u32,
+    coord_x: f32,
+    coord_y: f32,
+) -> f32 {
+    let base_x = ffloor(coord_x);
+    let base_y = ffloor(coord_y);
+    let frac_x = coord_x - base_x;
+    let frac_y = coord_y - base_y;
+
+    let (w0_x, w12_x, w3_x, off12_x) = catmull_rom_axis(frac_x);
+    let (w0_y, w12_y, w3_y, off12_y) = catmull_rom_axis(frac_y);
+
+    let wt0 = w12_x * w0_y;
+    let wt1 = w0_x * w12_y;
+    let wt2 = w12_x * w12_y;
+    let wt3 = w3_x * w12_y;
+    let wt4 = w12_x * w3_y;
+
+    let tap0 = sample_bilinear_plane(
+        plane,
+        plane_base,
+        width,
+        height,
+        channels,
+        lane,
+        base_x + off12_x,
+        base_y - 1.0,
+    );
+    let tap1 = sample_bilinear_plane(
+        plane,
+        plane_base,
+        width,
+        height,
+        channels,
+        lane,
+        base_x - 1.0,
+        base_y + off12_y,
+    );
+    let tap2 = sample_bilinear_plane(
+        plane,
+        plane_base,
+        width,
+        height,
+        channels,
+        lane,
+        base_x + off12_x,
+        base_y + off12_y,
+    );
+    let tap3 = sample_bilinear_plane(
+        plane,
+        plane_base,
+        width,
+        height,
+        channels,
+        lane,
+        base_x + 2.0,
+        base_y + off12_y,
+    );
+    let tap4 = sample_bilinear_plane(
+        plane,
+        plane_base,
+        width,
+        height,
+        channels,
+        lane,
+        base_x + off12_x,
+        base_y + 2.0,
+    );
+
+    let weight_sum = wt0 + wt1 + wt2 + wt3 + wt4;
+    let weighted = ffma(
+        wt4,
+        tap4,
+        ffma(wt3, tap3, ffma(wt2, tap2, ffma(wt1, tap1, wt0 * tap0))),
+    );
+    let bicubic = weighted / weight_sum;
+
+    let max_x = (width - 1) as f32;
+    let max_y = (height - 1) as f32;
+    let x0 = to_u32_fast(clamp_fast(base_x, 0.0, max_x));
+    let x1 = to_u32_fast(clamp_fast(base_x + 1.0, 0.0, max_x));
+    let y0 = to_u32_fast(clamp_fast(base_y, 0.0, max_y));
+    let y1 = to_u32_fast(clamp_fast(base_y + 1.0, 0.0, max_y));
+
+    let row0 = y0 * width;
+    let row1 = y1 * width;
+    let p00 = read_unchecked(plane, plane_base + (row0 + x0) * channels + lane);
+    let p10 = read_unchecked(plane, plane_base + (row0 + x1) * channels + lane);
+    let p01 = read_unchecked(plane, plane_base + (row1 + x0) * channels + lane);
+    let p11 = read_unchecked(plane, plane_base + (row1 + x1) * channels + lane);
+
+    let lo = fmin(fmin(p00, p10), fmin(p01, p11));
+    let hi = fmax(fmax(p00, p10), fmax(p01, p11));
+    let anti_ring = clamp_fast(bicubic, lo, hi);
+    clamp_fast(anti_ring, 0.0, 1.0)
 }
 
 #[inline(always)]

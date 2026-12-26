@@ -5,7 +5,6 @@ use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::constants::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
 use crate::motion::flow::guide::{ChromaInput, GuideLayout};
 use crate::motion::flow::params::FlowParams;
-use crate::motion::flow::ring::BackwardFlow;
 use crate::motion::flow::run::FlowPass;
 use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::grid::fine_motion_ctx;
@@ -201,8 +200,6 @@ fn flow_pass_tracks_pan_dark_and_anime_3s_end_to_end() {
 fn flow_pass_detects_dark_scene_cut_and_resets_cleanly() {
     let client = test_gpu_client();
     let (width, height) = (128u32, 96u32);
-    let align = StorageAlign::new(client.properties().storage_offset_alignment);
-    let grid = fine_motion_ctx(width, height, 2, align);
     let still_a = rich_still(width, height);
     let dark_a: Vec<f32> = still_a
         .luma
@@ -233,13 +230,6 @@ fn flow_pass_detects_dark_scene_cut_and_resets_cleanly() {
         stats[STATS_CUT as usize], 1,
         "dark scene cut must set STATS_CUT = 1"
     );
-
-    // Frame 0 BackwardFlow carries PAIR_FLAG_CUT.
-    let bwd = BackwardFlow::allocate(&client, &grid).expect("alloc bwd");
-    pass.copy_backward_flow(&client, 0, true, &bwd)
-        .expect("copy frame 0 bwd");
-    let bwd_flags: Vec<u32> = client.read(&bwd.pair_flags).expect("read bwd flags");
-    assert_eq!(bwd_flags[0] & PAIR_FLAG_CUT, PAIR_FLAG_CUT);
 
     // Reset must produce bit-identical output to a freshly constructed FlowPass.
     pass.reset(&client).expect("reset");

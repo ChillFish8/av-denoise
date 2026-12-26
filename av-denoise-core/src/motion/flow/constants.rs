@@ -1,4 +1,5 @@
 /// Pair flag bit marking a detected scene cut between adjacent frames.
+#[cfg(test)]
 pub(crate) const PAIR_FLAG_CUT: u32 = 1 << 0;
 
 /// Pair flag bit marking a held repeat frame with zero motion.

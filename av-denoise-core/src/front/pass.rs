@@ -4,7 +4,7 @@ use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 use crate::motion::flow::compose::{ComposeScratch, ComposedSceneLags};
 use crate::motion::flow::params::FlowParams;
-use crate::motion::flow::ring::{BackwardFlow, FlowRingBuffers};
+use crate::motion::flow::ring::FlowRingBuffers;
 use crate::motion::flow::run::FlowPass;
 use crate::motion::pass::grid::{PassGrid, fine_motion_ctx};
 use crate::motion::pass::params::FINE;
@@ -101,8 +101,6 @@ pub(super) struct GpuOwnPass {
     confidence: Option<GpuBuffer>,
     /// Depth-1, span-4 composed lag scratch for `scene_cell_readings` (`±1, ±2`).
     pub(super) scene_lags: ComposedSceneLags,
-    /// Direct 1-step backward flow buffer, allocated when backward flow is enabled.
-    pub(super) backward_flow: Option<BackwardFlow>,
     /// The block confidence of the lag a noise reading follows.
     reading_confidence: GpuBuffer,
     /// The pair stats copied out for the active reading pair.
@@ -137,8 +135,6 @@ pub(crate) struct FramePass {
     next_recorded_centre: u64,
     /// Whether Stage 3 IC sub-pixel polish is enabled on `FlowPass`.
     ic_subpixel: bool,
-    /// Whether this pass allocates and populates its own `BackwardFlow`.
-    needs_backward_flow: bool,
     /// Whether `FlowPass` allocates and consumes coarse chroma guide pyramids.
     pub(super) chroma_assisted: bool,
     /// Each neighbour's vectors on the fine grid, in window order, absent on a front with no
@@ -189,7 +185,6 @@ impl FramePass {
             real: 0,
             next_recorded_centre: 0,
             ic_subpixel: true,
-            needs_backward_flow: false,
             chroma_assisted: false,
             vectors,
             subpixel: None,
@@ -232,20 +227,6 @@ impl FramePass {
         self.chroma_assisted = enabled;
     }
 
-    /// Allocates or releases the 1-step [BackwardFlow] buffer on this pass.
-    pub(super) fn set_backward_flow(&mut self, client: &GpuClient, enabled: bool) -> Result<(), GpuError> {
-        self.needs_backward_flow = enabled;
-        if let Some(own) = self.own.as_mut() {
-            if enabled && own.backward_flow.is_none() {
-                own.backward_flow = Some(BackwardFlow::allocate(client, &self.grid)?);
-            } else if !enabled {
-                own.backward_flow = None;
-            }
-        }
-
-        Ok(())
-    }
-
     /// Builds the front's own [FlowPass] and its buffers.
     pub(super) fn start(&mut self, client: &GpuClient) -> Result<(), anyhow::Error> {
         let radius = self.radius as u32;
@@ -277,11 +258,6 @@ impl FramePass {
         };
 
         let scene_lags = ComposedSceneLags::new(client, &fine_grid, align)?;
-        let backward_flow = if self.needs_backward_flow {
-            Some(BackwardFlow::allocate(client, &self.grid)?)
-        } else {
-            None
-        };
         let reading_confidence = client.alloc(self.grid.confidence_bytes_per_neighbour())?;
         let reading_pair_stats = client.alloc(PAIR_STATS_WORDS * WORD_BYTES)?;
         let plane = client.alloc(plane_bytes)?;
@@ -291,7 +267,6 @@ impl FramePass {
             plane,
             confidence,
             scene_lags,
-            backward_flow,
             reading_confidence,
             reading_pair_stats,
         });

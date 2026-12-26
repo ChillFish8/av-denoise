@@ -2,34 +2,6 @@ use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 
-/// Direct 1-step backward flow `B_{t->t-1}` for a single frame.
-#[derive(Clone)]
-pub(crate) struct BackwardFlow {
-    pub flow: GpuBuffer,
-    pub confidence: GpuBuffer,
-    pub pair_flags: GpuBuffer,
-}
-
-impl BackwardFlow {
-    /// Allocates device buffers sized to match `grid`'s storage-aligned per-neighbour strides.
-    pub(crate) fn allocate(client: &GpuClient, grid: &MotionCtx) -> Result<Self, GpuError> {
-        let flow = client.alloc(grid.mv_field_bytes_per_neighbour())?;
-        let confidence = client.alloc(grid.confidence_bytes_per_neighbour())?;
-        let pair_flags = client.alloc(WORD_BYTES)?;
-
-        Ok(Self {
-            flow,
-            confidence,
-            pair_flags,
-        })
-    }
-
-    /// Total GPU bytes held by one [BackwardFlow].
-    pub(crate) fn memory_bytes(grid: &MotionCtx) -> u64 {
-        grid.mv_field_bytes_per_neighbour() + grid.confidence_bytes_per_neighbour() + WORD_BYTES
-    }
-}
-
 /// Byte strides and dimensions for a [FlowRing] holding `depth` adjacent-pair slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlowRingLayout {
@@ -80,33 +52,6 @@ impl FlowRingLayout {
 
     pub(crate) fn total_bytes(&self) -> u64 {
         2 * self.flow_bytes() + 2 * self.conf_bytes() + self.flags_bytes()
-    }
-
-    pub(crate) fn flow_offset(&self, slot: u32) -> u64 {
-        assert!(
-            slot < self.depth,
-            "flow slot {slot} outside ring depth {}",
-            self.depth
-        );
-        u64::from(slot) * self.flow_stride_bytes
-    }
-
-    pub(crate) fn conf_offset(&self, slot: u32) -> u64 {
-        assert!(
-            slot < self.depth,
-            "conf slot {slot} outside ring depth {}",
-            self.depth
-        );
-        u64::from(slot) * self.conf_stride_bytes
-    }
-
-    pub(crate) fn flags_offset(&self, slot: u32) -> u64 {
-        assert!(
-            slot < self.depth,
-            "flags slot {slot} outside ring depth {}",
-            self.depth
-        );
-        u64::from(slot) * self.flags_stride_bytes
     }
 }
 

@@ -16,25 +16,20 @@ use crate::noise::colour_blocks::ColourSource;
 use crate::options::ChannelMode;
 use crate::tune::{EngineKernels, KernelSelector};
 
-/// Minimum preceding frames denoised during seek warmup to converge IIR history.
-pub(crate) const IIR_WARMUP_FRAMES: usize = 6;
-
 /// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
-fn held_frames(temporal_radius: u32, lookahead: usize) -> usize {
-    2 * temporal_radius as usize + lookahead
+fn held_frames(temporal_radius: u32, lookahead: usize, stabilise: bool) -> usize {
+    let radius = temporal_radius as usize;
+    let extra = if stabilise { radius } else { 0 };
+
+    2 * radius + lookahead + extra
 }
 
 /// The window span read before and after a target frame during seeks.
 fn window_span_for_params(temporal_radius: u32, lookahead: usize, stabilise: bool) -> WindowSpan {
-    let held = held_frames(temporal_radius, lookahead);
-    let extra_behind = if stabilise {
-        IIR_WARMUP_FRAMES.saturating_sub(temporal_radius as usize + lookahead)
-    } else {
-        0
-    };
+    let held = held_frames(temporal_radius, lookahead, stabilise);
 
     WindowSpan {
-        behind: held + extra_behind,
+        behind: held,
         ahead: held,
         edges: EdgePadding::Shifted,
     }
@@ -75,6 +70,8 @@ pub(crate) struct Nl4d {
     stabilise: bool,
     /// Regions finished but not yet emitted, oldest first.
     pending: VecDeque<CompletedRegion>,
+    /// Stabilised frames ready to emit during streaming.
+    stabilised_ready: usize,
     /// Stream tail frames still to emit after a finish.
     tail_remaining: usize,
     /// Pushes since the last stream start, used to mark a context-led stream as a continuation.
@@ -160,6 +157,7 @@ impl Nl4d {
             temporal_radius: options.temporal_radius,
             stabilise: options.stabilize.is_some(),
             pending: VecDeque::new(),
+            stabilised_ready: 0,
             tail_remaining: 0,
             pushes: 0,
             pushed: false,
@@ -177,7 +175,7 @@ impl Nl4d {
     }
 
     fn check_nothing_pending(&self) -> Result<(), Error> {
-        if !self.pending.is_empty() || self.tail_remaining > 0 {
+        if !self.pending.is_empty() || self.stabilised_ready > 0 || self.tail_remaining > 0 {
             return Err(Error::OutputsPending);
         }
 
@@ -203,6 +201,7 @@ impl Nl4d {
 
     fn restart_stream(&mut self) {
         self.inner.reset_stream();
+        self.stabilised_ready = 0;
         self.tail_remaining = 0;
         self.pushes = 0;
         self.pushed = false;
@@ -246,7 +245,7 @@ impl Nl4d {
         let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
         let lookahead = lookahead_depth_for(&front_params);
 
-        held_frames(options.temporal_radius, lookahead)
+        held_frames(options.temporal_radius, lookahead, options.stabilize.is_some())
     }
 
     /// The frames before and after a target frame an engine built from `options` reads.
@@ -301,10 +300,22 @@ impl Nl4d {
         self.pushes += 1;
 
         if let Some(region) = region {
-            self.pending.push_back(region);
+            if self.stabilise {
+                let ingested = self.inner.ingest_stabilised_region(region);
+                self.guard(ingested)?;
+                if self.inner.can_emit_stabilised() {
+                    self.stabilised_ready += 1;
+                }
+            } else {
+                self.pending.push_back(region);
+            }
         }
 
-        Ok(self.pending.len())
+        Ok(if self.stabilise {
+            self.stabilised_ready
+        } else {
+            self.pending.len()
+        })
     }
 
     pub(crate) fn push_context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
@@ -343,6 +354,41 @@ impl Nl4d {
     pub(crate) fn emit_into(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         self.check_usable()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.output)?;
+
+        if self.stabilise {
+            let emitted = if self.stabilised_ready > 0 {
+                self.stabilised_ready -= 1;
+                let step = self.inner.emit_stabilised_next();
+                self.guard(step)?
+            } else if self.tail_remaining > 0 {
+                let step = self.inner.step_stabilised_tail();
+                self.guard(step)?
+            } else {
+                None
+            };
+
+            let Some((frame_id, frame)) = emitted else {
+                return Err(Error::NothingToEmit);
+            };
+
+            self.emitted = Some(frame_id);
+
+            if let Some(frame) = frame {
+                let written = self.write_out(&frame, planes);
+                self.guard(written)?;
+            }
+
+            if self.tail_remaining > 0 {
+                self.tail_remaining -= 1;
+                if self.tail_remaining == 0 {
+                    let held_frames = self.inner.front.held_frames();
+                    debug_assert_eq!(held_frames, 0, "the tail drained the look-ahead");
+                    self.restart_stream();
+                }
+            }
+
+            return Ok(());
+        }
 
         if self.pending.is_empty() && self.tail_remaining > 0 {
             let queued = self.queue_tail_regions();
@@ -405,7 +451,7 @@ impl Nl4d {
     pub(crate) fn max_held_frames(&self) -> usize {
         let lookahead = self.inner.lookahead_depth();
 
-        held_frames(self.temporal_radius, lookahead)
+        held_frames(self.temporal_radius, lookahead, self.stabilise)
     }
 
     pub(crate) fn drain_grain_chunks(&mut self) -> Result<Vec<GrainChunk>, Error> {

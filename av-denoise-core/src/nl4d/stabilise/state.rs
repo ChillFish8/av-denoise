@@ -1,9 +1,10 @@
-use super::kernels::{StabiliseIirBindings, StabiliseIirGeometry, launch_stabilise_iir};
+use std::collections::VecDeque;
+
+use super::kernels::{MAX_NEIGHBOURS, StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
 use super::{StabilisePreset, StabilizeStrength};
 use crate::engine::BufferSize;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
-use crate::motion::flow::ring::BackwardFlow;
 
 /// Computes the element counts of every geometry-sized GPU buffer [Stabiliser::new] allocates.
 pub(crate) fn stabilise_buffer_sizes(
@@ -14,45 +15,46 @@ pub(crate) fn stabilise_buffer_sizes(
     grid: &MotionCtx,
 ) -> Vec<BufferSize> {
     let ring_frames = 2 * u64::from(temporal_radius) + 1;
+    let neighbours = 2 * u64::from(temporal_radius);
     let frame_elems = u64::from(width)
         .checked_mul(u64::from(height))
         .and_then(|pixels| pixels.checked_mul(u64::from(channels)));
-    let flow_words = grid.mv_field_bytes_per_neighbour() / WORD_BYTES;
-    let saved_flow = flow_words.checked_mul(ring_frames);
-    let conf_words = grid.confidence_bytes_per_neighbour() / WORD_BYTES;
-    let saved_conf = conf_words.checked_mul(ring_frames);
-    let flags_words = grid.align.pad_bytes(WORD_BYTES) / WORD_BYTES;
-    let saved_flags = flags_words.checked_mul(ring_frames);
+    let ring_elems = frame_elems.and_then(|elems| elems.checked_mul(ring_frames));
+    let mv_words = neighbours.checked_mul(u64::from(grid.mv_stride()));
+    let saved_vectors = mv_words.and_then(|words| words.checked_mul(ring_frames));
+    let conf_words = neighbours.checked_mul(u64::from(grid.conf_stride()));
+    let saved_confidence = conf_words.and_then(|words| words.checked_mul(ring_frames));
 
     vec![
+        ("stabiliser denoised ring", ring_elems),
+        ("stabiliser saved vectors", saved_vectors),
+        ("stabiliser saved confidence", saved_confidence),
         ("stabiliser output", frame_elems),
-        ("stabiliser saved backward flow", saved_flow),
-        ("stabiliser saved backward confidence", saved_conf),
-        ("stabiliser saved pair flags", saved_flags),
     ]
 }
 
-/// Manages the 1-frame ping-pong IIR history and saved backward-flow ring for temporal stabilisation.
+/// Manages the `2R + 1` denoised-frame ring and saved composed flow fields for FIR stabilisation.
 pub(crate) struct Stabiliser {
-    geom: StabiliseIirGeometry,
+    geom: StabiliseFirGeometry,
     preset: StabilisePreset,
-    ring_frames: u32,
-    flow_slice_bytes: u64,
-    flow_copy_bytes: u64,
-    conf_slice_bytes: u64,
-    conf_copy_bytes: u64,
-    flags_slice_bytes: u64,
-    saved_flow: GpuBuffer,
-    saved_conf: GpuBuffer,
-    saved_flags: GpuBuffer,
-    saved_sigma: Vec<f32>,
+    temporal_radius: u32,
+    frame_bytes: u64,
+    mv_set_bytes: u64,
+    conf_set_bytes: u64,
+    frames: GpuBuffer,
+    vectors: GpuBuffer,
+    confidence: GpuBuffer,
+    neighbour_slots: GpuBuffer,
     outputs: [GpuBuffer; 2],
     next_output_slot: usize,
-    has_history: bool,
+    saved_sigma: Vec<f32>,
+    saved_neighbour_frames: Vec<Vec<Option<u32>>>,
+    ready_frames: VecDeque<u32>,
+    resident_range: Option<(u32, u32)>,
 }
 
 impl Stabiliser {
-    /// Allocates the ping-pong history/output pair and storage-aligned saved backward-flow ring.
+    /// Allocates the `2R + 1` denoised ring, saved motion/confidence rings, and ping-pong outputs.
     pub(crate) fn new(
         client: &GpuClient,
         strength: StabilizeStrength,
@@ -62,136 +64,240 @@ impl Stabiliser {
         temporal_radius: u32,
         grid: &MotionCtx,
     ) -> Result<Self, GpuError> {
+        let neighbours = 2 * temporal_radius;
         let ring_frames = 2 * temporal_radius + 1;
-        let geom = StabiliseIirGeometry {
+        let mv_stride = grid.mv_stride();
+        let conf_stride = grid.conf_stride();
+
+        let geom = StabiliseFirGeometry {
             width,
             height,
             channels,
             blocks_x: grid.blocks_x,
             blocks_y: grid.blocks_y,
+            neighbours,
+            mv_stride,
+            conf_stride,
+            ring_frames,
         };
         let preset = strength.preset();
 
         let frame_bytes = u64::from(width) * u64::from(height) * u64::from(channels) * WORD_BYTES;
-        let blocks = u64::from(grid.blocks_x) * u64::from(grid.blocks_y);
-        let flow_slice_bytes = grid.mv_field_bytes_per_neighbour();
-        let flow_copy_bytes = blocks * 2 * WORD_BYTES;
-        let conf_slice_bytes = grid.confidence_bytes_per_neighbour();
-        let conf_copy_bytes = blocks * WORD_BYTES;
-        let flags_slice_bytes = grid.align.pad_bytes(WORD_BYTES);
+        let mv_set_bytes = u64::from(neighbours) * u64::from(mv_stride) * WORD_BYTES;
+        let conf_set_bytes = u64::from(neighbours) * u64::from(conf_stride) * WORD_BYTES;
+        let slots_bytes = (u64::from(neighbours) * WORD_BYTES).max(WORD_BYTES);
 
-        let saved_flow = client.alloc((u64::from(ring_frames) * flow_slice_bytes).max(WORD_BYTES))?;
-        let saved_conf = client.alloc((u64::from(ring_frames) * conf_slice_bytes).max(WORD_BYTES))?;
-        let saved_flags = client.alloc((u64::from(ring_frames) * flags_slice_bytes).max(WORD_BYTES))?;
+        let frames = client.alloc((u64::from(ring_frames) * frame_bytes).max(WORD_BYTES))?;
+        let vectors = client.alloc((u64::from(ring_frames) * mv_set_bytes).max(WORD_BYTES))?;
+        let confidence = client.alloc((u64::from(ring_frames) * conf_set_bytes).max(WORD_BYTES))?;
+        let neighbour_slots = client.alloc(slots_bytes)?;
         let output_0 = client.alloc(frame_bytes.max(WORD_BYTES))?;
         let output_1 = client.alloc(frame_bytes.max(WORD_BYTES))?;
 
         Ok(Self {
             geom,
             preset,
-            ring_frames,
-            flow_slice_bytes,
-            flow_copy_bytes,
-            conf_slice_bytes,
-            conf_copy_bytes,
-            flags_slice_bytes,
-            saved_flow,
-            saved_conf,
-            saved_flags,
-            saved_sigma: vec![0.0_f32; ring_frames as usize],
+            temporal_radius,
+            frame_bytes,
+            mv_set_bytes,
+            conf_set_bytes,
+            frames,
+            vectors,
+            confidence,
+            neighbour_slots,
             outputs: [output_0, output_1],
             next_output_slot: 0,
-            has_history: false,
+            saved_sigma: vec![0.0_f32; ring_frames as usize],
+            saved_neighbour_frames: vec![vec![None; neighbours as usize]; ring_frames as usize],
+            ready_frames: VecDeque::with_capacity(ring_frames as usize),
+            resident_range: None,
         })
     }
 
-    /// Saves the direct 1-step backward flow, confidence, pair flags, and noise sigma for `ring_slot`.
-    pub(crate) fn save_backward_flow(
+    /// Saves the centre frame's composed sub-pixel flow fields, confidence planes, deduplicated
+    /// in-radius neighbour stream frame IDs, and noise sigma into `stream_frame % ring_frames`.
+    pub(crate) fn save_fields(
         &mut self,
         client: &GpuClient,
-        ring_slot: u32,
-        backward: &BackwardFlow,
+        stream_frame: u32,
+        subpixel_mv: &GpuBuffer,
+        confidence: &GpuBuffer,
+        neighbour_frames: &[u32],
         sigma_est: f32,
     ) -> Result<(), GpuError> {
-        debug_assert!(
-            ring_slot < self.ring_frames,
-            "ring_slot {ring_slot} outside ring_frames {}",
-            self.ring_frames
-        );
+        let slot = (stream_frame % self.geom.ring_frames) as usize;
+        self.saved_sigma[slot] = sigma_est;
 
-        self.saved_sigma[ring_slot as usize] = sigma_est;
+        let entry = &mut self.saved_neighbour_frames[slot];
+        entry.fill(None);
+        for (nb_idx, &nb_frame) in neighbour_frames.iter().take(entry.len()).enumerate() {
+            let in_radius =
+                nb_frame != stream_frame && nb_frame.abs_diff(stream_frame) <= self.temporal_radius;
+            let unique = !entry[..nb_idx].contains(&Some(nb_frame));
+            if in_radius && unique {
+                entry[nb_idx] = Some(nb_frame);
+            }
+        }
 
-        let slot = u64::from(ring_slot);
-        let flow_src = backward.flow.range(0, self.flow_copy_bytes);
-        let flow_dst = self
-            .saved_flow
-            .range(slot * self.flow_slice_bytes, self.flow_copy_bytes);
-        client.copy_range(flow_src, flow_dst)?;
+        if self.geom.neighbours > 0 {
+            let slot_u64 = slot as u64;
+            let mv_src = subpixel_mv.range(0, self.mv_set_bytes);
+            let mv_dst = self
+                .vectors
+                .range(slot_u64 * self.mv_set_bytes, self.mv_set_bytes);
+            client.copy_range(mv_src, mv_dst)?;
 
-        let conf_src = backward.confidence.range(0, self.conf_copy_bytes);
-        let conf_dst = self
-            .saved_conf
-            .range(slot * self.conf_slice_bytes, self.conf_copy_bytes);
-        client.copy_range(conf_src, conf_dst)?;
+            let conf_src = confidence.range(0, self.conf_set_bytes);
+            let conf_dst = self
+                .confidence
+                .range(slot_u64 * self.conf_set_bytes, self.conf_set_bytes);
+            client.copy_range(conf_src, conf_dst)?;
+        }
 
-        let flags_src = backward.pair_flags.range(0, WORD_BYTES);
-        let flags_dst = self.saved_flags.range(slot * self.flags_slice_bytes, WORD_BYTES);
-        client.copy_range(flags_src, flags_dst)
+        Ok(())
     }
 
-    /// Applies one recursive IIR stabilisation step to `denoised` using saved flow at `ring_slot`.
-    pub(crate) fn stabilise_frame(
+    /// Copies one denoised frame into the `2R + 1` ring and queues it for stabilised emission.
+    pub(crate) fn push_denoised(
         &mut self,
         client: &GpuClient,
-        ring_slot: u32,
-        denoised: &GpuBuffer,
-    ) -> Result<GpuBuffer, GpuError> {
-        debug_assert!(
-            ring_slot < self.ring_frames,
-            "ring_slot {ring_slot} outside ring_frames {}",
-            self.ring_frames
-        );
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        self.store_denoised(client, stream_frame, frame)?;
+        self.ready_frames.push_back(stream_frame);
+        Ok(())
+    }
 
-        let slot = u64::from(ring_slot);
+    /// Copies one priming denoised frame into the `2R + 1` ring without queueing it for emission.
+    pub(crate) fn push_priming_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        self.store_denoised(client, stream_frame, frame)
+    }
+
+    fn store_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        let slot = u64::from(stream_frame % self.geom.ring_frames);
+        let src = frame.range(0, self.frame_bytes);
+        let dst = self.frames.range(slot * self.frame_bytes, self.frame_bytes);
+        client.copy_range(src, dst)?;
+
+        let ring_span = self.geom.ring_frames - 1;
+        self.resident_range = Some(match self.resident_range {
+            None => (stream_frame, stream_frame),
+            Some((old_min, old_max)) => {
+                let new_max = old_max.max(stream_frame);
+                let new_min = old_min.max(new_max.saturating_sub(ring_span));
+                (new_min, new_max)
+            },
+        });
+
+        Ok(())
+    }
+
+    /// Whether the oldest queued frame has all `R` future denoised neighbours resident.
+    pub(crate) fn can_emit(&self) -> bool {
+        self.ready_frames.len() > self.temporal_radius as usize
+    }
+
+    /// Number of denoised frames currently queued for stabilised emission.
+    pub(crate) fn pending_len(&self) -> usize {
+        self.ready_frames.len()
+    }
+
+    /// Runs the symmetric multi-frame FIR kernel for the oldest queued frame and returns its
+    /// stream frame ID and output buffer.
+    pub(crate) fn stabilise_next(
+        &mut self,
+        client: &GpuClient,
+    ) -> Result<Option<(u32, GpuBuffer)>, GpuError> {
+        let Some(stream_frame) = self.ready_frames.pop_front() else {
+            return Ok(None);
+        };
+
+        let centre_slot = stream_frame % self.geom.ring_frames;
+        let slot_usize = centre_slot as usize;
+        let neighbours = self.geom.neighbours as usize;
+        let mut slots = [u32::MAX; MAX_NEIGHBOURS as usize];
+
+        if let Some((min_res, max_res)) = self.resident_range {
+            for (nb_idx, entry) in self.saved_neighbour_frames[slot_usize]
+                .iter()
+                .take(neighbours)
+                .enumerate()
+            {
+                if let Some(nb_frame) = *entry
+                    && nb_frame >= min_res
+                    && nb_frame <= max_res
+                {
+                    slots[nb_idx] = nb_frame % self.geom.ring_frames;
+                }
+            }
+        }
+
+        if neighbours > 0 {
+            client.write_small(&self.neighbour_slots, &slots[..neighbours])?;
+        }
+
         let out_slot = self.next_output_slot;
-        let hist_slot = 1 - out_slot;
+        self.next_output_slot = 1 - out_slot;
 
-        let flow_range = self
-            .saved_flow
-            .range(slot * self.flow_slice_bytes, self.flow_slice_bytes);
-        let conf_range = self
-            .saved_conf
-            .range(slot * self.conf_slice_bytes, self.conf_slice_bytes);
-        let flags_range = self.saved_flags.range(slot * self.flags_slice_bytes, WORD_BYTES);
+        let slot_u64 = u64::from(centre_slot);
+        let mv_range = if self.geom.neighbours > 0 {
+            self.vectors
+                .range(slot_u64 * self.mv_set_bytes, self.mv_set_bytes)
+        } else {
+            self.vectors.range(0, WORD_BYTES)
+        };
+        let conf_range = if self.geom.neighbours > 0 {
+            self.confidence
+                .range(slot_u64 * self.conf_set_bytes, self.conf_set_bytes)
+        } else {
+            self.confidence.range(0, WORD_BYTES)
+        };
+        let slots_range = if self.geom.neighbours > 0 {
+            self.neighbour_slots
+                .range(0, u64::from(self.geom.neighbours) * WORD_BYTES)
+        } else {
+            self.neighbour_slots.range(0, WORD_BYTES)
+        };
 
-        let sigma_est = self.saved_sigma[ring_slot as usize];
+        let sigma_est = self.saved_sigma[slot_usize];
 
-        launch_stabilise_iir(
+        launch_stabilise_fir(
             client,
             &self.geom,
             self.preset,
             sigma_est,
-            self.has_history,
-            StabiliseIirBindings {
-                denoised: denoised.whole(),
-                history: self.outputs[hist_slot].whole(),
-                backward_flow: flow_range,
+            centre_slot,
+            StabiliseFirBindings {
+                frames: self.frames.whole(),
+                subpixel_mv: mv_range,
                 confidence: conf_range,
-                pair_flags: flags_range,
+                neighbour_slots: slots_range,
                 output: self.outputs[out_slot].whole(),
             },
         )?;
 
-        self.has_history = true;
-        self.next_output_slot = hist_slot;
-
-        Ok(self.outputs[out_slot].clone())
+        Ok(Some((stream_frame, self.outputs[out_slot].clone())))
     }
 
-    /// Drops history state while keeping all GPU buffer allocations.
+    /// Drops stream state while keeping all GPU buffer allocations.
     pub(crate) fn reset(&mut self) {
-        self.saved_sigma.fill(0.0);
+        self.ready_frames.clear();
+        self.resident_range = None;
         self.next_output_slot = 0;
-        self.has_history = false;
+        self.saved_sigma.fill(0.0);
+        for entry in &mut self.saved_neighbour_frames {
+            entry.fill(None);
+        }
     }
 }

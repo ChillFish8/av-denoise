@@ -1,7 +1,11 @@
 mod collab_pass;
 mod grain;
+mod stabilise;
+
+use std::collections::VecDeque;
 
 use self::grain::{grain_buffer_sizes, grain_planes};
+use self::stabilise::StabilisedTail;
 #[cfg(any(test, feature = "bench-api"))]
 use super::params::MotionSnapshot;
 use super::params::Nl4dParams;
@@ -24,7 +28,6 @@ use crate::front::{BufferSize, FrameFront, FrontParams, MotionChroma, RingView, 
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::grain::export::{GrainExport, LastFields};
 use crate::grain::{GrainChunk, GrainGeometry};
-use crate::motion::flow::ring::BackwardFlow;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 #[cfg(test)]
@@ -123,6 +126,10 @@ pub struct Nl4dDenoiser {
     grain: Option<GrainExport>,
     /// Post-denoising temporal stabiliser, present when stabilisation is enabled on a real pass.
     pub(super) stabiliser: Option<Stabiliser>,
+    /// Delay queue mirroring `Stabiliser`'s `+R` latency for `guides_only` lockstep emission.
+    pub(super) guides_stabilise_delay: Option<VecDeque<u32>>,
+    /// Incremental tail drain state when stabilisation is enabled.
+    stabilised_tail: Option<StabilisedTail>,
     /// Whether passes run only the front's motion and noise machinery and scatter nothing.
     pub(super) guides_only: bool,
 }
@@ -149,19 +156,12 @@ pub(crate) fn buffer_sizes(
     );
     let mut buffers = front.buffers;
 
-    if params.grain_data && !reads_luma_motion && params.temporal_radius > 0 {
+    if (params.grain_data || params.stabilize.is_some()) && !reads_luma_motion && params.temporal_radius > 0 {
         let align = StorageAlign::from_gpu_client(client);
         let grid = fine_motion_ctx(width, height, 0, align);
         let neighbours = 2 * u64::from(params.temporal_radius);
         let subpixel = neighbours.checked_mul(u64::from(grid.mv_stride()));
         buffers.push(("gathered subpixel motion field", subpixel));
-    }
-
-    if params.stabilize.is_some() && !reads_luma_motion && params.temporal_radius > 0 {
-        let align = StorageAlign::from_gpu_client(client);
-        let grid = fine_motion_ctx(width, height, 0, align);
-        let backward_words = BackwardFlow::memory_bytes(&grid) / WORD_BYTES;
-        buffers.push(("backward flow", Some(backward_words)));
     }
 
     if params.stabilize.is_some() {
@@ -323,12 +323,8 @@ impl Nl4dDenoiser {
             None
         };
 
-        if !guides_only && params.grain_data {
+        if !guides_only && (params.grain_data || params.stabilize.is_some()) {
             front.set_subpixel_fields(true)?;
-        }
-
-        if !guides_only && params.stabilize.is_some() {
-            front.set_backward_flow(true)?;
         }
 
         let stabiliser = match params.stabilize {
@@ -347,6 +343,8 @@ impl Nl4dDenoiser {
             },
             _ => None,
         };
+        let guides_stabilise_delay = (guides_only && params.stabilize.is_some())
+            .then(|| VecDeque::with_capacity(ring_frames as usize));
 
         let accum_scale = cross_frame_accum_scale(params.spatial_radius, params.temporal_radius);
 
@@ -383,6 +381,8 @@ impl Nl4dDenoiser {
             last_fields: None,
             grain,
             stabiliser,
+            guides_stabilise_delay,
+            stabilised_tail: None,
             guides_only,
         })
     }
@@ -426,8 +426,8 @@ impl Nl4dDenoiser {
         Ok(Some(CompletedRegion { slot, next }))
     }
 
-    /// Normalises a finished region into the next output slot, measures grain on the unstabilised
-    /// output, and applies the IIR temporal stabiliser when enabled.
+    /// Normalises a finished region into the next output slot and measures grain on the
+    /// unstabilised output.
     pub(crate) fn read_region(&mut self, region: CompletedRegion) -> Result<GpuBuffer, anyhow::Error> {
         let client = self.front.client().clone();
         let (buffer, output_slot) = timed(&client, self, move |denoiser| {
@@ -435,38 +435,7 @@ impl Nl4dDenoiser {
         })?;
         self.measure_grain(region.slot, region.next, output_slot)?;
 
-        if self.stabiliser.is_some() {
-            let emit_client = client.clone();
-            let stabilised = timed(&client, self, move |denoiser| {
-                let stabiliser = denoiser.stabiliser.as_mut().expect("stabiliser present");
-                stabiliser.stabilise_frame(&emit_client, region.slot, &buffer)
-            })?;
-            return Ok(stabilised);
-        }
-
         Ok(buffer)
-    }
-
-    /// Runs a priming pass during context ingestion and updates the IIR stabiliser history
-    /// without measuring grain or queueing an emission.
-    pub(crate) fn prime_stabiliser_pass(&mut self) -> Result<(), anyhow::Error> {
-        let Some(region) = self.submit_passes()? else {
-            return Ok(());
-        };
-
-        if self.stabiliser.is_some() {
-            let client = self.front.client().clone();
-            let (buffer, _) = timed(&client, self, move |denoiser| {
-                denoiser.normalise_region(region.slot)
-            })?;
-            let stabilise_client = client.clone();
-            timed(&client, self, move |denoiser| {
-                let stabiliser = denoiser.stabiliser.as_mut().expect("stabiliser present");
-                stabiliser.stabilise_frame(&stabilise_client, region.slot, &buffer)
-            })?;
-        }
-
-        Ok(())
     }
 
     #[cfg(any(test, feature = "bench-api"))]
@@ -553,7 +522,7 @@ impl Nl4dDenoiser {
 
     /// Runs the front end's motion and noise machinery for a pass centred on logical position
     /// `centre`.
-    fn machinery_at(&mut self, centre: u32) -> Result<RingView, anyhow::Error> {
+    pub(super) fn machinery_at(&mut self, centre: u32) -> Result<RingView, anyhow::Error> {
         let view = self.front.submit_machinery(centre)?;
         let view = view.expect("the ring is full whenever a pass runs");
 
@@ -587,7 +556,7 @@ impl Nl4dDenoiser {
         let drained = (completed - already_completed) as usize;
         let tail = self.tail_region_count(released + held, passes);
 
-        drained + tail
+        drained + tail + self.stabiliser_pending_len()
     }
 
     fn drained_pass_count(&self, released: usize, held: usize) -> u32 {
@@ -677,6 +646,12 @@ impl Nl4dDenoiser {
         if let Some(stabiliser) = self.stabiliser.as_mut() {
             stabiliser.reset();
         }
+
+        if let Some(delay) = self.guides_stabilise_delay.as_mut() {
+            delay.clear();
+        }
+
+        self.stabilised_tail = None;
     }
 
     /// Reads the motion field and confidence the last pass gave the collaborative kernel.
@@ -792,7 +767,7 @@ impl Nl4dDenoiser {
         self.f16_search
     }
 
-    fn flush_target(&self) -> usize {
+    pub(super) fn flush_target(&self) -> usize {
         let real_pushes = self.front.real_pushes();
         self.tail_region_count(real_pushes, self.passes_run)
     }
@@ -809,7 +784,7 @@ impl Nl4dDenoiser {
         unread - context as usize
     }
 
-    fn normalise_region(&mut self, region_slot: u32) -> Result<(GpuBuffer, usize), GpuError> {
+    pub(super) fn normalise_region(&mut self, region_slot: u32) -> Result<(GpuBuffer, usize), GpuError> {
         let client = self.front.client();
         let channels = self.channels.count();
         let pixels = self.width * self.height;

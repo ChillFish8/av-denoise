@@ -237,57 +237,57 @@ fn stabilize_strength_presets_match_spec() {
             0.30_f32,
             0.15_f32 / 0.30_f32,
             1.00_f32 / 255.0_f32,
-            1.75_f32 / 255.0_f32,
+            1.80_f32 / 255.0_f32,
             0.16_f32,
-            0.60_f32,
+            0.55_f32,
         ),
         (
             StabilizeStrength::Low,
             0.45_f32,
             0.22_f32 / 0.45_f32,
-            1.35_f32 / 255.0_f32,
-            2.35_f32 / 255.0_f32,
-            0.22_f32,
-            0.50_f32,
+            1.40_f32 / 255.0_f32,
+            2.50_f32 / 255.0_f32,
+            0.24_f32,
+            0.45_f32,
         ),
         (
             StabilizeStrength::Medium,
             0.60_f32,
             0.28_f32 / 0.60_f32,
-            1.75_f32 / 255.0_f32,
-            3.00_f32 / 255.0_f32,
-            0.28_f32,
-            0.40_f32,
+            1.85_f32 / 255.0_f32,
+            3.25_f32 / 255.0_f32,
+            0.32_f32,
+            0.35_f32,
         ),
         (
             StabilizeStrength::High,
             0.72_f32,
             0.32_f32 / 0.72_f32,
-            2.25_f32 / 255.0_f32,
-            3.75_f32 / 255.0_f32,
-            0.36_f32,
-            0.30_f32,
+            2.35_f32 / 255.0_f32,
+            4.05_f32 / 255.0_f32,
+            0.42_f32,
+            0.25_f32,
         ),
         (
             StabilizeStrength::VeryHigh,
-            0.82_f32,
-            0.35_f32 / 0.82_f32,
-            2.75_f32 / 255.0_f32,
-            4.50_f32 / 255.0_f32,
-            0.44_f32,
-            0.25_f32,
+            0.85_f32,
+            0.35_f32 / 0.85_f32,
+            2.90_f32 / 255.0_f32,
+            4.85_f32 / 255.0_f32,
+            0.52_f32,
+            0.20_f32,
         ),
     ];
 
     let presets: Vec<_> = expected
         .iter()
         .map(
-            |&(strength, alpha_max, detail_min_weight, th_mad_min, th_mad_max, sigma_scale, conf_floor)| {
+            |&(strength, max_blend, detail_min_weight, th_mad_min, th_mad_max, sigma_scale, conf_floor)| {
                 let preset = strength.preset();
                 assert!(
-                    (preset.alpha_max - alpha_max).abs() < f32::EPSILON,
-                    "{strength:?} alpha_max: got {}, want {alpha_max}",
-                    preset.alpha_max
+                    (preset.max_blend - max_blend).abs() < f32::EPSILON,
+                    "{strength:?} max_blend: got {}, want {max_blend}",
+                    preset.max_blend
                 );
                 assert!(
                     (preset.detail_min_weight - detail_min_weight).abs() < 1e-6,
@@ -320,9 +320,9 @@ fn stabilize_strength_presets_match_spec() {
         .collect();
 
     for pair in presets.windows(2) {
-        assert!(pair[0].alpha_max < pair[1].alpha_max);
+        assert!(pair[0].max_blend < pair[1].max_blend);
         assert!(
-            pair[0].alpha_max * pair[0].detail_min_weight < pair[1].alpha_max * pair[1].detail_min_weight
+            pair[0].max_blend * pair[0].detail_min_weight < pair[1].max_blend * pair[1].detail_min_weight
         );
         assert!(pair[0].th_mad_min < pair[1].th_mad_min);
         assert!(pair[0].th_mad_max < pair[1].th_mad_max);

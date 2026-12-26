@@ -129,7 +129,6 @@ fn luma_motion_reader_sizes_match_the_allocations() {
         FOUR_TWO_ZERO,
         reading_slots,
         false,
-        false,
     )
     .expect("build luma motion ring");
     let shared = SharedMotion {

@@ -368,21 +368,9 @@ pub(crate) fn build_luma_motion_ring(
     let reading_slots = lookahead_frames(radius);
     let subpixel = matches!(
         chroma_pass,
-        PassSpec::Nl4d { options, .. } if options.grain_data
+        PassSpec::Nl4d { options, .. } if options.grain_data || options.stabilize.is_some()
     );
-    let backward_flow = matches!(
-        chroma_pass,
-        PassSpec::Nl4d { options, .. } if options.stabilize.is_some()
-    );
-    let ring = LumaMotionRing::new(
-        client,
-        &grid,
-        radius,
-        subsampling,
-        reading_slots,
-        subpixel,
-        backward_flow,
-    )?;
+    let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots, subpixel)?;
 
     Ok(Some(ring))
 }

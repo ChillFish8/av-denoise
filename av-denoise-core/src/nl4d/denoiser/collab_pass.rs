@@ -62,11 +62,23 @@ impl Nl4dDenoiser {
         let centre_frame = self.front.slot_frame(centre_slot);
         let sigma_est = self.pass_stabilise_sigma();
         if let Some(stabiliser) = self.stabiliser.as_mut() {
-            let backward = view
-                .backward_flow
+            let neighbour_frames: Vec<u32> = view
+                .neighbour_slots
+                .iter()
+                .map(|&slot| self.front.slot_frame(slot))
+                .collect();
+            let subpixel_mv = view
+                .subpixel_mv
                 .as_ref()
-                .expect("stabilisation enables backward flow fields");
-            stabiliser.save_backward_flow(&client, centre_slot, backward, sigma_est)?;
+                .expect("stabilisation enables subpixel motion fields");
+            stabiliser.save_fields(
+                &client,
+                centre_frame,
+                subpixel_mv,
+                &view.confidence,
+                &neighbour_frames,
+                sigma_est,
+            )?;
         }
 
         let history = self.front.reading_history();

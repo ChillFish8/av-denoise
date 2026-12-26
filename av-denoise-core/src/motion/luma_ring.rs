@@ -18,22 +18,21 @@ use super::flow::compose::{
     OffsetMode,
     compose_lags,
 };
-use super::flow::ring::{BackwardFlow, FlowRingBuffers, FlowRingLayout};
+use super::flow::ring::{FlowRingBuffers, FlowRingLayout};
 use super::pass::grid::PassGrid;
 use super::pass::ring::{PAIR_STATS_WORDS, lag_slice};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 
 /// The luma pass's motion fields mapped onto the chroma block grid.
 ///
-/// The luma pass maps its window fields, confidence, and optional sub-pixel / backward-flow
-/// fields into the slot of the centre stream frame, and the chroma pass reads them back. Each
-/// held look-ahead frame also has a reading slot for the motion its noise reading follows. Each
-/// slot carries a frame tag so a read never returns another frame's fields.
+/// The luma pass maps its window fields, confidence, and optional sub-pixel fields into the slot
+/// of the centre stream frame, and the chroma pass reads them back. Each held look-ahead frame
+/// also has a reading slot for the motion its noise reading follows. Each slot carries a frame
+/// tag so a read never returns another frame's fields.
 #[derive(Clone)]
 pub(crate) struct LumaMotionRing {
     fields: Arc<[GpuBuffer]>,
     subpixel_fields: Option<Arc<[GpuBuffer]>>,
-    backward_flows: Option<Arc<[BackwardFlow]>>,
     confidence: Arc<[GpuBuffer]>,
     confidence_stride: u32,
     readings: Arc<[GpuBuffer]>,
@@ -162,7 +161,6 @@ impl SharedScenePass {
 /// The stream frame each slot holds, `None` for an empty slot.
 struct Tags {
     window: Vec<Option<u32>>,
-    backward_flow: Vec<Option<u32>>,
     readings: Vec<Option<u32>>,
     scene_passes: Vec<Option<(u64, SharedScenePass)>>,
 }
@@ -181,8 +179,7 @@ impl LumaMotionRing {
     /// A ring on the chroma motion pass `grid` over a window `temporal_radius` either side, with
     /// `reading_slots` reading slots.
     ///
-    /// When `subpixel` is true, allocates a `2R`-neighbour sub-pixel motion field ring. When
-    /// `backward_flow` is true, allocates a `2R + 1`-slot direct 1-step [BackwardFlow] ring.
+    /// When `subpixel` is true, allocates a `2R`-neighbour sub-pixel motion field ring.
     pub(crate) fn new(
         client: &GpuClient,
         grid: &MotionCtx,
@@ -190,7 +187,6 @@ impl LumaMotionRing {
         subsampling: Subsampling,
         reading_slots: u32,
         subpixel: bool,
-        backward_flow: bool,
     ) -> Result<Self, GpuError> {
         let slots = 2 * temporal_radius + 1;
         let neighbours = u64::from(2 * temporal_radius);
@@ -206,22 +202,12 @@ impl LumaMotionRing {
         } else {
             None
         };
-        let backward_flows = if backward_flow {
-            let mut flows = Vec::with_capacity(slots as usize);
-            for _ in 0..slots {
-                flows.push(BackwardFlow::allocate(client, grid)?);
-            }
-            Some(Arc::from(flows))
-        } else {
-            None
-        };
         let confidence = alloc_slots(client, slots, confidence_bytes)?;
         let readings = alloc_slots(client, reading_slots, reading_bytes)?;
         let reading_stats = alloc_slots(client, reading_slots, stats_bytes)?;
 
         let tags = Tags {
             window: vec![None; slots as usize],
-            backward_flow: vec![None; slots as usize],
             readings: vec![None; reading_slots as usize],
             scene_passes: vec![None; reading_slots as usize],
         };
@@ -229,7 +215,6 @@ impl LumaMotionRing {
         Ok(Self {
             fields,
             subpixel_fields,
-            backward_flows,
             confidence,
             confidence_stride: grid.conf_stride(),
             readings,
@@ -243,11 +228,6 @@ impl LumaMotionRing {
     /// Whether this ring allocates and maps `2R`-neighbour sub-pixel motion fields.
     pub(crate) fn has_subpixel(&self) -> bool {
         self.subpixel_fields.is_some()
-    }
-
-    /// Whether this ring allocates and maps direct 1-step [BackwardFlow] fields.
-    pub(crate) fn has_backward_flow(&self) -> bool {
-        self.backward_flows.is_some()
     }
 
     /// The chroma subsampling of the ring.
@@ -331,67 +311,6 @@ impl LumaMotionRing {
         };
 
         holds_frame.then(|| self.fields[index].clone())
-    }
-
-    /// Maps one luma 1-step [BackwardFlow] onto the chroma grid in the slot of `centre_frame`.
-    pub(crate) fn share_backward_flow(
-        &self,
-        client: &GpuClient,
-        luma_bwd: &BackwardFlow,
-        luma_grid: &MotionCtx,
-        centre_frame: u32,
-    ) -> Result<(), GpuError> {
-        let Some(flows) = self.backward_flows.as_ref() else {
-            return Ok(());
-        };
-
-        let index = self.slot_index(centre_frame);
-        let dst = &flows[index];
-        let luma = FieldLayout::window(luma_grid);
-        let chroma = self.window;
-
-        map_luma_subpixel(
-            client,
-            &luma_bwd.flow,
-            luma,
-            &dst.flow,
-            chroma,
-            self.subsampling,
-            1,
-        )?;
-
-        let luma_planes = ConfidencePlanes {
-            planes: &luma_bwd.confidence,
-            layout: luma,
-            stride: luma_grid.conf_stride(),
-        };
-        let chroma_planes = ConfidencePlanes {
-            planes: &dst.confidence,
-            layout: chroma,
-            stride: self.confidence_stride,
-        };
-        map_luma_confidence(client, luma_planes, chroma_planes, self.subsampling, 1)?;
-        client.copy_range(
-            luma_bwd.pair_flags.range(0, WORD_BYTES),
-            dst.pair_flags.range(0, WORD_BYTES),
-        )?;
-
-        let mut tags = self.lock_tags();
-        tags.backward_flow[index] = Some(centre_frame);
-
-        Ok(())
-    }
-
-    /// Reads the mapped 1-step [BackwardFlow] of `centre_frame`, or `None` if absent.
-    pub(crate) fn read_backward_flow(&self, centre_frame: u32) -> Option<BackwardFlow> {
-        let flows = self.backward_flows.as_ref()?;
-        let index = self.slot_index(centre_frame);
-        let holds_frame = {
-            let tags = self.lock_tags();
-            tags.backward_flow[index] == Some(centre_frame)
-        };
-
-        holds_frame.then(|| flows[index].clone())
     }
 
     /// The reading slot of stream frame `frame`, tagged for it, for the luma pass to write the
@@ -522,7 +441,6 @@ impl LumaMotionRing {
     pub(crate) fn clear(&self) {
         let mut tags = self.lock_tags();
         tags.window.fill(None);
-        tags.backward_flow.fill(None);
         tags.readings.fill(None);
         tags.scene_passes.fill(None);
     }
