@@ -11,7 +11,7 @@ use crate::testing::test_gpu_client;
     clippy::too_many_arguments,
     reason = "test helper dispatches the single IIR kernel and reads back output"
 )]
-fn run_gpu_iir(
+pub(super) fn run_gpu_iir(
     width: u32,
     height: u32,
     channels: u32,
