@@ -410,6 +410,35 @@ pub(super) fn ar_rho_lag1(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> f64 {
     0.5 * (rx + ry) / r0.max(1e-12)
 }
 
+/// Spectral resonance peak ratio `max(S(omega)) / mean(S(omega))` on a 64x64 frequency grid.
+pub(super) fn ar_peak_ratio(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> f64 {
+    let scale = (1u32 << ar_shift) as f64;
+    let weights: Vec<f64> = coeffs.iter().map(|&coeff| coeff as f64 / scale).collect();
+    let grid = 64usize;
+    let mut sum_power = 0.0_f64;
+    let mut max_power = 0.0_f64;
+    for ky in 0..grid {
+        let wy = 2.0 * PI * ky as f64 / grid as f64;
+        for kx in 0..grid {
+            let wx = 2.0 * PI * kx as f64 / grid as f64;
+            let mut real_part = 1.0_f64;
+            let mut imag_part = 0.0_f64;
+            for (&(dy, dx), &weight) in AR_OFFSETS.iter().zip(&weights) {
+                let angle = wy * dy as f64 + wx * dx as f64;
+                real_part -= weight * angle.cos();
+                imag_part -= weight * angle.sin();
+            }
+            let power = 1.0 / (real_part * real_part + imag_part * imag_part).max(1e-12);
+            sum_power += power;
+            if power > max_power {
+                max_power = power;
+            }
+        }
+    }
+    let mean_power = sum_power / (grid * grid) as f64;
+    max_power / mean_power.max(1e-12)
+}
+
 pub(super) fn median(values: &[f64]) -> f64 {
     if values.is_empty() {
         return 0.0;

@@ -1,6 +1,19 @@
 use std::f64::consts::PI;
 
-use av_denoise::{FitOptions, GrainMode, Planes, StaticGrain, build_table};
+use av_denoise::grain::CpuSeedScorer;
+use av_denoise::{
+    ClosedLoopFitter,
+    FitOptions,
+    GrainChunk,
+    GrainMode,
+    Planes,
+    RefineOptions,
+    SceneGrain,
+    StaticGrain,
+    UnitMeasurement,
+    build_table,
+    format_table,
+};
 
 use super::harness::{
     CH,
@@ -8,6 +21,7 @@ use super::harness::{
     HEIGHT,
     Rng,
     WIDTH,
+    ar_peak_ratio,
     ar_rho_lag1,
     ar1_2d_field,
     decoded_sy_knot_sigmas,
@@ -270,5 +284,159 @@ fn mixed_frozen_and_fresh_dual_layer_grain_recovers_total_strength() {
         err.abs() <= 0.15,
         "dual-layer grain strength under-read: got {decoded:.3}c vs {expected_total:.3}c (err={:+.1}%)",
         err * 100.0
+    );
+}
+
+#[test]
+fn fine_white_frozen_grain_over_textured_painted_bg_avoids_spat_streak_contamination() {
+    let mut rng = Rng::new(0xF007);
+    let cb = vec![128.0_f64; CW * CH];
+    let cr = vec![128.0_f64; CW * CH];
+
+    let mut painted_bg = vec![0.0_f64; WIDTH * HEIGHT];
+    for row in 0..HEIGHT {
+        for col in 0..WIDTH {
+            let diag_plus = 2.0 * PI * (col + row) as f64 / 40.0;
+            let diag_minus = 2.0 * PI * (col as f64 - row as f64) / 64.0;
+            painted_bg[row * WIDTH + col] = 120.0 + 4.5 * diag_plus.sin() + 2.5 * diag_minus.cos();
+        }
+    }
+
+    let sigma_frozen = 0.7_f64;
+    let sigma_fresh = 0.5_f64;
+    let frozen_field: Vec<f64> = (0..WIDTH * HEIGHT).map(|_| sigma_frozen * rng.normal()).collect();
+
+    let mut clip = Vec::with_capacity(36);
+    for _ in 0..36 {
+        let luma: Vec<f64> = painted_bg
+            .iter()
+            .zip(&frozen_field)
+            .map(|(&bg, &frozen_val)| bg + frozen_val + sigma_fresh * rng.normal())
+            .collect();
+        clip.push(quantize_planes(&luma, &cb, &cr, false));
+    }
+
+    let res = run_scene(&clip, false);
+    assert!(!res.entries.is_empty(), "expected non-empty grain table");
+    let entry = &res.entries[0];
+
+    let rho1 = ar_rho_lag1(&entry.cy, entry.ar_shift);
+    assert!(
+        rho1 < 0.15,
+        "painted diagonal background contaminated AR lag-1 rho1={rho1:.4} (expected < 0.15)"
+    );
+
+    let peak_ratio = ar_peak_ratio(&entry.cy, entry.ar_shift);
+    assert!(
+        peak_ratio <= 4.0,
+        "painted diagonal background produced streaky peak_ratio={peak_ratio:.3} (expected <= 4.0)"
+    );
+
+    let true_sigma = sigma_frozen.hypot(sigma_fresh);
+    let decoded = interp_sy_sigma(&decoded_sy_knot_sigmas(entry), 120);
+    assert!(
+        decoded <= 1.6 * true_sigma,
+        "painted background overboosted strength: decoded={decoded:.3}c vs 1.6 * {true_sigma:.3}c"
+    );
+}
+
+#[test]
+fn dark_shadow_8bit_scene_preserves_midtone_coarse_ar_clumping() {
+    let mut rng = Rng::new(0xF008);
+    let cb = vec![128.0_f64; CW * CH];
+    let cr = vec![128.0_f64; CW * CH];
+
+    let mut clip = Vec::with_capacity(36);
+    for _ in 0..36 {
+        let grain = ar1_2d_field(WIDTH, HEIGHT, 0.55, &mut rng);
+        let mut luma = vec![0.0_f64; WIDTH * HEIGHT];
+        for row in 0..HEIGHT {
+            let (base_luma, sigma) = if row < 192 { (26.0, 0.80) } else { (128.0, 2.00) };
+            for col in 0..WIDTH {
+                let idx = row * WIDTH + col;
+                luma[idx] = base_luma + sigma * grain[idx];
+            }
+        }
+        clip.push(quantize_planes(&luma, &cb, &cr, false));
+    }
+
+    let res = run_scene(&clip, false);
+    assert!(!res.entries.is_empty(), "expected non-empty grain table");
+    let rho1 = ar_rho_lag1(&res.entries[0].cy, res.entries[0].ar_shift);
+    assert!(
+        rho1 >= 0.44,
+        "8-bit dark-shadow scene diluted midtone coarse AR: rho1={rho1:.4} (expected >= 0.44)"
+    );
+}
+
+#[test]
+fn clean_denoised_dark_clip_pass0_does_not_zero_shadow_knot0() {
+    let cb = vec![128.0_f64; CW * CH];
+    let cr = vec![128.0_f64; CW * CH];
+    let mut clean_luma = vec![24.0_f64; WIDTH * HEIGHT];
+    for row in 205..HEIGHT {
+        for col in 0..WIDTH {
+            clean_luma[row * WIDTH + col] = 96.0;
+        }
+    }
+    let clean_frame = quantize_planes(&clean_luma, &cb, &cr, false);
+    let clip: Vec<Planes> = (0..24).map(|_| clean_frame.clone()).collect();
+
+    let mut luma_histogram = [0_u64; 256];
+    for frame in &clip {
+        for &sample in &frame.y {
+            luma_histogram[usize::from(sample)] += 1;
+        }
+    }
+
+    let res = run_scene(&clip, false);
+    let frame_sigmas: [f32; 6] = [
+        2.40 / 255.0,
+        0.30 / 255.0,
+        1.55 / 255.0,
+        2.40 / 255.0,
+        1.50 / 255.0,
+        0.70 / 255.0,
+    ];
+    let mut target_chunk = GrainChunk::empty();
+    target_chunk.frames = 24;
+    target_chunk.frame_sigma = frame_sigmas.repeat(24);
+    let target_scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![target_chunk],
+        chroma_chunks: Vec::new(),
+    };
+
+    let fit_opts = FitOptions::default()
+        .with_bit_depth(8)
+        .with_static_grain(StaticGrain::Off);
+    let mut scorer = CpuSeedScorer;
+    let mut fitter =
+        ClosedLoopFitter::new(&[target_scene], &fit_opts, &RefineOptions::default(), &mut scorer)
+            .expect("closed-loop fitter builds");
+
+    let summary = fitter.apply_base_measurements(&[UnitMeasurement {
+        unit_id: 0,
+        luma_chunks: res.scene.chunks,
+        chroma_chunks: res.scene.chroma_chunks,
+        luma_histogram,
+    }]);
+    assert_eq!(
+        summary.converged_units, 0,
+        "clean denoised FG0 must not mark target unit converged at zero FGS"
+    );
+
+    let table_text = format_table(&fitter.current_entries(), (24000, 1001));
+    let entries = parse_filmgrn1(&table_text);
+    assert!(!entries.is_empty(), "expected non-empty Pass-0 table");
+    assert!(
+        entries[0].sy_points[0].1 > 0,
+        "clean denoised FG0 Pass-0 must not zero sY[0]: {:?}",
+        entries[0].sy_points
+    );
+    let decoded_k0 = interp_sy_sigma(&decoded_sy_knot_sigmas(&entries[0]), 0);
+    assert!(
+        decoded_k0 >= 0.25,
+        "clean denoised FG0 Pass-0 slashed shadow knot 0: got {decoded_k0:.3}c (expected >= 0.25c)"
     );
 }
