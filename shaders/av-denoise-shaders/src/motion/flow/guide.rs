@@ -626,31 +626,44 @@ pub fn flow_guide_chroma_l1(
             b += 1;
         }
 
-        let sigma_c_l1 = if nat_count == 0 {
-            0.0_f32
-        } else {
-            let med_nat = decode_log_hist_median(hist_nat, nat_count.div_ceil(2));
-            let s_nat = 1.293 * med_nat;
-            let r0 = 1.0 / fsqrt((step_x * step_y) as f32);
-            if l1_count == 0 {
-                r0 * s_nat
-            } else {
-                let med_l1 = decode_log_hist_median(hist_l1, l1_count.div_ceil(2));
-                let s_l1_raw = 1.293 * med_l1;
-                let ratio = s_l1_raw / fmax(s_nat, 1.0e-6);
-                if s_nat < 0.002 || ratio > 2.2 * r0 + 0.5 {
-                    r0 * s_nat
-                } else {
-                    let boost = clamp_fast(1.0 + 0.65 * (ratio / r0 - 1.0), 1.0, 1.65);
-                    boost * s_l1_raw
-                }
-            }
-        };
+        let sigma_c_l1 = compute_chroma_sigma_l1(hist_nat, hist_l1, nat_count, l1_count, step_x, step_y);
 
         let tiles_x = push.l1_width.div_ceil(TILE);
         let sigma_idx = push.chroma_sigma_offset + group.y * tiles_x + group.x;
         write_unchecked(pyramid_chroma, sigma_idx, sigma_c_l1.to_bits());
     }
+}
+
+/// Computes the L1 chroma noise sigma from native and L1 log-histograms.
+#[inline(always)]
+fn compute_chroma_sigma_l1(
+    hist_nat: &[u32; HIST_BINS],
+    hist_l1: &[u32; HIST_BINS],
+    nat_count: u32,
+    l1_count: u32,
+    step_x: u32,
+    step_y: u32,
+) -> f32 {
+    if nat_count == 0 {
+        return 0.0_f32;
+    }
+
+    let med_nat = decode_log_hist_median(hist_nat, nat_count.div_ceil(2));
+    let s_nat = 1.293 * med_nat;
+    let r0 = 1.0 / fsqrt((step_x * step_y) as f32);
+    if l1_count == 0 {
+        return r0 * s_nat;
+    }
+
+    let med_l1 = decode_log_hist_median(hist_l1, l1_count.div_ceil(2));
+    let s_l1_raw = 1.293 * med_l1;
+    let ratio = s_l1_raw / fmax(s_nat, 1.0e-6);
+    if s_nat < 0.002 || ratio > 2.2 * r0 + 0.5 {
+        return r0 * s_nat;
+    }
+
+    let boost = clamp_fast(1.0 + 0.65 * (ratio / r0 - 1.0), 1.0, 1.65);
+    boost * s_l1_raw
 }
 
 /// Downsamples one coarse pyramid level by 2x2 box averaging for luma, noise sigma, and optional chroma.

@@ -3,6 +3,7 @@ pub mod block_match;
 pub mod block_match_coarse;
 #[cfg(feature = "core-motion")]
 pub mod block_match_fine;
+mod block_match_window;
 mod candidates;
 #[cfg(feature = "core-motion")]
 pub mod chroma_map;

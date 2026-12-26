@@ -194,6 +194,7 @@ pub fn noise_colour_means(
     } else {
         chroma_blocks_x
     };
+
     let blocks_y = if in_luma_grid {
         luma_blocks_y
     } else {

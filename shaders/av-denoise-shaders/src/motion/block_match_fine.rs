@@ -109,6 +109,7 @@ pub(crate) fn mc_block_match_fine<
     } else {
         0
     };
+
     let seed_dy = if seeded {
         read_unchecked(mv_field, mv_slot + 1)
     } else {

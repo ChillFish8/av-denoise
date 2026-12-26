@@ -144,6 +144,7 @@ pub fn flow_compose_lags(
         } else {
             bilinear_sample_vec2(flow_bwd, flow_base, push.l1_width, push.l1_height, px, py)
         };
+
         let c_step = if is_fwd {
             bilinear_sample_f32(conf_fwd, conf_base, push.l1_width, push.l1_height, px, py)
         } else {

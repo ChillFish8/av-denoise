@@ -405,36 +405,32 @@ fn warp_neighbour_pixel(
     let span_x = max_vx - min_vx;
     let span_y = max_vy - min_vy;
 
-    let (mv_x, mv_y, conf) = if (span_x > MV_DISCONTINUITY_THRESH) | (span_y > MV_DISCONTINUITY_THRESH) {
-        let nbx = (fx >> 2).min(blocks_x - 1);
-        let nby = (fy >> 2).min(blocks_y - 1);
-        let nb_idx = nby * blocks_x + nbx;
-        let near_vx = read_unchecked(subpixel_mv, mv_base + nb_idx * 2);
-        let near_vy = read_unchecked(subpixel_mv, mv_base + nb_idx * 2 + 1);
-        let near_conf = read_unchecked(confidence, conf_base + nb_idx);
-        (near_vx, near_vy, near_conf)
-    } else {
-        let top_x = ffma(vx10 - vx00, wx, vx00);
-        let bot_x = ffma(vx11 - vx01, wx, vx01);
-        let interp_vx = ffma(bot_x - top_x, wy, top_x);
-        let top_y = ffma(vy10 - vy00, wx, vy00);
-        let bot_y = ffma(vy11 - vy01, wx, vy01);
-        let interp_vy = ffma(bot_y - top_y, wy, top_y);
-        let c00 = read_unchecked(confidence, conf_base + idx00);
-        let c10 = read_unchecked(confidence, conf_base + idx10);
-        let c01 = read_unchecked(confidence, conf_base + idx01);
-        let c11 = read_unchecked(confidence, conf_base + idx11);
-        let all_valid = (c00 > CONF_HARD_OCCLUSION)
-            & (c10 > CONF_HARD_OCCLUSION)
-            & (c01 > CONF_HARD_OCCLUSION)
-            & (c11 > CONF_HARD_OCCLUSION);
-        let min_conf = if all_valid {
-            fmin(fmin(c00, c10), fmin(c01, c11))
-        } else {
-            -1.0
-        };
-        (interp_vx, interp_vy, min_conf)
-    };
+    let (mv_x, mv_y, conf) = resolve_pixel_mv_and_conf(
+        subpixel_mv,
+        confidence,
+        mv_base,
+        conf_base,
+        blocks_x,
+        blocks_y,
+        fx,
+        fy,
+        idx00,
+        idx10,
+        idx01,
+        idx11,
+        vx00,
+        vy00,
+        vx10,
+        vy10,
+        vx01,
+        vy01,
+        vx11,
+        vy11,
+        wx,
+        wy,
+        span_x,
+        span_y,
+    );
 
     let sx = fx as f32 + mv_x;
     let sy = fy as f32 + mv_y;
@@ -452,22 +448,125 @@ fn warp_neighbour_pixel(
     let fast_y = to_u32_fast(clamp_fast(ry, 0.0, (height - 1) as f32));
     let fast_pixel = plane_base + (fast_y * width + fast_x) * channels;
 
-    let nb_lane0 = if use_fast_path {
-        read_unchecked(frames, fast_pixel)
-    } else {
-        sample_catmull_rom_plane(frames, plane_base, width, height, channels, 0, sx, sy)
-    };
+    let nb_lane0 = sample_neighbour_lane(
+        frames,
+        plane_base,
+        width,
+        height,
+        channels,
+        0,
+        fast_pixel,
+        sx,
+        sy,
+        use_fast_path,
+    );
     let nb_lane1 = if channels > 1 {
-        if use_fast_path {
-            read_unchecked(frames, fast_pixel + 1)
-        } else {
-            sample_catmull_rom_plane(frames, plane_base, width, height, channels, 1, sx, sy)
-        }
+        sample_neighbour_lane(
+            frames,
+            plane_base,
+            width,
+            height,
+            channels,
+            1,
+            fast_pixel,
+            sx,
+            sy,
+            use_fast_path,
+        )
     } else {
         0.0
     };
 
     (nb_lane0, nb_lane1, conf, f_frac, in_bounds_warp)
+}
+
+/// Resolves per-pixel motion vector and confidence via nearest block on discontinuities or bilinear blend.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a motion/confidence buffer, corner index, corner vector, or weight"
+)]
+#[inline(always)]
+fn resolve_pixel_mv_and_conf(
+    subpixel_mv: &[f32],
+    confidence: &[f32],
+    mv_base: u32,
+    conf_base: u32,
+    blocks_x: u32,
+    blocks_y: u32,
+    fx: u32,
+    fy: u32,
+    idx00: u32,
+    idx10: u32,
+    idx01: u32,
+    idx11: u32,
+    vx00: f32,
+    vy00: f32,
+    vx10: f32,
+    vy10: f32,
+    vx01: f32,
+    vy01: f32,
+    vx11: f32,
+    vy11: f32,
+    wx: f32,
+    wy: f32,
+    span_x: f32,
+    span_y: f32,
+) -> (f32, f32, f32) {
+    if (span_x > MV_DISCONTINUITY_THRESH) | (span_y > MV_DISCONTINUITY_THRESH) {
+        let nbx = (fx >> 2).min(blocks_x - 1);
+        let nby = (fy >> 2).min(blocks_y - 1);
+        let nb_idx = nby * blocks_x + nbx;
+        let near_vx = read_unchecked(subpixel_mv, mv_base + nb_idx * 2);
+        let near_vy = read_unchecked(subpixel_mv, mv_base + nb_idx * 2 + 1);
+        let near_conf = read_unchecked(confidence, conf_base + nb_idx);
+        return (near_vx, near_vy, near_conf);
+    }
+
+    let top_x = ffma(vx10 - vx00, wx, vx00);
+    let bot_x = ffma(vx11 - vx01, wx, vx01);
+    let interp_vx = ffma(bot_x - top_x, wy, top_x);
+    let top_y = ffma(vy10 - vy00, wx, vy00);
+    let bot_y = ffma(vy11 - vy01, wx, vy01);
+    let interp_vy = ffma(bot_y - top_y, wy, top_y);
+    let c00 = read_unchecked(confidence, conf_base + idx00);
+    let c10 = read_unchecked(confidence, conf_base + idx10);
+    let c01 = read_unchecked(confidence, conf_base + idx01);
+    let c11 = read_unchecked(confidence, conf_base + idx11);
+    let all_valid = (c00 > CONF_HARD_OCCLUSION)
+        & (c10 > CONF_HARD_OCCLUSION)
+        & (c01 > CONF_HARD_OCCLUSION)
+        & (c11 > CONF_HARD_OCCLUSION);
+    let min_conf = if all_valid {
+        fmin(fmin(c00, c10), fmin(c01, c11))
+    } else {
+        -1.0
+    };
+    (interp_vx, interp_vy, min_conf)
+}
+
+/// Samples one channel lane of a warped neighbour pixel using fast integer copy or Catmull-Rom.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a frame buffer, plane dimension, lane index, or sample coordinate"
+)]
+#[inline(always)]
+fn sample_neighbour_lane(
+    frames: &[f32],
+    plane_base: u32,
+    width: u32,
+    height: u32,
+    channels: u32,
+    lane: u32,
+    fast_pixel: u32,
+    sx: f32,
+    sy: f32,
+    use_fast_path: bool,
+) -> f32 {
+    if use_fast_path {
+        return read_unchecked(frames, fast_pixel + lane);
+    }
+
+    sample_catmull_rom_plane(frames, plane_base, width, height, channels, lane, sx, sy)
 }
 
 /// Runs single-pass symmetric multi-frame Flow-FIR temporal stabilisation.
@@ -721,6 +820,7 @@ pub fn nl4d_stabilise_fir(
                         } else {
                             -capped_excess
                         };
+
                         let w_fade_lane = if abs_delta <= FADE_MAX {
                             1.0_f32
                         } else {
@@ -773,6 +873,7 @@ pub fn nl4d_stabilise_fir(
                 } else {
                     0.0
                 };
+
                 let w_conf = if in_bounds_warp & (conf > CONF_HARD_OCCLUSION) {
                     fmax(w_conf_base, flat_w)
                 } else {

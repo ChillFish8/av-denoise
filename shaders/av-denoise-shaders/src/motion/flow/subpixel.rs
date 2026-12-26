@@ -199,25 +199,7 @@ pub fn flow_ic_subpixel(
     let l_min = 0.5 * (trace - disc);
     let is_1d = l_min < 0.05 * l_max;
 
-    let (eig_x, eig_y) = if h00 >= h11 {
-        let vx = l_max - h11;
-        let vy = h01;
-        let norm = fsqrt(vx * vx + vy * vy);
-        if norm > 1.0e-7 {
-            (vx / norm, vy / norm)
-        } else {
-            (1.0, 0.0)
-        }
-    } else {
-        let vx = h01;
-        let vy = l_max - h00;
-        let norm = fsqrt(vx * vx + vy * vy);
-        if norm > 1.0e-7 {
-            (vx / norm, vy / norm)
-        } else {
-            (0.0, 1.0)
-        }
-    };
+    let (eig_x, eig_y) = principal_eigenvector_2x2(h00, h01, h11, l_max);
 
     let mut vx = base_vx;
     let mut vy = base_vy;
@@ -256,25 +238,7 @@ pub fn flow_ic_subpixel(
         let rhs_x = reduce_sum_64(local_idx, bx_part, red);
         let rhs_y = reduce_sum_64(local_idx, by_part, red);
 
-        let (dvx, dvy) = if l_max <= 1.0e-7 {
-            (0.0, 0.0)
-        } else if is_1d {
-            let proj = -(rhs_x * eig_x + rhs_y * eig_y) / (l_max + reg);
-            (proj * eig_x, proj * eig_y)
-        } else {
-            let a00 = h00 + reg;
-            let a11 = h11 + reg;
-            let det = a00 * a11 - h01 * h01;
-            if det > 1.0e-12 {
-                let inv_det = 1.0 / det;
-                (
-                    -(a11 * rhs_x - h01 * rhs_y) * inv_det,
-                    -(-h01 * rhs_x + a00 * rhs_y) * inv_det,
-                )
-            } else {
-                (0.0, 0.0)
-            }
-        };
+        let (dvx, dvy) = solve_ic_step(h00, h01, h11, reg, l_max, is_1d, eig_x, eig_y, rhs_x, rhs_y);
 
         vx = clamp_fast(vx + dvx, base_vx - 1.0, base_vx + 1.0);
         vy = clamp_fast(vy + dvy, base_vy - 1.0, base_vy + 1.0);
@@ -287,4 +251,67 @@ pub fn flow_ic_subpixel(
         write_unchecked(out_flows, flow_idx + 2, prev_cost);
         write_unchecked(out_ic_active, active_idx, 1.0);
     }
+}
+
+/// Computes the unit principal eigenvector of a 2x2 symmetric Hessian matrix.
+#[inline(always)]
+fn principal_eigenvector_2x2(h00: f32, h01: f32, h11: f32, l_max: f32) -> (f32, f32) {
+    if h00 >= h11 {
+        let vx = l_max - h11;
+        let vy = h01;
+        let norm = fsqrt(vx * vx + vy * vy);
+        if norm > 1.0e-7 {
+            return (vx / norm, vy / norm);
+        }
+        return (1.0, 0.0);
+    }
+
+    let vx = h01;
+    let vy = l_max - h00;
+    let norm = fsqrt(vx * vx + vy * vy);
+    if norm > 1.0e-7 {
+        return (vx / norm, vy / norm);
+    }
+    (0.0, 1.0)
+}
+
+/// Solves one regularized inverse-compositional update step `(dvx, dvy)`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a scalar Hessian entry, eigenvector, or right-hand-side component"
+)]
+#[inline(always)]
+fn solve_ic_step(
+    h00: f32,
+    h01: f32,
+    h11: f32,
+    reg: f32,
+    l_max: f32,
+    is_1d: bool,
+    eig_x: f32,
+    eig_y: f32,
+    rhs_x: f32,
+    rhs_y: f32,
+) -> (f32, f32) {
+    if l_max <= 1.0e-7 {
+        return (0.0, 0.0);
+    }
+
+    if is_1d {
+        let proj = -(rhs_x * eig_x + rhs_y * eig_y) / (l_max + reg);
+        return (proj * eig_x, proj * eig_y);
+    }
+
+    let a00 = h00 + reg;
+    let a11 = h11 + reg;
+    let det = a00 * a11 - h01 * h01;
+    if det <= 1.0e-12 {
+        return (0.0, 0.0);
+    }
+
+    let inv_det = 1.0 / det;
+    (
+        -(a11 * rhs_x - h01 * rhs_y) * inv_det,
+        -(-h01 * rhs_x + a00 * rhs_y) * inv_det,
+    )
 }
