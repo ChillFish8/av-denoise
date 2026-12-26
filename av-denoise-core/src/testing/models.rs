@@ -8,36 +8,42 @@ const TEXTURE_SIGMA: f32 = 24.0 / 255.0;
 /// pyramid level instead of collapsing to pure 1-pixel grain.
 const PAN_OCTAVES: [f64; 6] = [2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 
+fn smoothstep(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn lattice_value(cx: i64, cy: i64, oct_seed: u32) -> f64 {
+    let col = (cx as u32).wrapping_mul(0x8DA6_B343);
+    let row = (cy as u32).wrapping_mul(0xD816_3841);
+    f64::from(hashed_unit(col ^ row, oct_seed))
+}
+
+fn sample_octave(x: f64, y: f64, cell: f64, oct_seed: u32) -> f64 {
+    let gx = x / cell;
+    let gy = y / cell;
+    let x0 = gx.floor() as i64;
+    let y0 = gy.floor() as i64;
+    let tx = smoothstep(gx - x0 as f64);
+    let ty = smoothstep(gy - y0 as f64);
+    let c00 = lattice_value(x0, y0, oct_seed);
+    let c10 = lattice_value(x0 + 1, y0, oct_seed);
+    let c01 = lattice_value(x0, y0 + 1, oct_seed);
+    let c11 = lattice_value(x0 + 1, y0 + 1, oct_seed);
+    let top = c00 + (c10 - c00) * tx;
+    let bot = c01 + (c11 - c01) * tx;
+    top + (bot - top) * ty
+}
+
 pub(crate) fn fbm_texture(width: u32, height: u32, seed: u32) -> Vec<f32> {
-    let smoothstep = |t: f64| t * t * (3.0 - 2.0 * t);
-    let lattice = |cx: i64, cy: i64, oct_seed: u32| -> f64 {
-        let col = (cx as u32).wrapping_mul(0x8DA6_B343);
-        let row = (cy as u32).wrapping_mul(0xD816_3841);
-        f64::from(hashed_unit(col ^ row, oct_seed))
-    };
-    let sample_octave = |x: f64, y: f64, cell: f64, oct_seed: u32| -> f64 {
-        let gx = x / cell;
-        let gy = y / cell;
-        let x0 = gx.floor() as i64;
-        let y0 = gy.floor() as i64;
-        let tx = smoothstep(gx - x0 as f64);
-        let ty = smoothstep(gy - y0 as f64);
-        let c00 = lattice(x0, y0, oct_seed);
-        let c10 = lattice(x0 + 1, y0, oct_seed);
-        let c01 = lattice(x0, y0 + 1, oct_seed);
-        let c11 = lattice(x0 + 1, y0 + 1, oct_seed);
-        let top = c00 + (c10 - c00) * tx;
-        let bot = c01 + (c11 - c01) * tx;
-        top + (bot - top) * ty
-    };
+    let octave_seeds: [u32; 6] =
+        std::array::from_fn(|octave| seed.wrapping_add((octave as u32 + 1).wrapping_mul(0x9E37_79B9)));
 
     let pixels = (width * height) as usize;
     let mut raw = Vec::with_capacity(pixels);
     for y in 0..height {
         for x in 0..width {
             let mut sum = 0.0;
-            for (octave, &cell) in PAN_OCTAVES.iter().enumerate() {
-                let oct_seed = seed.wrapping_add((octave as u32 + 1).wrapping_mul(0x9E37_79B9));
+            for (&cell, &oct_seed) in PAN_OCTAVES.iter().zip(&octave_seeds) {
                 sum += sample_octave(f64::from(x), f64::from(y), cell, oct_seed);
             }
             raw.push(sum);
@@ -46,11 +52,11 @@ pub(crate) fn fbm_texture(width: u32, height: u32, seed: u32) -> Vec<f32> {
 
     let count = raw.len() as f64;
     let mean = raw.iter().sum::<f64>() / count;
-    let variance = raw.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count;
+    let variance = raw.iter().map(|sample| (sample - mean).powi(2)).sum::<f64>() / count;
     let scale = f64::from(TEXTURE_SIGMA) / variance.sqrt().max(1e-9);
 
     raw.into_iter()
-        .map(|v| (0.5 + (v - mean) * scale).clamp(0.05, 0.95) as f32)
+        .map(|sample| (0.5 + (sample - mean) * scale).clamp(0.05, 0.95) as f32)
         .collect()
 }
 

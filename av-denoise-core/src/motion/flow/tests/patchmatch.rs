@@ -1,4 +1,4 @@
-use super::gaussian_noise;
+use super::{gaussian_noise, rich_still};
 use crate::engine::align::StorageAlign;
 use crate::gpu::shader_index::FLOW_PM_L0_INT_REFINE;
 use crate::gpu::{IndirectLaunch, WORD_BYTES};
@@ -10,59 +10,6 @@ use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nl4d::harness::Still;
 use crate::testing::test_gpu_client;
-
-fn rich_still(width: u32, height: u32) -> Still {
-    // Multi-scale non-periodic value noise (octaves at 32, 16, 8, 4 px) so every coarse and fine
-    // pyramid level carries unique, non-aliasing structure.
-    let hash2 = |gx: i32, gy: i32, seed: u32| -> f32 {
-        let mut state = (gx as u32)
-            .wrapping_mul(374_761_393)
-            .wrapping_add((gy as u32).wrapping_mul(668_265_263))
-            .wrapping_add(seed.wrapping_mul(1_442_695_041));
-        state = (state ^ (state >> 13)).wrapping_mul(1_274_126_177);
-        state ^= state >> 16;
-        (state & 0xFFFF) as f32 / 65535.0
-    };
-    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
-    let sample_octave = |x: f32, y: f32, cell: f32, seed: u32| -> f32 {
-        let fx = x / cell;
-        let fy = y / cell;
-        let x0 = fx.floor() as i32;
-        let y0 = fy.floor() as i32;
-        let tx = smooth(fx - x0 as f32);
-        let ty = smooth(fy - y0 as f32);
-        let v00 = hash2(x0, y0, seed);
-        let v10 = hash2(x0 + 1, y0, seed);
-        let v01 = hash2(x0, y0 + 1, seed);
-        let v11 = hash2(x0 + 1, y0 + 1, seed);
-        let top = v00 + (v10 - v00) * tx;
-        let bot = v01 + (v11 - v01) * tx;
-        top + (bot - top) * ty
-    };
-
-    let mut luma = vec![0.0_f32; (width * height) as usize];
-    let mut min_v = f32::INFINITY;
-    let mut max_v = f32::NEG_INFINITY;
-    for y in 0..height {
-        for x in 0..width {
-            let xf = x as f32;
-            let yf = y as f32;
-            let val = 0.40 * sample_octave(xf, yf, 32.0, 1)
-                + 0.30 * sample_octave(xf, yf, 16.0, 2)
-                + 0.20 * sample_octave(xf, yf, 8.0, 3)
-                + 0.10 * sample_octave(xf, yf, 4.0, 4);
-            min_v = min_v.min(val);
-            max_v = max_v.max(val);
-            luma[(y * width + x) as usize] = val;
-        }
-    }
-    let span = (max_v - min_v).max(1e-6);
-    for sample in &mut luma {
-        *sample = ((*sample - min_v) / span).clamp(0.0, 1.0);
-    }
-
-    Still { width, height, luma }
-}
 
 fn shift_plane(still: &Still, dx: i32, dy: i32) -> Vec<f32> {
     let (width, height) = (still.width, still.height);
