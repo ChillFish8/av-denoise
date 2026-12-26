@@ -681,3 +681,67 @@ pub(super) fn synthetic_fir_ring(width: u32, height: u32, channels: u32, ring_fr
     }
     ring
 }
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "parity assertion helper forwards all kernel inputs to CPU and GPU paths"
+)]
+pub(super) fn assert_fir_gpu_cpu_parity(
+    geom: &StabiliseFirGeometry,
+    values: FirPushValues,
+    centre_slot: u32,
+    frames: &[f32],
+    subpixel_mv: &[f32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+    label: &str,
+) -> Vec<f32> {
+    let client = crate::testing::test_gpu_client();
+    let expected = cpu_stabilise_fir(
+        geom,
+        values,
+        centre_slot,
+        frames,
+        subpixel_mv,
+        confidence,
+        neighbour_slots,
+    );
+    let actual = run_fir_gpu(
+        &client,
+        geom,
+        values,
+        centre_slot,
+        frames,
+        subpixel_mv,
+        confidence,
+        neighbour_slots,
+    );
+
+    let max_diff = expected
+        .iter()
+        .zip(actual.iter())
+        .map(|(exp, act)| (exp - act).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff < 1e-5,
+        "{label}: GPU/CPU parity failed (max_abs_diff={max_diff})"
+    );
+    actual
+}
+
+pub(super) fn make_fir_geom(width: u32, height: u32, channels: u32, radius: u32) -> StabiliseFirGeometry {
+    let client = crate::testing::test_gpu_client();
+    let align = crate::engine::align::StorageAlign::from_gpu_client(&client);
+    let grid = crate::motion::pass::grid::fine_motion_ctx(width, height, 0, align);
+    StabiliseFirGeometry {
+        width,
+        height,
+        channels,
+        blocks_x: grid.blocks_x,
+        blocks_y: grid.blocks_y,
+        neighbours: 2 * radius,
+        mv_stride: grid.mv_stride(),
+        conf_stride: grid.conf_stride(),
+        ring_frames: 2 * radius + 1,
+    }
+}
