@@ -333,6 +333,7 @@ impl Nl4dDenoiser {
                 let state = Stabiliser::new(
                     client,
                     strength,
+                    params.stabilize_smoothing,
                     width,
                     height,
                     channel_count,

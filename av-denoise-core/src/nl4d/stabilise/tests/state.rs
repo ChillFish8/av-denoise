@@ -3,7 +3,7 @@ use crate::engine::align::StorageAlign;
 use crate::front::check_u32_indexable;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nl4d::stabilise::kernels::StabiliseFirGeometry;
-use crate::nl4d::stabilise::{Stabiliser, StabilizeStrength, stabilise_buffer_sizes};
+use crate::nl4d::stabilise::{Stabiliser, StabilizeSmoothing, StabilizeStrength, stabilise_buffer_sizes};
 use crate::testing::test_gpu_client;
 
 #[test]
@@ -57,8 +57,17 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
         ring_frames,
     };
 
-    let mut stabiliser = Stabiliser::new(&client, StabilizeStrength::HIGH, width, height, 1, radius, &grid)
-        .expect("build stabiliser");
+    let mut stabiliser = Stabiliser::new(
+        &client,
+        StabilizeStrength::HIGH,
+        StabilizeSmoothing::OFF,
+        width,
+        height,
+        1,
+        radius,
+        &grid,
+    )
+    .expect("build stabiliser");
 
     let frame_elems = (width * height) as usize;
     let zero_mv = client
@@ -115,6 +124,7 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
     let exp0 = cpu_stabilise_fir(
         &geom,
         StabilizeStrength::HIGH.preset(),
+        StabilizeSmoothing::OFF,
         0.0,
         0,
         &ring_host,
@@ -193,6 +203,7 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
         let mut stabiliser = Stabiliser::new(
             &client,
             StabilizeStrength::MEDIUM,
+            StabilizeSmoothing::OFF,
             width,
             height,
             1,
@@ -296,6 +307,7 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
             let expected = cpu_stabilise_fir(
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma,
                 (t as u32) % ring_frames,
                 &ring_host,
@@ -314,4 +326,135 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
             );
         }
     }
+}
+
+#[test]
+fn stabiliser_state_forwards_nonzero_smoothing_to_fir_kernel() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let width = 32_u32;
+    let height = 32_u32;
+    let radius = 1_u32;
+    let ring_frames = 2 * radius + 1;
+    let neighbours = 2 * radius;
+    let grid = fine_motion_ctx(width, height, radius, align);
+    let mv_stride = grid.mv_stride();
+    let conf_stride = grid.conf_stride();
+    let geom = StabiliseFirGeometry {
+        width,
+        height,
+        channels: 1,
+        blocks_x: grid.blocks_x,
+        blocks_y: grid.blocks_y,
+        neighbours,
+        mv_stride,
+        conf_stride,
+        ring_frames,
+    };
+
+    let frame_elems = (width * height) as usize;
+    let mut centre = vec![0.0_f32; frame_elems];
+    let mut nb = vec![0.0_f32; frame_elems];
+    let delta = 3.0 / 255.0;
+    for row in 0..height {
+        let sign = if (row % 16) < 8 { 1.0_f32 } else { -1.0_f32 };
+        let stripe = if (row & 1) == 0 { 0.40_f32 } else { 0.60_f32 };
+        for col in 0..width {
+            let idx = (row * width + col) as usize;
+            centre[idx] = stripe;
+            nb[idx] = (stripe + sign * delta).clamp(0.0, 1.0);
+        }
+    }
+
+    let mut mv_host = vec![0.0_f32; (neighbours * mv_stride) as usize];
+    for nb_k in 0..neighbours as usize {
+        let base = nb_k * mv_stride as usize;
+        for block in 0..(grid.blocks_x * grid.blocks_y) as usize {
+            mv_host[base + block * 2] = 0.5;
+        }
+    }
+
+    let conf_host = vec![0.45_f32; (neighbours * conf_stride) as usize];
+    let sigma_est = 1.12 / 255.0;
+
+    let mv_gpu = client.upload(&mv_host).expect("upload mv");
+    let conf_gpu = client.upload(&conf_host).expect("upload conf");
+    let nb_gpu = client.upload(&nb).expect("upload nb");
+    let centre_gpu = client.upload(&centre).expect("upload centre");
+
+    let run_with = |smoothing: StabilizeSmoothing| -> Vec<f32> {
+        let mut stabiliser = Stabiliser::new(
+            &client,
+            StabilizeStrength::MEDIUM,
+            smoothing,
+            width,
+            height,
+            1,
+            radius,
+            &grid,
+        )
+        .expect("build stabiliser");
+
+        stabiliser
+            .save_fields(&client, 0, &mv_gpu, &conf_gpu, &[1, 1], sigma_est)
+            .expect("save frame 0");
+        stabiliser
+            .save_fields(&client, 1, &mv_gpu, &conf_gpu, &[0, 2], sigma_est)
+            .expect("save frame 1");
+        stabiliser
+            .save_fields(&client, 2, &mv_gpu, &conf_gpu, &[1, 1], sigma_est)
+            .expect("save frame 2");
+
+        stabiliser.push_denoised(&client, 0, &nb_gpu).expect("push 0");
+        stabiliser.push_denoised(&client, 1, &centre_gpu).expect("push 1");
+        stabiliser.push_denoised(&client, 2, &nb_gpu).expect("push 2");
+
+        let _ = stabiliser.stabilise_next(&client).expect("emit 0");
+        let (frame_id, out_gpu) = stabiliser
+            .stabilise_next(&client)
+            .expect("emit 1")
+            .expect("frame 1");
+        assert_eq!(frame_id, 1);
+
+        client.read(&out_gpu).expect("read out")
+    };
+
+    let smoothing_mid = StabilizeSmoothing::new(5).expect("level 5");
+    let out_off = run_with(StabilizeSmoothing::OFF);
+    let out_mid = run_with(smoothing_mid);
+
+    let mut ring_host = vec![0.0_f32; ring_frames as usize * frame_elems];
+    ring_host[0..frame_elems].copy_from_slice(&nb);
+    ring_host[frame_elems..2 * frame_elems].copy_from_slice(&centre);
+    ring_host[2 * frame_elems..3 * frame_elems].copy_from_slice(&nb);
+    let expected_mid = cpu_stabilise_fir(
+        &geom,
+        StabilizeStrength::MEDIUM.preset(),
+        smoothing_mid,
+        sigma_est,
+        1,
+        &ring_host,
+        &mv_host,
+        &conf_host,
+        &[0, 2],
+    );
+
+    let max_diff = expected_mid
+        .iter()
+        .zip(out_mid.iter())
+        .map(|(exp, act)| (exp - act).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff < 1e-5,
+        "Stabiliser::new smoothing=5 must match CPU reference: max_diff={max_diff}"
+    );
+
+    let probe = (4 * width + 8) as usize;
+    assert!(
+        (out_mid[probe] - centre[probe]).abs() > (out_off[probe] - centre[probe]).abs() + 1e-4,
+        "smoothing=5 must blend more strongly than OFF on moving texture: mid={}, off={}, centre={}",
+        out_mid[probe],
+        out_off[probe],
+        centre[probe]
+    );
 }

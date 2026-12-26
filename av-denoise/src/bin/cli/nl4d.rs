@@ -291,6 +291,7 @@ impl Nl4dArgs {
             pooled_threshold: defaults.pooled_threshold && !self.no_pooled_threshold,
             grain_data: exports_avds,
             stabilize,
+            stabilize_smoothing: defaults.stabilize_smoothing,
         };
         let mode = DenoisingMode::Temporal {
             radius: temporal_radius,

@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 
-use super::StabilisePreset;
+use super::{StabilisePreset, StabilizeSmoothing};
 use crate::gpu::shader_index::NL4D_STABILISE_FIR;
 use crate::gpu::{BufferRange, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::motion::spec_values;
@@ -39,6 +39,8 @@ struct StabiliseFirPush {
     detail_min_weight: f32,
     th_mad: f32,
     conf_floor: f32,
+    w_pixel_hi_ratio: f32,
+    conf_full_weight: f32,
 }
 
 /// Plane, block grid, and ring geometry for [launch_stabilise_fir].
@@ -82,6 +84,7 @@ pub(crate) fn launch_stabilise_fir(
     client: &GpuClient,
     geom: &StabiliseFirGeometry,
     preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
     sigma_est: f32,
     centre_slot: u32,
     bindings: StabiliseFirBindings<'_>,
@@ -173,12 +176,15 @@ pub(crate) fn launch_stabilise_fir(
             geom.conf_stride,
         ],
     );
+    let resolved = preset.resolve(smoothing, sigma_est);
     let push = StabiliseFirPush {
         centre_slot,
-        max_blend: preset.max_blend,
-        detail_min_weight: preset.detail_min_weight,
-        th_mad: preset.resolve_th_mad(sigma_est),
-        conf_floor: preset.conf_floor,
+        max_blend: resolved.max_blend,
+        detail_min_weight: resolved.detail_min_weight,
+        th_mad: resolved.th_mad,
+        conf_floor: resolved.conf_floor,
+        w_pixel_hi_ratio: resolved.w_pixel_hi_ratio,
+        conf_full_weight: resolved.conf_full_weight,
     };
     let groups = [geom.width.div_ceil(FIR_TILE), geom.height.div_ceil(FIR_TILE), 1];
     let binding_slice = [

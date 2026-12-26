@@ -58,17 +58,11 @@ const CENTER_SPIKE_SCALE: f32 = 0.45;
 /// Flat-top deadzone upper ratio (`0.5 * th_mad`) for `w_pixel`.
 const W_PIXEL_LO_RATIO: f32 = 0.5;
 
-/// Zero-weight cutoff ratio (`1.5 * th_mad`) for `w_pixel`.
-const W_PIXEL_HI_RATIO: f32 = 1.5;
-
 /// Lower local texture standard deviation bound for detail damping smoothstep.
 const SIGMA_TEX_LO: f32 = 2.75 / 255.0;
 
 /// Upper local texture standard deviation bound for detail damping smoothstep.
 const SIGMA_TEX_HI: f32 = 9.5 / 255.0;
-
-/// Forward-backward confidence at which confidence weight saturates to 1.0.
-const CONF_FULL_WEIGHT: f32 = 0.78;
 
 /// Hard occlusion and cut cutoff below which flat-surface rescue never activates.
 const CONF_HARD_OCCLUSION: f32 = -0.99;
@@ -114,6 +108,10 @@ pub struct StabiliseFirParams {
     pub th_mad: f32,
     /// Minimum forward-backward confidence required for high-confidence blending and fade voting.
     pub conf_floor: f32,
+    /// Upper cutoff ratio (`w_pixel_hi_ratio * th_mad`) where `w_pixel` reaches 0.0.
+    pub w_pixel_hi_ratio: f32,
+    /// Forward-backward confidence at which `w_conf_base` saturates to 1.0.
+    pub conf_full_weight: f32,
 }
 
 #[inline(always)]
@@ -866,10 +864,10 @@ pub fn nl4d_stabilise_fir(
                     }
                 });
 
-                let w_pixel = 1.0 - smoothstep(W_PIXEL_LO_RATIO * th, W_PIXEL_HI_RATIO * th, d_eff);
+                let w_pixel = 1.0 - smoothstep(W_PIXEL_LO_RATIO * th, params.w_pixel_hi_ratio * th, d_eff);
 
                 let w_conf_base = if in_bounds_warp & (conf > params.conf_floor) {
-                    let span = fmax(CONF_FULL_WEIGHT - params.conf_floor, 0.05);
+                    let span = fmax(params.conf_full_weight - params.conf_floor, 0.05);
                     clamp_fast((conf - params.conf_floor) / span, 0.0, 1.0)
                 } else {
                     0.0

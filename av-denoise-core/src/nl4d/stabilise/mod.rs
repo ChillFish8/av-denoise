@@ -1,5 +1,6 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod kernels;
+mod smoothing;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod state;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
@@ -8,6 +9,8 @@ mod tests;
 use std::fmt;
 use std::str::FromStr;
 
+pub(crate) use self::smoothing::validate_stabilize_options_msg;
+pub use self::smoothing::{StabilizeSmoothing, parse_stabilize_smoothing, validate_stabilize_options};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::state::{Stabiliser, stabilise_buffer_sizes};
 use crate::error::Error;
@@ -142,6 +145,63 @@ pub fn parse_stabilize_strength(raw: &str) -> Result<Option<StabilizeStrength>, 
     )))
 }
 
+/// Baseline upper cutoff ratio (`1.5 * th_mad`) for `w_pixel` at smoothing 0.
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+)]
+pub(crate) const BASE_W_PIXEL_HI_RATIO: f32 = 1.5;
+
+/// Additional `w_pixel` upper cutoff ratio added at smoothing 10 (`1.5 -> 1.85`).
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+)]
+const SMOOTH_W_PIXEL_HI_DELTA: f32 = 0.35;
+
+/// Multiplicative `th_mad` expansion added at smoothing 10 (`1.0x -> 1.35x`).
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+)]
+const SMOOTH_TH_MAD_GAIN: f32 = 0.35;
+
+/// Baseline forward-backward confidence saturation point at smoothing 0.
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+)]
+pub(crate) const BASE_CONF_FULL_WEIGHT: f32 = 0.78;
+
+/// Reduction to confidence saturation point at smoothing 10 (`0.78 -> 0.48`).
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+)]
+const SMOOTH_CONF_FULL_DELTA: f32 = 0.30;
+
+/// Fractional reduction applied to `conf_floor` at smoothing 10 (`1.0x -> 0.50x`).
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+)]
+const SMOOTH_CONF_FLOOR_REDUCTION: f32 = 0.50;
+
+/// Smoothing- and noise-resolved gate parameters pushed into `nl4d_stabilise_fir`.
+#[cfg_attr(
+    not(any(test, feature = "vulkan", feature = "metal")),
+    expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub(crate) struct ResolvedStabiliseParams {
+    pub max_blend: f32,
+    pub detail_min_weight: f32,
+    pub th_mad: f32,
+    pub conf_floor: f32,
+    pub w_pixel_hi_ratio: f32,
+    pub conf_full_weight: f32,
+}
+
 /// Per-preset parameters for the symmetric multi-frame FIR temporal stabilisation pass.
 #[cfg_attr(
     not(any(test, feature = "vulkan", feature = "metal")),
@@ -171,6 +231,41 @@ impl StabilisePreset {
         };
 
         (self.th_mad_min + self.sigma_scale * sigma).clamp(self.th_mad_min, self.th_mad_max)
+    }
+
+    /// Resolves all FIR gate parameters for `smoothing` and `sigma_est`.
+    #[cfg_attr(
+        not(any(test, feature = "vulkan", feature = "metal")),
+        expect(dead_code, reason = "consumed by the GPU stabiliser stage")
+    )]
+    pub(crate) fn resolve(self, smoothing: StabilizeSmoothing, sigma_est: f32) -> ResolvedStabiliseParams {
+        let base_th_mad = self.resolve_th_mad(sigma_est);
+        if !smoothing.is_enabled() {
+            return ResolvedStabiliseParams {
+                max_blend: self.max_blend,
+                detail_min_weight: self.detail_min_weight,
+                th_mad: base_th_mad,
+                conf_floor: self.conf_floor,
+                w_pixel_hi_ratio: BASE_W_PIXEL_HI_RATIO,
+                conf_full_weight: BASE_CONF_FULL_WEIGHT,
+            };
+        }
+
+        let smooth = smoothing.factor();
+        let detail_min_weight = self.detail_min_weight + (1.0 - self.detail_min_weight) * smooth;
+        let th_mad = base_th_mad * (1.0 + SMOOTH_TH_MAD_GAIN * smooth);
+        let conf_floor = self.conf_floor * (1.0 - SMOOTH_CONF_FLOOR_REDUCTION * smooth);
+        let w_pixel_hi_ratio = BASE_W_PIXEL_HI_RATIO + SMOOTH_W_PIXEL_HI_DELTA * smooth;
+        let conf_full_weight = BASE_CONF_FULL_WEIGHT - SMOOTH_CONF_FULL_DELTA * smooth;
+
+        ResolvedStabiliseParams {
+            max_blend: self.max_blend,
+            detail_min_weight,
+            th_mad,
+            conf_floor,
+            w_pixel_hi_ratio,
+            conf_full_weight,
+        }
     }
 }
 
@@ -652,6 +747,243 @@ mod preset_tests {
         assert!(
             matches!(StabilizeStrength::from_str("off"), Err(Error::InvalidOptions(_))),
             "FromStr must reject 'off'"
+        );
+    }
+
+    #[test]
+    fn resolve_is_bit_exact_at_off_and_monotonic_across_smoothing() {
+        for strength in StabilizeStrength::ALL {
+            let preset = strength.preset();
+            for sigma in [0.0_f32, 1.12 / 255.0, 5.0 / 255.0, -0.05, f32::NAN, f32::INFINITY] {
+                let resolved = preset.resolve(StabilizeSmoothing::OFF, sigma);
+                let expected_th_mad = preset.resolve_th_mad(sigma);
+
+                assert_eq!(
+                    resolved.max_blend.to_bits(),
+                    preset.max_blend.to_bits(),
+                    "{strength:?} sigma={sigma} max_blend bits"
+                );
+                assert_eq!(
+                    resolved.detail_min_weight.to_bits(),
+                    preset.detail_min_weight.to_bits(),
+                    "{strength:?} sigma={sigma} detail_min_weight bits"
+                );
+                assert_eq!(
+                    resolved.th_mad.to_bits(),
+                    expected_th_mad.to_bits(),
+                    "{strength:?} sigma={sigma} th_mad bits"
+                );
+                assert_eq!(
+                    resolved.conf_floor.to_bits(),
+                    preset.conf_floor.to_bits(),
+                    "{strength:?} sigma={sigma} conf_floor bits"
+                );
+                assert_eq!(
+                    resolved.w_pixel_hi_ratio.to_bits(),
+                    1.5_f32.to_bits(),
+                    "{strength:?} sigma={sigma} w_pixel_hi_ratio bits"
+                );
+                assert_eq!(
+                    resolved.conf_full_weight.to_bits(),
+                    0.78_f32.to_bits(),
+                    "{strength:?} sigma={sigma} conf_full_weight bits"
+                );
+            }
+        }
+
+        for strength in StabilizeStrength::ALL {
+            let preset = strength.preset();
+            for sigma in [0.0_f32, 1.12 / 255.0, 5.0 / 255.0] {
+                let resolved: Vec<_> = StabilizeSmoothing::ALL
+                    .into_iter()
+                    .map(|smoothing| preset.resolve(smoothing, sigma))
+                    .collect();
+
+                for pair in resolved.windows(2) {
+                    assert!(
+                        pair[0].detail_min_weight < pair[1].detail_min_weight,
+                        "{strength:?} sigma={sigma} detail_min_weight not strictly increasing"
+                    );
+                    assert!(
+                        pair[0].th_mad < pair[1].th_mad,
+                        "{strength:?} sigma={sigma} th_mad not strictly increasing"
+                    );
+                    assert!(
+                        pair[0].w_pixel_hi_ratio < pair[1].w_pixel_hi_ratio,
+                        "{strength:?} sigma={sigma} w_pixel_hi_ratio not strictly increasing"
+                    );
+                    assert!(
+                        pair[0].th_mad * pair[0].w_pixel_hi_ratio < pair[1].th_mad * pair[1].w_pixel_hi_ratio,
+                        "{strength:?} sigma={sigma} w_pixel_hi not strictly increasing"
+                    );
+                    assert!(
+                        pair[0].conf_floor > pair[1].conf_floor,
+                        "{strength:?} sigma={sigma} conf_floor not strictly decreasing"
+                    );
+                    assert!(
+                        pair[0].conf_full_weight > pair[1].conf_full_weight,
+                        "{strength:?} sigma={sigma} conf_full_weight not strictly decreasing"
+                    );
+                }
+
+                let max_resolved = resolved[StabilizeSmoothing::MAX as usize];
+                assert!(
+                    (max_resolved.detail_min_weight - 1.0).abs() < 1e-6,
+                    "{strength:?} sigma={sigma} detail_min_weight at smoothing=10 should be 1.0"
+                );
+            }
+        }
+
+        for strength in StabilizeStrength::ALL {
+            let preset = strength.preset();
+            for smoothing in StabilizeSmoothing::ALL {
+                for sigma in [0.0_f32, 1.12 / 255.0, 10.0 / 255.0] {
+                    let resolved = preset.resolve(smoothing, sigma);
+                    let w_pixel_hi = resolved.th_mad * resolved.w_pixel_hi_ratio;
+
+                    assert!(
+                        resolved.conf_floor >= 0.05,
+                        "{strength:?} {smoothing:?} conf_floor={}",
+                        resolved.conf_floor
+                    );
+                    assert!(
+                        resolved.conf_full_weight - resolved.conf_floor >= 0.20 - 1e-6,
+                        "{strength:?} {smoothing:?} span={}",
+                        resolved.conf_full_weight - resolved.conf_floor
+                    );
+                    assert!(
+                        w_pixel_hi < 18.0 / 255.0,
+                        "{strength:?} {smoothing:?} sigma={sigma} w_pixel_hi={}",
+                        w_pixel_hi * 255.0
+                    );
+                }
+            }
+        }
+
+        let bluray_sigma = 1.12_f32 / 255.0;
+        let bluray_checkpoints = [
+            (
+                StabilizeStrength::MEDIUM,
+                0_u8,
+                0.480_f32,
+                3.5324_f32,
+                5.2986_f32,
+                0.22_f32,
+                0.78_f32,
+            ),
+            (
+                StabilizeStrength::MEDIUM,
+                5_u8,
+                0.630_f32,
+                4.1506_f32,
+                6.9522_f32,
+                0.165_f32,
+                0.63_f32,
+            ),
+            (
+                StabilizeStrength::MEDIUM,
+                10_u8,
+                0.780_f32,
+                4.7687_f32,
+                8.8222_f32,
+                0.11_f32,
+                0.48_f32,
+            ),
+            (
+                StabilizeStrength::HIGH,
+                0_u8,
+                0.640_f32,
+                4.4556_f32,
+                6.6834_f32,
+                0.15_f32,
+                0.78_f32,
+            ),
+            (
+                StabilizeStrength::HIGH,
+                5_u8,
+                0.745_f32,
+                5.2353_f32,
+                8.7692_f32,
+                0.1125_f32,
+                0.63_f32,
+            ),
+            (
+                StabilizeStrength::HIGH,
+                10_u8,
+                0.850_f32,
+                6.0151_f32,
+                11.1279_f32,
+                0.075_f32,
+                0.48_f32,
+            ),
+            (
+                StabilizeStrength::VERY_HIGH,
+                0_u8,
+                0.760_f32,
+                5.3900_f32,
+                8.0850_f32,
+                0.10_f32,
+                0.78_f32,
+            ),
+            (
+                StabilizeStrength::VERY_HIGH,
+                5_u8,
+                0.830_f32,
+                6.33325_f32,
+                10.6082_f32,
+                0.075_f32,
+                0.63_f32,
+            ),
+            (
+                StabilizeStrength::VERY_HIGH,
+                10_u8,
+                0.900_f32,
+                7.2765_f32,
+                13.4615_f32,
+                0.05_f32,
+                0.48_f32,
+            ),
+        ];
+
+        for (strength, level, want_cap, want_th_c, want_hi_c, want_floor, want_full) in bluray_checkpoints {
+            let smoothing = StabilizeSmoothing::new(level).expect("valid smoothing");
+            let resolved = strength.preset().resolve(smoothing, bluray_sigma);
+            let detail_cap = resolved.max_blend * resolved.detail_min_weight;
+            let th_codes = resolved.th_mad * 255.0;
+            let hi_codes = resolved.th_mad * resolved.w_pixel_hi_ratio * 255.0;
+
+            assert!(
+                (detail_cap - want_cap).abs() < 1e-4,
+                "{strength:?} s={level} detail_cap={detail_cap} want={want_cap}"
+            );
+            assert!(
+                (th_codes - want_th_c).abs() < 1e-3,
+                "{strength:?} s={level} th_mad={th_codes} want={want_th_c}"
+            );
+            assert!(
+                (hi_codes - want_hi_c).abs() < 1e-3,
+                "{strength:?} s={level} w_pixel_hi={hi_codes} want={want_hi_c}"
+            );
+            assert!(
+                (resolved.conf_floor - want_floor).abs() < 1e-5,
+                "{strength:?} s={level} conf_floor={} want={want_floor}",
+                resolved.conf_floor
+            );
+            assert!(
+                (resolved.conf_full_weight - want_full).abs() < 1e-5,
+                "{strength:?} s={level} conf_full_weight={} want={want_full}",
+                resolved.conf_full_weight
+            );
+        }
+
+        let saturated = StabilizeStrength::VERY_HIGH
+            .preset()
+            .resolve(StabilizeSmoothing::new(10).expect("level 10"), 5.0 / 255.0);
+        let saturated_hi = saturated.th_mad * saturated.w_pixel_hi_ratio;
+        assert!(
+            (saturated_hi - 17.4825 / 255.0).abs() < 1e-4,
+            "saturated VERY_HIGH s=10 w_pixel_hi={}",
+            saturated_hi * 255.0
         );
     }
 }

@@ -2,7 +2,7 @@ use super::helpers::{make_client, upload_gpu_planes};
 use crate::engine::{ChromaLayout, ChromaSiting, EngineSpec, Geometry, PassGeometry, SampleFormat};
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
-use crate::nl4d::{Nl4d, Nl4dOptions, StabilizeStrength};
+use crate::nl4d::{Nl4d, Nl4dOptions, StabilizeSmoothing, StabilizeStrength};
 use crate::options::ChannelMode;
 use crate::testing::signals::{centre, noisy_frames, uncentre};
 use crate::tune::EngineKernels;
@@ -452,6 +452,37 @@ fn stabilised_coexists_with_grain_data() {
     assert_eq!(
         stab_chunks, plain_chunks,
         "grain measurements must run on denoised_t before FIR stabilisation"
+    );
+
+    let smooth_opts = Nl4dOptions {
+        stabilize: Some(StabilizeStrength::MEDIUM),
+        stabilize_smoothing: StabilizeSmoothing::new(10).expect("level 10"),
+        ..options(radius, true)
+    };
+    let mut smooth_engine = Nl4d::new(&client, smooth_opts, geom).expect("build smoothed");
+    let mut smooth_outputs = Vec::new();
+    let mut smooth_chunks = Vec::new();
+
+    for frame in &frames {
+        push_and_emit(&mut smooth_engine, &client, frame, 1, &mut smooth_outputs);
+        smooth_chunks.extend(smooth_engine.drain_grain_chunks().expect("drain smooth grain"));
+    }
+
+    finish_and_emit(&mut smooth_engine, &client, 1, &mut smooth_outputs);
+    smooth_chunks.extend(
+        smooth_engine
+            .drain_grain_chunks()
+            .expect("drain tail smooth grain"),
+    );
+
+    assert_eq!(smooth_outputs.len(), count);
+    assert_eq!(
+        smooth_chunks, stab_chunks,
+        "stabilize_smoothing=10 must preserve grain measurements bit-identically to smoothing=0"
+    );
+    assert_eq!(
+        smooth_chunks, plain_chunks,
+        "stabilize_smoothing=10 must preserve grain measurements bit-identically to unstabilised"
     );
 }
 

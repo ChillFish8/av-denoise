@@ -1,5 +1,5 @@
 use super::reference::{assert_fir_gpu_cpu_parity, make_fir_geom};
-use crate::nl4d::stabilise::StabilizeStrength;
+use crate::nl4d::stabilise::{StabilizeSmoothing, StabilizeStrength};
 
 #[test]
 fn parallax_discontinuity_snaps_mv_without_smearing() {
@@ -58,6 +58,7 @@ fn parallax_discontinuity_snaps_mv_without_smearing() {
     let matched_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &matched_frames,
@@ -85,6 +86,7 @@ fn parallax_discontinuity_snaps_mv_without_smearing() {
     let mismatched_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &mismatched_frames,
@@ -126,6 +128,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
             let out = assert_fir_gpu_cpu_parity(
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma_est,
                 1,
                 &dot24_frames,
@@ -161,6 +164,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
             let out = assert_fir_gpu_cpu_parity(
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma_est,
                 1,
                 &hair40_frames,
@@ -194,6 +198,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
             let out = assert_fir_gpu_cpu_parity(
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma_est,
                 1,
                 &dot_frames,
@@ -215,6 +220,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         let out = assert_fir_gpu_cpu_parity(
             &geom,
             strength.preset(),
+            StabilizeSmoothing::OFF,
             sigma_est,
             1,
             &dot_frames,
@@ -258,6 +264,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         let out = assert_fir_gpu_cpu_parity(
             &geom,
             strength.preset(),
+            StabilizeSmoothing::OFF,
             sigma_est,
             1,
             &hair_frames,
@@ -303,6 +310,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         let out = assert_fir_gpu_cpu_parity(
             &geom,
             strength.preset(),
+            StabilizeSmoothing::OFF,
             sigma_est,
             1,
             &edge_frames,
@@ -345,6 +353,7 @@ fn hard_cut_and_hard_occlusion_zero_bleed() {
     let out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &frames,
@@ -365,6 +374,7 @@ fn hard_cut_and_hard_occlusion_zero_bleed() {
     let all_cut_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &frames,
@@ -413,6 +423,7 @@ fn nan_confidence_and_oob_warp_zero_weight() {
         let out = assert_fir_gpu_cpu_parity(
             &geom,
             preset,
+            StabilizeSmoothing::OFF,
             sigma_est,
             1,
             &frames,
@@ -442,6 +453,7 @@ fn nan_confidence_and_oob_warp_zero_weight() {
     let oob_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &frames,
@@ -491,6 +503,7 @@ fn coarse_5x5_grain_averaging_and_no_variance_clamp_pinch() {
     let out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &frames,
@@ -560,6 +573,7 @@ fn detail_cap_invariant_across_radius_r1_to_r8_and_half_pixel_pan() {
             let out = assert_fir_gpu_cpu_parity(
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma_est,
                 centre_slot,
                 &frames,
@@ -609,6 +623,7 @@ fn detail_cap_invariant_across_radius_r1_to_r8_and_half_pixel_pan() {
         let pan_out = assert_fir_gpu_cpu_parity(
             &geom,
             strength.preset(),
+            StabilizeSmoothing::OFF,
             sigma_est,
             2,
             &frames,
@@ -647,6 +662,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
     let sym_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &fade_frames,
@@ -668,6 +684,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
     let probe_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &probe_frames,
@@ -686,6 +703,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
     let asym_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &fade_frames,
@@ -709,6 +727,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
     let swim_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &swim_frames,
@@ -733,6 +752,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
     let flash_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &flash_frames,
@@ -775,6 +795,7 @@ fn chroma_two_channel_couples_d_eff_w_fade_and_sigma_max_across_lanes() {
     let dot_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &dot_frames,
@@ -804,6 +825,7 @@ fn chroma_two_channel_couples_d_eff_w_fade_and_sigma_max_across_lanes() {
     let flash_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &flash_frames,
@@ -840,6 +862,7 @@ fn chroma_two_channel_couples_d_eff_w_fade_and_sigma_max_across_lanes() {
     let tex_out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &tex_frames,

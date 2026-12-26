@@ -32,4 +32,10 @@ pub(crate) use self::options::resolve_params;
 #[cfg(any(test, feature = "bench-api"))]
 pub(crate) use self::params::MotionSnapshot;
 pub(crate) use self::params::Nl4dParams;
-pub use self::stabilise::{StabilizeStrength, parse_stabilize_strength};
+pub use self::stabilise::{
+    StabilizeSmoothing,
+    StabilizeStrength,
+    parse_stabilize_smoothing,
+    parse_stabilize_strength,
+    validate_stabilize_options,
+};

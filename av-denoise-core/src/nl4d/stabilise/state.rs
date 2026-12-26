@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use super::kernels::{MAX_NEIGHBOURS, StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
-use super::{StabilisePreset, StabilizeStrength};
+use super::{StabilisePreset, StabilizeSmoothing, StabilizeStrength};
 use crate::engine::BufferSize;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
@@ -37,6 +37,7 @@ pub(crate) fn stabilise_buffer_sizes(
 pub(crate) struct Stabiliser {
     geom: StabiliseFirGeometry,
     preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
     temporal_radius: u32,
     frame_bytes: u64,
     mv_set_bytes: u64,
@@ -55,9 +56,14 @@ pub(crate) struct Stabiliser {
 
 impl Stabiliser {
     /// Allocates the `2R + 1` denoised ring, saved motion/confidence rings, and ping-pong outputs.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes GPU client, stabilisation strength/smoothing, plane geometry, and motion grid"
+    )]
     pub(crate) fn new(
         client: &GpuClient,
         strength: StabilizeStrength,
+        smoothing: StabilizeSmoothing,
         width: u32,
         height: u32,
         channels: u32,
@@ -97,6 +103,7 @@ impl Stabiliser {
         Ok(Self {
             geom,
             preset,
+            smoothing,
             temporal_radius,
             frame_bytes,
             mv_set_bytes,
@@ -278,6 +285,7 @@ impl Stabiliser {
             client,
             &self.geom,
             self.preset,
+            self.smoothing,
             sigma_est,
             centre_slot,
             StabiliseFirBindings {

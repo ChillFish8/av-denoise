@@ -1,4 +1,5 @@
-use super::StabilizeStrength;
+use super::stabilise::validate_stabilize_options_msg;
+use super::{StabilizeSmoothing, StabilizeStrength};
 use crate::collab::MAX_TEMPORAL_RADIUS;
 use crate::options::{ChannelMode, HqParams};
 
@@ -74,6 +75,8 @@ pub struct Nl4dParams {
     pub grain_data: bool,
     /// Post-denoising temporal stabilization strength, or `None` when disabled.
     pub stabilize: Option<StabilizeStrength>,
+    /// Smoothing level (`0..=10`) relaxing Flow-FIR detail protection when stabilization is enabled.
+    pub stabilize_smoothing: StabilizeSmoothing,
     /// Enables optional downward-safe `32x32` Empirical-Bayes local refinement of the scene noise
     /// map to reduce denoising on verified clean CG overlays without ever raising sigma above the
     /// scene curve. Off by default.
@@ -94,6 +97,7 @@ impl Default for Nl4dParams {
             pooled_threshold: true,
             grain_data: false,
             stabilize: None,
+            stabilize_smoothing: StabilizeSmoothing::OFF,
             local_eb_map: false,
         }
     }
@@ -134,6 +138,8 @@ impl Nl4dParams {
             let message = format!("kaiser_beta must be finite and in 0..={MAX_KAISER_BETA}, got {beta}");
             return Err(message);
         }
+
+        validate_stabilize_options_msg(self.stabilize, self.stabilize_smoothing)?;
 
         Ok(())
     }
@@ -221,6 +227,37 @@ mod tests {
                 ..Nl4dParams::default()
             };
             assert!(params.validate().is_err(), "c_min={bad} should be rejected");
+        }
+    }
+
+    #[test]
+    fn validate_accepts_smoothing_zero_without_stabilize_and_rejects_nonzero() {
+        let defaults = Nl4dParams::default();
+        assert_eq!(defaults.stabilize_smoothing, StabilizeSmoothing::OFF);
+        assert!(defaults.validate().is_ok());
+
+        let with_strength = Nl4dParams {
+            stabilize: Some(StabilizeStrength::MEDIUM),
+            stabilize_smoothing: StabilizeSmoothing::new(10).expect("level 10"),
+            ..Nl4dParams::default()
+        };
+        assert!(with_strength.validate().is_ok());
+
+        for level in 1..=10_u8 {
+            let params = Nl4dParams {
+                stabilize: None,
+                stabilize_smoothing: StabilizeSmoothing::new(level).expect("valid smoothing"),
+                ..Nl4dParams::default()
+            };
+            let error = params.validate().expect_err("expected smoothing rejection");
+            assert!(
+                error.contains("stabilize_smoothing") && error.contains("stabilize_strength"),
+                "level={level} error={error}"
+            );
+            assert!(
+                !error.to_ascii_lowercase().contains("invalid"),
+                "level={level} validate must return bare message without 'invalid': {error}"
+            );
         }
     }
 }

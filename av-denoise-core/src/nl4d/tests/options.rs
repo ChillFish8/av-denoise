@@ -3,6 +3,7 @@ use crate::front::FrontParams;
 use crate::nl4d::{
     Nl4dOptions,
     Nl4dParams,
+    StabilizeSmoothing,
     StabilizeStrength,
     nl4d_default_lambda_ht,
     nl4d_pool_ratio,
@@ -225,6 +226,55 @@ fn resolve_params_propagates_stabilize_for_both_planes() {
             params.stabilize,
             Some(StabilizeStrength::HIGH),
             "channels {channels:?}"
+        );
+    }
+}
+
+#[test]
+fn nl4d_options_default_to_stabilize_smoothing_off() {
+    let options = Nl4dOptions::default();
+    let params = resolve_params(&options, ChannelMode::Luma).expect("resolve");
+
+    assert_eq!(options.stabilize_smoothing, StabilizeSmoothing::OFF);
+    assert_eq!(Nl4dParams::default().stabilize_smoothing, StabilizeSmoothing::OFF);
+    assert_eq!(params.stabilize_smoothing, StabilizeSmoothing::OFF);
+}
+
+#[test]
+fn resolve_params_propagates_stabilize_smoothing_for_both_planes() {
+    let smoothing = StabilizeSmoothing::new(7).expect("level 7");
+    let options = Nl4dOptions {
+        stabilize: Some(StabilizeStrength::HIGH),
+        stabilize_smoothing: smoothing,
+        ..Nl4dOptions::default()
+    };
+
+    for channels in ALL_CHANNELS {
+        let params = resolve_params(&options, channels).expect("resolve");
+        assert_eq!(params.stabilize_smoothing, smoothing, "channels {channels:?}");
+    }
+}
+
+#[test]
+fn resolve_params_rejects_smoothing_without_stabilize() {
+    for level in 1..=10_u8 {
+        let options = Nl4dOptions {
+            stabilize: None,
+            stabilize_smoothing: StabilizeSmoothing::new(level).expect("valid smoothing"),
+            ..Nl4dOptions::default()
+        };
+        let result = resolve_params(&options, ChannelMode::Luma);
+
+        let Err(Error::InvalidOptions(message)) = result else {
+            panic!("level={level} without stabilize should return Error::InvalidOptions");
+        };
+        assert!(
+            message.contains("stabilize_smoothing") && message.contains("stabilize_strength"),
+            "level={level} message={message}"
+        );
+        assert!(
+            !message.to_ascii_lowercase().contains("invalid"),
+            "level={level} must not duplicate 'invalid': {message}"
         );
     }
 }

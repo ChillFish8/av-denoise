@@ -1,6 +1,6 @@
 use crate::gpu::{GpuClient, WORD_BYTES};
-use crate::nl4d::stabilise::StabilisePreset;
 use crate::nl4d::stabilise::kernels::{StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
+use crate::nl4d::stabilise::{StabilisePreset, StabilizeSmoothing};
 
 const FIR_TILE: u32 = 16;
 const MV_DISCONTINUITY_THRESH: f32 = 0.5;
@@ -8,10 +8,8 @@ const FRAC_FAST_PATH: f32 = 0.05;
 const FRAC_DAMP_HI: f32 = 0.25;
 const CENTER_SPIKE_SCALE: f32 = 0.45;
 const W_PIXEL_LO_RATIO: f32 = 0.5;
-const W_PIXEL_HI_RATIO: f32 = 1.5;
 const SIGMA_TEX_LO: f32 = 2.75 / 255.0;
 const SIGMA_TEX_HI: f32 = 9.5 / 255.0;
-const CONF_FULL_WEIGHT: f32 = 0.78;
 const CONF_HARD_OCCLUSION: f32 = -0.99;
 const FLAT_SIGMA_LO: f32 = 1.5 / 255.0;
 const FLAT_SIGMA_HI: f32 = 3.5 / 255.0;
@@ -250,6 +248,7 @@ fn warp_neighbour_pixel(
 pub(super) fn cpu_stabilise_fir(
     geom: &StabiliseFirGeometry,
     preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
     sigma_est: f32,
     centre_slot: u32,
     frames: &[f32],
@@ -315,7 +314,8 @@ pub(super) fn cpu_stabilise_fir(
 
     let groups_x = geom.width.div_ceil(FIR_TILE);
     let groups_y = geom.height.div_ceil(FIR_TILE);
-    let th_mad = preset.resolve_th_mad(sigma_est);
+    let resolved = preset.resolve(smoothing, sigma_est);
+    let th_mad = resolved.th_mad;
     let th = th_mad.max(f32::MIN_POSITIVE);
 
     for (nb_k, &slot) in neighbour_slots[..active_neighbours].iter().enumerate() {
@@ -345,7 +345,7 @@ pub(super) fn cpu_stabilise_fir(
                 conf_frame[idx] = conf;
                 f_frac_frame[idx] = f_frac;
                 in_bounds_frame[idx] = in_bounds;
-                valid_frame[idx] = classify_validity(in_bounds, conf, preset.conf_floor);
+                valid_frame[idx] = classify_validity(in_bounds, conf, resolved.conf_floor);
             }
         }
 
@@ -444,11 +444,13 @@ pub(super) fn cpu_stabilise_fir(
                             d_eff = d_eff.max(d_lane);
                         }
 
-                        let w_pixel = 1.0 - smoothstep(W_PIXEL_LO_RATIO * th, W_PIXEL_HI_RATIO * th, d_eff);
+                        let w_pixel =
+                            1.0 - smoothstep(W_PIXEL_LO_RATIO * th, resolved.w_pixel_hi_ratio * th, d_eff);
                         let conf = conf_frame[idx];
-                        let w_conf_base = if in_bounds_frame[idx] && conf > preset.conf_floor {
-                            ((conf - preset.conf_floor) / (CONF_FULL_WEIGHT - preset.conf_floor).max(0.05))
-                                .clamp(0.0, 1.0)
+                        let w_conf_base = if in_bounds_frame[idx] && conf > resolved.conf_floor {
+                            ((conf - resolved.conf_floor)
+                                / (resolved.conf_full_weight - resolved.conf_floor).max(0.05))
+                            .clamp(0.0, 1.0)
                         } else {
                             0.0
                         };
@@ -461,7 +463,7 @@ pub(super) fn cpu_stabilise_fir(
 
                         let frac_factor = smoothstep(FRAC_FAST_PATH, FRAC_DAMP_HI, f_frac_frame[idx]);
                         let w_detail =
-                            1.0 - (1.0 - preset.detail_min_weight) * frac_factor * tex_factor_frame[idx];
+                            1.0 - (1.0 - resolved.detail_min_weight) * frac_factor * tex_factor_frame[idx];
 
                         let w_no_detail = w_conf * w_pixel * w_fade;
                         let raw_w = w_no_detail * w_detail;
@@ -481,7 +483,7 @@ pub(super) fn cpu_stabilise_fir(
     let mut output = vec![0.0_f32; frame_elems];
     for idx in 0..pixels {
         let total_blend = if raw_w_sum[idx] > 0.0 {
-            let effective_max_blend = preset.max_blend * (raw_w_sum[idx] / no_detail_sum[idx]);
+            let effective_max_blend = resolved.max_blend * (raw_w_sum[idx] / no_detail_sum[idx]);
             let natural_blend = raw_w_sum[idx] / (1.0 + raw_w_sum[idx]);
             natural_blend.min(effective_max_blend)
         } else {
@@ -511,6 +513,7 @@ pub(super) fn run_fir_gpu(
     client: &GpuClient,
     geom: &StabiliseFirGeometry,
     preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
     sigma_est: f32,
     centre_slot: u32,
     frames: &[f32],
@@ -545,6 +548,7 @@ pub(super) fn run_fir_gpu(
         client,
         geom,
         preset,
+        smoothing,
         sigma_est,
         centre_slot,
         StabiliseFirBindings {
@@ -593,6 +597,7 @@ pub(super) fn synthetic_fir_ring(width: u32, height: u32, channels: u32, ring_fr
 pub(super) fn assert_fir_gpu_cpu_parity(
     geom: &StabiliseFirGeometry,
     preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
     sigma_est: f32,
     centre_slot: u32,
     frames: &[f32],
@@ -605,6 +610,7 @@ pub(super) fn assert_fir_gpu_cpu_parity(
     let expected = cpu_stabilise_fir(
         geom,
         preset,
+        smoothing,
         sigma_est,
         centre_slot,
         frames,
@@ -616,6 +622,7 @@ pub(super) fn assert_fir_gpu_cpu_parity(
         &client,
         geom,
         preset,
+        smoothing,
         sigma_est,
         centre_slot,
         frames,
