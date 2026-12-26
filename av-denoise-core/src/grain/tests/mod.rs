@@ -35,3 +35,4 @@ mod spatial_measure;
 mod synthetic;
 mod table;
 mod template;
+mod v3_polish;

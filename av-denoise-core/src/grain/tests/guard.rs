@@ -343,7 +343,47 @@ fn frozen_run_segments_share_identical_reconciled_ar_and_grain_scale_shift() {
 }
 
 #[test]
-fn coarse_spat_ar_with_peak_ratio_16_passes_without_damping() {
+fn coarse_spat_ar_with_peak_ratio_15_passes_without_damping() {
+    let mut coarse_58 = [0.0f64; AR_COEFFS];
+    coarse_58[offset_lane(0, -1)] = 0.58;
+    coarse_58[offset_lane(-1, 0)] = 0.58;
+    coarse_58[offset_lane(-1, -1)] = -0.3364;
+
+    let report_58 = check_ar_spectrum(&coarse_58);
+    assert!(
+        report_58.passed,
+        "separable ar1(0.58) coarse grain must pass spectral guard: {report_58:?}"
+    );
+    let reconciled_58 = reconcile_ar_and_shift(&coarse_58, &targets_at(2.5), [None, None]);
+    let shift_58 = crate::grain::fit::finest_ar_shift(&coarse_58);
+    assert_eq!(
+        reconciled_58.luma_coeffs,
+        quantise_at(&coarse_58, shift_58),
+        "coarse ar1(0.58) should not be radially damped"
+    );
+
+    let mut coarse_59 = [0.0f64; AR_COEFFS];
+    coarse_59[offset_lane(0, -1)] = 0.59;
+    coarse_59[offset_lane(-1, 0)] = 0.59;
+    coarse_59[offset_lane(-1, -1)] = -0.3481;
+
+    let report_59 = check_ar_spectrum(&coarse_59);
+    assert!(
+        report_59.passed,
+        "separable ar1(0.59) coarse grain must pass spectral guard: {report_59:?}"
+    );
+    let reconciled_59 = reconcile_ar_and_shift(&coarse_59, &targets_at(2.5), [None, None]);
+    let post_59 = check_ar_spectrum(&quantized_f64(&reconciled_59.luma_coeffs, reconciled_59.ar_shift));
+    assert!(
+        post_59.passed,
+        "reconciled ar1(0.59) must pass post-quantization spectral guard: {post_59:?}"
+    );
+    assert!(
+        reconciled_59.luma_coeffs[offset_lane(0, -1)] >= 75,
+        "reconciled ar1(0.59) must stay at or above 75/128 (0.586), got {:?}",
+        reconciled_59.luma_coeffs
+    );
+
     let mut coarse_60 = [0.0f64; AR_COEFFS];
     coarse_60[offset_lane(0, -1)] = 0.60;
     coarse_60[offset_lane(-1, 0)] = 0.60;
@@ -351,31 +391,38 @@ fn coarse_spat_ar_with_peak_ratio_16_passes_without_damping() {
 
     let report_60 = check_ar_spectrum(&coarse_60);
     assert!(
-        report_60.passed,
-        "separable ar1(0.60) coarse grain must pass spectral guard: {report_60:?}"
+        !report_60.passed
+            && report_60.min_denom >= MIN_AR_DENOM
+            && report_60.peak_ratio > MAX_SPECTRUM_PEAK_RATIO,
+        "separable ar1(0.60) must fail on peak_ratio > {MAX_SPECTRUM_PEAK_RATIO}: {report_60:?}"
     );
+    let reconciled_60 = reconcile_ar_and_shift(&coarse_60, &targets_at(2.5), [None, None]);
+    let post_60 = check_ar_spectrum(&quantized_f64(&reconciled_60.luma_coeffs, reconciled_60.ar_shift));
     assert!(
-        report_60.min_denom >= MIN_AR_DENOM && report_60.peak_ratio <= MAX_SPECTRUM_PEAK_RATIO,
-        "expected min_denom >= {MIN_AR_DENOM} and peak_ratio <= {MAX_SPECTRUM_PEAK_RATIO}, got {report_60:?}"
+        post_60.passed,
+        "damped ar1(0.60) must pass spectral guard: {post_60:?}"
     );
 
-    let mut coarse = [0.0f64; AR_COEFFS];
-    coarse[offset_lane(0, -1)] = 0.59;
-    coarse[offset_lane(-1, 0)] = 0.59;
-    coarse[offset_lane(-1, -1)] = -0.3481;
+    let mut multi_lag_dc = [0.0f64; AR_COEFFS];
+    multi_lag_dc[offset_lane(0, -1)] = 0.18;
+    multi_lag_dc[offset_lane(-1, 0)] = 0.18;
+    multi_lag_dc[offset_lane(0, -2)] = 0.14;
+    multi_lag_dc[offset_lane(-2, 0)] = 0.14;
+    multi_lag_dc[offset_lane(0, -3)] = 0.08;
+    multi_lag_dc[offset_lane(-3, 0)] = 0.08;
 
-    let report = check_ar_spectrum(&coarse);
+    let report_dc = check_ar_spectrum(&multi_lag_dc);
     assert!(
-        report.passed,
-        "separable ar1(0.59) coarse grain must pass spectral guard: {report:?}"
+        !report_dc.passed
+            && report_dc.min_denom >= MIN_AR_DENOM
+            && report_dc.peak_ratio > MAX_SPECTRUM_PEAK_RATIO,
+        "multi-lag DC-pole filter must fail on peak_ratio > {MAX_SPECTRUM_PEAK_RATIO}: {report_dc:?}"
     );
-
-    let reconciled = reconcile_ar_and_shift(&coarse, &targets_at(2.5), [None, None]);
-    let expected_shift = crate::grain::fit::finest_ar_shift(&coarse);
-    let expected_coeffs = quantise_at(&coarse, expected_shift);
-    assert_eq!(
-        reconciled.luma_coeffs, expected_coeffs,
-        "coarse ar1(0.59) should not be radially damped"
+    let reconciled_dc = reconcile_ar_and_shift(&multi_lag_dc, &targets_at(2.0), [None, None]);
+    let post_dc = check_ar_spectrum(&quantized_f64(&reconciled_dc.luma_coeffs, reconciled_dc.ar_shift));
+    assert!(
+        post_dc.passed,
+        "damped multi-lag DC-pole filter must pass spectral guard: {post_dc:?}"
     );
 
     let mut resonant = [0.0f64; AR_COEFFS];
@@ -391,4 +438,81 @@ fn coarse_spat_ar_with_peak_ratio_16_passes_without_damping() {
         res_report.min_denom < MIN_AR_DENOM && res_report.peak_ratio > MAX_SPECTRUM_PEAK_RATIO,
         "resonant model must violate both min_denom and peak_ratio: {res_report:?}"
     );
+}
+
+#[test]
+fn reconcile_ar_and_shift_skips_zero_strength_chroma_planes() {
+    let mut mild_luma = [0.0f64; AR_COEFFS];
+    mild_luma[offset_lane(0, -1)] = 0.10;
+    mild_luma[offset_lane(-1, 0)] = 0.10;
+
+    let mut aggressive_chroma = [0.0f64; AR_COEFFS];
+    aggressive_chroma[offset_lane(0, -1)] = 0.65;
+    aggressive_chroma[offset_lane(-1, 0)] = 0.65;
+    aggressive_chroma[offset_lane(-1, -1)] = -0.50;
+
+    let luma_targets = targets_at(1.0);
+    let zero_targets = targets_at(0.0);
+    let subfloor_targets = targets_at(0.005);
+
+    let reconciled_mild = reconcile_ar_and_shift(
+        &mild_luma,
+        &luma_targets,
+        [
+            Some((&aggressive_chroma, &zero_targets)),
+            Some((&aggressive_chroma, &subfloor_targets)),
+        ],
+    );
+    assert_eq!(
+        reconciled_mild.ar_shift, 9,
+        "inactive chroma must not degrade luma ar_shift"
+    );
+    assert_eq!(
+        reconciled_mild.grain_scale_shift, 0,
+        "inactive chroma must not force grain_scale_shift > 0"
+    );
+    assert_eq!(
+        reconciled_mild.luma_coeffs,
+        quantise_at(&mild_luma, 9),
+        "mild luma must stay undamped at ar_shift 9"
+    );
+    assert_eq!(
+        reconciled_mild.chroma[0],
+        Some(([0; AR_COEFFS], [0.0; AR_COEFFS])),
+        "zero-strength Cb must emit zeroed AR weights"
+    );
+    assert_eq!(
+        reconciled_mild.chroma[1],
+        Some(([0; AR_COEFFS], [0.0; AR_COEFFS])),
+        "sub-floor Cr must emit zeroed AR weights"
+    );
+
+    let mut high_gain_luma = [0.0f64; AR_COEFFS];
+    high_gain_luma[offset_lane(0, -1)] = 0.60;
+    high_gain_luma[offset_lane(-1, 0)] = 0.60;
+    high_gain_luma[offset_lane(-1, -1)] = -0.65;
+
+    let high_gain_targets = targets_at(2.0);
+    let reconciled_high = reconcile_ar_and_shift(
+        &high_gain_luma,
+        &high_gain_targets,
+        [Some((&aggressive_chroma, &zero_targets)), None],
+    );
+    let expected_shift = crate::grain::fit::finest_ar_shift(&high_gain_luma);
+    assert!(
+        reconciled_high.grain_scale_shift >= 1,
+        "high-gain luma must still select grain_scale_shift >= 1 with inactive Cb, got {}",
+        reconciled_high.grain_scale_shift
+    );
+    assert_eq!(
+        reconciled_high.luma_coeffs,
+        quantise_at(&high_gain_luma, expected_shift),
+        "inactive Cb must not force damping on high-gain luma"
+    );
+    assert_eq!(
+        reconciled_high.chroma[0],
+        Some(([0; AR_COEFFS], [0.0; AR_COEFFS])),
+        "zero-strength Cb must emit zeroed AR weights when grain_scale_shift >= 1"
+    );
+    assert!(reconciled_high.chroma[1].is_none(), "absent Cr must remain None");
 }

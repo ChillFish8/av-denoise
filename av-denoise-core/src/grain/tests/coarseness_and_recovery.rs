@@ -45,7 +45,7 @@ fn offset_lane(dy: i32, dx: i32) -> usize {
 
 /// Computes a `16x16` linear-plane-detrended 46-lag autocovariance record `[lag_0..lag_45, pixels]`
 /// matching the `grain_spatial_measure` GPU shader.
-fn plane_detrended_record_16(field: &[f64], width: usize, height: usize) -> Vec<f64> {
+pub(super) fn plane_detrended_record_16(field: &[f64], width: usize, height: usize) -> Vec<f64> {
     const SIDE: usize = 16;
     const AREA: f64 = 256.0;
     const COORD_SS: f64 = 5440.0;
@@ -289,7 +289,14 @@ fn persistence_recovery_restores_cancelled_strength_without_overboosting_frozen_
     // Case A: dual-layer persistent grain (p1 = 0.70, temporal = 0.70c, spatial = 1.30c).
     let base_a = 0.70 / 255.0;
     let spatial_a = white_spatial_table(1.30 / 255.0, 100_000.0, &edges);
-    let boosted_a = apply_persistence_recovery([base_a; CURVE_KNOTS], base_a, &spatial_a, Some(0.70), &edges);
+    let boosted_a = apply_persistence_recovery(
+        [base_a; CURVE_KNOTS],
+        base_a,
+        &TableSums::zeroed(),
+        &spatial_a,
+        Some(0.70),
+        &edges,
+    );
     let expected_a = (1.30_f64 / 0.70).min(1.0 / (1.0 - 0.70_f64).sqrt()) * base_a;
     assert!(
         (boosted_a[2] - expected_a).abs() / expected_a < 0.02,
@@ -301,7 +308,14 @@ fn persistence_recovery_restores_cancelled_strength_without_overboosting_frozen_
     // Case B: flat StaticFrozen already at full 12c.
     let base_b = 12.0 / 255.0;
     let spatial_b = white_spatial_table(12.0 / 255.0, 100_000.0, &edges);
-    let boosted_b = apply_persistence_recovery([base_b; CURVE_KNOTS], base_b, &spatial_b, Some(0.95), &edges);
+    let boosted_b = apply_persistence_recovery(
+        [base_b; CURVE_KNOTS],
+        base_b,
+        &TableSums::zeroed(),
+        &spatial_b,
+        Some(0.95),
+        &edges,
+    );
     assert!(
         boosted_b[2] / base_b <= 1.01,
         "flat StaticFrozen must not boost, ratio={:.4}",
@@ -347,13 +361,27 @@ fn persistence_recovery_restores_cancelled_strength_without_overboosting_frozen_
     // Case D: fresh grain (p1 = 0.10 < 0.30).
     let base_d = 1.0 / 255.0;
     let spatial_d = white_spatial_table(2.0 / 255.0, 100_000.0, &edges);
-    let boosted_d = apply_persistence_recovery([base_d; CURVE_KNOTS], base_d, &spatial_d, Some(0.10), &edges);
+    let boosted_d = apply_persistence_recovery(
+        [base_d; CURVE_KNOTS],
+        base_d,
+        &TableSums::zeroed(),
+        &spatial_d,
+        Some(0.10),
+        &edges,
+    );
     assert_eq!(boosted_d, [base_d; CURVE_KNOTS], "fresh grain must not boost");
 
     // Case E: clean static scene (base < MIN_PERSIST_RECOVER_SIGMA).
     let base_e = 0.20 / 255.0;
     let spatial_e = white_spatial_table(1.0 / 255.0, 100_000.0, &edges);
-    let boosted_e = apply_persistence_recovery([base_e; CURVE_KNOTS], base_e, &spatial_e, Some(0.80), &edges);
+    let boosted_e = apply_persistence_recovery(
+        [base_e; CURVE_KNOTS],
+        base_e,
+        &TableSums::zeroed(),
+        &spatial_e,
+        Some(0.80),
+        &edges,
+    );
     assert_eq!(
         boosted_e, [base_e; CURVE_KNOTS],
         "clean static scene below sigma floor must not boost"
@@ -369,13 +397,20 @@ fn persistence_recovery_handles_legacy_empty_removed_and_non_finite_p1() {
 
     for bad_p1 in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-0.5)] {
         assert_eq!(
-            apply_persistence_recovery(curve, base, &spatial, bad_p1, &edges),
+            apply_persistence_recovery(curve, base, &TableSums::zeroed(), &spatial, bad_p1, &edges),
             curve,
             "bad p1 {bad_p1:?} must return curve unchanged"
         );
     }
     assert_eq!(
-        apply_persistence_recovery(curve, f64::NAN, &spatial, Some(0.70), &edges),
+        apply_persistence_recovery(
+            curve,
+            f64::NAN,
+            &TableSums::zeroed(),
+            &spatial,
+            Some(0.70),
+            &edges
+        ),
         curve,
         "NaN ref_sigma must return curve unchanged"
     );
@@ -400,7 +435,12 @@ fn persistence_recovery_handles_legacy_empty_removed_and_non_finite_p1() {
     );
 }
 
-fn table_sums_with_record(sigma: f64, rec: &[f64], target_pixels: f64, edges: &[f32]) -> TableSums {
+pub(super) fn table_sums_with_record(
+    sigma: f64,
+    rec: &[f64],
+    target_pixels: f64,
+    edges: &[f32],
+) -> TableSums {
     let mut table = TableSums::zeroed();
     let group = bucket_of(sigma as f32, edges) / BUCKETS_PER_GROUP;
     let scale = target_pixels / rec[LAG_COUNT];
@@ -411,7 +451,12 @@ fn table_sums_with_record(sigma: f64, rec: &[f64], target_pixels: f64, edges: &[
     table
 }
 
-fn frame_table_with_record(sigma: f64, rec: &[f64], target_pixels: f64, edges: &[f32]) -> Vec<f32> {
+pub(super) fn frame_table_with_record(
+    sigma: f64,
+    rec: &[f64],
+    target_pixels: f64,
+    edges: &[f32],
+) -> Vec<f32> {
     let mut frame = vec![0.0_f32; FRAME_TABLE_LEN];
     let group = bucket_of(sigma as f32, edges) / BUCKETS_PER_GROUP;
     let scale = target_pixels / rec[LAG_COUNT];

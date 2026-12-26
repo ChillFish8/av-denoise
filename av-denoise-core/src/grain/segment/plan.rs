@@ -11,6 +11,8 @@ use super::{
     SceneGrain,
     Segment,
     Texture,
+    prefer_spatial_ar,
+    slice_median,
     solve_texture_with_source,
 };
 use crate::grain::chroma::{
@@ -22,7 +24,7 @@ use crate::grain::chroma::{
     chroma_texture_with_source,
 };
 use crate::grain::chunk::TableSums;
-use crate::grain::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, CURVE_LUMA_KNOTS};
+use crate::grain::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, CURVE_LUMA_KNOTS, PERSIST_RECOVER_MAX_P1};
 use crate::grain::fit::{finest_scaling_shift, scaling_peak, scaling_points, scaling_points_at};
 use crate::grain::guard::reconcile_ar_and_shift;
 use crate::grain::modes::{GrainMode, GrainRun};
@@ -71,20 +73,37 @@ fn pool_run_textures(
     let in_run = |part: &Parts| part.first_frame <= run.last_frame && part.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
     let mut luma_spatial = TableSums::zeroed();
+    let mut luma_p1_values = Vec::new();
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_p1_values = [Vec::new(), Vec::new()];
     for part in parts.iter().filter(|part| in_run(part)) {
         luma.add(&part.table);
         luma_spatial.add(&part.spatial_table);
+        if let Some(p1) = part.lag1_persistence {
+            luma_p1_values.push(p1);
+        }
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
             chroma_spatial[slot].add(&plane.spatial_table);
+            if let Some(p1) = plane.lag1_persistence {
+                chroma_p1_values[slot].push(p1);
+            }
         }
     }
 
-    let luma_texture = solve_texture_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
-    let cb = chroma_texture_with_source(&chroma[0], &chroma_spatial[0], true, edges);
-    let cr = chroma_texture_with_source(&chroma[1], &chroma_spatial[1], true, edges);
+    let luma_p1 = slice_median(&luma_p1_values).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_luma = prefer_spatial_ar(&luma, &luma_spatial, luma_p1, edges);
+    let luma_texture =
+        solve_texture_with_source(&luma, &luma_spatial, prefer_luma, edges, options.fine_noise);
+
+    let cb_p1 = slice_median(&chroma_p1_values[0]).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_cb = prefer_spatial_ar(&chroma[0], &chroma_spatial[0], cb_p1, edges);
+    let cb = chroma_texture_with_source(&chroma[0], &chroma_spatial[0], prefer_cb, edges);
+
+    let cr_p1 = slice_median(&chroma_p1_values[1]).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_cr = prefer_spatial_ar(&chroma[1], &chroma_spatial[1], cr_p1, edges);
+    let cr = chroma_texture_with_source(&chroma[1], &chroma_spatial[1], prefer_cr, edges);
 
     RunPooledTextures {
         luma: luma_texture,
@@ -109,40 +128,56 @@ fn frozen_scene_texture(
     };
     let mut luma = TableSums::zeroed();
     let mut luma_spatial = TableSums::zeroed();
+    let mut luma_p1_values = Vec::new();
     let mut chroma = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_p1_values = [Vec::new(), Vec::new()];
     for part in parts.iter().filter(|part| in_group(part)) {
         luma.add(&part.table);
         luma_spatial.add(&part.spatial_table);
+        if let Some(p1) = part.lag1_persistence {
+            luma_p1_values.push(p1);
+        }
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
             chroma_spatial[slot].add(&plane.spatial_table);
+            if let Some(p1) = plane.lag1_persistence {
+                chroma_p1_values[slot].push(p1);
+            }
         }
     }
 
     let first_part = parts.iter().position(in_group);
-    let scene_luma = solve_texture_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
+    let luma_p1 = slice_median(&luma_p1_values).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_luma = prefer_spatial_ar(&luma, &luma_spatial, luma_p1, edges);
+    let scene_luma = solve_texture_with_source(&luma, &luma_spatial, prefer_luma, edges, options.fine_noise);
     let luma_texture = scene_luma
         .or(run_pooled.luma)
         .or_else(|| first_part.and_then(|first| borrow(parts, first, |part| part.texture)));
 
     let [cb_sums, cr_sums] = &chroma;
     let [cb_spatial, cr_spatial] = &chroma_spatial;
+    let cb_p1 = slice_median(&chroma_p1_values[0]).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_cb = prefer_spatial_ar(cb_sums, cb_spatial, cb_p1, edges);
     let cb = frozen_scene_plane_texture(
         parts,
         first_part,
         ChromaPlane::Cb,
         cb_sums,
         cb_spatial,
+        prefer_cb,
         run_pooled.chroma[0],
         edges,
     );
+    let cr_p1 = slice_median(&chroma_p1_values[1]).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_cr = prefer_spatial_ar(cr_sums, cr_spatial, cr_p1, edges);
     let cr = frozen_scene_plane_texture(
         parts,
         first_part,
         ChromaPlane::Cr,
         cr_sums,
         cr_spatial,
+        prefer_cr,
         run_pooled.chroma[1],
         edges,
     );
@@ -204,17 +239,22 @@ fn frozen_scene_texture(
 
 /// One chroma plane's texture for a frozen scene, pooled from `sums`, else `run_fallback`, else
 /// borrowed as the scene's first part would.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "solves or falls back one frozen chroma plane texture with its contamination decision"
+)]
 fn frozen_scene_plane_texture(
     parts: &[Parts],
     first_part: Option<usize>,
     plane: ChromaPlane,
     sums: &TableSums,
     spatial_sums: &TableSums,
+    prefer_spatial: bool,
     run_fallback: Option<ChromaTexture>,
     edges: &[f32],
 ) -> Option<ChromaTexture> {
     let slot = plane.index();
-    let pooled = chroma_texture_with_source(sums, spatial_sums, true, edges);
+    let pooled = chroma_texture_with_source(sums, spatial_sums, prefer_spatial, edges);
 
     pooled
         .or(run_fallback)

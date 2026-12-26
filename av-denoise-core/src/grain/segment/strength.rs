@@ -1,4 +1,4 @@
-use super::{Segment, pooled_record};
+use super::{Segment, pooled_record, prefer_spatial_ar};
 use crate::grain::chunk::{GrainChunk, RemovedSums, TableSums};
 use crate::grain::consts::{
     CURVE_KNOTS,
@@ -308,6 +308,7 @@ fn expected_luma_rms(curve: &[f64; CURVE_KNOTS], removed: &RemovedSums) -> Optio
 pub(crate) fn apply_persistence_recovery(
     curve: [f64; CURVE_KNOTS],
     ref_sigma: f64,
+    temporal_table: &TableSums,
     spatial_table: &TableSums,
     lag1_persistence: Option<f64>,
     edges: &[f32],
@@ -320,6 +321,10 @@ pub(crate) fn apply_persistence_recovery(
         || !ref_sigma.is_finite()
         || ref_sigma < MIN_PERSIST_RECOVER_SIGMA
     {
+        return curve;
+    }
+
+    if !prefer_spatial_ar(temporal_table, spatial_table, lag1_persistence, edges) {
         return curve;
     }
 
@@ -366,6 +371,7 @@ pub(crate) fn segment_luma_strength_with_p1(
     Some(apply_persistence_recovery(
         capped,
         ref_sigma,
+        &segment.table,
         &segment.spatial_table,
         lag1_persistence,
         edges,

@@ -36,16 +36,29 @@ use super::consts::{
     FADE_EXIT_SIGMA,
     FRAME_RECORD_LEN,
     LAG_COUNT,
+    LAGS,
     LOW_CALM_SPATIAL_TOL,
     MIN_AR_PIXELS,
     MIN_LOW_CALM_SPLIT_SPATIAL_PIXELS,
     MIN_SPLIT_CALM,
     PERSIST_RECOVER_MAX_P1,
+    SPATIAL_CONTAM_AR1_EXCESS,
+    SPATIAL_CONTAM_AR1_MAX_RHO1,
+    SPATIAL_CONTAM_PEAK_MIN,
+    SPATIAL_CONTAM_PEAK_MULT,
+    SPATIAL_CONTAM_PEAK_TEMP_MAX_RHO1,
     SPATIAL_CONTAM_RATIO,
     STRENGTH_GROUPS,
 };
-use super::fit::{bucket_edges, undo_mean_removal, undo_plane_removal_16};
-use super::guard::{ReconciledAr, solve_safe_luma_ar};
+use super::fit::{
+    bucket_edges,
+    unbiased_autocov,
+    unbiased_spatial_autocov_16,
+    undo_mean_removal,
+    undo_plane_removal_16,
+    yule_walker_ridge,
+};
+use super::guard::{MAX_SPECTRUM_PEAK_RATIO, ReconciledAr, check_ar_spectrum, solve_safe_luma_ar};
 use super::modes::GrainRun;
 #[cfg(test)]
 use super::repeat::CpuSeedScorer;
@@ -124,6 +137,11 @@ pub(crate) const BAND_HIGH: f64 = 2.0;
 /// The largest share of the floor taken out of a texture's zero lag.
 pub(crate) const MAX_FLOOR_TAKEN: f64 = 0.95;
 
+const LANE_LAG_01: usize = 1;
+const LANE_LAG_10: usize = 13;
+const _: () = assert!(LAGS[LANE_LAG_01].0 == 0 && LAGS[LANE_LAG_01].1 == 1);
+const _: () = assert!(LAGS[LANE_LAG_10].0 == 1 && LAGS[LANE_LAG_10].1 == 0);
+
 /// A segment's own measurements, either of which may be missing.
 pub(super) struct Parts {
     pub(super) first_frame: u64,
@@ -133,6 +151,8 @@ pub(super) struct Parts {
     pub(super) table: TableSums,
     /// The segment's summed luma `16x16` spatial AR table statistics.
     pub(super) spatial_table: TableSums,
+    /// The segment's median lag-1 luma persistence.
+    pub(super) lag1_persistence: Option<f64>,
     /// Per-knot calm-weighted median luma curve (capped by removed grain), `None` when the segment
     /// has no positive sigma readings.
     pub(super) strength: Option<[f64; CURVE_KNOTS]>,
@@ -314,12 +334,23 @@ fn drifted(open_sigmas: &[f64], open_weights: &[f64], chunk_sigmas: &[f64], chun
     !(1.0 / DRIFT..=DRIFT).contains(&ratio)
 }
 
-/// Returns whether `spatial` should be preferred over `temporal` on a fresh segment.
+fn unbiased_autocov_peak_ratio(cov: &[f64; LAG_COUNT]) -> Option<f64> {
+    let mut rec = [0.0_f64; LAG_COUNT + 1];
+    rec[..LAG_COUNT].copy_from_slice(cov);
+    rec[LAG_COUNT] = 1.0;
+
+    let weights = yule_walker_ridge(&rec, 0.0).or_else(|| yule_walker_ridge(&rec, 1e-3))?;
+    let report = check_ar_spectrum(&weights);
+    (report.min_denom > 0.0 && report.peak_ratio.is_finite()).then_some(report.peak_ratio)
+}
+
+/// Returns whether `spatial` (`SPAT(16x16)`) should be preferred over `temporal` (`TEMP(8x8)`).
 ///
+/// Compares `TEMP(8x8)` and `SPAT(16x16)` strictly on matched pixel-weighted [pooled_record].
 /// Prefers `SPAT(16x16)` whenever it meets [MIN_AR_PIXELS] unless `TEMP(8x8)` also meets
-/// [MIN_AR_PIXELS] and `spatial`'s median std exceeds [SPATIAL_CONTAM_RATIO] times `temporal`'s
-/// persistence-debiased std (`temporal_anchor / sqrt(1 - p1)`).
-pub(crate) fn fresh_prefer_spatial(
+/// [MIN_AR_PIXELS] and indicates artwork or shading contamination in `SPAT(16x16)` via scalar
+/// variance inflation or non-AR(1) DC-pole spectral excess on low-correlation `TEMP`.
+pub(crate) fn prefer_spatial_ar(
     temporal: &TableSums,
     spatial: &TableSums,
     lag1_persistence: Option<f64>,
@@ -337,8 +368,62 @@ pub(crate) fn fresh_prefer_spatial(
         .unwrap_or(0.0)
         .clamp(0.0, PERSIST_RECOVER_MAX_P1);
     let debiased_temporal = temporal_anchor / (1.0 - p1).sqrt();
+    if spatial_anchor > SPATIAL_CONTAM_RATIO * debiased_temporal {
+        return false;
+    }
 
-    spatial_anchor <= SPATIAL_CONTAM_RATIO * debiased_temporal
+    let Some(spat_rec) = pooled_record(spatial, edges) else {
+        return false;
+    };
+    let Some(temp_rec) = pooled_record(temporal, edges) else {
+        return true;
+    };
+
+    let Some(spat_cov) = unbiased_spatial_autocov_16(&spat_rec) else {
+        return false;
+    };
+    let Some(temp_cov) = unbiased_autocov(&temp_rec) else {
+        return true;
+    };
+
+    let rho1_temp = 0.5 * (temp_cov[LANE_LAG_01] + temp_cov[LANE_LAG_10]) / temp_cov[0];
+    let rho1_spat = 0.5 * (spat_cov[LANE_LAG_01] + spat_cov[LANE_LAG_10]) / spat_cov[0];
+    if !rho1_temp.is_finite() || !rho1_spat.is_finite() {
+        return rho1_spat.is_finite();
+    }
+
+    if rho1_temp < SPATIAL_CONTAM_PEAK_TEMP_MAX_RHO1
+        && let Some(peak_temp) = unbiased_autocov_peak_ratio(&temp_cov)
+    {
+        let rho1_pos = rho1_spat.clamp(0.0, SPATIAL_CONTAM_AR1_MAX_RHO1);
+        let ar1_1d_ratio = (1.0 + rho1_pos) / (1.0 - rho1_pos);
+        let expected_ar1_peak = ar1_1d_ratio * ar1_1d_ratio;
+
+        match unbiased_autocov_peak_ratio(&spat_cov) {
+            Some(peak_spat)
+                if peak_spat > SPATIAL_CONTAM_PEAK_MULT * peak_temp
+                    && (peak_spat > MAX_SPECTRUM_PEAK_RATIO
+                        || (peak_spat > SPATIAL_CONTAM_PEAK_MIN
+                            && peak_spat > SPATIAL_CONTAM_AR1_EXCESS * expected_ar1_peak)) =>
+            {
+                return false;
+            },
+            None => return false,
+            _ => {},
+        }
+    }
+
+    true
+}
+
+/// Returns whether `spatial` should be preferred over `temporal` on a fresh segment.
+pub(crate) fn fresh_prefer_spatial(
+    temporal: &TableSums,
+    spatial: &TableSums,
+    lag1_persistence: Option<f64>,
+    edges: &[f32],
+) -> bool {
+    prefer_spatial_ar(temporal, spatial, lag1_persistence, edges)
 }
 
 /// Solves luma AR weights for a fresh segment, preferring `SPAT(16x16)` when uncontaminated.
@@ -349,7 +434,7 @@ pub(crate) fn solve_luma_weights_for_fresh(
     edges: &[f32],
     fine_noise: f64,
 ) -> Option<[f64; AR_COEFFS]> {
-    let prefer_spatial = fresh_prefer_spatial(temporal, spatial, lag1_persistence, edges);
+    let prefer_spatial = prefer_spatial_ar(temporal, spatial, lag1_persistence, edges);
     solve_luma_weights_with_source(temporal, spatial, prefer_spatial, edges, fine_noise)
 }
 
@@ -641,6 +726,7 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
                 scene: scene_index,
                 table: segment.table,
                 spatial_table: segment.spatial_table,
+                lag1_persistence: p1,
                 strength,
                 texture,
                 chroma,

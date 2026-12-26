@@ -58,9 +58,22 @@ pub(crate) const PERSIST_RECOVER_MAX_P1: f64 = 0.90;
 pub(crate) const MAX_PERSIST_BOOST: f64 = 2.5;
 /// Minimum normalized base sigma (`0.30` 8-bit codes) required before persistence recovery runs.
 pub(crate) const MIN_PERSIST_RECOVER_SIGMA: f64 = 0.30 / 255.0;
-/// Maximum ratio `spatial_anchor / debiased_temporal_anchor` allowed before a fresh run treats
+/// Maximum ratio `spatial_anchor / debiased_temporal_anchor` allowed before a segment treats
 /// `SPAT(16x16)` as shading/texture-contaminated and falls back to `TEMP(8x8)`.
 pub(crate) const SPATIAL_CONTAM_RATIO: f64 = 2.0;
+/// Maximum `TEMP(8x8)` lag-1 correlation at which the non-AR(1) DC-pole contamination check
+/// evaluates `SPAT(16x16)`.
+pub(crate) const SPATIAL_CONTAM_PEAK_TEMP_MAX_RHO1: f64 = 0.20;
+/// Minimum `SPAT(16x16)` spectral `peak_ratio` before non-AR(1) DC-pole excess can reject `SPAT`.
+pub(crate) const SPATIAL_CONTAM_PEAK_MIN: f64 = 6.0;
+/// Minimum `peak_ratio_spat / peak_ratio_temp` ratio required to reject `SPAT` on low-correlation
+/// `TEMP` scenes.
+pub(crate) const SPATIAL_CONTAM_PEAK_MULT: f64 = 4.0;
+/// Minimum multiple of the isotropic 2D AR(1) peak ratio `((1 + rho1) / (1 - rho1))^2` at which
+/// `SPAT(16x16)` is classified as multi-lag artwork/shading DC contamination.
+pub(crate) const SPATIAL_CONTAM_AR1_EXCESS: f64 = 2.0;
+/// Upper clamp on `rho1_spat` when computing the reference isotropic 2D AR(1) peak ratio.
+pub(crate) const SPATIAL_CONTAM_AR1_MAX_RHO1: f64 = 0.85;
 /// Minimum smooth pixels in a luma bin for it to contribute to a knot's removed-grain ceiling.
 pub(crate) const MIN_REMOVED_BIN_PIXELS: f64 = 1_024.0;
 /// Minimum total smooth pixels supporting a knot (or chroma bin 0) before applying the ceiling.

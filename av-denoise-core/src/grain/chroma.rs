@@ -40,6 +40,8 @@ pub(crate) struct ChromaParts {
     pub table: TableSums,
     /// The plane's summed `16x16` spatial AR table statistics.
     pub spatial_table: TableSums,
+    /// The plane's median lag-1 persistence.
+    pub lag1_persistence: Option<f64>,
     pub texture: Option<ChromaTexture>,
     /// The plane's per-knot calm-weighted median 5-knot curve (capped by removed grain), in
     /// normalised units.
@@ -141,12 +143,13 @@ fn plane_parts(
         let capped = apply_removed_ceiling_chroma(curve, &removed);
         let base_sigma =
             weighted_median(&sigmas, &sigma_weights).unwrap_or_else(|| slice_median(&capped).unwrap_or(0.0));
-        apply_persistence_recovery(capped, base_sigma, &spatial_stats, p1, edges)
+        apply_persistence_recovery(capped, base_sigma, &stats, &spatial_stats, p1, edges)
     });
 
     ChromaParts {
         table: stats,
         spatial_table: spatial_stats,
+        lag1_persistence: p1,
         texture,
         target,
     }

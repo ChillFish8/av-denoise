@@ -22,6 +22,7 @@ use crate::grain::consts::{
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
     LAG_COUNT,
+    PERSIST_RECOVER_MAX_P1,
     STRENGTH_GROUPS,
 };
 use crate::grain::fit::bucket_edges;
@@ -34,9 +35,11 @@ use crate::grain::segment::{
     BAND_LOW,
     SceneGrain,
     anchor_std_of,
+    prefer_spatial_ar,
     segment_lag1_persistence,
     segment_luma_strength_with_p1,
     segment_scene,
+    slice_median,
     solve_luma_weights_for_fresh,
     solve_luma_weights_with_source,
 };
@@ -49,6 +52,7 @@ struct InitPart {
     scene: usize,
     table: TableSums,
     spatial_table: TableSums,
+    lag1_persistence: Option<f64>,
     strength: Option<[f64; CURVE_KNOTS]>,
     luma_weights: Option<[f64; AR_COEFFS]>,
     chroma: [ChromaParts; CHROMA_PLANES],
@@ -384,6 +388,7 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
                 scene: scene_idx,
                 table: segment.table,
                 spatial_table: segment.spatial_table,
+                lag1_persistence: p1,
                 strength,
                 luma_weights,
                 chroma,
@@ -443,21 +448,38 @@ fn pool_run_weights(
     let in_run = |p: &InitPart| p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
     let mut luma_spatial = TableSums::zeroed();
+    let mut luma_p1_values = Vec::new();
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_p1_values = [Vec::new(), Vec::new()];
 
     for part in parts.iter().filter(|p| in_run(p)) {
         luma.add(&part.table);
         luma_spatial.add(&part.spatial_table);
+        if let Some(p1) = part.lag1_persistence {
+            luma_p1_values.push(p1);
+        }
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
             chroma_spatial[slot].add(&plane.spatial_table);
+            if let Some(p1) = plane.lag1_persistence {
+                chroma_p1_values[slot].push(p1);
+            }
         }
     }
 
-    let pooled_luma_w = solve_luma_weights_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
-    let cb = chroma_texture_with_source(&chroma_sums[0], &chroma_spatial[0], true, edges);
-    let cr = chroma_texture_with_source(&chroma_sums[1], &chroma_spatial[1], true, edges);
+    let luma_p1 = slice_median(&luma_p1_values).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_luma = prefer_spatial_ar(&luma, &luma_spatial, luma_p1, edges);
+    let pooled_luma_w =
+        solve_luma_weights_with_source(&luma, &luma_spatial, prefer_luma, edges, options.fine_noise);
+
+    let cb_p1 = slice_median(&chroma_p1_values[0]).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_cb = prefer_spatial_ar(&chroma_sums[0], &chroma_spatial[0], cb_p1, edges);
+    let cb = chroma_texture_with_source(&chroma_sums[0], &chroma_spatial[0], prefer_cb, edges);
+
+    let cr_p1 = slice_median(&chroma_p1_values[1]).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_cr = prefer_spatial_ar(&chroma_sums[1], &chroma_spatial[1], cr_p1, edges);
+    let cr = chroma_texture_with_source(&chroma_sums[1], &chroma_spatial[1], prefer_cr, edges);
 
     RunPooledWeights {
         luma: pooled_luma_w,
@@ -486,8 +508,10 @@ fn build_frozen_run_state(
         |p: &InitPart| p.scene == scene && p.first_frame <= run.last_frame && p.last_frame >= run.first_frame;
     let mut luma = TableSums::zeroed();
     let mut luma_spatial = TableSums::zeroed();
+    let mut luma_p1_values = Vec::new();
     let mut chroma_sums = [TableSums::zeroed(), TableSums::zeroed()];
     let mut chroma_spatial = [TableSums::zeroed(), TableSums::zeroed()];
+    let mut chroma_p1_values = [Vec::new(), Vec::new()];
     let mut max_luma = [0.0f64; CURVE_KNOTS];
     let mut max_chroma = [[0.0f64; CURVE_KNOTS]; CHROMA_PLANES];
     let mut has_luma_strength = false;
@@ -499,9 +523,15 @@ fn build_frozen_run_state(
         }
         luma.add(&part.table);
         luma_spatial.add(&part.spatial_table);
+        if let Some(p1) = part.lag1_persistence {
+            luma_p1_values.push(p1);
+        }
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
             chroma_spatial[slot].add(&plane.spatial_table);
+            if let Some(p1) = plane.lag1_persistence {
+                chroma_p1_values[slot].push(p1);
+            }
         }
         if let Some(curve) = borrow_part(parts, index, |part| part.strength) {
             has_luma_strength = true;
@@ -526,7 +556,10 @@ fn build_frozen_run_state(
     }
 
     let first_part = parts.iter().position(in_group);
-    let scene_luma_w = solve_luma_weights_with_source(&luma, &luma_spatial, true, edges, options.fine_noise);
+    let luma_p1 = slice_median(&luma_p1_values).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_luma = prefer_spatial_ar(&luma, &luma_spatial, luma_p1, edges);
+    let scene_luma_w =
+        solve_luma_weights_with_source(&luma, &luma_spatial, prefer_luma, edges, options.fine_noise);
     let luma_w = if has_luma_strength {
         scene_luma_w
             .or_else(|| run_pooled.and_then(|rp| rp.luma))
@@ -536,11 +569,16 @@ fn build_frozen_run_state(
         [0.0; AR_COEFFS]
     };
 
-    let cb_w = chroma_texture_with_source(&chroma_sums[0], &chroma_spatial[0], true, edges)
+    let cb_p1 = slice_median(&chroma_p1_values[0]).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_cb = prefer_spatial_ar(&chroma_sums[0], &chroma_spatial[0], cb_p1, edges);
+    let cb_w = chroma_texture_with_source(&chroma_sums[0], &chroma_spatial[0], prefer_cb, edges)
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[0]))
         .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[0].texture)))
         .map_or([0.0; AR_COEFFS], |tex| tex.weights);
-    let cr_w = chroma_texture_with_source(&chroma_sums[1], &chroma_spatial[1], true, edges)
+
+    let cr_p1 = slice_median(&chroma_p1_values[1]).or(Some(PERSIST_RECOVER_MAX_P1));
+    let prefer_cr = prefer_spatial_ar(&chroma_sums[1], &chroma_spatial[1], cr_p1, edges);
+    let cr_w = chroma_texture_with_source(&chroma_sums[1], &chroma_spatial[1], prefer_cr, edges)
         .or_else(|| run_pooled.and_then(|rp| rp.chroma[1]))
         .or_else(|| first_part.and_then(|f| borrow_part(parts, f, |part| part.chroma[1].texture)))
         .map_or([0.0; AR_COEFFS], |tex| tex.weights);
@@ -726,7 +764,12 @@ fn build_frame_flat_pixels(scenes: &[&SceneGrain], parts: &[InitPart], edges: &[
             let chunk_part = parts
                 .iter()
                 .find(|part| part.first_frame <= frame && part.last_frame >= frame);
-            let spatial_anchor = chunk_part.and_then(|part| anchor_std_of(&part.spatial_table, edges));
+            let prefer_spatial = chunk_part.is_some_and(|part| {
+                prefer_spatial_ar(&part.table, &part.spatial_table, part.lag1_persistence, edges)
+            });
+            let spatial_anchor = prefer_spatial
+                .then(|| chunk_part.and_then(|part| anchor_std_of(&part.spatial_table, edges)))
+                .flatten();
             let use_spatial = spatial_tables.len() == chunk.frames as usize && spatial_anchor.is_some();
             let (tables, median) = if use_spatial {
                 (spatial_tables, spatial_anchor)

@@ -19,7 +19,10 @@ use super::template::{ChromaPlane, TemplatePlane, chroma_template, luma_template
 /// Minimum allowed `|1 - H(omega)|^2` across the 64x64 frequency grid (max power gain <= 40x).
 pub(crate) const MIN_AR_DENOM: f64 = 0.025;
 /// Maximum allowed `max(S(omega)) / mean(S(omega))` resonance peak ratio.
-pub(crate) const MAX_SPECTRUM_PEAK_RATIO: f64 = 20.0;
+pub(crate) const MAX_SPECTRUM_PEAK_RATIO: f64 = 15.5;
+/// Minimum target sigma (`0.01` 8-bit codes) for a chroma plane to participate in AR/shift
+/// reconciliation rather than being treated as zero-strength.
+const MIN_ACTIVE_CHROMA_SIGMA: f64 = 0.01 / 255.0;
 /// Maximum allowed L1 norm of the 24 causal lag-3 AR weights.
 pub(crate) const MAX_AR_L1: f64 = 2.5;
 /// Maximum allowed directional angular wedge power ratio `max(E_j) / median(E_j)`.
@@ -435,6 +438,12 @@ fn quantized_to_f64(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> [f64; AR_COEFFS
 /// Per-plane chroma AR weights and target curves passed into [reconcile_ar_and_shift].
 pub(crate) type ChromaReconcileInput<'a> = [Option<(&'a [f64; AR_COEFFS], &'a [(u8, f64)])>; CHROMA_PLANES];
 
+fn chroma_target_is_active(targets: &[(u8, f64)]) -> bool {
+    targets
+        .iter()
+        .any(|&(_, sigma)| sigma.is_finite() && sigma >= MIN_ACTIVE_CHROMA_SIGMA)
+}
+
 /// Evaluates whether `(luma_w, chroma_w)` at radial damping `gamma` passes both post-quantization
 /// spectral guards and the 8-seed probe template guard for some `grain_scale_shift in 0..=3`.
 fn try_reconcile_at_gamma(
@@ -449,11 +458,14 @@ fn try_reconcile_at_gamma(
         damp_ar(luma_weights, gamma)
     };
     let chroma_w: [Option<[f64; AR_COEFFS]>; CHROMA_PLANES] = chroma.map(|plane| {
-        plane.map(|(weights, _)| {
+        plane.and_then(|(weights, targets)| {
+            if !chroma_target_is_active(targets) {
+                return None;
+            }
             if gamma >= 1.0 {
-                *weights
+                Some(*weights)
             } else {
-                damp_ar(weights, gamma)
+                Some(damp_ar(weights, gamma))
             }
         })
     });
@@ -525,7 +537,9 @@ fn try_reconcile_at_gamma(
             }
             let mut chroma_headroom_ok = true;
             for (slot, maybe_input) in chroma.iter().enumerate() {
-                if let Some((_, targets)) = maybe_input {
+                if chroma_q[slot].is_some()
+                    && let Some((_, targets)) = maybe_input
+                {
                     let med = median_of(&mut chroma_sigmas[slot]);
                     if scaling_peak(targets, med) * 256.0 > 255.0 {
                         chroma_headroom_ok = false;
@@ -538,7 +552,10 @@ fn try_reconcile_at_gamma(
             }
         }
 
-        let chroma_out = chroma_q.map(|entry| entry.map(|(coeffs, weights, _)| (coeffs, weights)));
+        let chroma_out = std::array::from_fn(|slot| match chroma_q[slot] {
+            Some((coeffs, weights, _)) => Some((coeffs, weights)),
+            None => chroma[slot].map(|_| ([0; AR_COEFFS], [0.0; AR_COEFFS])),
+        });
         return Some(ReconciledAr {
             ar_shift,
             grain_scale_shift,
