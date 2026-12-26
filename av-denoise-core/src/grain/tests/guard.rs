@@ -341,3 +341,54 @@ fn frozen_run_segments_share_identical_reconciled_ar_and_grain_scale_shift() {
     assert_eq!(entries2.len(), 2);
     assert_eq!(entries2[0].grain_scale_shift, entries2[1].grain_scale_shift);
 }
+
+#[test]
+fn coarse_spat_ar_with_peak_ratio_16_passes_without_damping() {
+    let mut coarse_60 = [0.0f64; AR_COEFFS];
+    coarse_60[offset_lane(0, -1)] = 0.60;
+    coarse_60[offset_lane(-1, 0)] = 0.60;
+    coarse_60[offset_lane(-1, -1)] = -0.36;
+
+    let report_60 = check_ar_spectrum(&coarse_60);
+    assert!(
+        report_60.passed,
+        "separable ar1(0.60) coarse grain must pass spectral guard: {report_60:?}"
+    );
+    assert!(
+        report_60.min_denom >= MIN_AR_DENOM && report_60.peak_ratio <= MAX_SPECTRUM_PEAK_RATIO,
+        "expected min_denom >= {MIN_AR_DENOM} and peak_ratio <= {MAX_SPECTRUM_PEAK_RATIO}, got {report_60:?}"
+    );
+
+    let mut coarse = [0.0f64; AR_COEFFS];
+    coarse[offset_lane(0, -1)] = 0.59;
+    coarse[offset_lane(-1, 0)] = 0.59;
+    coarse[offset_lane(-1, -1)] = -0.3481;
+
+    let report = check_ar_spectrum(&coarse);
+    assert!(
+        report.passed,
+        "separable ar1(0.59) coarse grain must pass spectral guard: {report:?}"
+    );
+
+    let reconciled = reconcile_ar_and_shift(&coarse, &targets_at(2.5), [None, None]);
+    let expected_shift = crate::grain::fit::finest_ar_shift(&coarse);
+    let expected_coeffs = quantise_at(&coarse, expected_shift);
+    assert_eq!(
+        reconciled.luma_coeffs, expected_coeffs,
+        "coarse ar1(0.59) should not be radially damped"
+    );
+
+    let mut resonant = [0.0f64; AR_COEFFS];
+    resonant[offset_lane(0, -1)] = 0.72;
+    resonant[offset_lane(-1, 0)] = 0.72;
+    resonant[offset_lane(-1, -1)] = -0.52;
+    let res_report = check_ar_spectrum(&resonant);
+    assert!(
+        !res_report.passed,
+        "resonant (0.72, 0.72, -0.52) must still fail spectral guard: {res_report:?}"
+    );
+    assert!(
+        res_report.min_denom < MIN_AR_DENOM && res_report.peak_ratio > MAX_SPECTRUM_PEAK_RATIO,
+        "resonant model must violate both min_denom and peak_ratio: {res_report:?}"
+    );
+}

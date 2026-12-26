@@ -16,10 +16,10 @@ use super::seeds::FGSE_SEEDS;
 use super::segment::take_out_fine_noise;
 use super::template::{ChromaPlane, TemplatePlane, chroma_template, luma_template, median_of};
 
-/// Minimum allowed `|1 - H(omega)|^2` across the 64x64 frequency grid (max power gain <= 25x).
-pub(crate) const MIN_AR_DENOM: f64 = 0.04;
+/// Minimum allowed `|1 - H(omega)|^2` across the 64x64 frequency grid (max power gain <= 40x).
+pub(crate) const MIN_AR_DENOM: f64 = 0.025;
 /// Maximum allowed `max(S(omega)) / mean(S(omega))` resonance peak ratio.
-pub(crate) const MAX_SPECTRUM_PEAK_RATIO: f64 = 12.0;
+pub(crate) const MAX_SPECTRUM_PEAK_RATIO: f64 = 20.0;
 /// Maximum allowed L1 norm of the 24 causal lag-3 AR weights.
 pub(crate) const MAX_AR_L1: f64 = 2.5;
 /// Maximum allowed directional angular wedge power ratio `max(E_j) / median(E_j)`.
