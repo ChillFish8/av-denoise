@@ -77,6 +77,14 @@ const LUMA_DOWNWARD_POLE_MARGIN: f64 = 1.50;
 /// Maximum upward log-sigma distance above the weighted median before a luma bin is screened.
 const LUMA_UPWARD_POLE_MARGIN: f64 = 1.80;
 
+/// Maximum normalized luma distance beyond the populated bin range `[min_y, max_y]` over which
+/// the 3-parameter luma curve is extrapolated when sampling export knots (`~32` 8-bit codes).
+const MAX_LUMA_EXTRAP_REACH: f64 = 0.125;
+
+/// Maximum downward log-sigma drop permitted when extrapolating an export knot outside the
+/// populated luma bin range `[min_y, max_y]` (`exp(-0.80) = 0.45x`).
+const MAX_EDGE_EXTRAP_DROP: f64 = 0.80;
+
 /// The Cb and Cr code of a neutral grey.
 const CHROMA_CENTRE: f32 = 128.0;
 
@@ -542,7 +550,7 @@ pub(crate) fn fit_scene_calibrated(
         return SceneFit::flat(sigma);
     }
 
-    let (luma_on, luma_beta, flat_eta) = fit_luma_curve(&points);
+    let (luma_on, luma_beta, flat_eta, min_y, max_y) = fit_luma_curve(&points);
     let flat_sigma = flat_eta.exp();
     let clamp_scale = calm_clamp_scale(flat_sigma, calm_weight, cal.scene_calm_sigma);
     let clamp_shift = if clamp_scale < 1.0 { clamp_scale.ln() } else { 0.0 };
@@ -555,6 +563,27 @@ pub(crate) fn fit_scene_calibrated(
         } else {
             luma_beta[0]
         }
+    };
+
+    let eval_export_luma_eta = |luma_norm: f64| -> (f64, bool) {
+        let raw = eval_luma_eta_raw(luma_norm);
+        if !luma_on {
+            return (raw, false);
+        }
+
+        let clamped_y = luma_norm.clamp(
+            (min_y - MAX_LUMA_EXTRAP_REACH).max(0.0),
+            (max_y + MAX_LUMA_EXTRAP_REACH).min(1.0),
+        );
+        let mut guarded = eval_luma_eta_raw(clamped_y);
+        if luma_norm < min_y {
+            guarded = guarded.max(eval_luma_eta_raw(min_y) - MAX_EDGE_EXTRAP_DROP);
+        } else if luma_norm > max_y {
+            guarded = guarded.max(eval_luma_eta_raw(max_y) - MAX_EDGE_EXTRAP_DROP);
+        }
+
+        let changed = (guarded - raw).abs() > 1.0e-12;
+        (guarded, changed)
     };
 
     let chroma_fit = if usable_temporal >= MIN_BIN_CELLS || usable_spatial >= MIN_BIN_CELLS {
@@ -590,10 +619,17 @@ pub(crate) fn fit_scene_calibrated(
         hue: hue_on,
     };
 
-    let luma_curve_sigmas_codes = if sat_on || hue_on {
-        let curve = LUMA_KNOTS.map(|knot| {
-            let luma_norm = knot / f64::from(CODE_RANGE);
-            let sigma = ((eval_luma_eta_raw(luma_norm) + clamp_shift).exp() * marginal_scale) as f32;
+    let mut edge_clamped = false;
+    let export_etas = LUMA_KNOTS.map(|knot| {
+        let luma_norm = knot / f64::from(CODE_RANGE);
+        let (eta, changed) = eval_export_luma_eta(luma_norm);
+        edge_clamped |= changed;
+        eta
+    });
+
+    let luma_curve_sigmas_codes = if sat_on || hue_on || edge_clamped {
+        let curve = export_etas.map(|eta| {
+            let sigma = ((eta + clamp_shift).exp() * marginal_scale) as f32;
             sigma.min(max_sigma)
         });
         Some(curve)
@@ -623,7 +659,7 @@ pub(super) fn bic_score(rss: f64, params: usize, n_eff: f64) -> f64 {
 
 /// Fits flat (`[1]`) and 3-parameter (`[1, y, y*(1-y)]`) luma models with pole screening and
 /// Huber-to-Tukey IRLS, selecting by shared-cutoff robust BIC.
-fn fit_luma_curve(points: &[LumaBinPoint]) -> (bool, [f64; 3], f64) {
+fn fit_luma_curve(points: &[LumaBinPoint]) -> (bool, [f64; 3], f64, f64, f64) {
     let mut median_pairs = [(0.0_f64, 0.0_f64); MAX_IRLS_POINTS];
     for (slot, point) in median_pairs.iter_mut().zip(points.iter()) {
         *slot = (point.eta, point.weight);
@@ -651,7 +687,7 @@ fn fit_luma_curve(points: &[LumaBinPoint]) -> (bool, [f64; 3], f64) {
 
     let kept_luma_span = if kept_len >= 2 { max_y - min_y } else { 0.0 };
     if kept_len < MIN_POPULATED_LUMA_BINS || kept_luma_span < MIN_LUMA_SPAN {
-        return (false, [flat_eta, 0.0, 0.0], flat_eta);
+        return (false, [flat_eta, 0.0, 0.0], flat_eta, 0.0, 1.0);
     }
 
     let mut basis_1 = [[1.0_f64]; MAX_IRLS_POINTS];
@@ -689,7 +725,7 @@ fn fit_luma_curve(points: &[LumaBinPoint]) -> (bool, [f64; 3], f64) {
         IrlsMode::DownwardProtected,
     );
     let Some(beta_3) = solved else {
-        return (false, [flat_m, 0.0, 0.0], flat_m);
+        return (false, [flat_m, 0.0, 0.0], flat_m, min_y, max_y);
     };
 
     let rss_flat = robust_rss(
@@ -712,8 +748,8 @@ fn fit_luma_curve(points: &[LumaBinPoint]) -> (bool, [f64; 3], f64) {
 
     let use_luma = bic_score(rss_3, 3, n_eff) < bic_score(rss_flat, 1, n_eff);
     if use_luma {
-        (true, beta_3, flat_m)
+        (true, beta_3, flat_m, min_y, max_y)
     } else {
-        (false, [flat_m, 0.0, 0.0], flat_m)
+        (false, [flat_m, 0.0, 0.0], flat_m, min_y, max_y)
     }
 }

@@ -541,3 +541,113 @@ fn post_screen_narrow_luma_span_falls_back_to_flat() {
         );
     }
 }
+
+#[test]
+fn midtone_peaked_curve_with_unpopulated_highlights_does_not_collapse_endpoints() {
+    let mut noise = Noise::new(408);
+    let samples: Vec<CellSample> = (0..CELLS)
+        .map(|_| {
+            let luma = noise.uniform(30.0, 180.0);
+            let y = luma / 255.0;
+            let true_sigma = (0.2 + 7.5 * y * (1.0 - y)).exp();
+            let variance = true_sigma * true_sigma;
+            let mut sample = plain_sample(variance * chi2_ratio(&mut noise, 142.0), luma);
+            sample.spatial_mid = (variance * chi2_ratio(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (variance * chi2_ratio(&mut noise, 40.0)) as f32;
+            sample.looks = 5.0;
+            sample
+        })
+        .collect();
+
+    let fit = fit_scene(&samples, LIMITS);
+    assert!(fit.groups.luma, "steep midtone arch must enable luma curve");
+
+    let knots = fit.luma_curve_sigmas().map(|value| f64::from(value) * 255.0);
+    let sigma_at_max_y = f64::from(fit.predict_sigma(180.0, 0.0, 0.0, 0.0));
+    let raw_k4 = f64::from(fit.predict_sigma(255.0, 0.0, 0.0, 0.0));
+    let floor_k4 = (-0.80_f64).exp() * sigma_at_max_y * 0.95;
+
+    assert!(
+        knots[4] > raw_k4 * 1.5,
+        "unpopulated highlight k4 ({:.3}) must exceed raw quadratic plunge ({:.3}) by >1.5x",
+        knots[4],
+        raw_k4
+    );
+    assert!(
+        knots[4] >= floor_k4,
+        "unpopulated highlight k4 ({:.3}) must stay above drop floor ({:.3})",
+        knots[4],
+        floor_k4
+    );
+}
+
+#[test]
+fn midtone_peaked_curve_with_unpopulated_shadows_bounds_k0_and_preserves_well_supported_parity() {
+    // Part A: unpopulated shadows (Y in 95..=225, min_y ~ 0.37 > 0.125).
+    let mut noise = Noise::new(409);
+    let shadow_gap_samples: Vec<CellSample> = (0..CELLS)
+        .map(|_| {
+            let luma = noise.uniform(95.0, 225.0);
+            let y = luma / 255.0;
+            let true_sigma = (0.2 + 7.5 * y * (1.0 - y)).exp();
+            let variance = true_sigma * true_sigma;
+            let mut sample = plain_sample(variance * chi2_ratio(&mut noise, 142.0), luma);
+            sample.spatial_mid = (variance * chi2_ratio(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (variance * chi2_ratio(&mut noise, 40.0)) as f32;
+            sample.looks = 5.0;
+            sample
+        })
+        .collect();
+
+    let shadow_fit = fit_scene(&shadow_gap_samples, LIMITS);
+    assert!(shadow_fit.groups.luma, "shadow-gap arch must enable luma curve");
+    let knots = shadow_fit
+        .luma_curve_sigmas()
+        .map(|value| f64::from(value) * 255.0);
+    let sigma_at_min_y = f64::from(shadow_fit.predict_sigma(95.0, 0.0, 0.0, 0.0));
+    let raw_k0 = f64::from(shadow_fit.predict_sigma(0.0, 0.0, 0.0, 0.0));
+    let floor_k0 = (-0.80_f64).exp() * sigma_at_min_y * 0.95;
+
+    assert!(
+        knots[0] > raw_k0 * 1.5,
+        "unpopulated shadow k0 ({:.3}) must exceed raw quadratic plunge ({:.3}) by >1.5x",
+        knots[0],
+        raw_k0
+    );
+    assert!(
+        knots[0] >= floor_k0,
+        "unpopulated shadow k0 ({:.3}) must stay above drop floor ({:.3})",
+        knots[0],
+        floor_k0
+    );
+
+    // Part B: well-supported gentle arch (Y in 22..=230, c2 = 1.4) keeps luma_curve_sigmas_codes = None.
+    let mut noise_b = Noise::new(410);
+    let full_samples: Vec<CellSample> = (0..CELLS)
+        .map(|_| {
+            let luma = noise_b.uniform(22.0, 230.0);
+            let y = luma / 255.0;
+            let true_sigma = (1.0 + 0.1 * y + 1.4 * y * (1.0 - y)).exp();
+            let variance = true_sigma * true_sigma;
+            let mut sample = plain_sample(variance * chi2_ratio(&mut noise_b, 142.0), luma);
+            sample.spatial_mid = (variance * chi2_ratio(&mut noise_b, 18.0)) as f32;
+            sample.spatial_fine = (variance * chi2_ratio(&mut noise_b, 40.0)) as f32;
+            sample.looks = 5.0;
+            sample
+        })
+        .collect();
+
+    let full_fit = fit_scene(&full_samples, LIMITS);
+    assert!(full_fit.groups.luma, "well-supported arch must enable luma curve");
+    assert!(
+        full_fit.luma_curve_sigmas_codes.is_none(),
+        "well-supported curve without chroma terms must preserve luma_curve_sigmas_codes = None"
+    );
+    let expected_knots =
+        [0.0_f32, 64.0, 128.0, 192.0, 255.0].map(|luma| full_fit.predict_sigma(luma, 0.0, 0.0, 0.0) / 255.0);
+    assert_eq!(
+        full_fit.luma_curve_sigmas(),
+        expected_knots,
+        "well-supported curve must match predict_sigma bit-for-bit"
+    );
+}
