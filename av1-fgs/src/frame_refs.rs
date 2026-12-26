@@ -110,9 +110,9 @@ impl RefSlots {
 
     /// Updates all slots whose corresponding bit is set in `refresh_frame_flags`.
     pub(crate) fn refresh(&mut self, refresh_frame_flags: u8, state: &RefSlot) {
-        for i in 0..NUM_REF_FRAMES {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
             if ((refresh_frame_flags >> i) & 1) != 0 {
-                self.slots[i] = *state;
+                *slot = *state;
             }
         }
     }

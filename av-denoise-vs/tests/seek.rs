@@ -229,16 +229,14 @@ fn stabilised_seek_after_cut_is_bit_identical() {
         } else {
             let y_len = (frame_layout.width * frame_layout.height) as usize;
             let c_len = (chroma_width * chroma_height) as usize;
-            for idx in 0..y_len {
+            for (idx, sample) in planes.y[..y_len].iter_mut().enumerate() {
                 let col = (idx as u32 % frame_layout.width) as u8;
                 let row = (idx as u32 / frame_layout.width) as u8;
-                planes.y[idx] = 180_u8.saturating_add((col.wrapping_add(row)) % 40);
+                *sample = 180_u8.saturating_add((col.wrapping_add(row)) % 40);
             }
 
-            for idx in 0..c_len {
-                planes.u[idx] = 140;
-                planes.v[idx] = 115;
-            }
+            planes.u[..c_len].fill(140);
+            planes.v[..c_len].fill(115);
         }
     }
 
