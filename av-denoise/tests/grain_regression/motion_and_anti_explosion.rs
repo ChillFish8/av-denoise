@@ -43,7 +43,7 @@ fn integer_and_subpixel_pan_parallax_and_held_anime_track_sigma() {
     let base_c = flat_plate(CW, CH, 128.0);
     let sigma = 10.0;
 
-    // 1. Integer pan [4, -2] and [12, -5]
+    // Integer pan [4, -2] and [12, -5]
     for (idx, &(vx, vy)) in [(4.0, -2.0), (12.0, -5.0)].iter().enumerate() {
         let mut rng = Rng::new(700 + idx as u64);
         let clip: Vec<_> = (0..28)
@@ -62,7 +62,7 @@ fn integer_and_subpixel_pan_parallax_and_held_anime_track_sigma() {
         );
     }
 
-    // 2. Sub-pixel pan [1.5, 0.5] on rich texture and cel
+    // Sub-pixel pan [1.5, 0.5] on rich texture and cel
     for (name, is_cel, seed) in [("subpix_tex", false, 710_u64), ("subpix_cel", true, 711_u64)] {
         let mut rng = Rng::new(seed);
         let clip: Vec<_> = (0..28)
@@ -85,7 +85,7 @@ fn integer_and_subpixel_pan_parallax_and_held_anime_track_sigma() {
         );
     }
 
-    // 3. 2-layer parallax + occlusion
+    // 2-layer parallax + occlusion
     let mut rng_par = Rng::new(712);
     let par_clip: Vec<_> = (0..28)
         .map(|f| {
@@ -102,7 +102,7 @@ fn integer_and_subpixel_pan_parallax_and_held_anime_track_sigma() {
         par_res.settled_luma_sigma(6)
     );
 
-    // 4. Held anime on 2s (cel steps every 2 frames) with fresh grain and held grain
+    // Held anime on 2s (cel steps every 2 frames) with fresh grain and held grain
     let mut rng_a1 = Rng::new(713);
     let anime_fresh: Vec<_> = (0..32)
         .map(|f| {

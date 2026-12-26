@@ -75,43 +75,56 @@ fn main() -> anyhow::Result<()> {
     run_command(&args)
 }
 
+struct DenoiseRunConfig<'a> {
+    opts: RunOptions,
+    input: &'a InputSource,
+    cache: IndexCache,
+    workers: Option<usize>,
+    frame_budget: Option<u64>,
+}
+
+fn resolve_denoise_run<'a>(args: &'a Args) -> anyhow::Result<DenoiseRunConfig<'a>> {
+    match &args.command {
+        Command::Nlmeans(nlm) => Ok(DenoiseRunConfig {
+            opts: nlm.build_options(args)?,
+            input: &nlm.common.input,
+            cache: nlm.common.index_cache(),
+            workers: nlm.common.workers,
+            frame_budget: nlm.common.frame_budget,
+        }),
+        Command::NlmeansHq(hq) => Ok(DenoiseRunConfig {
+            opts: hq.build_options(args)?,
+            input: &hq.common.input,
+            cache: hq.common.index_cache(),
+            workers: hq.common.workers,
+            frame_budget: hq.common.frame_budget,
+        }),
+        Command::Nl4d(nl4d) => Ok(DenoiseRunConfig {
+            opts: nl4d.build_options(args)?,
+            input: &nl4d.common.input,
+            cache: nl4d.common.index_cache(),
+            workers: nl4d.common.workers,
+            frame_budget: nl4d.common.frame_budget,
+        }),
+        // Handled above, before any denoising options are built.
+        Command::ListDevices | Command::Tune(_) | Command::Synthesize(_) | Command::Completions { .. } => {
+            unreachable!()
+        },
+    }
+}
+
 /// Runs a command that denoises or tunes, once the kernel cache is installed.
 fn run_command(args: &Args) -> anyhow::Result<()> {
     if let Command::Tune(tune) = &args.command {
         return run_tune(tune, args);
     }
 
-    let (opts, input, cache, workers, frame_budget) = match &args.command {
-        Command::Nlmeans(nlm) => (
-            nlm.build_options(args)?,
-            &nlm.common.input,
-            nlm.common.index_cache(),
-            nlm.common.workers,
-            nlm.common.frame_budget,
-        ),
-        Command::NlmeansHq(hq) => (
-            hq.build_options(args)?,
-            &hq.common.input,
-            hq.common.index_cache(),
-            hq.common.workers,
-            hq.common.frame_budget,
-        ),
-        Command::Nl4d(nl4d) => (
-            nl4d.build_options(args)?,
-            &nl4d.common.input,
-            nl4d.common.index_cache(),
-            nl4d.common.workers,
-            nl4d.common.frame_budget,
-        ),
-        // Handled above, before any denoising options are built.
-        Command::ListDevices => unreachable!(),
-        // Handled above, before any denoising options are built.
-        Command::Tune(_) => unreachable!(),
-        // Handled before the kernel cache is installed.
-        Command::Synthesize(_) => unreachable!(),
-        // Handled above, before any denoising options are built.
-        Command::Completions { .. } => unreachable!(),
-    };
-
-    run_input(&opts, input, cache, workers, frame_budget)
+    let config = resolve_denoise_run(args)?;
+    run_input(
+        &config.opts,
+        config.input,
+        config.cache,
+        config.workers,
+        config.frame_budget,
+    )
 }

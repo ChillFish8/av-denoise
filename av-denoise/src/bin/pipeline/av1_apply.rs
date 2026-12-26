@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::IsTerminal;
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use anyhow::Context;
@@ -327,6 +327,66 @@ fn measure_window_on_denoiser(
     })
 }
 
+fn wrap_measurement_outcome(
+    outcome: Result<UnitMeasurement, anyhow::Error>,
+    frames: Vec<Planes>,
+    keep_for_cache: bool,
+    keep_chroma: bool,
+    reserved_bytes: usize,
+) -> WorkerOutcome {
+    match outcome {
+        Ok(measurement) => {
+            let cached = if keep_for_cache {
+                let moved: Vec<CachedBaseFrame> = frames
+                    .into_iter()
+                    .map(|planes| CachedBaseFrame::from_planes(planes, keep_chroma))
+                    .collect();
+                Some((moved, reserved_bytes))
+            } else {
+                drop(frames);
+                None
+            };
+            Ok((measurement, cached))
+        },
+        Err(err) => {
+            drop(frames);
+            Err((err, reserved_bytes))
+        },
+    }
+}
+
+fn prepare_base_ivf(
+    args: &Av1ApplyArgs,
+    index: &av1_fgs::IvfIndex,
+    initial_windows: &[TargetUnitWindow],
+    temp_dir: &tempfile::TempDir,
+    progress: &ApplyProgressBar,
+) -> anyhow::Result<(PathBuf, HashMap<usize, RangeInclusive<u64>>)> {
+    let mut base_ranges: HashMap<usize, RangeInclusive<u64>> = HashMap::with_capacity(initial_windows.len());
+    if !index.sequence().film_grain_params_present {
+        for window in initial_windows {
+            base_ranges.insert(window.unit_id, window.window_first..=window.window_last);
+        }
+        return Ok((args.input.clone(), base_ranges));
+    }
+
+    progress.set_spinner("stripping existing FGS");
+    let base_ivf = temp_dir.path().join("base.ivf");
+    let base_file = File::create(&base_ivf)
+        .with_context(|| format!("unable to create temp base IVF at {}", base_ivf.display()))?;
+    let window_ranges: Vec<RangeInclusive<u64>> = initial_windows
+        .iter()
+        .map(|window| window.window_first..=window.window_last)
+        .collect();
+    let zero_map = FrameGrainMap::new(index.display_frame_count() as usize);
+    let (_, sliced_map) = slice_and_rewrite_ivf(&args.input, base_file, index, &window_ranges, &zero_map)?;
+    for (window, range) in initial_windows.iter().zip(sliced_map.window_ranges) {
+        base_ranges.insert(window.unit_id, range);
+    }
+
+    Ok((base_ivf, base_ranges))
+}
+
 struct WindowJob {
     unit_id: usize,
     frames: Vec<Planes>,
@@ -397,26 +457,13 @@ impl MeasureRunner {
                     let denoiser = denoiser_slot.as_mut().expect("denoiser initialized");
                     let outcome =
                         measure_window_on_denoiser(denoiser, &job.frames, job.unit_id, job.luma_histogram);
-                    let wrapped = match outcome {
-                        Ok(measurement) => {
-                            let cached = if job.keep_for_cache {
-                                let moved: Vec<CachedBaseFrame> = job
-                                    .frames
-                                    .into_iter()
-                                    .map(|planes| CachedBaseFrame::from_planes(planes, job.keep_chroma))
-                                    .collect();
-                                Some((moved, job.reserved_bytes))
-                            } else {
-                                drop(job.frames);
-                                None
-                            };
-                            Ok((measurement, cached))
-                        },
-                        Err(err) => {
-                            drop(job.frames);
-                            Err((err, job.reserved_bytes))
-                        },
-                    };
+                    let wrapped = wrap_measurement_outcome(
+                        outcome,
+                        job.frames,
+                        job.keep_for_cache,
+                        job.keep_chroma,
+                        job.reserved_bytes,
+                    );
                     if res_tx.send(wrapped).is_err() {
                         break;
                     }
@@ -697,30 +744,8 @@ pub(crate) fn run_av1_apply_with_cache_budget(
         .context("unable to create temporary directory for closed-loop pass IVFs")?;
 
         // Obtain guaranteed grain-free base video, stripping stale FGS if present.
-        let mut base_ranges: HashMap<usize, RangeInclusive<u64>> =
-            HashMap::with_capacity(initial_windows.len());
-        let base_ivf_path = if index.sequence().film_grain_params_present {
-            progress.set_spinner("stripping existing FGS");
-            let base_ivf = temp_dir.path().join("base.ivf");
-            let base_file = File::create(&base_ivf)
-                .with_context(|| format!("unable to create temp base IVF at {}", base_ivf.display()))?;
-            let window_ranges: Vec<RangeInclusive<u64>> = initial_windows
-                .iter()
-                .map(|window| window.window_first..=window.window_last)
-                .collect();
-            let zero_map = FrameGrainMap::new(index.display_frame_count() as usize);
-            let (_, sliced_map) =
-                slice_and_rewrite_ivf(&args.input, base_file, &index, &window_ranges, &zero_map)?;
-            for (window, range) in initial_windows.iter().zip(sliced_map.window_ranges) {
-                base_ranges.insert(window.unit_id, range);
-            }
-            base_ivf
-        } else {
-            for window in &initial_windows {
-                base_ranges.insert(window.unit_id, window.window_first..=window.window_last);
-            }
-            args.input.clone()
-        };
+        let (base_ivf_path, base_ranges) =
+            prepare_base_ivf(args, &index, &initial_windows, &temp_dir, &progress)?;
 
         let (mut base_reader, base_info) = open_bestsource(&base_ivf_path, IndexCache::Disabled, false)?;
         let ivf_layout = base_info.layout;

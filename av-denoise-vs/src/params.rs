@@ -347,95 +347,9 @@ pub fn plane_options_from(
 
     let algorithm = match algorithm_kind {
         AlgorithmKind::Nlmeans | AlgorithmKind::NlmeansHq => {
-            let search_radius = match raw.search_radius {
-                None => nlmeans_search_radius_for(preset),
-                Some(radius) => nonnegative(radius, "search_radius")?,
-            };
-
-            let tuning = NlmTuning {
-                search_radius: Some(search_radius),
-                patch_radius: raw
-                    .patch_radius
-                    .map(|radius| nonnegative(radius, "patch_radius"))
-                    .transpose()?,
-                strength: raw.strength.map(|value| value as f32),
-                ..NlmTuning::default()
-            };
-
-            let prefilter = match &raw.prefilter {
-                None => PrefilterMode::None,
-                Some(spec) => parse_prefilter(spec)?,
-            };
-
-            // HQ follows motion across any temporal window, which the luma motion pass guides.
-            let hq = algorithm_kind == AlgorithmKind::NlmeansHq;
-            let guides_motion = hq && mode != DenoisingMode::Spacial;
-            let pilot = matches!(prefilter, PrefilterMode::NlmSpatial { .. });
-            let per_plane_strength = raw.luma_strength.is_some() || raw.chroma_strength.is_some();
-            if intent == ChannelIntent::Chroma && pilot && guides_motion && per_plane_strength {
-                tracing::warn!(
-                    "prefilter nlm with channel_mode chroma searches luma motion on a pilot at the \
-                     chroma strength, so chroma differs from a lumachroma run with per-plane strengths"
-                );
-            }
-
-            let nlm = NlmeansOptions {
-                prefilter,
-                tuning,
-                mode,
-            };
-
-            if hq {
-                let hq_params = HqParams {
-                    sigma_override: raw.sigma.map(|value| value as f32),
-                    sigma_scale: raw
-                        .sigma_scale
-                        .map(|value| value as f32)
-                        .unwrap_or_else(|| HqParams::default().sigma_scale),
-                    ..HqParams::default()
-                };
-
-                let options = NlmeansHqOptions { nlm, hq: hq_params };
-                Algorithm::NlmeansHq(options)
-            } else {
-                Algorithm::Nlmeans(nlm)
-            }
+            build_nlmeans_algorithm(raw, algorithm_kind, preset, intent, mode)?
         },
-        AlgorithmKind::Nl4d => {
-            let stabilize = match raw.stabilize_strength.as_deref() {
-                None => None,
-                Some(name) => parse_stabilize_strength(name)?,
-            };
-
-            let options = Nl4dOptions {
-                sigma: raw.sigma.map(|value| value as f32),
-                sigma_scale: raw
-                    .sigma_scale
-                    .map(|value| value as f32)
-                    .unwrap_or_else(|| Nl4dOptions::default().sigma_scale),
-                lambda_ht: raw.lambda_ht.map(|value| value as f32),
-                lambda_ht_scale: raw
-                    .lambda_ht_scale
-                    .map(|value| value as f32)
-                    .unwrap_or_else(|| Nl4dOptions::default().lambda_ht_scale),
-                spatial_radius: match raw.spatial_radius {
-                    Some(radius) => nonnegative(radius, "spatial_radius")?,
-                    None => Nl4dOptions::default().spatial_radius,
-                },
-                frame_spectrum: match raw.frame_spectrum {
-                    Some(enabled) => enabled,
-                    None => Nl4dOptions::default().frame_spectrum,
-                },
-                pooled_threshold: match raw.pooled_threshold {
-                    Some(enabled) => enabled,
-                    None => Nl4dOptions::default().pooled_threshold,
-                },
-                stabilize,
-                ..Nl4dOptions::default()
-            };
-
-            Algorithm::Nl4d(options)
-        },
+        AlgorithmKind::Nl4d => build_nl4d_algorithm(raw)?,
     };
 
     let tuning = match raw.tune.as_deref() {
@@ -463,4 +377,102 @@ pub fn plane_options_from(
         tuning,
         deterministic,
     })
+}
+
+fn build_nlmeans_algorithm(
+    raw: &RawParams,
+    algorithm_kind: AlgorithmKind,
+    preset: Preset,
+    intent: ChannelIntent,
+    mode: DenoisingMode,
+) -> anyhow::Result<Algorithm> {
+    let search_radius = match raw.search_radius {
+        None => nlmeans_search_radius_for(preset),
+        Some(radius) => nonnegative(radius, "search_radius")?,
+    };
+
+    let tuning = NlmTuning {
+        search_radius: Some(search_radius),
+        patch_radius: raw
+            .patch_radius
+            .map(|radius| nonnegative(radius, "patch_radius"))
+            .transpose()?,
+        strength: raw.strength.map(|value| value as f32),
+        ..NlmTuning::default()
+    };
+
+    let prefilter = match &raw.prefilter {
+        None => PrefilterMode::None,
+        Some(spec) => parse_prefilter(spec)?,
+    };
+
+    // HQ follows motion across any temporal window, which the luma motion pass guides.
+    let hq = algorithm_kind == AlgorithmKind::NlmeansHq;
+    let guides_motion = hq && mode != DenoisingMode::Spacial;
+    let pilot = matches!(prefilter, PrefilterMode::NlmSpatial { .. });
+    let per_plane_strength = raw.luma_strength.is_some() || raw.chroma_strength.is_some();
+    if intent == ChannelIntent::Chroma && pilot && guides_motion && per_plane_strength {
+        tracing::warn!(
+            "prefilter nlm with channel_mode chroma searches luma motion on a pilot at the \
+             chroma strength, so chroma differs from a lumachroma run with per-plane strengths"
+        );
+    }
+
+    let nlm = NlmeansOptions {
+        prefilter,
+        tuning,
+        mode,
+    };
+
+    if hq {
+        let hq_params = HqParams {
+            sigma_override: raw.sigma.map(|value| value as f32),
+            sigma_scale: raw
+                .sigma_scale
+                .map(|value| value as f32)
+                .unwrap_or_else(|| HqParams::default().sigma_scale),
+            ..HqParams::default()
+        };
+
+        let options = NlmeansHqOptions { nlm, hq: hq_params };
+        Ok(Algorithm::NlmeansHq(options))
+    } else {
+        Ok(Algorithm::Nlmeans(nlm))
+    }
+}
+
+fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
+    let stabilize = match raw.stabilize_strength.as_deref() {
+        None => None,
+        Some(name) => parse_stabilize_strength(name)?,
+    };
+
+    let options = Nl4dOptions {
+        sigma: raw.sigma.map(|value| value as f32),
+        sigma_scale: raw
+            .sigma_scale
+            .map(|value| value as f32)
+            .unwrap_or_else(|| Nl4dOptions::default().sigma_scale),
+        lambda_ht: raw.lambda_ht.map(|value| value as f32),
+        lambda_ht_scale: raw
+            .lambda_ht_scale
+            .map(|value| value as f32)
+            .unwrap_or_else(|| Nl4dOptions::default().lambda_ht_scale),
+        spatial_radius: match raw.spatial_radius {
+            Some(radius) => nonnegative(radius, "spatial_radius")?,
+            None => Nl4dOptions::default().spatial_radius,
+        },
+        frame_spectrum: match raw.frame_spectrum {
+            Some(enabled) => enabled,
+            None => Nl4dOptions::default().frame_spectrum,
+        },
+        pooled_threshold: match raw.pooled_threshold {
+            Some(enabled) => enabled,
+            None => Nl4dOptions::default().pooled_threshold,
+        },
+        stabilize,
+        ..Nl4dOptions::default()
+    };
+
+    Ok(Algorithm::Nl4d(options))
 }

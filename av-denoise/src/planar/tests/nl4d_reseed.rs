@@ -1,0 +1,303 @@
+use super::reseed::*;
+use super::*;
+
+#[test]
+fn a_rejected_nl4d_reseed_window_leaves_the_running_stream_untouched() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options(2);
+    let frames = ramp_clip(&frame_layout, 16);
+
+    let (expected, got) = next_frame_after_a_rejected_reseed(&options, &frames, 6, 9);
+
+    assert_eq!(got.y, expected.y);
+    assert_eq!(got.u, expected.u);
+    assert_eq!(got.v, expected.v);
+}
+
+#[test]
+fn nl4d_reseed_matches_the_streaming_output_mid_clip() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options(2);
+    let frames = ramp_clip(&frame_layout, 16);
+    let streamed = stream_all(&options, &frames);
+
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let target_frame = 8;
+    let span = denoiser.window_span();
+    let window = window_of_span(&frames, target_frame, span);
+    let got = denoiser.reseed(&window).unwrap();
+
+    assert_eq!(got.y, streamed[target_frame].y);
+    assert_eq!(got.u, streamed[target_frame].u);
+    assert_eq!(got.v, streamed[target_frame].v);
+}
+
+#[test]
+fn nl4d_reseed_window_matches_streaming_at_every_frame() {
+    let frame_layout = layout();
+    let option_sets = [
+        nl4d_plane_options(2),
+        nl4d_pinned_plane_options(2),
+        nl4d_plane_options_with_intent(2, ChannelIntent::Luma),
+        nl4d_plane_options_with_intent(2, ChannelIntent::Chroma),
+    ];
+
+    for options in option_sets {
+        for clip_len in [3usize, 7, 12] {
+            let frames = ramp_clip(&frame_layout, clip_len);
+            let streamed = stream_all(&options, &frames);
+            assert_eq!(streamed.len(), clip_len);
+
+            for target_frame in 0..clip_len {
+                let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+                let got = reseed_clipped(&mut denoiser, &frames, target_frame);
+
+                let expected_len = clipped_output_count(&denoiser, clip_len, target_frame);
+                assert_eq!(got.len(), expected_len, "len={clip_len} k={target_frame}");
+
+                for (offset, planes) in got.iter().enumerate() {
+                    let index = target_frame + offset;
+                    assert_eq!(
+                        planes.y, streamed[index].y,
+                        "len={clip_len} k={target_frame} frame {index} luma"
+                    );
+                    assert_eq!(
+                        planes.u, streamed[index].u,
+                        "len={clip_len} k={target_frame} frame {index} u"
+                    );
+                    assert_eq!(
+                        planes.v, streamed[index].v,
+                        "len={clip_len} k={target_frame} frame {index} v"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nl4d_reseed_window_pairs_passthrough_at_the_last_frame() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options_with_intent(2, ChannelIntent::Luma);
+    let frames = ramp_clip(&frame_layout, 16);
+    let last = frames.len() - 1;
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+
+    let got = reseed_clipped(&mut denoiser, &frames, last);
+
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].u, frames[last].u);
+    assert_eq!(got[0].v, frames[last].v);
+}
+
+#[test]
+fn nl4d_reseed_window_pairs_passthrough_at_the_first_frame() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options_with_intent(2, ChannelIntent::Luma);
+    let frames = ramp_clip(&frame_layout, 16);
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+
+    let got = reseed_clipped(&mut denoiser, &frames, 0);
+
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].u, frames[0].u);
+    assert_eq!(got[0].v, frames[0].v);
+}
+
+#[test]
+fn nl4d_reseed_window_then_streaming_continues_from_the_clip_start() {
+    let frame_layout = layout();
+    let options = nl4d_pinned_plane_options(2);
+    let frames = ramp_clip(&frame_layout, 16);
+    let streamed = stream_all(&options, &frames);
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let span = denoiser.window_span();
+
+    reseed_clipped(&mut denoiser, &frames, 1);
+    denoiser.push(&frames[2 + span.ahead]).unwrap();
+    let next = denoiser.recv().unwrap().unwrap();
+
+    assert_eq!(next.y, streamed[2].y);
+}
+
+#[test]
+fn nl4d_reseed_then_streaming_continues_correctly() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options(2);
+    let frames = ramp_clip(&frame_layout, 16);
+    let streamed = stream_all(&options, &frames);
+    let target_frame = 8usize;
+
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let span = denoiser.window_span();
+    let window = window_of_span(&frames, target_frame, span);
+    denoiser.reseed(&window).unwrap();
+
+    // The next frame in source order after the reseed window's last frame is
+    // `target_frame + 1 + span.ahead`.
+    denoiser.push(&frames[target_frame + 1 + span.ahead]).unwrap();
+    let got = denoiser.recv().unwrap().expect("frame k + 1");
+
+    assert_eq!(got.y, streamed[target_frame + 1].y);
+    assert_eq!(got.u, streamed[target_frame + 1].u);
+    assert_eq!(got.v, streamed[target_frame + 1].v);
+}
+
+/// The error names nl4d's wider `4r+1` window length, not nlmeans's `2r+1`.
+#[test]
+fn nl4d_reseed_rejects_a_window_of_the_wrong_length() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options(2);
+    let frames = ramp_clip(&frame_layout, 16);
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let expected = denoiser.window_span().frame_count();
+    let expected_text = expected.to_string();
+
+    let error = denoiser.reseed(&frames[..3]).unwrap_err().to_string();
+
+    assert!(
+        error.contains(&expected_text),
+        "error should name the expected length ({expected}), got {error}"
+    );
+}
+/// nl4d emits several frames during a reseed, not only the last.
+///
+/// The target must still come out with its own chroma rather than an earlier frame's.
+#[test]
+fn nl4d_reseed_pairs_the_passthrough_plane_with_the_centre_frame() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options_with_intent(2, ChannelIntent::Luma);
+    let frames = ramp_clip(&frame_layout, 16);
+    let target_frame = 8;
+
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let span = denoiser.window_span();
+    let window = window_of_span(&frames, target_frame, span);
+    let got = denoiser.reseed(&window).unwrap();
+
+    assert_eq!(
+        got.u, frames[target_frame].u,
+        "u should pass through from the centre frame"
+    );
+    assert_eq!(
+        got.v, frames[target_frame].v,
+        "v should pass through from the centre frame"
+    );
+}
+
+#[test]
+fn nl4d_reseed_pairs_the_passthrough_luma_plane_with_the_centre_frame() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options_with_intent(2, ChannelIntent::Chroma);
+    let frames = ramp_clip(&frame_layout, 16);
+    let target_frame = 8;
+
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let span = denoiser.window_span();
+    let window = window_of_span(&frames, target_frame, span);
+    let got = denoiser.reseed(&window).unwrap();
+
+    assert_eq!(
+        got.y, frames[target_frame].y,
+        "y should pass through from the centre frame"
+    );
+}
+
+/// A single-shot pairing test only checks the plane paired with the target.
+///
+/// A pairing that drifts by a frame only shows on the frame after the target, once streaming
+/// resumes.
+#[test]
+fn nl4d_reseed_then_streaming_keeps_the_passthrough_plane_aligned_on_the_next_frame() {
+    let frame_layout = layout();
+    let options = nl4d_plane_options_with_intent(2, ChannelIntent::Luma);
+    let frames = ramp_clip(&frame_layout, 16);
+    let target_frame = 8;
+
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let span = denoiser.window_span();
+    let window = window_of_span(&frames, target_frame, span);
+    denoiser.reseed(&window).unwrap();
+    denoiser.push(&frames[target_frame + 1 + span.ahead]).unwrap();
+    let got = denoiser.recv().unwrap().expect("frame k + 1");
+
+    assert_eq!(
+        got.u,
+        frames[target_frame + 1].u,
+        "u should pass through from frame k + 1"
+    );
+    assert_eq!(
+        got.v,
+        frames[target_frame + 1].v,
+        "v should pass through from frame k + 1"
+    );
+}
+
+/// Temporal nl4d at `radius` with `sigma` pinned to 3 in 8-bit units.
+///
+/// Like `nl4d_reseed_matches_the_streaming_output_mid_clip`, with a smaller pinned `sigma`.
+#[test]
+fn nl4d_pinned_reseed_matches_the_streaming_output_mid_clip() {
+    let frame_layout = layout();
+    let options = nl4d_pinned_plane_options(2);
+    let frames = ramp_clip(&frame_layout, 16);
+    let streamed = stream_all(&options, &frames);
+
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let target_frame = 8;
+    let span = denoiser.window_span();
+    let window = window_of_span(&frames, target_frame, span);
+    let got = denoiser.reseed(&window).unwrap();
+
+    assert_eq!(got.y, streamed[target_frame].y);
+    assert_eq!(got.u, streamed[target_frame].u);
+    assert_eq!(got.v, streamed[target_frame].v);
+}
+
+/// A `reseed` at a frame then a `push`/`recv` for the next frame must match a `reseed` at the
+/// next frame on a fresh denoiser.
+#[test]
+fn nl4d_pinned_fast_path_agrees_with_reseed_at_the_next_frame() {
+    let frame_layout = layout();
+    let options = nl4d_pinned_plane_options(2);
+    let frames = ramp_clip(&frame_layout, 16);
+    let target_frame = 8usize;
+
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let span = denoiser.window_span();
+    let window = window_of_span(&frames, target_frame, span);
+    denoiser.reseed(&window).unwrap();
+    denoiser.push(&frames[target_frame + 1 + span.ahead]).unwrap();
+    let via_fast_path = denoiser.recv().unwrap().expect("frame k + 1");
+
+    let mut fresh = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let next_window = window_of_span(&frames, target_frame + 1, span);
+    let via_reseed = fresh.reseed(&next_window).unwrap();
+
+    assert_eq!(via_fast_path.y, via_reseed.y);
+    assert_eq!(via_fast_path.u, via_reseed.u);
+    assert_eq!(via_fast_path.v, via_reseed.v);
+}
+
+#[test]
+fn nl4d_pinned_repeated_out_of_order_access_matches_streaming() {
+    let frame_layout = layout();
+    let options = nl4d_pinned_plane_options(2);
+    let frames = ramp_clip(&frame_layout, 14);
+    let streamed = stream_all(&options, &frames);
+
+    let mut denoiser = PlanarDenoiser::create(&options, frame_layout).unwrap();
+    let span = denoiser.window_span();
+
+    // The VapourSynth plugin harness's exact shuffled order.
+    let order = [9usize, 0, 13, 4, 5, 6, 1, 12, 2, 11, 3, 10, 7, 8];
+    let outputs = render_sequence(&mut denoiser, &frames, span, &order);
+
+    for (got, &frame_index) in outputs.iter().zip(&order) {
+        let expected = &streamed[frame_index];
+
+        assert_eq!(got.y, expected.y, "luma mismatch at n = {frame_index}");
+        assert_eq!(got.u, expected.u, "u mismatch at n = {frame_index}");
+        assert_eq!(got.v, expected.v, "v mismatch at n = {frame_index}");
+    }
+}
