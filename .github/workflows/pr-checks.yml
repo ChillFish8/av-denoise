@@ -43,49 +43,72 @@ jobs:
         with:
           components: clippy
 
-      # nasm builds av-scenechange's assembly and clang backs bindgen. The rest is what
-      # vcpkg needs to build BestSource, FFmpeg and dav1d. vapoursynth-sys ships
-      # pregenerated bindings and loads VapourSynth through libloading, so av-denoise-vs
-      # needs nothing installed.
+      # Shares exact-key vcpkg_installed caches with release-binaries.yml. On a hit,
+      # vcpkg clone, bootstrap, install, and cache saves are skipped completely.
+      - name: Restore vcpkg_installed
+        id: vcpkg-installed
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg_installed/x64-linux-release
+          key: vcpkg-installed-x64-linux-release-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
+
+      # nasm builds av-scenechange's assembly, clang backs bindgen, and pkg-config
+      # resolves the vcpkg tree. ninja-build is only needed on a vcpkg cache miss.
+      # vapoursynth-sys ships pregenerated bindings and loads VapourSynth through
+      # libloading, so av-denoise-vs needs nothing installed.
       - name: Install build dependencies
+        env:
+          VCPKG_INSTALLED_HIT: ${{ steps.vcpkg-installed.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          pkgs=(nasm clang libclang-dev pkg-config)
+          if [ "${VCPKG_INSTALLED_HIT}" != "true" ]; then
+            pkgs+=(ninja-build)
+          fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm clang libclang-dev pkg-config ninja-build
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
 
       - name: Checkout vcpkg
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           baseline="$(jq -r '."builtin-baseline"' vcpkg.json)"
-          git clone https://github.com/microsoft/vcpkg.git "${RUNNER_TEMP}/vcpkg"
+          git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "${RUNNER_TEMP}/vcpkg"
           git -C "${RUNNER_TEMP}/vcpkg" checkout --quiet "${baseline}"
           echo "VCPKG_ROOT=${RUNNER_TEMP}/vcpkg" >> "${GITHUB_ENV}"
           echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-cache" >> "${GITHUB_ENV}"
           mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
 
-      # The release job restores from the same keys, so a cold build only happens when
-      # the manifest or the ports change.
-      - name: Restore vcpkg packages
-        id: vcpkg-cache
+      - name: Restore vcpkg binary cache
+        id: vcpkg-bin-cache
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
-          key: vcpkg-x64-linux-release-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}-${{ github.run_id }}
+          key: vcpkg-bin-x64-linux-release-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
           restore-keys: |
-            vcpkg-x64-linux-release-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}-
-            vcpkg-x64-linux-release-
+            vcpkg-bin-x64-linux-release-
 
       - name: Build static BestSource and FFmpeg
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           "${VCPKG_ROOT}/bootstrap-vcpkg.sh" -disableMetrics
           "${VCPKG_ROOT}/vcpkg" install --triplet x64-linux-release --host-triplet x64-linux-release
 
-      - name: Save vcpkg packages
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true' && steps.vcpkg-bin-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
-          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+          key: ${{ steps.vcpkg-bin-cache.outputs.cache-primary-key }}
+
+      - name: Save vcpkg_installed
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg_installed/x64-linux-release
+          key: ${{ steps.vcpkg-installed.outputs.cache-primary-key }}
 
       # avtbx-bestsource reads its archive from BESTSOURCE_LIB_DIR, and the build
       # scripts read the rest of the chain through pkg-config.
@@ -98,15 +121,21 @@ jobs:
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
 
-      # The same three invocations as the `clippy` Justfile recipe. Hosted runners
+      # The same five workspace crates as the `clippy` Justfile recipe. Hosted runners
       # have no accelerator, so the tests these lint are never run here.
       - name: Clippy
         run: |
           set -euo pipefail
-          cargo clippy -p av-denoise-core --features vulkan,avds --all-targets -- -D warnings
-          cargo clippy -p av-denoise --features vulkan,static-bestsource --all-targets -- -D warnings
-          cargo clippy -p av-denoise-vs --features vulkan --all-targets -- -D warnings
+          status=0
+          cargo clippy -p av1-fgs --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-gpu-client --no-default-features --features vulkan,test-support --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise-core --no-default-features --features vulkan,avds --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise --no-default-features --features vulkan,static-bestsource --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise-vs --no-default-features --features vulkan --all-targets --no-deps --keep-going -- -D warnings || status=1
+          exit "$status"
 
   rust-macos:
     name: build and clippy (macos metal)
@@ -120,44 +149,75 @@ jobs:
         with:
           components: clippy
 
-      # nasm builds av-scenechange's assembly. The rest is what vcpkg needs to build
-      # BestSource, FFmpeg and dav1d. bindgen uses the libclang from the Xcode tools.
+      # Shares exact-key vcpkg_installed caches with release-binaries.yml. On a hit,
+      # vcpkg clone, bootstrap, install, and cache saves are skipped completely.
+      - name: Restore vcpkg_installed
+        id: vcpkg-installed
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg_installed/arm64-osx-release
+          key: vcpkg-installed-arm64-osx-release-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
+
+      # nasm builds av-scenechange's assembly and pkg-config resolves the vcpkg tree.
+      # ninja is only needed on a vcpkg cache miss; zstd unpacks the packed MSL blobs.
+      # bindgen uses the libclang from the Xcode tools.
       - name: Install build dependencies
-        run: brew install nasm pkg-config ninja
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          VCPKG_INSTALLED_HIT: ${{ steps.vcpkg-installed.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          pkgs=(nasm pkg-config)
+          if [ "${VCPKG_INSTALLED_HIT}" != "true" ]; then
+            pkgs+=(ninja)
+          fi
+          if ! command -v zstd > /dev/null; then
+            pkgs+=(zstd)
+          fi
+          brew install "${pkgs[@]}"
 
       - name: Checkout vcpkg
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           baseline="$(jq -r '."builtin-baseline"' vcpkg.json)"
-          git clone https://github.com/microsoft/vcpkg.git "${RUNNER_TEMP}/vcpkg"
+          git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "${RUNNER_TEMP}/vcpkg"
           git -C "${RUNNER_TEMP}/vcpkg" checkout --quiet "${baseline}"
           echo "VCPKG_ROOT=${RUNNER_TEMP}/vcpkg" >> "${GITHUB_ENV}"
           echo "VCPKG_DEFAULT_BINARY_CACHE=${RUNNER_TEMP}/vcpkg-cache" >> "${GITHUB_ENV}"
           mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
 
-      # The release job restores from the same keys, so a cold build only happens when
-      # the manifest or the ports change.
-      - name: Restore vcpkg packages
-        id: vcpkg-cache
+      - name: Restore vcpkg binary cache
+        id: vcpkg-bin-cache
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
-          key: vcpkg-arm64-osx-release-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}-${{ github.run_id }}
+          key: vcpkg-bin-arm64-osx-release-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
           restore-keys: |
-            vcpkg-arm64-osx-release-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}-
-            vcpkg-arm64-osx-release-
+            vcpkg-bin-arm64-osx-release-
 
       - name: Build static BestSource and FFmpeg
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           "${VCPKG_ROOT}/bootstrap-vcpkg.sh" -disableMetrics
           "${VCPKG_ROOT}/vcpkg" install --triplet arm64-osx-release --host-triplet arm64-osx-release
 
-      - name: Save vcpkg packages
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true' && steps.vcpkg-bin-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
-          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+          key: ${{ steps.vcpkg-bin-cache.outputs.cache-primary-key }}
+
+      - name: Save vcpkg_installed
+        if: steps.vcpkg-installed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg_installed/arm64-osx-release
+          key: ${{ steps.vcpkg-installed.outputs.cache-primary-key }}
 
       # avtbx-bestsource reads its archive from BESTSOURCE_LIB_DIR, and the build
       # scripts read the rest of the chain through pkg-config.
@@ -170,40 +230,42 @@ jobs:
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Build
-        run: |
-          set -euo pipefail
-          cargo build -p av-denoise-core --no-default-features --features metal,avds
-          cargo build -p av-denoise --no-default-features --features metal,static-bestsource
-          cargo build -p av-denoise-vs --no-default-features --features metal
+        with:
+          key: ${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg/ports/**') }}
 
       - name: Clippy
         run: |
           set -euo pipefail
-          cargo clippy -p av-denoise-core --no-default-features --features metal,avds --all-targets -- -D warnings
-          cargo clippy -p av-denoise --no-default-features --features metal,static-bestsource --all-targets -- -D warnings
-          cargo clippy -p av-denoise-vs --no-default-features --features metal --all-targets -- -D warnings
+          status=0
+          cargo clippy -p av1-fgs --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-gpu-client --no-default-features --features metal,test-support --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise-core --no-default-features --features metal,avds --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise --no-default-features --features metal,static-bestsource --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise-vs --no-default-features --features metal --all-targets --no-deps --keep-going -- -D warnings || status=1
+          exit "$status"
 
-      # Recent Xcode releases ship the Metal compiler as a separate component. A failed
-      # download is only fine when the compiler is already installed.
+      # Recent Xcode releases ship the Metal compiler as a separate component. Skip the
+      # download when the compiler is already present on the runner image.
       - name: Install the Metal toolchain
         run: |
           set -euo pipefail
-          if ! xcodebuild -downloadComponent MetalToolchain; then
+          if ! xcrun -sdk macosx metal --version > /dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
             xcrun -sdk macosx metal --version
           fi
 
-      # The builder unpacks each committed MSL blob and defines every spec constant as 1, so
-      # the Metal compiler checks the exact source the Metal backend loads.
+      # Unpacks each committed MSL blob and defines every spec constant as 1, then
+      # compiles every .metal source in parallel with the Metal 3.0 compiler.
       - name: Compile the packed MSL
         run: |
           set -euo pipefail
           dump="${RUNNER_TEMP}/msl"
-          (cd shaders && rustup toolchain install && cargo run -p av-denoise-shader-builder -- --dump-msl "${dump}")
-          for source in "${dump}"/*.metal; do
-            xcrun -sdk macosx metal -std=metal3.0 -c "${source}" -o "${source%.metal}.air"
-          done
+          rm -rf "${dump}"
+          python3 .github/scripts/dump_msl.py av-denoise-core/shaders "${dump}"
+          jobs="$(sysctl -n hw.ncpu)"
+          find "${dump}" -maxdepth 1 -name '*.metal' -print0 \
+            | xargs -0 -n 1 -P "${jobs}" bash -euo pipefail -c \
+                'xcrun -sdk macosx metal -std=metal3.0 -c "$1" -o "${1%.metal}.air"' _
 
   shaders:
     name: shaders
@@ -240,6 +302,9 @@ jobs:
   rust-check-windows:
     name: check (windows target)
     runs-on: ubuntu-latest
+    env:
+      XWIN_CACHE_DIR: ${{ runner.temp }}/cargo-xwin
+      XWIN_ARCH: x86_64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -252,32 +317,43 @@ jobs:
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      # libsqlite3-sys compiles SQLite with the MSVC toolchain, which cargo-xwin
-      # provides on Linux through clang-cl, llvm-lib and a downloaded Windows SDK.
-      # turso's build script compiles a Windows version resource with `rc.exe`.
-      # `llvm-rc` takes the same arguments, so it stands in on the Linux host.
+      # zstd-sys compiles libzstd with the MSVC toolchain, which cargo-xwin provides
+      # on Linux through clang-cl, llvm-lib, and a downloaded Windows SDK/CRT.
       - name: Provide the MSVC tools
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y llvm clang lld
-          mkdir -p "$RUNNER_TEMP/tool-bin"
-          ln -s "$(command -v llvm-rc)" "$RUNNER_TEMP/tool-bin/rc.exe"
+          sudo apt-get install -y --no-install-recommends llvm clang lld
           if ! command -v clang-cl > /dev/null; then
+            mkdir -p "$RUNNER_TEMP/tool-bin"
             clang_cl="$(ls /usr/bin/clang-cl-* | sort -V | tail -n 1)"
             ln -s "$clang_cl" "$RUNNER_TEMP/tool-bin/clang-cl"
+            echo "$RUNNER_TEMP/tool-bin" >> "$GITHUB_PATH"
           fi
-          echo "$RUNNER_TEMP/tool-bin" >> "$GITHUB_PATH"
 
       - name: Install cargo-xwin
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-xwin
 
+      - name: Read cargo-xwin version
+        id: xwin-version
+        run: |
+          set -euo pipefail
+          echo "version=$(cargo-xwin --version | tr ' ' '-')" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Windows SDK and MSVC CRT
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.XWIN_CACHE_DIR }}
+          key: xwin-linux-x86_64-${{ steps.xwin-version.outputs.version }}
+          save-always: true
+
       # The VS plugin has a `#[cfg(windows)]` block that the Linux clippy job
       # never compiles. `cargo check` needs no linker, so this catches a broken
       # signature or flag before a release build does.
       - name: Check
-        run: cargo xwin check -p av-denoise-vs --features vulkan --target x86_64-pc-windows-msvc
+        run: cargo xwin check -p av-denoise-vs --no-default-features --features vulkan --target x86_64-pc-windows-msvc
 
   python:
     name: ruff and mypy

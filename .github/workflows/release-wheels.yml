@@ -149,8 +149,7 @@ jobs:
       # Linux wheels target glibc 2.34 (matching Ubuntu 22.04 / modern Vulkan drivers).
       # cibuildwheel 2.x has no short name for this image, so it takes the full path.
       CIBW_MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux_2_34_x86_64
-      CIBW_BEFORE_ALL_LINUX: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-      CIBW_ENVIRONMENT_LINUX: PATH="$HOME/.cargo/bin:$PATH" VSAVD_VERSION=${{ needs.resolve-version.outputs.pep440_version }}
+      CIBW_BEFORE_ALL_LINUX: CARGO_HOME=/root/.cargo sh -c 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
       CIBW_ENVIRONMENT: VSAVD_VERSION=${{ needs.resolve-version.outputs.pep440_version }}
       CIBW_TEST_REQUIRES: pytest vapoursynth
       CIBW_TEST_COMMAND: pytest {package}/tests -m "not gpu"
@@ -160,17 +159,45 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        if: runner.os != 'Linux'
         uses: dtolnay/rust-toolchain@stable
+
+      # Keep the container's CARGO_HOME and target directory outside GITHUB_WORKSPACE so
+      # cibuildwheel does not copy cached artifacts into /project, while exposing them
+      # through cibuildwheel's /host bind mount for Swatinem/rust-cache@v2.
+      - name: Prepare container cargo cache directories (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/cibw-cargo" "${GITHUB_WORKSPACE}/../cibw-target"
+          target_dir="$(realpath "${GITHUB_WORKSPACE}/../cibw-target")"
+          {
+            echo "CARGO_HOME=${RUNNER_TEMP}/cibw-cargo"
+            echo "CIBW_TARGET_DIR=${target_dir}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-wheels-${{ matrix.platform }}
+          workspaces: ${{ runner.os == 'Linux' && '. -> ../cibw-target' || '. -> target' }}
+          cache-on-failure: true
 
       # Stays on 2.x so the CIBW_* variables above keep their meaning. 2.21.3 pinned
       # packaging==24.1 in the constraints it hands pip, which setuptools 77 and
       # newer reject, so every wheel failed to build. 2.23.4 pins packaging==25.0.
       - name: Build wheel
         uses: pypa/cibuildwheel@v2.23.4
+        env:
+          CIBW_ENVIRONMENT_LINUX: PATH="/root/.cargo/bin:$PATH" CARGO_HOME=/host${{ runner.temp }}/cibw-cargo CARGO_TARGET_DIR=/host${{ env.CIBW_TARGET_DIR }} VSAVD_VERSION=${{ needs.resolve-version.outputs.pep440_version }}
         with:
           package-dir: packages/vs-avd
           output-dir: wheelhouse
+
+      # The manylinux container runs as root, so restore host runner ownership before
+      # Swatinem/rust-cache@v2's post-job cleanup and save runs.
+      - name: Fix container cargo cache ownership (Linux)
+        if: always() && runner.os == 'Linux'
+        run: sudo chown -R "$(id -u):$(id -g)" "${CIBW_TARGET_DIR}" "${CARGO_HOME}" 2>/dev/null || true
 
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v4
