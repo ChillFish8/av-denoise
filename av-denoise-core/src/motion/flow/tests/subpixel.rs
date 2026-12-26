@@ -31,6 +31,7 @@ fn bilinear_shift(plane: &[f32], width: u32, height: u32, dx: f32, dy: f32) -> V
             out[(y * width + x) as usize] = top + (bot - top) * fy;
         }
     }
+
     out
 }
 
@@ -44,6 +45,7 @@ fn textured_plane(width: u32, height: u32) -> Vec<f32> {
             luma[(y * width + x) as usize] = v.clamp(0.0, 1.0);
         }
     }
+
     luma
 }
 

@@ -375,9 +375,11 @@ mod tests {
             memory_heap_count: heaps.len() as u32,
             ..Default::default()
         };
+
         for (index, &(size, flags)) in heaps.iter().enumerate() {
             memory.memory_heaps[index] = vk::MemoryHeap { size, flags };
         }
+
         memory
     }
 

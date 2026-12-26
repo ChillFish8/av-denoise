@@ -276,6 +276,7 @@ fn bind_ranges_vulkan<'a>(
             whole: range.is_whole(),
         });
     }
+
     Ok(bound)
 }
 
@@ -293,6 +294,7 @@ fn bind_ranges_metal<'a>(
             whole: range.is_whole(),
         });
     }
+
     Ok(bound)
 }
 
@@ -429,6 +431,7 @@ impl GpuClient {
                     UploadUse::KernelWritten => vulkan.upload(bytes)?,
                     UploadUse::ReadOnly => vulkan.upload_read_only(bytes)?,
                 };
+
                 BufferMemory::Vulkan(buffer)
             },
             #[cfg(feature = "metal")]
@@ -437,6 +440,7 @@ impl GpuClient {
                     UploadUse::KernelWritten => metal.upload(bytes)?,
                     UploadUse::ReadOnly => metal.upload_read_only(bytes)?,
                 };
+
                 BufferMemory::Metal(buffer)
             },
         };

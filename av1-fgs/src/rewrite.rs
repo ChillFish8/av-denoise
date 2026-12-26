@@ -517,6 +517,7 @@ pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
         while span_idx < spans.len() && tu_idx >= spans[span_idx].end_tu_exclusive {
             span_idx += 1;
         }
+
         if span_idx >= spans.len() {
             break;
         }
@@ -583,6 +584,7 @@ fn translate_frame(
             return Ok(base + (orig_frame - gop.first_display_frame));
         }
     }
+
     Err(Av1FgsError::InvalidBitstream(format!(
         "frame {orig_frame} not covered by any closed gop"
     )))
@@ -604,6 +606,7 @@ fn record_display_frame_in_gop(
         });
         return;
     }
+
     if let Some(gop) = gops.last_mut() {
         if !gop.has_frames {
             gop.first_display_frame = display_idx;
@@ -725,5 +728,6 @@ fn resolve_span_seq_injection<'a>(
     if has_seq || span.patched_seq_obu.is_empty() {
         return None;
     }
+
     Some(span.patched_seq_obu)
 }

@@ -28,6 +28,7 @@ fn shift_frame(still: &Still, dx: i32, dy: i32) -> Vec<f32> {
             out[(y * width + x) as usize] = still.luma[(sy * width + sx) as usize];
         }
     }
+
     out
 }
 
@@ -462,6 +463,7 @@ fn sparse_isoluminant_chroma_line_wakes_patchmatch_while_jitter_stays_repeat() {
                 cr[idx] = 0.5 - 64.0 / 255.0;
             }
         }
+
         (cb, cr)
     };
 

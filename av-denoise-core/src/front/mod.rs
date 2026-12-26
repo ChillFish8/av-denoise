@@ -298,6 +298,7 @@ impl FrameFront {
         let Some(own) = pass.own.as_ref() else {
             return 0;
         };
+
         own.pass.cut_count_for_test(client)
     }
 

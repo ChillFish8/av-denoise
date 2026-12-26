@@ -503,6 +503,7 @@ impl SceneReading {
                 ranges.push(channel_readings.whole());
             }
         }
+
         if has_pair_stats {
             ranges.push(slot_stats.whole());
         }

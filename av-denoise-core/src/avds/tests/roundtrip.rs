@@ -437,6 +437,7 @@ fn avds_v2_1_roundtrips_calm_removed_and_spatial_tables() {
                 .map(|i| 0.25 + (i % 23) as f32 * 0.0625)
                 .collect();
         }
+
         for chunk in &mut scene.chroma_chunks {
             let n = chunk.frames as usize;
             chunk.frame_removed = (0..n * CHROMA_PLANES * FRAME_REMOVED_LEN)

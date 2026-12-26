@@ -235,6 +235,7 @@ fn extract_seeds(ivf: &[u8]) -> Vec<(usize, usize, Option<u16>)> {
                         .expect("grain");
                         out.push((tu_idx, obu_idx, summary.map(|g| g.seed)));
                     }
+
                     if parsed.show_existing_frame {
                         if let Some(idx) = parsed.frame_to_show_map_idx
                             && parsed.frame_type == crate::frame_refs::FrameType::Key
@@ -250,6 +251,7 @@ fn extract_seeds(ivf: &[u8]) -> Vec<(usize, usize, Option<u16>)> {
         }
         tu_idx += 1;
     }
+
     out
 }
 

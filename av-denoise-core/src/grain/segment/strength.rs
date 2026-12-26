@@ -74,6 +74,7 @@ pub(crate) fn weighted_median(values: &[f64], weights: &[f64]) -> Option<f64> {
             } else {
                 1.0
             };
+
             (value, weight)
         })
         .collect();
@@ -89,8 +90,10 @@ pub(crate) fn weighted_median(values: &[f64], weights: &[f64]) -> Option<f64> {
             if let Some(&(next_value, _)) = pairs.get(index + 1) {
                 return Some(0.5 * (value + next_value));
             }
+
             return Some(value);
         }
+
         if cumulative > half {
             return Some(value);
         }
@@ -316,6 +319,7 @@ pub(crate) fn apply_persistence_recovery(
     let Some(p1) = lag1_persistence else {
         return curve;
     };
+
     if !p1.is_finite()
         || p1 < PERSIST_RECOVER_MIN_P1
         || !ref_sigma.is_finite()

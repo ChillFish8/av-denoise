@@ -143,6 +143,7 @@ pub(super) fn synthetic_chroma_chunk(
         for &k in &cb_curve {
             frame_sigma.push(k as f32);
         }
+
         for &k in &cr_curve {
             frame_sigma.push(k as f32);
         }
@@ -173,6 +174,7 @@ pub(super) fn synthetic_luma_chunk_with_sigma(
             frame_sigma.push(k as f32);
         }
     }
+
     GrainChunk {
         frames,
         frame_tables,
@@ -199,10 +201,12 @@ pub(super) fn synthetic_chroma_chunk_with_sigma(
         for &k in &curves[0] {
             frame_sigma.push(k as f32);
         }
+
         for &k in &curves[1] {
             frame_sigma.push(k as f32);
         }
     }
+
     GrainChunk {
         frames,
         frame_tables,
@@ -231,6 +235,7 @@ pub(super) fn entry_eff_luma(entry: &FittedEntry, sigmas: &mut SeedSigmas) -> [f
     for (k, &(_, s)) in entry.points.iter().enumerate() {
         out[k] = f64::from(s) * tmpl / denom;
     }
+
     out
 }
 
@@ -258,6 +263,7 @@ pub(super) fn entry_eff_chroma(
     for (k, &(_, s)) in chroma[plane_idx].points.iter().enumerate() {
         out[k] = f64::from(s) * tmpl / denom;
     }
+
     out
 }
 
@@ -305,6 +311,7 @@ pub(super) fn mock_measure_unit(
             if dy == 0 && (dx == 3 || dx == 6) {
                 lags[i] = lags[0] * 0.25 * hv_anomaly_factor;
             }
+
             if dy == 3 && dx == 0 {
                 lags[i] = lags[0] * 0.02;
             }
@@ -357,6 +364,7 @@ fn build_synthetic_chroma_chunks(
         for (spec, &weight) in cb_spec.iter_mut().zip(filt.iter()) {
             *spec *= weight;
         }
+
         for (spec, &weight) in cr_spec.iter_mut().zip(filt.iter()) {
             *spec *= weight;
         }
@@ -400,11 +408,13 @@ pub(super) fn mock_diff_measure_unit(
     for l in &mut lags {
         *l = (*l / lag0) * var_y;
     }
+
     if (hv_anomaly_factor - 1.0).abs() > 1e-6 {
         for (i, &(dy, dx)) in LAGS.iter().enumerate() {
             if dy == 0 && (dx == 3 || dx == 6) {
                 lags[i] = lags[0] * 0.25 * hv_anomaly_factor;
             }
+
             if dy == 3 && dx == 0 {
                 lags[i] = lags[0] * 0.02;
             }
@@ -439,6 +449,7 @@ pub(super) fn mock_diff_measure_unit(
             for l in &mut c_lags {
                 *l = (*l / c_lag0) * var_c;
             }
+
             planes.push(DiffPlaneMeasurement {
                 frame_sigma: curve_c[2],
                 sigma_curve: curve_c,
@@ -447,6 +458,7 @@ pub(super) fn mock_diff_measure_unit(
                 autocov_pixels: 80_000.0,
             });
         }
+
         [planes.remove(0), planes.remove(0)]
     });
 
@@ -472,5 +484,6 @@ pub(super) fn lowpass_3x3_filter() -> Vec<f64> {
             out.push((h * h).max(0.25));
         }
     }
+
     out
 }

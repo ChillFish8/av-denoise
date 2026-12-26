@@ -292,12 +292,14 @@ impl SequenceHeader {
                 other.max_frame_height_minus_1 + 1,
             )));
         }
+
         if self.bit_depth != other.bit_depth {
             return Err(Av1FgsError::UnsupportedSequenceChange(format!(
                 "bit depth changed from {} to {}",
                 self.bit_depth, other.bit_depth
             )));
         }
+
         if self.subsampling() != other.subsampling() {
             return Err(Av1FgsError::UnsupportedSequenceChange(format!(
                 "subsampling changed from {:?} to {:?}",
@@ -305,12 +307,14 @@ impl SequenceHeader {
                 other.subsampling()
             )));
         }
+
         if self.color_range != other.color_range {
             return Err(Av1FgsError::UnsupportedSequenceChange(format!(
                 "color_range changed from {} to {}",
                 self.color_range, other.color_range
             )));
         }
+
         Ok(())
     }
 }
@@ -398,6 +402,7 @@ fn read_decoder_model_present(
         let _encoder_buffer_delay = reader.read_bits(delay_bits)?;
         let _low_delay_mode_flag = reader.read_bool()?;
     }
+
     Ok(present)
 }
 
@@ -405,6 +410,7 @@ fn read_force_screen_content_tools(reader: &mut BitReader<'_>) -> Result<u8, Av1
     if reader.read_bool()? {
         return Ok(SELECT_SCREEN_CONTENT_TOOLS);
     }
+
     reader.read_bit()
 }
 
@@ -415,6 +421,7 @@ fn read_force_integer_mv(
     if seq_force_screen_content_tools == 0 || reader.read_bool()? {
         return Ok(SELECT_INTEGER_MV);
     }
+
     reader.read_bit()
 }
 
@@ -436,6 +443,7 @@ fn parse_color_config(reader: &mut BitReader<'_>, seq_profile: u8) -> Result<Col
     } else {
         reader.read_bool()?
     };
+
     let num_planes = if mono_chrome { 1 } else { 3 };
 
     let (color_primaries, transfer_characteristics, matrix_coefficients) = if reader.read_bool()? {
@@ -496,9 +504,11 @@ fn parse_bit_depth(reader: &mut BitReader<'_>, seq_profile: u8) -> Result<u8, Av
     if !high_bitdepth {
         return Ok(8);
     }
+
     if seq_profile == 2 && reader.read_bool()? {
         return Ok(12);
     }
+
     Ok(10)
 }
 

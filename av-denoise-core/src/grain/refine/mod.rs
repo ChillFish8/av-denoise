@@ -290,6 +290,7 @@ impl ClosedLoopFitter {
         let Some(unit) = self.units.get(unit_id) else {
             return DiffClipMargins::default();
         };
+
         DiffClipMargins::from_commanded(&unit.cmd_luma, unit.cmd_chroma.as_ref())
     }
 
@@ -356,6 +357,7 @@ impl ClosedLoopFitter {
                 }
             }
         }
+
         entries
     }
 }

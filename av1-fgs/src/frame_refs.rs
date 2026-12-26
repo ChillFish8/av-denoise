@@ -165,10 +165,12 @@ pub(crate) fn set_frame_refs(
         ref_frame_idx[ALTREF_FRAME] = slot;
         used_frame[slot] = true;
     }
+
     if let Some(slot) = find_earliest_backward(&shifted, &used_frame, cur_frame_hint) {
         ref_frame_idx[BWDREF_FRAME] = slot;
         used_frame[slot] = true;
     }
+
     if let Some(slot) = find_earliest_backward(&shifted, &used_frame, cur_frame_hint) {
         ref_frame_idx[ALTREF2_FRAME] = slot;
         used_frame[slot] = true;
@@ -198,6 +200,7 @@ pub(crate) fn set_frame_refs(
             earliest = i;
         }
     }
+
     for slot in &mut ref_frame_idx {
         if *slot == usize::MAX {
             *slot = earliest;
@@ -218,6 +221,7 @@ fn find_latest_backward(
             best = Some((i, shifted[i]));
         }
     }
+
     best.map(|(i, _)| i)
 }
 
@@ -232,6 +236,7 @@ fn find_earliest_backward(
             best = Some((i, shifted[i]));
         }
     }
+
     best.map(|(i, _)| i)
 }
 
@@ -246,5 +251,6 @@ fn find_latest_forward(
             best = Some((i, shifted[i]));
         }
     }
+
     best.map(|(i, _)| i)
 }

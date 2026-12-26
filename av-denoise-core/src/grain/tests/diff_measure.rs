@@ -22,6 +22,7 @@ fn eval_piecewise_linear(curve: &[f64; CURVE_KNOTS], luma_8bit: f64) -> f64 {
             return curve[seg] * (1.0 - t) + curve[seg + 1] * t;
         }
     }
+
     curve[CURVE_KNOTS - 1]
 }
 
@@ -33,6 +34,7 @@ fn encode_plane(samples: &[u16], depth: DiffBitDepth) -> Vec<u8> {
             for &v in samples {
                 out.extend_from_slice(&v.to_le_bytes());
             }
+
             out
         },
     }
@@ -135,6 +137,7 @@ fn synthetic_five_knot_curve_recovery_across_8_10_12_bit_studio_and_full_range()
                     "letterbox Y=16 must be excluded by base-only studio margin ({depth:?})"
                 );
             }
+
             for (k, &want) in true_curve.iter().enumerate() {
                 assert!(
                     m.luma.populated[k],
@@ -464,6 +467,7 @@ fn multi_strip_accumulation_is_bit_identical_to_single_strip() {
     for k in 0..CURVE_KNOTS {
         assert_eq!(m1.luma.sigma_curve[k].to_bits(), m4.luma.sigma_curve[k].to_bits());
     }
+
     for l in 0..LAG_COUNT {
         assert_eq!(m1.luma.autocov[l].to_bits(), m4.luma.autocov[l].to_bits());
     }

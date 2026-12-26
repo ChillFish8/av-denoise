@@ -27,6 +27,7 @@ fn frame_with_square(
             }
         }
     }
+
     frame
 }
 

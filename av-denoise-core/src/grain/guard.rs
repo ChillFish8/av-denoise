@@ -109,6 +109,7 @@ fn box_8x8_dft_power() -> &'static [f64] {
                 grid.push(w1d[row] * w1d[col]);
             }
         }
+
         grid
     })
 }
@@ -138,6 +139,7 @@ pub(crate) fn check_ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> ArGuardReport {
                 anisotropy: f64::INFINITY,
             };
         }
+
         if d < min_denom {
             min_denom = d;
         }
@@ -156,6 +158,7 @@ pub(crate) fn check_ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> ArGuardReport {
         } else {
             row as f64 - SPECTRUM_STEPS as f64
         };
+
         for col in 0..SPECTRUM_STEPS {
             let power = 1.0 / denoms[row * SPECTRUM_STEPS + col];
             sum += power;
@@ -320,9 +323,11 @@ pub(crate) fn check_template_guard(
             } else {
                 f64::INFINITY
             };
+
             if mean_z > max_clump_mean_z {
                 max_clump_mean_z = mean_z;
             }
+
             if std_ratio > max_clump_std_ratio {
                 max_clump_std_ratio = std_ratio;
             }
@@ -357,6 +362,7 @@ pub(crate) fn damp_ar(coeffs: &[f64; AR_COEFFS], gamma: f64) -> [f64; AR_COEFFS]
         let radius = ((dy * dy + dx * dx) as f64).sqrt();
         out[index] = coeff * gamma.powf(radius);
     }
+
     out
 }
 
@@ -369,6 +375,7 @@ fn solve_with_ridge_and_damp(corrected: &[f64]) -> Option<[f64; AR_COEFFS]> {
             if check_ar_spectrum(&weights).passed {
                 return Some(weights);
             }
+
             if first_valid.is_none() {
                 first_valid = Some(weights);
             }
@@ -396,6 +403,7 @@ fn damp_until_spectrum_safe(weights: &[f64; AR_COEFFS]) -> [f64; AR_COEFFS] {
             hi = mid;
         }
     }
+
     best
 }
 
@@ -462,6 +470,7 @@ fn try_reconcile_at_gamma(
             if !chroma_target_is_active(targets) {
                 return None;
             }
+
             if gamma >= 1.0 {
                 Some(*weights)
             } else {
@@ -547,6 +556,7 @@ fn try_reconcile_at_gamma(
                     }
                 }
             }
+
             if !chroma_headroom_ok {
                 continue;
             }

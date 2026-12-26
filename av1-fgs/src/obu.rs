@@ -156,5 +156,6 @@ fn read_obu_extension(tu: &[u8], pos: &mut usize, has_extension: bool) -> Result
     if spatial_id > 0 {
         return Err(Av1FgsError::UnsupportedScalableStream { spatial_id });
     }
+
     Ok((temporal_id, spatial_id))
 }

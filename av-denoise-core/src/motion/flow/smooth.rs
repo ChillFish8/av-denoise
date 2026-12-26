@@ -51,6 +51,7 @@ pub(crate) fn run_edge_aware_smooth(
         use_ic_active: u32::from(use_ic_active),
         has_chroma: u32::from(has_chroma),
     };
+
     let prev_chroma = if has_chroma {
         prev_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
     } else {
@@ -62,6 +63,7 @@ pub(crate) fn run_edge_aware_smooth(
     } else {
         placeholder
     };
+
     let bindings = [
         prev_guide.pyramid_luma.whole(),
         prev_guide.pyramid_census.whole(),

@@ -126,6 +126,7 @@ fn eval_piecewise_luma(curve: &[f64; CURVE_KNOTS], luma_code: f64) -> f64 {
             return curve[idx] + frac * (curve[idx + 1] - curve[idx]);
         }
     }
+
     curve[CURVE_KNOTS - 1]
 }
 

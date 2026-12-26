@@ -382,6 +382,7 @@ impl Support {
         if has_vulkan13 {
             properties2 = properties2.push_next(&mut vulkan13_properties);
         }
+
         if cooperative_matrix_ext {
             properties2 = properties2.push_next(&mut cooperative_matrix_properties);
         }
@@ -400,9 +401,11 @@ impl Support {
         if has_vulkan13 {
             features2 = features2.push_next(&mut vulkan13_features);
         }
+
         if shader_atomic_float_ext {
             features2 = features2.push_next(&mut atomic_float_features);
         }
+
         if cooperative_matrix_ext {
             features2 = features2.push_next(&mut cooperative_matrix_features);
         }
@@ -666,10 +669,12 @@ fn create_device(
         let memory_budget_name = ash::ext::memory_budget::NAME.as_ptr();
         extensions.push(memory_budget_name);
     }
+
     if needs_atomic_float {
         let atomic_float_name = ash::ext::shader_atomic_float::NAME.as_ptr();
         extensions.push(atomic_float_name);
     }
+
     if features.gpu.cooperative_matrix {
         let cooperative_matrix_name = ash::khr::cooperative_matrix::NAME.as_ptr();
         extensions.push(cooperative_matrix_name);
@@ -711,6 +716,7 @@ fn create_device(
     if needs_atomic_float {
         create_info = create_info.push_next(&mut atomic_float_features);
     }
+
     if features.gpu.cooperative_matrix {
         create_info = create_info.push_next(&mut cooperative_matrix_features);
     }

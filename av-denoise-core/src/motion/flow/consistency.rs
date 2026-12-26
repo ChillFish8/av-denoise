@@ -73,6 +73,7 @@ pub(crate) fn run_fb_consistency_and_cut(
             0
         },
     };
+
     let prev_chroma = if has_chroma {
         prev_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
     } else {
@@ -84,6 +85,7 @@ pub(crate) fn run_fb_consistency_and_cut(
     } else {
         placeholder
     };
+
     let fb_bindings = [
         flow_ring.flow_fwd.whole(),
         flow_ring.flow_bwd.whole(),

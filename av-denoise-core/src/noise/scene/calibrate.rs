@@ -321,6 +321,7 @@ pub(crate) fn frame_calm_weight(samples: &[CellSample], limits: (f32, f32)) -> f
         if sample.level.is_finite() && sample.level > 0.0 && sample.looks >= 2.0 {
             temporal_valid += 1;
         }
+
         if sample.motion.is_finite() && sample.motion >= 0.0 {
             motion_keys.push(f32_total_key(sample.motion));
         }
@@ -410,6 +411,7 @@ impl SpatialCalibrator {
                 conf_keys.push(f32_total_key(sample.conf_mean));
             }
         }
+
         if conf_keys.is_empty() || median_u32_in_place(&mut conf_keys) < CALM_CONF_MIN {
             return;
         }

@@ -234,6 +234,7 @@ fn stabilised_seek_after_cut_is_bit_identical() {
                 let row = (idx as u32 / frame_layout.width) as u8;
                 planes.y[idx] = 180_u8.saturating_add((col.wrapping_add(row)) % 40);
             }
+
             for idx in 0..c_len {
                 planes.u[idx] = 140;
                 planes.v[idx] = 115;

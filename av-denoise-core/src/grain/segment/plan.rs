@@ -57,11 +57,13 @@ pub(super) fn frozen_group_textures(
                 scenes.push(part.scene);
             }
         }
+
         for scene in scenes {
             let texture = frozen_scene_texture(parts, run, scene, &run_pooled, options, edges);
             groups.insert((run_id, scene), texture);
         }
     }
+
     groups
 }
 
@@ -87,12 +89,14 @@ fn pool_run_textures(
         if let Some(p1) = part.lag1_persistence {
             luma_p1_values.push(p1);
         }
+
         if let Some(curve) = part.strength {
             has_luma_strength = true;
             for (slot, &value) in max_luma.iter_mut().zip(&curve) {
                 *slot = slot.max(value);
             }
         }
+
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
             chroma_spatial[slot].add(&plane.spatial_table);
@@ -163,6 +167,7 @@ fn frozen_scene_texture(
         if let Some(p1) = part.lag1_persistence {
             luma_p1_values.push(p1);
         }
+
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma[slot].add(&plane.table);
             chroma_spatial[slot].add(&plane.spatial_table);
@@ -170,12 +175,14 @@ fn frozen_scene_texture(
                 chroma_p1_values[slot].push(p1);
             }
         }
+
         if let Some(curve) = borrow(parts, index, |part| part.strength) {
             has_luma_strength = true;
             for (slot, &value) in max_luma.iter_mut().zip(&curve) {
                 *slot = slot.max(value);
             }
         }
+
         if options.chroma {
             for plane_idx in 0..CHROMA_PLANES {
                 if let Some(curve) = borrow(parts, index, |part| part.chroma[plane_idx].target) {
@@ -604,10 +611,12 @@ pub(super) fn seeded_entry(
     } else {
         scaling_points_at(&plan.targets, luma_sigma, scaling_shift)
     };
+
     let cb_entry = match (&plan.chroma[0], plane_sigmas[0]) {
         (Some(cb), Some(cb_sigma)) => cb.entry_at(cb_sigma, scaling_shift),
         _ => absent_plane_entry(),
     };
+
     let cr_entry = match (&plan.chroma[1], plane_sigmas[1]) {
         (Some(cr), Some(cr_sigma)) => cr.entry_at(cr_sigma, scaling_shift),
         _ => absent_plane_entry(),

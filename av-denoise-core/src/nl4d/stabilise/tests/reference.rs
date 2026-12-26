@@ -389,6 +389,7 @@ pub(super) fn cpu_stabilise_fir(
                     } else {
                         -capped_excess
                     };
+
                     let w_fade_lane = if abs_delta <= FADE_MAX {
                         1.0_f32
                     } else {
@@ -581,6 +582,7 @@ pub(super) fn synthetic_fir_ring(width: u32, height: u32, channels: u32, ring_fr
             }
         }
     }
+
     ring
 }
 
@@ -703,5 +705,6 @@ fn interpolate_or_snap_mv(
     } else {
         -1.0
     };
+
     (mv_x, mv_y, min_conf)
 }

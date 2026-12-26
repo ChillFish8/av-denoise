@@ -38,6 +38,7 @@ pub fn subsampling_to_y4m(
     if depth == Depth::Float {
         anyhow::bail!(FLOAT_UNSUPPORTED);
     }
+
     if depth == Depth::Sixteen {
         anyhow::bail!(SIXTEEN_UNSUPPORTED);
     }

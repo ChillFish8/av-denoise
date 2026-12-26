@@ -442,6 +442,7 @@ impl FramePass {
                         .is_some_and(|pf| pf > 0 && pass.holds_pair(pf))
                 })
             };
+
             if resident {
                 held.push(lag as i32);
             }

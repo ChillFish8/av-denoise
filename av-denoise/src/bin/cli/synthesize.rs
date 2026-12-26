@@ -359,6 +359,7 @@ pub(super) fn warn_explicit_global_flags(explicit: ExplicitGlobalFlags) {
     if explicit.channel_mode {
         tracing::warn!("--channel-mode is ignored by synthesize av1-apply; use --planes instead");
     }
+
     if explicit.preset {
         tracing::warn!(
             "--preset is ignored by synthesize av1-apply; closed-loop measurement always runs nl4d base"

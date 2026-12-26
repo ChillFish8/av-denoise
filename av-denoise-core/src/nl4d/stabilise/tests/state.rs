@@ -266,6 +266,7 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
                 emitted.push((id, client.read(&out_gpu).expect("read tail out")));
             }
         }
+
         while let Some((id, out_gpu)) = stabiliser.stabilise_next(&client).expect("drain tail") {
             emitted.push((id, client.read(&out_gpu).expect("read drain out")));
         }

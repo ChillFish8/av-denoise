@@ -139,6 +139,7 @@ fn select_base_autocov(
             for lane in &mut cov {
                 *lane *= weight_sq;
             }
+
             return Some((weight, cov, false));
         }
 
@@ -155,6 +156,7 @@ fn select_base_autocov(
         for lane in &mut spat_cov {
             *lane *= weight_sq;
         }
+
         return Some((spat_weight, spat_cov, true));
     }
 
@@ -168,6 +170,7 @@ fn select_base_autocov(
         for lane in &mut cov {
             *lane *= weight_sq;
         }
+
         return Some((weight, cov, true));
     }
 
@@ -176,6 +179,7 @@ fn select_base_autocov(
     if med.is_finite() && med >= BASE_WHITE_FALLBACK_FLOOR {
         cov[0] = med * med;
     }
+
     Some((1.0, cov, false))
 }
 
@@ -232,6 +236,7 @@ fn apply_unit_base_measurement(unit: &mut TargetUnit, measurement: &UnitMeasurem
             if !unit.chroma_active[plane] {
                 continue;
             }
+
             for knot in 0..CURVE_KNOTS {
                 next_cmd_c[plane][knot] = (target_c[plane][knot].powi(2) - base_c[plane][knot].powi(2))
                     .max(0.0)
@@ -362,12 +367,15 @@ impl ClosedLoopFitter {
                         for l in 0..LAG_COUNT {
                             c_tot[l] = base_c_cov[p][l] + mc[p].autocov[l];
                         }
+
                         if mc[p].autocov_pixels >= MIN_AR_PIXELS && c_tot[0] > 0.0 {
                             specs_c[p] = spectrum_from_unbiased_autocov(&c_tot);
                         }
+
                         unit.latest_chroma_autocov[p] =
                             (mc[p].autocov_pixels >= MIN_AR_PIXELS).then_some((c_tot, mc[p].autocov_pixels));
                     }
+
                     (Some(tot_c), Some(fgs_c), pop_c, specs_c)
                 } else {
                     (None, None, [[false; CURVE_KNOTS]; CHROMA_PLANES], [None, None])
@@ -481,6 +489,7 @@ impl ClosedLoopFitter {
                     err_cnt += 1;
                 }
             }
+
             if err_cnt > 0
                 && let Some(rs) = self.frozen_runs.get_mut(&run_id)
             {
@@ -509,6 +518,7 @@ impl ClosedLoopFitter {
                             unit.chroma_coeffs = rs.chroma_coeffs;
                             unit.chroma_weights = rs.chroma_weights;
                         }
+
                         if unit_has_nonzero_cmd(unit) {
                             unit.converged = false;
                         }
@@ -593,6 +603,7 @@ impl ClosedLoopFitter {
                         next_c[p] = [0.0; CURVE_KNOTS];
                         continue;
                     }
+
                     next_c[p] = update_diff_scaling_curve(
                         &target_c[p],
                         &base_c[p],

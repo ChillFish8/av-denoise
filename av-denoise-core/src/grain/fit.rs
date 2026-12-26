@@ -59,6 +59,7 @@ pub(crate) fn measured_lane(dy: i32, dx: i32) -> Option<usize> {
     } else {
         (MAX_LAG_X + 1) + (dy - 1) * row_width + dx + MAX_LAG_X
     };
+
     Some(lane as usize)
 }
 
@@ -197,6 +198,7 @@ fn accumulate_halo_pixel(
             if let Some(lane) = measured_lane(oy - dy, ox - dx) {
                 row[lane] += plane_projection_kernel(up, vp, uq, vq) / PLANE_AREA;
             }
+
             if let Some(lane) = measured_lane(oy, ox) {
                 row[lane] += plane_projection_kernel(up + dx_f, vp + dy_f, uq, vq) / PLANE_AREA;
             }

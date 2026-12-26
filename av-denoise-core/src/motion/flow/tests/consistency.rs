@@ -27,6 +27,7 @@ fn textured_dark(width: u32, height: u32, phase: f32) -> Vec<f32> {
             out[(y * width + x) as usize] = (18.0 + v * 17.0).round().clamp(18.0, 35.0) / 255.0;
         }
     }
+
     out
 }
 

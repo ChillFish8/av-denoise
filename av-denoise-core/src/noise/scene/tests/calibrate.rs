@@ -633,6 +633,7 @@ fn noisy_scene_with_20_percent_flat_matte_cells_keeps_true_sigma() {
                 sample.spatial_mid = (36.0 * chi2_sample(&mut noise, 58.0)) as f32;
                 sample.spatial_fine = (36.0 * chi2_sample(&mut noise, 58.0)) as f32;
             }
+
             sample
         })
         .collect();
@@ -704,6 +705,7 @@ fn constant_graphic_and_gradient_roundoff_cells_do_not_corrupt_r_coarse() {
                 sample.spatial_mid = (20.0 * chi2_sample(&mut noise, 18.0)) as f32;
                 sample.spatial_fine = (4.0 * chi2_sample(&mut noise, 40.0)) as f32;
             }
+
             sample
         })
         .collect();
@@ -726,6 +728,7 @@ fn constant_graphic_and_gradient_roundoff_cells_do_not_corrupt_r_coarse() {
                 sample.spatial_mid = 0.0;
                 sample.spatial_fine = 0.0;
             }
+
             sample
         })
         .collect();

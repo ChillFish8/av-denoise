@@ -238,6 +238,7 @@ impl PlanarEngine {
         let Some(luma) = self.luma.as_ref() else {
             return 0;
         };
+
         luma.flow_cut_count_for_test(client)
     }
 

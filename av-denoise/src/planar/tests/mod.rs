@@ -249,6 +249,7 @@ mod reseed {
             at_clip_start: first == 0,
             at_clip_end: last == frames.len() - 1,
         };
+
         (window, flags)
     }
 
@@ -271,6 +272,7 @@ mod reseed {
             at_clip_start: flags.at_clip_start,
             at_clip_end: flags.at_clip_end,
         };
+
         denoiser.reseed_window(request).unwrap()
     }
 

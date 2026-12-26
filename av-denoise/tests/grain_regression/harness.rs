@@ -147,6 +147,7 @@ impl RunResult {
         if vals.is_empty() {
             return 0.0;
         }
+
         vals.iter().sum::<f64>() / vals.len() as f64
     }
 
@@ -239,6 +240,7 @@ fn run_scene_inner(frames: &[Planes], full_range: bool, capture_outputs: bool) -
                 f64::from(frame_vals[5]) * 255.0,
             ]);
         }
+
         for &calm in &chunk.frame_calm {
             calm_weights.push(f64::from(calm));
         }
@@ -316,9 +318,11 @@ pub(super) fn parse_filmgrn1(text: &str) -> Vec<ParsedEntry> {
             }
         }
     }
+
     if let Some(last) = cur {
         entries.push(last);
     }
+
     entries
 }
 
@@ -326,6 +330,7 @@ fn parse_scaling_points(parts: &[&str]) -> Vec<(u8, u8)> {
     if parts.len() < 4 {
         return Vec::new();
     }
+
     parts[2..]
         .as_chunks::<2>()
         .0
@@ -351,9 +356,11 @@ pub(super) fn interp_sy_sigma(points: &[(u8, f64)], luma: u8) -> f64 {
     if points.is_empty() {
         return 0.0;
     }
+
     if luma <= points[0].0 {
         return points[0].1;
     }
+
     for pair in points.windows(2) {
         let (x0, y0) = pair[0];
         let (x1, y1) = pair[1];
@@ -362,6 +369,7 @@ pub(super) fn interp_sy_sigma(points: &[(u8, f64)], luma: u8) -> f64 {
             return y0 + frac * (y1 - y0);
         }
     }
+
     points.last().map_or(0.0, |&(_, sigma)| sigma)
 }
 
@@ -369,6 +377,7 @@ fn has_nonzero_scaling(parts: &[&str]) -> bool {
     if parts.len() < 4 {
         return false;
     }
+
     parts[2..]
         .as_chunks::<2>()
         .0
@@ -407,6 +416,7 @@ pub(super) fn ar_rho_lag1(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> f64 {
             ry += power * wy.cos();
         }
     }
+
     0.5 * (rx + ry) / r0.max(1e-12)
 }
 

@@ -156,6 +156,7 @@ fn same_class_5x5_mad_isolates_drift_high_and_none_classes() {
             nb_moderate[(row * width + col) as usize] = base + 3.5 / 255.0;
         }
     }
+
     for row in 0..=5 {
         for col in 10..=15 {
             nb_moderate[(row * width + col) as usize] = base + 80.0 / 255.0;

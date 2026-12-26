@@ -159,6 +159,7 @@ pub(crate) fn effective_temporal_dof(median_looks: f64, r_coarse: f64) -> f64 {
     } else {
         2.0
     };
+
     let safe_r = if r_coarse.is_finite() { r_coarse } else { 1.0 };
     let clamped_looks = safe_looks.clamp(2.0, 5.0);
     let pos = clamped_looks - 2.0;
@@ -250,10 +251,12 @@ pub(super) fn weighted_median(pairs: &mut [(f64, f64)]) -> f64 {
         if cumulative > half {
             return pair.0;
         }
+
         if cumulative == half {
             if idx + 1 < pairs.len() {
                 return 0.5 * (pair.0 + pairs[idx + 1].0);
             }
+
             return pair.0;
         }
     }
@@ -392,6 +395,7 @@ pub(super) fn solve_irls_ridge<const N: usize>(
             if robust_weight == 0.0 {
                 continue;
             }
+
             for row in 0..N {
                 rhs[row] += robust_weight * basis[i][row] * targets[i];
                 for col in 0..N {

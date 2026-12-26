@@ -34,6 +34,7 @@ pub(crate) fn open_client(accelerator: Accelerator, device: Device) -> Option<Gp
                     "the {accelerator} backend is enabled but did not start, its driver libraries are probably missing"
                 );
             }
+
             None
         },
     }

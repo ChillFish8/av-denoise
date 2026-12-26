@@ -257,6 +257,7 @@ fn stabilise_preserves_moving_fine_detail_at_medium_and_high() {
                         } else {
                             60.0
                         };
+
                         strand + value_noise(world_x, world_y, 4.0, 402) * 20.0
                     };
                     y_plane.push((clean + flicker).clamp(16.0, 235.0).round() as u8);
@@ -292,6 +293,7 @@ fn stabilise_preserves_moving_fine_detail_at_medium_and_high() {
                 }
             }
         }
+
         sum_sq / count as f64
     };
     let base_flat_mse = flat_mse(&baseline);
@@ -479,6 +481,7 @@ fn stabilise_hardens_live_action_grain_monotonically_under_measured_sigma() {
                         } else {
                             65.0
                         };
+
                         strand + value_noise(world_x, world_y, 8.0, 702) * 35.0
                     };
                     let fine_grain = synthetic_grain_sample(col, row, frame_index, 701, 6.0);
@@ -545,6 +548,7 @@ fn stabilise_hardens_live_action_grain_monotonically_under_measured_sigma() {
                 count += 1;
             }
         }
+
         grad_sum / count as f64
     };
 
@@ -678,6 +682,7 @@ fn stabilise_zero_ghosting_on_parallax_and_1px_hair_pan() {
                 count += 1;
             }
         }
+
         total / count as f64
     };
     let base_bg_var = bg_var(&baseline);

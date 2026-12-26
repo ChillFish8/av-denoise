@@ -233,6 +233,7 @@ pub fn score(clip: &Clip, snapshot: &MotionSnapshot, refine: u32) -> Score {
             } else {
                 result.cut_misses += 1;
             }
+
             continue;
         }
 

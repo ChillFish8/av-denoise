@@ -116,6 +116,7 @@ pub(super) fn validate_views(
         let Some((f_cb, f_cr)) = fgs.chroma else {
             bail!("fgs chroma planes missing when measure_chroma is enabled");
         };
+
         if b_cb.len() != c_len || b_cr.len() != c_len || f_cb.len() != c_len || f_cr.len() != c_len {
             bail!(
                 "chroma plane byte length mismatch: expected {c_len} bytes per plane for {:?}x{:?}",
@@ -202,6 +203,7 @@ fn measure_frame_typed<R: SampleReader>(
         for handle in handles {
             out.push(handle.join().expect("diff strip worker panicked"));
         }
+
         out
     });
 
@@ -209,6 +211,7 @@ fn measure_frame_typed<R: SampleReader>(
     for strip in &strip_results {
         total.merge(strip);
     }
+
     Ok(total)
 }
 
@@ -427,6 +430,7 @@ fn build_cell_summaries<R: SampleReader>(
             });
         }
     }
+
     summaries
 }
 
@@ -442,6 +446,7 @@ fn halo_min_max(summaries: &[CellSummary], cells_x: usize, cx: usize, local_cy: 
             max_v = max_v.max(s.max);
         }
     }
+
     (min_v, max_v)
 }
 
@@ -469,6 +474,7 @@ fn chroma_luma_halo_range(
             max_v = max_v.max(s.max);
         }
     }
+
     max_v - min_v
 }
 

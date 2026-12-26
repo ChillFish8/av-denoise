@@ -313,6 +313,7 @@ impl Kernel {
                     device.destroy_descriptor_set_layout(set_layout, None);
                     device.destroy_shader_module(module, None);
                 }
+
                 return Err(error);
             },
         };

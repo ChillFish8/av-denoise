@@ -174,6 +174,7 @@ pub(super) fn run_fused_setup(
     if let Some(spectrum) = setup.spectrum {
         derived.spectrum = spectrum;
     }
+
     if let Some(flat_cut) = setup.flat_cut {
         derived.flat_cut = flat_cut;
     }

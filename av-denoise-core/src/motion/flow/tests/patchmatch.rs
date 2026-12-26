@@ -21,6 +21,7 @@ fn shift_plane(still: &Still, dx: i32, dy: i32) -> Vec<f32> {
             out[(y * width + x) as usize] = still.luma[(sy * width + sx) as usize];
         }
     }
+
     out
 }
 
@@ -132,6 +133,7 @@ fn tracks_large_pan_up_to_96_px_without_global_camera_model() {
             if (fwd[idx][0] - 64.0).abs() <= 1.0 && (fwd[idx][1] - -24.0).abs() <= 1.0 {
                 fwd_good += 1;
             }
+
             if (bwd[idx][0] - -64.0).abs() <= 1.0 && (bwd[idx][1] - 24.0).abs() <= 1.0 {
                 bwd_good += 1;
             }
@@ -221,11 +223,13 @@ fn tracks_non_multiple_of_4_shift_and_dark_low_contrast_4_code_pan() {
             if ex <= 1.0 && ey <= 1.0 {
                 dark_good += 1;
             }
+
             if ex <= 2.0 && ey <= 2.0 {
                 dark_within_2 += 1;
             }
         }
     }
+
     assert!(
         dark_within_2 as f32 / dark_total as f32 >= 0.92,
         "dark low-contrast [10,3] within ±2 px accuracy {:.1}% < 92%",
@@ -257,6 +261,7 @@ fn tracks_multi_layer_anime_parallax_and_propagates_into_flat_cel_interior() {
                 }
             }
         }
+
         frame
     };
 
@@ -279,6 +284,7 @@ fn tracks_multi_layer_anime_parallax_and_propagates_into_flat_cel_interior() {
             }
         }
     }
+
     assert!(
         fg_good as f32 / fg_total as f32 >= 0.80,
         "flat cel interior must inherit foreground [24,-8], got {fg_good}/{fg_total}"
@@ -296,6 +302,7 @@ fn tracks_multi_layer_anime_parallax_and_propagates_into_flat_cel_interior() {
             }
         }
     }
+
     assert!(
         bg_good as f32 / bg_total as f32 >= 0.90,
         "background must track [4,0], got {bg_good}/{bg_total}"

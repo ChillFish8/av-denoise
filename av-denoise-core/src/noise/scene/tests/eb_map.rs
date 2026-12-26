@@ -32,6 +32,7 @@ fn make_readings(width: u32, height: u32, fill: impl Fn(u32, u32) -> (f32, f32, 
             readings[base + cell_fields::LOOKS as usize] = 4.0;
         }
     }
+
     readings
 }
 

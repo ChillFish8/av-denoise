@@ -553,6 +553,7 @@ impl Core {
             for (slot, binding) in all_bindings[..count].iter_mut().zip(bindings) {
                 slot.write(*binding);
             }
+
             if let Some((page, offset)) = &page {
                 all_bindings[count].write(Binding {
                     buffer: &page.memory.hal,
@@ -599,6 +600,7 @@ impl Core {
             for (slot, binding) in all_bindings[..count].iter_mut().zip(bindings) {
                 slot.write(*binding);
             }
+
             if let Some((page, offset)) = &page {
                 all_bindings[count].write(Binding {
                     buffer: &page.memory.hal,

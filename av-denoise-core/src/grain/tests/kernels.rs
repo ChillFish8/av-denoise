@@ -791,6 +791,7 @@ fn grain_measure_rejects_thin_ink_line_in_halo_with_sigma_hint() {
                 } else {
                     y as i32 == origin_y + offset
                 };
+
                 if on_line {
                     out_t[idx] = 0.5 - 45.0 / 255.0;
                 }

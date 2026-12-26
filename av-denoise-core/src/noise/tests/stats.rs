@@ -622,6 +622,7 @@ fn assert_covering_block_rule(step: u32, run: StatsRunner) {
         } else {
             -reach_y
         };
+
         [shift_x, shift_y]
     };
     let block_vector = |block_x: u32, block_y: u32| {

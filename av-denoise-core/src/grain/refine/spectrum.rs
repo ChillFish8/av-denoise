@@ -89,6 +89,7 @@ pub(super) fn normalized_ar_spectrum(weights: &[f64; AR_COEFFS]) -> Vec<f64> {
     if !mean.is_finite() || mean <= 0.0 {
         return vec![1.0; SPECTRUM_STEPS * SPECTRUM_STEPS];
     }
+
     spec.into_iter().map(|val| val / mean).collect()
 }
 
@@ -203,6 +204,7 @@ fn ifft_64(re: &mut [f64], im: &mut [f64]) {
     for v in re.iter_mut() {
         *v *= inv_n;
     }
+
     for v in im.iter_mut() {
         *v *= inv_n;
     }

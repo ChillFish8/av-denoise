@@ -44,6 +44,7 @@ impl IvfHeader {
                 "unsupported ivf header size {header_size}, expected {IVF_HEADER_SIZE}"
             )));
         }
+
         if &buf[8..12] != IVF_FOURCC_AV01 {
             return Err(Av1FgsError::InvalidIvf(format!(
                 "unsupported fourcc {:?}, expected AV01",
@@ -111,6 +112,7 @@ impl<R: Read> IvfReader<R> {
                     if read_so_far == 0 {
                         return Ok(None);
                     }
+
                     return Err(Av1FgsError::UnexpectedEof);
                 },
                 Ok(n) => read_so_far += n,

@@ -342,6 +342,7 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
             });
         }
     }
+
     parts
 }
 
@@ -349,6 +350,7 @@ fn borrow_part<T>(parts: &[InitPart], index: usize, value: impl Fn(&InitPart) ->
     if let Some(own) = value(&parts[index]) {
         return Some(own);
     }
+
     let scene = parts[index].scene;
     for same_scene_only in [true, false] {
         for distance in 1..parts.len() {
@@ -359,15 +361,18 @@ fn borrow_part<T>(parts: &[InitPart], index: usize, value: impl Fn(&InitPart) ->
                 let Some(part) = parts.get(candidate) else {
                     continue;
                 };
+
                 if same_scene_only && part.scene != scene {
                     continue;
                 }
+
                 if let Some(found) = value(part) {
                     return Some(found);
                 }
             }
         }
     }
+
     None
 }
 
@@ -408,12 +413,14 @@ fn pool_run_weights(
         if let Some(p1) = part.lag1_persistence {
             luma_p1_values.push(p1);
         }
+
         if let Some(curve) = part.strength {
             has_luma_strength = true;
             for (slot, &value) in max_luma.iter_mut().zip(&curve) {
                 *slot = slot.max(value);
             }
         }
+
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
             chroma_spatial[slot].add(&plane.spatial_table);
@@ -488,6 +495,7 @@ fn build_frozen_run_state(
         if let Some(p1) = part.lag1_persistence {
             luma_p1_values.push(p1);
         }
+
         for (slot, plane) in part.chroma.iter().enumerate() {
             chroma_sums[slot].add(&plane.table);
             chroma_spatial[slot].add(&plane.spatial_table);
@@ -495,12 +503,14 @@ fn build_frozen_run_state(
                 chroma_p1_values[slot].push(p1);
             }
         }
+
         if let Some(curve) = borrow_part(parts, index, |part| part.strength) {
             has_luma_strength = true;
             for (slot, &v) in max_luma.iter_mut().zip(&curve) {
                 *slot = slot.max(v);
             }
         }
+
         if options.chroma {
             for plane_idx in 0..CHROMA_PLANES {
                 if let Some(curve) = borrow_part(parts, index, |part| part.chroma[plane_idx].target) {
@@ -746,6 +756,7 @@ pub(super) fn chroma_pass_mask(
                 for (dst, src) in current.iter_mut().zip(mask.iter()) {
                     *dst = *dst && *src;
                 }
+
                 current
             },
             None => mask,
@@ -791,6 +802,7 @@ fn resolve_unit_ar_and_pool(
         let Some(run_state) = frozen_runs.get(&run_id) else {
             return Ok(None);
         };
+
         for (slot, active) in chroma_active.iter_mut().enumerate() {
             *active = *active && run_state.chroma_active[slot];
         }
@@ -878,6 +890,7 @@ fn frame_table_flat_pixels(frame_table: &[f32; FRAME_TABLE_LEN], median: Option<
             },
             _ => true,
         };
+
         if include {
             px += f64::from(record[LAG_COUNT]);
         }
@@ -914,11 +927,13 @@ fn build_frame_flat_pixels(scenes: &[&SceneGrain], parts: &[InitPart], edges: &[
                 out.insert(frame, frame_table_flat_pixels(frame_table, median, edges));
                 frame += 1;
             }
+
             if tables.is_empty() {
                 frame += u64::from(chunk.frames);
             }
         }
     }
+
     out
 }
 

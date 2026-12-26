@@ -292,6 +292,7 @@ fn run_suites(gpu: &GpuClient, filter: Option<&str>) {
         for &(_, run_suite) in SUITES {
             run_suite(gpu);
         }
+
         return;
     };
 
@@ -303,6 +304,7 @@ fn run_suites(gpu: &GpuClient, filter: Option<&str>) {
                 run_suite(gpu);
             }
         }
+
         return;
     }
 

@@ -120,6 +120,7 @@ pub(crate) fn parse_film_grain_params(
             "num_y_points {num_y_points} exceeds maximum 14"
         )));
     }
+
     for _ in 0..num_y_points {
         let _point_y_value = r.read_bits(8)?;
         let _point_y_scaling = r.read_bits(8)?;
@@ -136,6 +137,7 @@ pub(crate) fn parse_film_grain_params(
         for _ in 0..num_pos_luma {
             let _coeff = r.read_bits(8)?;
         }
+
         num_pos_luma + 1
     } else {
         num_pos_luma
@@ -146,6 +148,7 @@ pub(crate) fn parse_film_grain_params(
             let _coeff = r.read_bits(8)?;
         }
     }
+
     if chroma_scaling_from_luma || num_cr_points > 0 {
         for _ in 0..num_pos_chroma {
             let _coeff = r.read_bits(8)?;
@@ -164,6 +167,7 @@ pub(crate) fn parse_film_grain_params(
     } else {
         (None, None, None)
     };
+
     if num_cr_points > 0 {
         let _cr_mult = r.read_bits(8)?;
         let _cr_luma_mult = r.read_bits(8)?;
@@ -311,6 +315,7 @@ fn skip_chroma_scaling_points(
             "num_cb_points {num_cb} exceeds maximum 10"
         )));
     }
+
     for _ in 0..num_cb {
         let _val = reader.read_bits(8)?;
         let _scaling = reader.read_bits(8)?;
@@ -322,6 +327,7 @@ fn skip_chroma_scaling_points(
             "num_cr_points {num_cr} exceeds maximum 10"
         )));
     }
+
     for _ in 0..num_cr {
         let _val = reader.read_bits(8)?;
         let _scaling = reader.read_bits(8)?;

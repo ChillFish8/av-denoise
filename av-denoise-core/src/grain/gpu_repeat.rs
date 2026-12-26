@@ -166,6 +166,7 @@ impl GpuSeedScorer {
                     clump_excess,
                 ));
             }
+
             out
         })?;
 

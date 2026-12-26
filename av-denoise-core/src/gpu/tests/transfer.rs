@@ -581,6 +581,7 @@ fn async_timestamp_spans_measure_without_mid_stream_sync_and_survive_concurrent_
         if round % 2 == 0 {
             assert!(dropped.is_err());
         }
+
         if round == 63 {
             client.sync().unwrap();
         }

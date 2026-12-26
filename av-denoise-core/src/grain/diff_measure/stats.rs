@@ -54,6 +54,7 @@ fn solve_5x5(
                 pivot = row;
             }
         }
+
         if !best.is_finite() || best < 1e-18 {
             return None;
         }
@@ -185,6 +186,7 @@ pub(super) fn finalize_plane(stats: &PlaneStats, max_val: f64) -> DiffPlaneMeasu
         normal[k][k + 1] -= WLS_SMOOTH_PRIOR;
         normal[k + 1][k] -= WLS_SMOOTH_PRIOR;
     }
+
     for k in 0..CURVE_KNOTS {
         normal[k][k] += WLS_FLAT_RIDGE;
         rhs[k] += WLS_FLAT_RIDGE * frame_sigma;

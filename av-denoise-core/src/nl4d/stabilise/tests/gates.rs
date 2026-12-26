@@ -18,14 +18,17 @@ fn parallax_discontinuity_snaps_mv_without_smearing() {
         for col in 16..width {
             centre[(row * width + col) as usize] = 0.80;
         }
+
         for col in 0..16 {
             nb_matched_fg[(row * width + col) as usize] = 0.20 + 0.4 / 255.0;
             nb_mismatched_fg[(row * width + col) as usize] = 0.20 + 0.4 / 255.0;
         }
+
         for col in 16..22 {
             nb_matched_fg[(row * width + col) as usize] = 0.50;
             nb_mismatched_fg[(row * width + col) as usize] = 0.50;
         }
+
         for col in 22..width {
             nb_matched_fg[(row * width + col) as usize] = 0.80 + 0.4 / 255.0;
             nb_mismatched_fg[(row * width + col) as usize] = 0.50;
@@ -193,6 +196,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         for col in 16..width {
             edge_centre[(row * width + col) as usize] = 0.35 + 10.0 / 255.0;
         }
+
         for col in 17..width {
             edge_nb[(row * width + col) as usize] = 0.35 + 10.0 / 255.0;
         }
@@ -446,6 +450,7 @@ fn detail_cap_invariant_across_radius_r1_to_r8_and_half_pixel_pan() {
                 } else {
                     -0.5 / 255.0
                 };
+
                 for row in 0..height {
                     let stripe = if row % 2 == 0 { 0.40 } else { 0.60 };
                     for col in 0..width {

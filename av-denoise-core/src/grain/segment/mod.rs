@@ -248,6 +248,7 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
                         ))
             },
         };
+
         if starts_new {
             segments.push(Segment {
                 first_frame: chunk_first,
@@ -306,6 +307,7 @@ fn can_split_low_calm(
     } else {
         spatial_anchor <= LOW_CALM_SPATIAL_TOL * chunk_med && spatial_anchor < open_med / DRIFT
     };
+
     if !corroborated {
         return false;
     }
@@ -537,6 +539,7 @@ pub(crate) fn anchor_std_of_min(stats: &TableSums, edges: &[f32], min_pixels: f6
             if lo > 0.0 && hi > lo {
                 return Some(lo * (hi / lo).powf(frac));
             }
+
             return Some(lo + (hi - lo) * frac);
         }
     }
@@ -662,6 +665,7 @@ fn pooled_record_high_snr(
         if group_high < band_low || group_low > band_high {
             continue;
         }
+
         for (sum, &extra) in record.iter_mut().zip(stats.group_autocov(group)) {
             *sum += extra;
         }
@@ -840,6 +844,7 @@ fn plan_chroma_pass_mask(
                 for (dst, src) in current.iter_mut().zip(mask.iter()) {
                     *dst = *dst && *src;
                 }
+
                 current
             },
             None => mask,

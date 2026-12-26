@@ -538,6 +538,7 @@ pub(super) fn check_clean_panning_stack_reports_multiple_looks_and_zero_level(
                 out[(y * side + x) as usize] = base.samples[src_y * SIDE as usize + src_x];
             }
         }
+
         out
     };
     let members = CENTRED_LAGS

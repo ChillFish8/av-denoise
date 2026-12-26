@@ -178,6 +178,7 @@ impl ClosedLoopFitter {
                     err_cnt += 1;
                 }
             }
+
             if err_cnt > 0
                 && let Some(rs) = self.frozen_runs.get_mut(&run_id)
             {
@@ -308,6 +309,7 @@ impl ClosedLoopFitter {
                         next_c[p] = [0.0; CURVE_KNOTS];
                         continue;
                     }
+
                     next_c[p] = update_scaling_curve(
                         pass,
                         &target_c[p],
@@ -380,9 +382,11 @@ fn parse_chroma_measurement(
         for (plane, table) in tables.iter_mut().enumerate() {
             table.add(&chunk.summed_chroma_table(plane));
         }
+
         for (plane, spatial_table) in spatial_tables.iter_mut().enumerate() {
             spatial_table.add(&chunk.summed_chroma_spatial_table(plane));
         }
+
         for (plane, rem) in removed.iter_mut().enumerate() {
             rem.add(&chunk.summed_chroma_removed(plane));
         }
@@ -410,6 +414,7 @@ fn parse_chroma_measurement(
                     sigmas[plane].push(sigma);
                     sigma_weights[plane].push(weight);
                 }
+
                 if sigma_pos || curve_pos {
                     curves[plane].push(curve);
                     curve_weights[plane].push(weight);

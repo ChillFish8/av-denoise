@@ -26,6 +26,7 @@ fn cel_axis_info(pos: u32, lines: &[u32]) -> (u32, bool) {
         if pos == line {
             on_line = true;
         }
+
         if pos > line {
             panel_id += 1;
         }
@@ -61,6 +62,7 @@ impl Still {
                 while pos < bytes.len() && bytes[pos] != b'\n' {
                     pos += 1;
                 }
+
                 continue;
             }
 

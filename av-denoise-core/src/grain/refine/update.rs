@@ -88,6 +88,7 @@ pub(super) fn compute_delivered_eff(
             luma_per_knot[k].push(el[k]);
             luma_ceil[k] &= lc[k];
         }
+
         if let (Some(ec), Some(cc)) = (ec, cc) {
             for k in 0..CURVE_KNOTS {
                 cb_per_knot[k].push(ec[0][k]);
@@ -109,6 +110,7 @@ pub(super) fn compute_delivered_eff(
             cb[k] = median_of(&mut cb_per_knot[k]);
             cr[k] = median_of(&mut cr_per_knot[k]);
         }
+
         Some([cb, cr])
     } else {
         None
@@ -226,6 +228,7 @@ pub(super) fn check_unit_converged_curves(
         let Some(meas_luma) = meas_luma else {
             return false;
         };
+
         if !curve_converged(
             &unit.target_luma,
             meas_luma,
@@ -246,6 +249,7 @@ pub(super) fn check_unit_converged_curves(
             if !unit.chroma_active[p] {
                 continue;
             }
+
             if !curve_converged(
                 &target_c[p],
                 &meas_c[p],
@@ -302,15 +306,18 @@ fn curve_converged(
         if eff[k] == 0.0 && meas[k] > target[k] {
             continue;
         }
+
         if at_ceiling[k] && meas[k] < target[k] {
             continue;
         }
+
         let abs_err = (meas[k] - target[k]).abs();
         let rel_err = abs_err / target[k].max(SIGMA_FLOOR);
         if rel_err > tol && abs_err > ABS_SIGMA_TOL {
             return false;
         }
     }
+
     true
 }
 
@@ -373,6 +380,7 @@ pub(super) fn compute_scalar_error_curves(
     } else {
         0.0
     };
+
     rms_y + 0.5 * rms_cbcr + 0.35 * lsd_y_val + 0.15 * lsd_c_val
 }
 
@@ -380,6 +388,7 @@ pub(super) fn unit_has_nonzero_cmd(unit: &TargetUnit) -> bool {
     if !unit.luma_absent && unit.cmd_luma.iter().any(|&value| value > 0.0) {
         return true;
     }
+
     if let Some(cmd_c) = unit.cmd_chroma {
         for (active, curve) in unit.chroma_active.iter().zip(cmd_c.iter()) {
             if *active && curve.iter().any(|&value| value > 0.0) {
@@ -387,6 +396,7 @@ pub(super) fn unit_has_nonzero_cmd(unit: &TargetUnit) -> bool {
             }
         }
     }
+
     false
 }
 
@@ -485,6 +495,7 @@ fn curve_rms_rel(
         sum_sq += rel * rel;
         count += 1;
     }
+
     if count == 0 {
         0.0
     } else {
@@ -599,6 +610,7 @@ pub(super) fn make_fitted_entry(
         } else {
             scaling_points(&luma_targets, luma_sigma)
         };
+
         return FittedEntry {
             first_frame,
             last_frame,
@@ -685,6 +697,7 @@ fn chroma_curve_rms_rel(
             count += 1.0;
         }
     }
+
     if count > 0.0 { sum / count } else { 0.0 }
 }
 
@@ -720,6 +733,7 @@ fn compute_knot_secant_update(
         } else {
             f64::NAN
         };
+
         if g2.is_finite() && (SECANT_GAIN_MIN..=SECANT_GAIN_MAX).contains(&g2) {
             let base2 = (meas_sigma * meas_sigma - g2 * eff_sigma * eff_sigma).max(0.0);
             let cmd_star = ((target_sigma * target_sigma - base2).max(0.0) / g2).sqrt();
@@ -728,8 +742,10 @@ fn compute_knot_secant_update(
             if cmd_star == 0.0 && blended < 0.5 * SIGMA_FLOOR {
                 return 0.0;
             }
+
             return blended;
         }
+
         return damped_ratio_update(cmd_sigma, target_sigma, meas_sigma, FALLBACK_ALPHA * step_scale);
     }
 
@@ -738,5 +754,6 @@ fn compute_knot_secant_update(
     } else {
         FALLBACK_ALPHA * step_scale
     };
+
     damped_ratio_update(cmd_sigma, target_sigma, meas_sigma, alpha)
 }

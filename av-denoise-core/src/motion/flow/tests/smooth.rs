@@ -191,6 +191,7 @@ fn smooth_preserves_thin_isoluminant_chroma_line_and_stops_at_chroma_edge() {
                 cr[idx] = 0.25;
             }
         }
+
         (cb, cr)
     };
 

@@ -203,15 +203,18 @@ fn parse_chroma_scaling_from_luma_and_ar_lag_variants() {
                 for _ in 0..num_pos_luma {
                     writer.write_bits(128, 8);
                 }
+
                 num_pos_luma + 1
             } else {
                 num_pos_luma
             };
+
             if chroma_from_luma || num_cb > 0 {
                 for _ in 0..num_pos_chroma {
                     writer.write_bits(128, 8);
                 }
             }
+
             if chroma_from_luma || num_cr > 0 {
                 for _ in 0..num_pos_chroma {
                     writer.write_bits(128, 8);
@@ -224,6 +227,7 @@ fn parse_chroma_scaling_from_luma_and_ar_lag_variants() {
                 writer.write_bits(192, 8);
                 writer.write_bits(256, 9);
             }
+
             if num_cr > 0 {
                 writer.write_bits(128, 8);
                 writer.write_bits(192, 8);

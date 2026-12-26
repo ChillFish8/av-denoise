@@ -67,6 +67,7 @@ pub(crate) fn engine_kernels(
             Some(ranking) if !ranking.sites.is_empty() => ranking.sites.clone(),
             _ => stored.sites.keys().cloned().collect(),
         };
+
         if !used_keys.is_empty() {
             let store = TuneStore::at(dir);
             store.touch_used(&device.identity, &used_keys);

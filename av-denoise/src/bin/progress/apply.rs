@@ -107,6 +107,7 @@ impl ApplyBarState {
             self.detail = multi().insert_after(&self.overall, detail_bar);
             self.detail_active = true;
         }
+
         if let Ok(style) = denoise_style(APPLY_DETAIL_TEMPLATE) {
             self.detail.set_style(style);
         }
@@ -125,6 +126,7 @@ impl ApplyBarState {
         if self.overall_active {
             self.overall.set_position(scene_index.saturating_sub(1) as u64);
         }
+
         if self.detail_active {
             self.detail
                 .set_message(format!("base scan: scene {scene_index}/{total_scenes}"));
@@ -183,6 +185,7 @@ impl ApplyBarState {
             self.detail = multi().insert_after(&self.overall, detail_bar);
             self.detail_active = true;
         }
+
         if let Ok(style) = denoise_style(APPLY_DETAIL_TEMPLATE) {
             self.detail.set_style(style);
         }

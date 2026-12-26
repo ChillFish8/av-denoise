@@ -128,6 +128,7 @@ pub(crate) fn launch_stabilise_fir(
                 got: geom.mv_stride as usize,
             });
         }
+
         if u64::from(geom.conf_stride) < blocks {
             return Err(GpuError::LaunchMismatch {
                 name: kernel.name,

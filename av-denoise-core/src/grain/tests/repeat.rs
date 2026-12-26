@@ -71,6 +71,7 @@ fn fft_then_inverse_returns_the_input() {
     for (restored, original) in real.iter().zip(&input) {
         assert!((restored - original).abs() < 1e-9);
     }
+
     for value in &imaginary {
         assert!(value.abs() < 1e-9);
     }

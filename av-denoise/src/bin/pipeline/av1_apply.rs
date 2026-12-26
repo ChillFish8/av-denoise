@@ -215,6 +215,7 @@ impl BaseWindowCache {
         } else {
             0
         };
+
         format.luma_byte_len().saturating_add(chroma_bytes)
     }
 
@@ -253,10 +254,12 @@ impl BaseWindowCache {
         if !self.can_fit(bytes) {
             return false;
         }
+
         if let Some(old) = self.entries.insert(unit_id, frames) {
             let old_bytes: usize = old.iter().map(CachedBaseFrame::byte_len).sum();
             self.used_bytes = self.used_bytes.saturating_sub(old_bytes);
         }
+
         self.used_bytes = self.used_bytes.saturating_add(bytes);
         true
     }
@@ -278,6 +281,7 @@ impl BaseWindowCache {
                 let bytes: usize = frames.iter().map(CachedBaseFrame::byte_len).sum();
                 self.used_bytes = self.used_bytes.saturating_sub(bytes);
             }
+
             keep
         });
     }
@@ -346,6 +350,7 @@ fn wrap_measurement_outcome(
                 drop(frames);
                 None
             };
+
             Ok((measurement, cached))
         },
         Err(err) => {
@@ -367,6 +372,7 @@ fn prepare_base_ivf(
         for window in initial_windows {
             base_ranges.insert(window.unit_id, window.window_first..=window.window_last);
         }
+
         return Ok((args.input.clone(), base_ranges));
     }
 
@@ -446,6 +452,7 @@ impl MeasureRunner {
                                 PlanarDenoiser::create_on_lane_or_own(&opts, layout, &shared, worker_id)
                             },
                         };
+
                         match created {
                             Ok(denoiser) => denoiser_slot = Some(denoiser),
                             Err(err) => {
@@ -517,6 +524,7 @@ impl MeasureRunner {
                     }
                     measurements.push(measurement);
                 }
+
                 Ok(measurements)
             },
             Self::Pool { tx, rx, .. } => {
@@ -572,9 +580,11 @@ impl MeasureRunner {
                         },
                     }
                 }
+
                 if let Some(err) = first_err {
                     return Err(err);
                 }
+
                 Ok(measurements)
             },
         }
@@ -589,6 +599,7 @@ impl MeasureRunner {
                     .map_err(|panic| anyhow::anyhow!("measurement worker panicked: {panic:?}"))?;
             }
         }
+
         Ok(())
     }
 }
@@ -793,6 +804,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
                 for frame_idx in 0..needed {
                     tune_frames.push(base_reader.read_planes_at(frame_idx as i64, ivf_layout)?);
                 }
+
                 if !tune_frames.is_empty() {
                     let tune_bar = TuneProgressBar::new(visibility.tuning);
                     let request = TuneRequest {
@@ -932,6 +944,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
                         }
                         progress.inc_frame();
                     }
+
                     if let Some(buf) = to_cache {
                         base_cache.insert_if_fits(window.unit_id, buf);
                     }

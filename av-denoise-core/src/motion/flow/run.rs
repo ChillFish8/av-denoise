@@ -297,9 +297,11 @@ impl FlowPass {
                 let Some(pair_frame) = centre.checked_sub(s) else {
                     return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
                 };
+
                 if pair_frame == 0 {
                     return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
                 }
+
                 let Some(slot) = self.pair_slot(pair_frame) else {
                     return ComposeLagEntry::missing(lag, out_vec_base, out_conf_base, out_stats_base);
                 };

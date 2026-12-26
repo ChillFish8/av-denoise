@@ -279,6 +279,7 @@ where
         if !self.prescreen {
             return Ok(Some(kept));
         }
+
         if first {
             let survivors = prescreen(self.sampler, &kept, BASELINE_INDEX, self.limits)?;
             return Ok(Some(survivors));

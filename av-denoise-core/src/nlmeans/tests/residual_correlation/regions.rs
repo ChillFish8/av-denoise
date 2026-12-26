@@ -28,6 +28,7 @@ fn make_flat_and_textured_frame(width: u32, height: u32, split_x: u32) -> Vec<f3
             frame[(y * width + x) as usize] = value;
         }
     }
+
     frame
 }
 

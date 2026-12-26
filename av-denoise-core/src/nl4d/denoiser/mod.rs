@@ -613,6 +613,7 @@ impl Nl4dDenoiser {
         } else {
             AccumClear::Nothing
         };
+
         for centre in centres {
             let view = self.machinery_at(centre)?;
             self.run_pass(&view, clear)?;

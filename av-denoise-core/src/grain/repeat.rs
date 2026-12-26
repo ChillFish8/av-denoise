@@ -115,6 +115,7 @@ impl SeedScorer for CpuSeedScorer {
             for handle in handles {
                 out.extend(handle.join().expect("a seed scoring worker panicked"));
             }
+
             out
         });
 
@@ -210,6 +211,7 @@ impl Fft512Plan {
             for v in real.iter_mut() {
                 *v *= scale;
             }
+
             for v in imag.iter_mut() {
                 *v *= scale;
             }
@@ -450,6 +452,7 @@ pub(crate) fn score_half_plane_autocov(
         } else {
             HALF_ROWS + ((HALF_ROWS as i32 - 1) + dx) as usize
         };
+
         half_plane[dy * HALF_COLS + col] * inv_zero
     };
 
@@ -587,6 +590,7 @@ impl ChromaTemplateCache {
                 );
                 *slot = report.passed;
             }
+
             mask
         })
     }
@@ -642,6 +646,7 @@ impl SeedScores {
             if taken.contains(&entry.seed) {
                 continue;
             }
+
             if best_any.is_none_or(|(best_score, _)| entry.score < best_score) {
                 best_any = Some((entry.score, entry.seed));
             }
@@ -675,6 +680,7 @@ impl SeedScores {
                 return Ok(entry.passed && chroma_ok);
             }
         }
+
         Ok(false)
     }
 

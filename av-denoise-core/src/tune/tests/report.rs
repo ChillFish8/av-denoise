@@ -456,6 +456,7 @@ fn run_search<C: SiteCandidate>(
         mode,
         prescreen: false,
     };
+
     let limits = match mode {
         SearchMode::Families => DecideLimits::default(),
         SearchMode::Exhaustive => DecideLimits::exhaustive(),

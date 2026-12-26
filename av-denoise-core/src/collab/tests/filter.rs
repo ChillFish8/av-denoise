@@ -534,6 +534,7 @@ fn chroma_noise_map_scales_each_channel_independently_on_rust_gpu() {
             assert_eq!(mapped.accum[2 * pixel + 1], doubled.accum[2 * pixel + 1]);
             assert_eq!(mapped.wsum[pixel], doubled.wsum[pixel]);
         }
+
         for x in right_start..GRAIN_SIDE {
             let pixel = (y * GRAIN_SIDE + x) as usize;
             assert_eq!(mapped.accum[2 * pixel], plain.accum[2 * pixel]);

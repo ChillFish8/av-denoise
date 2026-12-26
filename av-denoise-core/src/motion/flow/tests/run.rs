@@ -33,6 +33,7 @@ fn bilinear_shift(still: &Still, dx: f32, dy: f32) -> Vec<f32> {
             out[(y * width + x) as usize] = top + (bot - top) * fy;
         }
     }
+
     out
 }
 
@@ -501,6 +502,7 @@ fn coarse_ar1_and_heavy_white_grain_produce_zero_false_cuts() {
                 );
                 conf_sum += interior_median_conf(&pass, &conf, pair_frame);
             }
+
             if (is_textured && sigma <= 0.08) || rho == 0.0 {
                 let mean_conf = conf_sum / 3.0;
                 assert!(
@@ -564,6 +566,7 @@ fn isoluminant_chroma_lines_track_motion_without_false_cuts() {
                             }
                         }
                     }
+
                     for cy in 0..ch {
                         for cx in 0..cw {
                             let lx = (cx << sub.shift_x) as i32;

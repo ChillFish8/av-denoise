@@ -62,6 +62,7 @@ impl<'a> BitReader<'a> {
             self.bit_pos += take;
             left -= take;
         }
+
         Ok(out)
     }
 
@@ -77,6 +78,7 @@ impl<'a> BitReader<'a> {
                 });
             }
         }
+
         Err(Av1FgsError::InvalidBitstream(
             "leb128 exceeded maximum length of 8 bytes".into(),
         ))
@@ -104,6 +106,7 @@ impl<'a> BitReader<'a> {
         if n == 0 {
             return Err(Av1FgsError::InvalidBitstream("ns(0) is undefined".into()));
         }
+
         if n == 1 {
             return Ok(0);
         }
@@ -150,6 +153,7 @@ impl<'a> BitReader<'a> {
                     .ok_or_else(|| Av1FgsError::InvalidBitstream("subexp underflow".into()))?;
                 return Ok(self.read_ns(rem)? + mk);
             }
+
             if self.read_bool()? {
                 i += 1;
                 mk += step;
@@ -226,6 +230,7 @@ impl BitWriter {
         if bit_in_byte == 0 {
             self.bytes.push(0);
         }
+
         if (bit & 1) != 0 {
             let last = self.bytes.len() - 1;
             self.bytes[last] |= 1u8 << (7 - bit_in_byte);
@@ -274,6 +279,7 @@ impl BitWriter {
                 let bit = (src[pos >> 3] >> (7 - (pos & 7))) & 1;
                 self.write_bit(bit);
             }
+
             return;
         }
 

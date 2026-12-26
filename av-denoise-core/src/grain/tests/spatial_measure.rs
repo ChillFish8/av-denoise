@@ -26,6 +26,7 @@ fn simulate_plane_detrended_16(field: &[f64], width: usize, height: usize) -> Ve
         if oy + 16 + 3 > height {
             continue;
         }
+
         for cx in 0..cells_x {
             let ox = cx * 16;
             if ox < 6 || ox + 16 + 6 > width {
@@ -92,6 +93,7 @@ fn white_field(width: usize, height: usize, sigma: f64, seed: u64) -> Vec<f64> {
         let theta = std::f64::consts::TAU * next_u();
         out.push(sigma * r * theta.cos());
     }
+
     out
 }
 

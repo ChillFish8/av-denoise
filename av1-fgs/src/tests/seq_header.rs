@@ -71,9 +71,11 @@ fn build_seq_payload(cfg: SeqConfig) -> (Vec<u8>, usize) {
     if cfg.profile == 2 && cfg.high_bitdepth {
         writer.write_bool(cfg.twelve_bit);
     }
+
     if cfg.profile != 1 {
         writer.write_bool(cfg.mono_chrome);
     }
+
     if cfg.srgb_identity {
         writer.write_bool(true); // color_description_present_flag
         writer.write_bits(1, 8); // CP_BT_709
@@ -106,9 +108,11 @@ fn build_seq_payload(cfg: SeqConfig) -> (Vec<u8>, usize) {
             _ if cfg.high_bitdepth && cfg.twelve_bit => cfg.subsampling_x && cfg.subsampling_y,
             _ => false,
         };
+
         if eff_sub_x && eff_sub_y {
             writer.write_bits(0, 2); // chroma_sample_position
         }
+
         writer.write_bool(false); // separate_uv_delta_q
     } else {
         // sRGB identity still has separate_uv_delta_q

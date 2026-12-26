@@ -155,6 +155,7 @@ fn ternary_census_is_quiet_on_heavy_flat_grain_and_active_on_dark_edge() {
                 data[(y * width + x) as usize] = high;
             }
         }
+
         data
     };
 
@@ -207,6 +208,7 @@ fn ternary_census_is_quiet_on_heavy_flat_grain_and_active_on_dark_edge() {
         if active_trit_count(dark_census[idx]) >= 4 {
             active_seam += 1;
         }
+
         if dark_census[idx] == bright_census[idx] {
             matching_seam += 1;
         }

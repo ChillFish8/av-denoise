@@ -526,6 +526,7 @@ impl NoiseState {
                 rho: None,
                 derived,
             };
+
             return Ok(snapshot);
         };
 

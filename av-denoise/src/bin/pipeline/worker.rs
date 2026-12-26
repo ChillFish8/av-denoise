@@ -153,6 +153,7 @@ pub fn run_worker(
                     PlanarDenoiser::create_on_lane_or_own(&opts, layout, &shared, worker_id)?
                 },
             };
+
             if settings.device_timing {
                 denoiser.sample_device_time(DEVICE_SAMPLE_EVERY);
             }

@@ -305,6 +305,7 @@ fn gpu_scene_reading_trace_preserves_distinct_frame_maps() {
             cell[cr_idx] = 128.0;
             cell[looks_idx] = 5.0;
         }
+
         readings
     };
 
@@ -380,6 +381,7 @@ fn gpu_scene_reading_reuses_map_buffer_when_untraced() {
             cell[cr_idx] = 128.0;
             cell[looks_idx] = 5.0;
         }
+
         readings
     };
 
@@ -968,6 +970,7 @@ fn first_frame_after_pair_cut_does_not_bleed_previous_scene_calm_baseline() {
             cell[CR as usize] = 128.0;
             cell[LOOKS as usize] = 5.0;
         }
+
         readings
     };
 

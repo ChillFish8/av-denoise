@@ -100,6 +100,7 @@ impl ClosedLoopFitter {
         if let Some(pool) = new_pool {
             unit.fresh_pool = pool;
         }
+
         Ok(())
     }
 
@@ -133,9 +134,11 @@ impl ClosedLoopFitter {
             {
                 any_luma_active = true;
             }
+
             for (slot, &v) in max_luma_cmd.iter_mut().zip(&unit.cmd_luma) {
                 *slot = slot.max(v);
             }
+
             if let Some(tbl) = &unit.latest_luma_table {
                 pooled_luma.add(tbl);
                 if let Some(rec) = pooled_record(tbl, &self.edges) {
@@ -158,13 +161,16 @@ impl ClosedLoopFitter {
                         any_chroma_active[p] = true;
                     }
                 }
+
                 for (slot, &v) in max_cb_cmd.iter_mut().zip(&cc[0]) {
                     *slot = slot.max(v);
                 }
+
                 for (slot, &v) in max_cr_cmd.iter_mut().zip(&cc[1]) {
                     *slot = slot.max(v);
                 }
             }
+
             if let Some(ct) = &unit.latest_chroma_tables {
                 for p in 0..CHROMA_PLANES {
                     pooled_chroma[p].add(&ct[p]);
@@ -344,9 +350,11 @@ impl ClosedLoopFitter {
                 for (slot, &v) in max_cb_cmd.iter_mut().zip(&cc[0]) {
                     *slot = slot.max(v);
                 }
+
                 for (slot, &v) in max_cr_cmd.iter_mut().zip(&cc[1]) {
                     *slot = slot.max(v);
                 }
+
                 for p in 0..CHROMA_PLANES {
                     let c_active =
                         unit.chroma_active[p] && curve_median_val(&cc[p]) >= 0.25 * curve_median_val(&tc[p]);
@@ -513,6 +521,7 @@ impl ClosedLoopFitter {
         {
             return Ok(seed);
         }
+
         if let Some(seed) = self.scores.calmest(
             coeffs,
             ar_shift,
@@ -523,6 +532,7 @@ impl ClosedLoopFitter {
         )? {
             return Ok(seed);
         }
+
         Ok(self
             .scores
             .calmest(coeffs, ar_shift, grain_scale_shift, &[], chroma_mask, scorer)?
@@ -557,6 +567,7 @@ fn update_unit_chroma_weights(
             updated[plane] = weights;
         }
     }
+
     Some(updated)
 }
 
@@ -596,6 +607,7 @@ fn update_frozen_chroma_weights(
             updated[plane] = weights;
         }
     }
+
     Some(updated)
 }
 
@@ -629,5 +641,6 @@ fn update_frozen_diff_chroma_weights(
             updated[plane] = weights;
         }
     }
+
     Some(updated)
 }

@@ -506,6 +506,7 @@ impl VariantSite for CollabSearchSite {
         } else {
             candidate.0.lanes()
         };
+
         LaunchShape { x: lanes, y: 1 }
     }
 

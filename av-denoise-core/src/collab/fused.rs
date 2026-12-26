@@ -126,6 +126,7 @@ pub(crate) fn fused_kernel(
         tiled,
         bucket: entry_bucket,
     };
+
     collab_kernel_entry(key)
 }
 

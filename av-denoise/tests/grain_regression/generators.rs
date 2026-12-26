@@ -61,6 +61,7 @@ pub(super) fn ar1_2d_field(width: usize, height: usize, rho: f64, rng: &mut Rng)
     for y in burn..bh {
         out.extend_from_slice(&buf[y * bw + burn..y * bw + bw]);
     }
+
     out
 }
 
@@ -91,6 +92,7 @@ pub(super) fn temporal_ar1_sequence(
             out.push(next);
         }
     }
+
     out
 }
 
@@ -111,6 +113,7 @@ pub(super) fn held_sequence(
         }
         out.push(current.clone());
     }
+
     out
 }
 
@@ -126,6 +129,7 @@ pub(super) fn wide_ramp_plate() -> Vec<f64> {
             out[y * WIDTH + x] = 16.0 + (219.0 * x as f64) / (WIDTH - 1) as f64;
         }
     }
+
     out
 }
 
@@ -152,6 +156,7 @@ pub(super) fn cel_plate(dx: f64, dy: f64) -> Vec<f64> {
             out[y * WIDTH + x] = val;
         }
     }
+
     out
 }
 
@@ -173,6 +178,7 @@ pub(super) fn richtex_plate(dx: f64, dy: f64) -> Vec<f64> {
             out[y * WIDTH + x] = (base + env * detail).clamp(24.0, 230.0);
         }
     }
+
     out
 }
 
@@ -191,6 +197,7 @@ pub(super) fn richtex_chroma_plate(dx: f64, dy: f64, phase: f64) -> Vec<f64> {
             out[row * CW + col] = (base + env * detail).clamp(68.0, 188.0);
         }
     }
+
     out
 }
 
@@ -272,6 +279,7 @@ pub(super) fn build_clean_text_overlay_clip(
                 noisy_y[idx] = base + 7.0 * grain[idx];
             }
         }
+
         for row in 0..40 {
             for col in 0..CW {
                 let idx = row * CW + col;
@@ -297,6 +305,7 @@ pub(super) fn build_clean_text_overlay_clip(
                 noisy_y[idx] = base + sigma * grain[idx];
             }
         }
+
         for row in 40..CH {
             for col in 0..CW {
                 let phase = (col as f64 * 2.0 + shift) * TAU / WIDTH as f64;
@@ -364,6 +373,7 @@ pub(super) fn build_clean_text_overlay_clip(
                     &mut rng,
                 );
             }
+
             for (group, &luma) in [69.1, 90.3, 111.6, 132.8, 164.7].iter().enumerate() {
                 paint_overlay_cells(
                     &mut noisy_y,
@@ -414,6 +424,7 @@ fn assert_overlay_bin_occupancies(noisy_y: &[f64]) {
             }
         }
     }
+
     for target_bin in [14usize, 16, 20] {
         let frac = overlay_per_bin[target_bin] as f64 / total_per_bin[target_bin] as f64;
         assert!(
@@ -421,6 +432,7 @@ fn assert_overlay_bin_occupancies(noisy_y: &[f64]) {
             "target bin {target_bin} overlay occupancy {frac:.3} must be in 0.18..=0.22"
         );
     }
+
     for bin in 0..24 {
         if !matches!(bin, 14 | 16 | 20) && total_per_bin[bin] > 0 {
             let frac = overlay_per_bin[bin] as f64 / total_per_bin[bin] as f64;

@@ -620,6 +620,7 @@ fn sampled_scene_cells_match_reference_for_420_422_and_interleaved_channels() {
                 plane[pixel * 2] = noise.uniform(0.15, 0.85) as f32;
                 plane[pixel * 2 + 1] = noise.uniform(0.20, 0.80) as f32;
             }
+
             plane
         };
 
@@ -694,6 +695,7 @@ fn odd_luma_vector_preserves_half_pixel_chroma_phase_shift() {
                 plane.push(value);
             }
         }
+
         plane
     };
 

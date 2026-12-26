@@ -38,6 +38,7 @@ fn tile_log2(blk_size: u32, target: u32) -> u32 {
     while (blk_size << shift) < target {
         shift += 1;
     }
+
     shift
 }
 
@@ -61,11 +62,13 @@ fn parse_tile_spacing(
         while cols_log2 < max_log2_tile_cols && reader.read_bool()? {
             cols_log2 += 1;
         }
+
         let min_log2_tile_rows = min_log2_tiles.saturating_sub(cols_log2);
         let mut rows_log2 = min_log2_tile_rows;
         while rows_log2 < max_log2_tile_rows && reader.read_bool()? {
             rows_log2 += 1;
         }
+
         return Ok((cols_log2, rows_log2));
     }
 
@@ -172,13 +175,16 @@ fn read_chroma_delta_q(
     } else {
         false
     };
+
     let u_dc = read_delta_q(reader)?;
     let u_ac = read_delta_q(reader)?;
+
     if diff_uv_delta {
         let v_dc = read_delta_q(reader)?;
         let v_ac = read_delta_q(reader)?;
         return Ok((u_dc, u_ac, v_dc, v_ac));
     }
+
     Ok((u_dc, u_ac, u_dc, u_ac))
 }
 
@@ -220,6 +226,7 @@ fn read_segmentation_update_flag(
     if update_map {
         let _temporal_update = reader.read_bool()?;
     }
+
     reader.read_bool()
 }
 
@@ -235,6 +242,7 @@ fn read_segmentation_feature_value(reader: &mut BitReader<'_>, feat: usize) -> R
     } else {
         (reader.read_bits(bits)? as i32).clamp(0, limit)
     };
+
     Ok(value as i16)
 }
 
@@ -292,19 +300,23 @@ pub(super) fn parse_loop_filter_params(
         let _lf2 = reader.read_bits(6)?;
         let _lf3 = reader.read_bits(6)?;
     }
+
     let _sharpness = reader.read_bits(3)?;
+
     if reader.read_bool()? && reader.read_bool()? {
         for _ in 0..8 {
             if reader.read_bool()? {
                 let _delta = reader.read_su(7)?;
             }
         }
+
         for _ in 0..2 {
             if reader.read_bool()? {
                 let _delta = reader.read_su(7)?;
             }
         }
     }
+
     Ok(())
 }
 
@@ -319,6 +331,7 @@ pub(super) fn parse_cdef_params(reader: &mut BitReader<'_>, seq: &SequenceHeader
             let _uv_sec = reader.read_bits(2)?;
         }
     }
+
     Ok(())
 }
 
@@ -334,6 +347,7 @@ pub(super) fn parse_lr_params(reader: &mut BitReader<'_>, seq: &SequenceHeader) 
             }
         }
     }
+
     if uses_lr {
         if seq.use_128x128_superblock {
             let _lr_unit_shift = reader.read_bits(1)?;
@@ -343,10 +357,12 @@ pub(super) fn parse_lr_params(reader: &mut BitReader<'_>, seq: &SequenceHeader) 
                 let _extra = reader.read_bits(1)?;
             }
         }
+
         if seq.subsampling_x && seq.subsampling_y && uses_chroma_lr {
             let _lr_uv_shift = reader.read_bits(1)?;
         }
     }
+
     Ok(())
 }
 
@@ -361,6 +377,7 @@ fn is_skip_mode_allowed(
     if forward_idx.is_none() {
         return false;
     }
+
     if backward_idx.is_some() {
         return true;
     }
@@ -374,6 +391,7 @@ fn is_skip_mode_allowed(
             second_forward = Some((i, ref_hint));
         }
     }
+
     second_forward.is_some()
 }
 
@@ -415,6 +433,7 @@ pub(super) fn parse_skip_mode_params(
     ) {
         let _skip_mode_present = reader.read_bool()?;
     }
+
     Ok(())
 }
 
@@ -422,13 +441,41 @@ fn read_gm_type(reader: &mut BitReader<'_>) -> Result<u8, Av1FgsError> {
     if !reader.read_bool()? {
         return Ok(GM_IDENTITY);
     }
+
     if reader.read_bool()? {
         return Ok(GM_ROTZOOM);
     }
+
     if reader.read_bool()? {
         return Ok(GM_TRANSLATION);
     }
+
     Ok(GM_AFFINE)
+}
+
+fn read_gm_pair(
+    reader: &mut BitReader<'_>,
+    gm_type: u8,
+    first_idx: usize,
+    allow_high_precision_mv: bool,
+    prev: &[i32; 6],
+) -> Result<(i32, i32), Av1FgsError> {
+    let first = read_global_param(
+        reader,
+        gm_type,
+        first_idx,
+        allow_high_precision_mv,
+        prev[first_idx],
+    )?;
+    let second = read_global_param(
+        reader,
+        gm_type,
+        first_idx + 1,
+        allow_high_precision_mv,
+        prev[first_idx + 1],
+    )?;
+
+    Ok((first, second))
 }
 
 pub(super) fn parse_global_motion_params(
@@ -440,57 +487,22 @@ pub(super) fn parse_global_motion_params(
 
     for ref_idx in 0..REFS_PER_FRAME {
         let gm_type = read_gm_type(reader)?;
+        let prev = &prev_gm_params[ref_idx];
+        let params = &mut gm_params[ref_idx];
 
         if gm_type >= GM_ROTZOOM {
-            gm_params[ref_idx][2] = read_global_param(
-                reader,
-                gm_type,
-                2,
-                allow_high_precision_mv,
-                prev_gm_params[ref_idx][2],
-            )?;
-            gm_params[ref_idx][3] = read_global_param(
-                reader,
-                gm_type,
-                3,
-                allow_high_precision_mv,
-                prev_gm_params[ref_idx][3],
-            )?;
+            (params[2], params[3]) = read_gm_pair(reader, gm_type, 2, allow_high_precision_mv, prev)?;
+
             if gm_type == GM_AFFINE {
-                gm_params[ref_idx][4] = read_global_param(
-                    reader,
-                    gm_type,
-                    4,
-                    allow_high_precision_mv,
-                    prev_gm_params[ref_idx][4],
-                )?;
-                gm_params[ref_idx][5] = read_global_param(
-                    reader,
-                    gm_type,
-                    5,
-                    allow_high_precision_mv,
-                    prev_gm_params[ref_idx][5],
-                )?;
+                (params[4], params[5]) = read_gm_pair(reader, gm_type, 4, allow_high_precision_mv, prev)?;
             } else {
-                gm_params[ref_idx][4] = -gm_params[ref_idx][3];
-                gm_params[ref_idx][5] = gm_params[ref_idx][2];
+                params[4] = -params[3];
+                params[5] = params[2];
             }
         }
+
         if gm_type >= GM_TRANSLATION {
-            gm_params[ref_idx][0] = read_global_param(
-                reader,
-                gm_type,
-                0,
-                allow_high_precision_mv,
-                prev_gm_params[ref_idx][0],
-            )?;
-            gm_params[ref_idx][1] = read_global_param(
-                reader,
-                gm_type,
-                1,
-                allow_high_precision_mv,
-                prev_gm_params[ref_idx][1],
-            )?;
+            (params[0], params[1]) = read_gm_pair(reader, gm_type, 0, allow_high_precision_mv, prev)?;
         }
     }
 
@@ -501,6 +513,7 @@ fn global_param_precision(gm_type: u8, idx: usize, allow_high_precision_mv: bool
     if idx >= 2 {
         return (GM_ABS_ALPHA_BITS, GM_ALPHA_PREC_BITS);
     }
+
     if gm_type == GM_TRANSLATION {
         let shift = i32::from(!allow_high_precision_mv);
         return (
@@ -508,6 +521,7 @@ fn global_param_precision(gm_type: u8, idx: usize, allow_high_precision_mv: bool
             GM_TRANS_ONLY_PREC_BITS - shift,
         );
     }
+
     (GM_ABS_TRANS_BITS, GM_TRANS_PREC_BITS)
 }
 
@@ -526,9 +540,11 @@ fn read_global_param(
     } else {
         0
     };
+
     let sub = if (idx % 3) == 2 { 1 << prec_bits } else { 0 };
     let mx = 1i32 << abs_bits;
     let ref_val = (prev_val >> prec_diff) - sub;
     let decoded = reader.read_signed_subexp_with_ref(-mx, mx + 1, ref_val)?;
+
     Ok((decoded << prec_diff) + round)
 }

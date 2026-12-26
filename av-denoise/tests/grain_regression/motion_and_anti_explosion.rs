@@ -35,6 +35,7 @@ fn parallax_plate(frame: usize) -> Vec<f64> {
             }
         }
     }
+
     out
 }
 

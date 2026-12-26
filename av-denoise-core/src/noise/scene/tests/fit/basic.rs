@@ -378,6 +378,7 @@ fn constant_graphic_blocks_with_dct_roundoff_below_floor_do_not_collapse_spatial
                 sample.spatial_mid = (16.0 * chi2_ratio(&mut noise, 18.0)) as f32;
                 sample.spatial_fine = (16.0 * chi2_ratio(&mut noise, 40.0)) as f32;
             }
+
             sample
         })
         .collect();

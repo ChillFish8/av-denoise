@@ -145,6 +145,7 @@ fn interp_curve_at(knots: [f64; 5], y_code: f64) -> f64 {
             return knots[idx] + t * (knots[idx + 1] - knots[idx]);
         }
     }
+
     knots[4]
 }
 

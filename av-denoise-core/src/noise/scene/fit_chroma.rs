@@ -147,6 +147,7 @@ pub(super) fn fit_chroma_stage(
                 added = true;
             }
         }
+
         if has_spatial {
             let norm_spatial = (sp_energy * inv_luma_var) as f32;
             if norm_spatial.is_finite() && norm_spatial > 0.0 {
@@ -348,6 +349,7 @@ pub(super) fn fit_chroma_stage(
             offset += mid * chroma_weights[col] + high * chroma_weights[col + 1];
             col += 2;
         }
+
         if hue_on {
             offset += point.hue_cos * chroma_weights[col] + point.hue_sin * chroma_weights[col + 1];
         }

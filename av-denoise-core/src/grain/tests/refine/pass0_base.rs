@@ -38,6 +38,7 @@ fn pack_removed_frame(bin_stds_codes: &[f64; REMOVED_BINS]) -> Vec<f32> {
             frame[base + 2] = ((count - 1.0) * sigma * sigma) as f32;
         }
     }
+
     frame
 }
 

@@ -155,9 +155,11 @@ impl SceneReading {
         {
             self.stale_prefetch_discards += 1;
         }
+
         if let Some(worker) = self.prefetch_worker.as_ref() {
             let _ = worker.wait(prefetched.centre);
         }
+
         Ok(self.fit_now(centre, current_snapshots))
     }
 
@@ -390,6 +392,7 @@ impl SceneReading {
             width: self.shape.width,
             height: self.shape.height,
         };
+
         for (channel, fit) in fits.iter().enumerate() {
             let words = coefficient_words(fit);
             let bytes = bytemuck::cast_slice(&words);
