@@ -25,6 +25,7 @@ const NL4D_VISIBLE_FLAGS: &[&str] = &[
     "export-avds",
     "lambda-ht-scale",
     "luma-lambda-ht-scale",
+    "stabilize-smoothing",
     "stabilize-strength",
 ];
 

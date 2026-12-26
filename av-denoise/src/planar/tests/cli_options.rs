@@ -1,4 +1,11 @@
-use av_denoise_core::{Nl4dOptions, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions, StabilizeStrength};
+use av_denoise_core::{
+    Nl4dOptions,
+    NlmeansAlgorithm,
+    NlmeansHqOptions,
+    NlmeansOptions,
+    StabilizeSmoothing,
+    StabilizeStrength,
+};
 
 use super::*;
 
@@ -374,4 +381,23 @@ fn stabilize_reaches_both_nl4d_planes() {
 
     assert_eq!(luma.stabilize, Some(StabilizeStrength::HIGH));
     assert_eq!(chroma.stabilize, Some(StabilizeStrength::HIGH));
+}
+
+#[test]
+fn stabilize_smoothing_reaches_both_nl4d_planes() {
+    let smoothing = StabilizeSmoothing::new(6).expect("level 6");
+    let shared = Nl4dOptions {
+        stabilize: Some(StabilizeStrength::HIGH),
+        stabilize_smoothing: smoothing,
+        ..Nl4dOptions::default()
+    };
+    let plane_options = PlaneOptions {
+        algorithm: Algorithm::Nl4d(shared),
+        ..nl4d_options(None, None)
+    };
+
+    let (luma, chroma) = nl4d_planes(&plane_options);
+
+    assert_eq!(luma.stabilize_smoothing, smoothing);
+    assert_eq!(chroma.stabilize_smoothing, smoothing);
 }

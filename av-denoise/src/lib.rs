@@ -64,6 +64,7 @@ pub use av_denoise_core::{
     RefineOptions,
     SampleFormat,
     SceneGrain,
+    StabilizeSmoothing,
     StabilizeStrength,
     StaticGrain,
     TargetUnitWindow,
@@ -78,7 +79,9 @@ pub use av_denoise_core::{
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
     parse_prefilter,
+    parse_stabilize_smoothing,
     parse_stabilize_strength,
+    validate_stabilize_options,
 };
 
 pub use self::backend::{
