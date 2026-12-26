@@ -388,10 +388,8 @@ fn warp_history_pixel(
 
     let sx = fx as f32 + mv_x;
     let sy = fy as f32 + mv_y;
-    let in_bounds_warp = (sx >= -0.5)
-        & (sx <= (width - 1) as f32 + 0.5)
-        & (sy >= -0.5)
-        & (sy <= (height - 1) as f32 + 0.5);
+    let in_bounds_warp =
+        (sx >= -0.5) & (sx <= (width - 1) as f32 + 0.5) & (sy >= -0.5) & (sy <= (height - 1) as f32 + 0.5);
 
     let rx = fround(sx);
     let ry = fround(sy);
