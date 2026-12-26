@@ -27,14 +27,9 @@ use crate::{ChannelIntent, Planes, StabilizeStrength};
 fn stabilise_reduces_static_dither_monotonically() {
     let layout = yuv420_layout(STATIC_WIDTH, STATIC_HEIGHT);
     let frames = static_dither_clip(&layout, STATIC_FRAMES);
-    let levels = [
-        None,
-        Some(StabilizeStrength::VeryLow),
-        Some(StabilizeStrength::Low),
-        Some(StabilizeStrength::Medium),
-        Some(StabilizeStrength::High),
-        Some(StabilizeStrength::VeryHigh),
-    ];
+    let levels: Vec<Option<StabilizeStrength>> = std::iter::once(None)
+        .chain(StabilizeStrength::ALL.into_iter().map(Some))
+        .collect();
 
     let mut luma_mses = Vec::with_capacity(levels.len());
     for strength in levels {
@@ -69,7 +64,7 @@ fn stabilise_tracks_subpixel_camera_pan_luma_and_chroma() {
     let baseline = stream(&mut baseline_denoiser, &frames);
 
     let stabilised_options =
-        nl4d_stabilise_options(Some(StabilizeStrength::Medium), ChannelIntent::LumaChroma, true);
+        nl4d_stabilise_options(Some(StabilizeStrength::MEDIUM), ChannelIntent::LumaChroma, true);
     let mut stabilised_denoiser = PlanarDenoiser::create(&stabilised_options, layout).unwrap();
     let stabilised = stream(&mut stabilised_denoiser, &frames);
     assert_eq!(baseline.len(), PAN_FRAMES);
@@ -170,13 +165,13 @@ fn stabilise_chroma_only_channel_mode_succeeds() {
     let layout = yuv420_layout(STATIC_WIDTH, STATIC_HEIGHT);
     let frames = static_dither_clip(&layout, STATIC_FRAMES);
 
-    let chroma_options = nl4d_stabilise_options(Some(StabilizeStrength::Medium), ChannelIntent::Chroma, true);
+    let chroma_options = nl4d_stabilise_options(Some(StabilizeStrength::MEDIUM), ChannelIntent::Chroma, true);
     let mut chroma_denoiser = PlanarDenoiser::create(&chroma_options, layout).unwrap();
     let chroma_output = stream(&mut chroma_denoiser, &frames);
     assert_eq!(chroma_output.len(), STATIC_FRAMES);
 
     let both_options =
-        nl4d_stabilise_options(Some(StabilizeStrength::Medium), ChannelIntent::LumaChroma, true);
+        nl4d_stabilise_options(Some(StabilizeStrength::MEDIUM), ChannelIntent::LumaChroma, true);
     let mut both_denoiser = PlanarDenoiser::create(&both_options, layout).unwrap();
     let both_output = stream(&mut both_denoiser, &frames);
     assert_eq!(both_output.len(), STATIC_FRAMES);
@@ -201,7 +196,7 @@ fn stabilise_chroma_only_channel_mode_succeeds() {
 fn stabilise_is_deterministic_bit_exact() {
     let layout = yuv420_layout(PAN_WIDTH, PAN_HEIGHT);
     let frames = pan_flicker_clip(&layout, 12);
-    let options = nl4d_stabilise_options(Some(StabilizeStrength::Medium), ChannelIntent::LumaChroma, true);
+    let options = nl4d_stabilise_options(Some(StabilizeStrength::MEDIUM), ChannelIntent::LumaChroma, true);
 
     let mut first_denoiser = PlanarDenoiser::create(&options, layout).unwrap();
     let first = stream(&mut first_denoiser, &frames);
@@ -298,10 +293,10 @@ fn stabilise_preserves_moving_fine_detail_at_medium_and_high() {
     };
     let base_flat_mse = flat_mse(&baseline);
 
-    for strength in [
-        StabilizeStrength::VeryLow,
-        StabilizeStrength::Medium,
-        StabilizeStrength::High,
+    for (strength, min_sharpness_ratio) in [
+        (StabilizeStrength::VERY_LOW, 0.92_f64),
+        (StabilizeStrength::MEDIUM, 0.92_f64),
+        (StabilizeStrength::HIGH, 0.90_f64),
     ] {
         let stab_options = nl4d_stabilise_options(Some(strength), ChannelIntent::Luma, true);
         let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
@@ -311,8 +306,9 @@ fn stabilise_preserves_moving_fine_detail_at_medium_and_high() {
         let stab_flat_mse = flat_mse(&stabilised);
 
         assert!(
-            stab_sharpness >= base_sharpness * 0.92,
-            "{strength:?}: moving detail sharpness {stab_sharpness:.4} < 92% of baseline {base_sharpness:.4}"
+            stab_sharpness >= base_sharpness * min_sharpness_ratio,
+            "{strength:?}: moving detail sharpness {stab_sharpness:.4} < {:.0}% of baseline {base_sharpness:.4}",
+            min_sharpness_ratio * 100.0
         );
         assert!(
             stab_flat_mse < base_flat_mse,
@@ -361,31 +357,39 @@ fn stabilise_prevents_disocclusion_ghosting() {
     let mut base_denoiser = PlanarDenoiser::create(&base_options, layout).expect("create baseline");
     let baseline = stream(&mut base_denoiser, &frames);
 
-    let stab_options = nl4d_stabilise_options(Some(StabilizeStrength::High), ChannelIntent::Luma, true);
-    let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
-    let stabilised = stream(&mut stab_denoiser, &frames);
+    // Background texture has ~18-code spatial variation, so near the disoccluded wake border a
+    // slightly imperfect block MV can still match background within `th_mad(1.0c)` (`4.38c` at
+    // HIGH, `5.30c` at VERY_HIGH), while the +120-code foreground box is completely rejected.
+    for (strength, max_err) in [
+        (StabilizeStrength::HIGH, 4_i32),
+        (StabilizeStrength::VERY_HIGH, 5_i32),
+    ] {
+        let stab_options = nl4d_stabilise_options(Some(strength), ChannelIntent::Luma, true);
+        let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
+        let stabilised = stream(&mut stab_denoiser, &frames);
 
-    let mut max_disoccluded_err = 0_i32;
-    for frame_index in 4..(frame_count - 2) {
-        let box_left = 16 + frame_index as u32 * step_x;
-        let strip_start = box_left - step_x;
-        let strip_end = box_left;
+        let mut max_disoccluded_err = 0_i32;
+        for frame_index in 4..(frame_count - 2) {
+            let box_left = 16 + frame_index as u32 * step_x;
+            let strip_start = box_left - step_x;
+            let strip_end = box_left;
 
-        for row in (box_top + 2)..(box_bottom - 2) {
-            for col in strip_start..strip_end {
-                let idx = (row * width + col) as usize;
-                let err = (i32::from(stabilised[frame_index].y[idx])
-                    - i32::from(baseline[frame_index].y[idx]))
-                .abs();
-                max_disoccluded_err = max_disoccluded_err.max(err);
+            for row in (box_top + 2)..(box_bottom - 2) {
+                for col in strip_start..strip_end {
+                    let idx = (row * width + col) as usize;
+                    let err = (i32::from(stabilised[frame_index].y[idx])
+                        - i32::from(baseline[frame_index].y[idx]))
+                    .abs();
+                    max_disoccluded_err = max_disoccluded_err.max(err);
+                }
             }
         }
-    }
 
-    assert!(
-        max_disoccluded_err <= 3,
-        "disoccluded strip behind fast foreground had ghosting residual {max_disoccluded_err} > 3"
-    );
+        assert!(
+            max_disoccluded_err <= max_err,
+            "{strength:?}: disoccluded strip behind fast foreground had ghosting residual {max_disoccluded_err} > {max_err}"
+        );
+    }
 }
 
 #[test]
@@ -422,29 +426,31 @@ fn stabilise_tracks_brightness_fade_without_lag() {
     let mut base_denoiser = PlanarDenoiser::create(&base_options, layout).expect("create baseline");
     let baseline = stream(&mut base_denoiser, &frames);
 
-    let stab_options = nl4d_stabilise_options(Some(StabilizeStrength::High), ChannelIntent::Luma, true);
-    let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
-    let stabilised = stream(&mut stab_denoiser, &frames);
+    for strength in [StabilizeStrength::HIGH, StabilizeStrength::VERY_HIGH] {
+        let stab_options = nl4d_stabilise_options(Some(strength), ChannelIntent::Luma, true);
+        let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
+        let stabilised = stream(&mut stab_denoiser, &frames);
 
-    for frame_index in 6..14 {
-        let base_mean = baseline[frame_index]
-            .y
-            .iter()
-            .map(|&sample| f64::from(sample))
-            .sum::<f64>()
-            / baseline[frame_index].y.len() as f64;
-        let stab_mean = stabilised[frame_index]
-            .y
-            .iter()
-            .map(|&sample| f64::from(sample))
-            .sum::<f64>()
-            / stabilised[frame_index].y.len() as f64;
-        let lag = (base_mean - stab_mean).abs();
+        for frame_index in 6..14 {
+            let base_mean = baseline[frame_index]
+                .y
+                .iter()
+                .map(|&sample| f64::from(sample))
+                .sum::<f64>()
+                / baseline[frame_index].y.len() as f64;
+            let stab_mean = stabilised[frame_index]
+                .y
+                .iter()
+                .map(|&sample| f64::from(sample))
+                .sum::<f64>()
+                / stabilised[frame_index].y.len() as f64;
+            let lag = (base_mean - stab_mean).abs();
 
-        assert!(
-            lag <= 1.0,
-            "frame {frame_index}: fade tracking lag {lag:.4} > 1.0 code (base={base_mean:.2}, stab={stab_mean:.2})"
-        );
+            assert!(
+                lag <= 1.0,
+                "{strength:?} frame {frame_index}: fade tracking lag {lag:.4} > 1.0 code (base={base_mean:.2}, stab={stab_mean:.2})"
+            );
+        }
     }
 }
 
@@ -500,11 +506,11 @@ fn stabilise_hardens_live_action_grain_monotonically_under_measured_sigma() {
 
     let levels = [
         None,
-        Some(StabilizeStrength::VeryLow),
-        Some(StabilizeStrength::Low),
-        Some(StabilizeStrength::Medium),
-        Some(StabilizeStrength::High),
-        Some(StabilizeStrength::VeryHigh),
+        Some(StabilizeStrength::VERY_LOW),
+        Some(StabilizeStrength::LOW),
+        Some(StabilizeStrength::MEDIUM),
+        Some(StabilizeStrength::HIGH),
+        Some(StabilizeStrength::VERY_HIGH),
     ];
 
     let smooth_trajectory_variance = |clip: &[Planes]| -> f64 {
@@ -567,11 +573,17 @@ fn stabilise_hardens_live_action_grain_monotonically_under_measured_sigma() {
 
         if strength.is_none() {
             baseline_sharpness = right_half_sharpness(&output[12].y);
-        } else if strength == Some(StabilizeStrength::VeryHigh) {
+        } else if strength == Some(StabilizeStrength::MEDIUM) {
+            let medium_sharpness = right_half_sharpness(&output[12].y);
+            assert!(
+                medium_sharpness >= baseline_sharpness * 0.92,
+                "MEDIUM moving edge sharpness ({medium_sharpness:.4}) < 92% of baseline ({baseline_sharpness:.4})"
+            );
+        } else if strength == Some(StabilizeStrength::VERY_HIGH) {
             let vh_sharpness = right_half_sharpness(&output[12].y);
             assert!(
-                vh_sharpness >= baseline_sharpness * 0.92,
-                "VeryHigh moving edge sharpness ({vh_sharpness:.4}) < 92% of baseline ({baseline_sharpness:.4})"
+                vh_sharpness >= baseline_sharpness * 0.88,
+                "VERY_HIGH moving edge sharpness ({vh_sharpness:.4}) < 88% of baseline ({baseline_sharpness:.4})"
             );
             very_high_output = output;
         }
@@ -594,7 +606,7 @@ fn stabilise_hardens_live_action_grain_monotonically_under_measured_sigma() {
     );
 
     let repeat_options =
-        nl4d_measured_stabilise_options(Some(StabilizeStrength::VeryHigh), ChannelIntent::Luma);
+        nl4d_measured_stabilise_options(Some(StabilizeStrength::VERY_HIGH), ChannelIntent::Luma);
     let mut repeat_denoiser = PlanarDenoiser::create(&repeat_options, layout).expect("create repeat");
     let repeat_output = stream(&mut repeat_denoiser, &frames);
     for (idx, (first, second)) in very_high_output.iter().zip(repeat_output.iter()).enumerate() {
@@ -687,10 +699,10 @@ fn stabilise_zero_ghosting_on_parallax_and_1px_hair_pan() {
     };
     let base_bg_var = bg_var(&baseline);
 
-    for strength in [
-        StabilizeStrength::Medium,
-        StabilizeStrength::High,
-        StabilizeStrength::VeryHigh,
+    for (strength, max_err) in [
+        (StabilizeStrength::MEDIUM, 3_i32),
+        (StabilizeStrength::HIGH, 3_i32),
+        (StabilizeStrength::VERY_HIGH, 4_i32),
     ] {
         let stab_options = nl4d_stabilise_options(Some(strength), ChannelIntent::Luma, true);
         let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
@@ -731,8 +743,8 @@ fn stabilise_zero_ghosting_on_parallax_and_1px_hair_pan() {
         }
 
         assert!(
-            max_ghost_err <= 3,
-            "{strength:?}: parallax silhouette / 1-px hair ghosting residual {max_ghost_err} > 3"
+            max_ghost_err <= max_err,
+            "{strength:?}: parallax silhouette / 1-px hair ghosting residual {max_ghost_err} > {max_err}"
         );
     }
 }

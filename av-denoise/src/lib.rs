@@ -76,6 +76,7 @@ pub use av_denoise_core::{
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
     parse_prefilter,
+    parse_stabilize_strength,
 };
 
 pub use self::backend::{

@@ -111,14 +111,20 @@ pub(super) fn synthetic_grain_sample(col: u32, row: u32, frame_index: usize, see
 }
 
 fn static_dither_plane(width: u32, height: u32, frame_index: usize, seed: u32) -> Vec<u8> {
-    let sign = if frame_index.is_multiple_of(2) { 2.0 } else { -2.0 };
+    let frame_seed = seed.wrapping_add((frame_index as u32 + 1).wrapping_mul(131));
     let mut samples = Vec::with_capacity((width * height) as usize);
 
     for row in 0..height {
         for column in 0..width {
             let gradient = (column as f32 / width as f32) * 80.0 + (row as f32 / height as f32) * 50.0;
             let texture = value_noise(column as f32, row as f32, 8.0, seed) * 40.0;
-            let value = (40.0 + gradient + texture + sign).clamp(16.0, 235.0);
+            let amp = 1.0 + 5.0 * (column as f32 / width as f32);
+            let dither = if hash_lattice(column as i32, row as i32, frame_seed) < 0.5 {
+                -amp
+            } else {
+                amp
+            };
+            let value = (40.0 + gradient + texture + dither).clamp(16.0, 235.0);
             samples.push(value.round() as u8);
         }
     }

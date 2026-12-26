@@ -80,7 +80,7 @@ fn stabilise_measured_reseed_after_cut_matches_streaming_bit_exact() {
         ChannelIntent::Luma,
         ChannelIntent::Chroma,
     ] {
-        let options = nl4d_measured_stabilise_options(Some(StabilizeStrength::High), intent);
+        let options = nl4d_measured_stabilise_options(Some(StabilizeStrength::HIGH), intent);
         let mut denoiser = PlanarDenoiser::create(&options, layout).expect("create denoiser");
         let span = denoiser.window_span();
         let cut_frame = span.behind + 2;
@@ -160,11 +160,11 @@ fn stabilise_reseed_matches_streaming_bit_exact_at_every_frame() {
             let option_sets = [
                 (
                     "pinned",
-                    nl4d_pinned_stabilise_options(StabilizeStrength::Medium, intent),
+                    nl4d_pinned_stabilise_options(StabilizeStrength::MEDIUM, intent),
                 ),
                 (
                     "measured",
-                    nl4d_measured_stabilise_options(Some(StabilizeStrength::Medium), intent),
+                    nl4d_measured_stabilise_options(Some(StabilizeStrength::MEDIUM), intent),
                 ),
             ];
 
@@ -227,11 +227,11 @@ fn stabilise_reseed_then_resume_streaming_matches_bit_exact() {
         let option_sets = [
             (
                 "pinned",
-                nl4d_pinned_stabilise_options(StabilizeStrength::Medium, intent),
+                nl4d_pinned_stabilise_options(StabilizeStrength::MEDIUM, intent),
             ),
             (
                 "measured",
-                nl4d_measured_stabilise_options(Some(StabilizeStrength::Medium), intent),
+                nl4d_measured_stabilise_options(Some(StabilizeStrength::MEDIUM), intent),
             ),
         ];
 
@@ -290,7 +290,7 @@ fn stabilise_shuffled_render_sequence_matches_linear_streaming_bit_exact() {
     let frames = panning_grain_clip(&layout, 14);
     let order = [9_usize, 0, 13, 4, 5, 6, 1, 12, 2, 11, 3, 10, 7, 8];
 
-    for strength in [StabilizeStrength::Medium, StabilizeStrength::High] {
+    for strength in [StabilizeStrength::MEDIUM, StabilizeStrength::HIGH] {
         let options = nl4d_measured_stabilise_options(Some(strength), ChannelIntent::LumaChroma);
         let mut linear = PlanarDenoiser::create(&options, layout).expect("create linear");
         let streamed = stream(&mut linear, &frames);
