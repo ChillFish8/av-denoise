@@ -74,6 +74,24 @@ const SIGMA_TEX_SPAN: f32 = 8.0 / 255.0;
 /// Forward-backward confidence at which confidence weight saturates to 1.0.
 const CONF_FULL_WEIGHT: f32 = 0.78;
 
+/// Hard occlusion and extreme FB divergence cutoff below which flat-surface rescue never activates.
+const CONF_HARD_OCCLUSION: f32 = -0.99;
+
+/// Lower 3x3 local standard deviation bound for full flat-surface confidence rescue.
+const FLAT_SIGMA_LO: f32 = 1.5 / 255.0;
+
+/// Upper 3x3 local standard deviation bound where flat-surface confidence rescue reaches zero.
+const FLAT_SIGMA_HI: f32 = 3.5 / 255.0;
+
+/// `h_valid_tile` tag for out-of-bounds warps or hard occlusions (`conf <= CONF_HARD_OCCLUSION`).
+const VALID_NONE: u32 = 0;
+
+/// `h_valid_tile` tag for in-bounds FB-drift pixels (`CONF_HARD_OCCLUSION < conf <= conf_floor`).
+const VALID_DRIFT: u32 = 1;
+
+/// `h_valid_tile` tag for in-bounds high-confidence pixels (`conf > conf_floor`).
+const VALID_HIGH: u32 = 2;
+
 /// Minimum high-confidence pixels in a tile required to apply fade compensation.
 const FADE_MIN_PIXELS: u32 = 16;
 
@@ -100,6 +118,20 @@ pub struct StabiliseIirParams {
     pub conf_floor: f32,
     /// Non-zero when `history` holds a valid previous stabilised frame.
     pub has_history: u32,
+}
+
+/// Classifies one warped history texel into `VALID_NONE`, `VALID_DRIFT`, or `VALID_HIGH`.
+#[inline(always)]
+fn classify_history_validity(in_bounds_warp: bool, conf: f32, conf_floor: f32) -> u32 {
+    if in_bounds_warp & (conf > CONF_HARD_OCCLUSION) {
+        if conf > conf_floor {
+            VALID_HIGH
+        } else {
+            VALID_DRIFT
+        }
+    } else {
+        VALID_NONE
+    }
 }
 
 #[inline(always)]
@@ -381,7 +413,15 @@ fn warp_history_pixel(
             let c10 = read_unchecked(confidence, idx10);
             let c01 = read_unchecked(confidence, idx01);
             let c11 = read_unchecked(confidence, idx11);
-            let min_conf = fmin(fmin(c00, c10), fmin(c01, c11));
+            let all_valid = (c00 > CONF_HARD_OCCLUSION)
+                & (c10 > CONF_HARD_OCCLUSION)
+                & (c01 > CONF_HARD_OCCLUSION)
+                & (c11 > CONF_HARD_OCCLUSION);
+            let min_conf = if all_valid {
+                fmin(fmin(c00, c10), fmin(c01, c11))
+            } else {
+                -1.0
+            };
             (interp_vx, interp_vy, min_conf)
         }
     };
@@ -516,11 +556,7 @@ pub fn nl4d_stabilise_iir(
     if channels > 1 {
         write_unchecked(h_raw_tile, center_tile * 2 + 1, h_lane1);
     }
-    let center_valid = if in_bounds_warp & (conf > params.conf_floor) {
-        1_u32
-    } else {
-        0_u32
-    };
+    let center_valid = classify_history_validity(in_bounds_warp, conf, params.conf_floor);
     write_unchecked(h_valid_tile, center_tile, center_valid);
 
     if tid < IIR_HALO_TEXELS {
@@ -545,11 +581,7 @@ pub fn nl4d_stabilise_iir(
         if channels > 1 {
             write_unchecked(h_raw_tile, halo_tile * 2 + 1, halo_h1);
         }
-        let halo_valid = if halo_in_bounds & (halo_conf > params.conf_floor) {
-            1_u32
-        } else {
-            0_u32
-        };
+        let halo_valid = classify_history_validity(halo_in_bounds, halo_conf, params.conf_floor);
         write_unchecked(h_valid_tile, halo_tile, halo_valid);
     }
     sync_cube();
@@ -656,7 +688,7 @@ pub fn nl4d_stabilise_iir(
                     let c_nb = read_unchecked(denoised_tile, nb_idx * 2 + LANE);
                     let diff = c_nb - mean;
                     var_sum = ffma(diff, diff, var_sum);
-                    if read_unchecked(h_valid_tile, nb_idx) != 0 {
+                    if (center_valid != VALID_NONE) & (read_unchecked(h_valid_tile, nb_idx) == center_valid) {
                         let h_nb = clamp_fast(
                             read_unchecked(h_raw_tile, nb_idx * 2 + LANE) + fade_shift,
                             0.0,
@@ -690,9 +722,15 @@ pub fn nl4d_stabilise_iir(
     let th = fmax(params.th_mad, f32::MIN_POSITIVE);
     let w_pixel = 1.0 - smoothstep(W_PIXEL_LO_RATIO * th, W_PIXEL_HI_RATIO * th, d_eff);
 
-    let w_conf = if in_bounds_warp & (conf > params.conf_floor) {
+    let w_conf_base = if in_bounds_warp & (conf > params.conf_floor) {
         let span = fmax(CONF_FULL_WEIGHT - params.conf_floor, 0.05);
         clamp_fast((conf - params.conf_floor) / span, 0.0, 1.0)
+    } else {
+        0.0
+    };
+    let w_conf = if in_bounds_warp & (conf > CONF_HARD_OCCLUSION) {
+        let flat_w = 1.0 - smoothstep(FLAT_SIGMA_LO, FLAT_SIGMA_HI, sigma_max);
+        fmax(w_conf_base, flat_w)
     } else {
         0.0
     };

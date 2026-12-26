@@ -362,8 +362,18 @@ fn confidence_saturates_at_0_78_and_zeroes_at_floor() {
     let (_, _, blocks) = block_count(width, height);
     let preset = StabilizeStrength::High.preset();
     let zero_flow = vec![0.0_f32; blocks * 2];
-    let denoised = vec![0.5_f32; (width * height) as usize];
-    let history = vec![0.5_f32 - 0.5 / 255.0; (width * height) as usize];
+    // Horizontal ramp gives sigma_3x3 >= 3.77/255 >= FLAT_SIGMA_HI everywhere (disabling
+    // flat rescue) while keeping mean == c at interior center = (16, 16) (zero variance clamping).
+    let mut denoised = vec![0.0_f32; (width * height) as usize];
+    let mut history = vec![0.0_f32; (width * height) as usize];
+    for row in 0..height {
+        for col in 0..width {
+            let idx = (row * width + col) as usize;
+            let val = 0.02 + col as f32 * (8.0 / 255.0);
+            denoised[idx] = val;
+            history[idx] = val - 0.5 / 255.0;
+        }
+    }
     let center = (16 * width + 16) as usize;
 
     let run_conf = |conf_val: f32| -> Vec<f32> {

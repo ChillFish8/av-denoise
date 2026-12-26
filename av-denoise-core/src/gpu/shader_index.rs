@@ -3918,7 +3918,7 @@ pub(crate) const NL4D_STABILISE_IIR: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x185010851d91d933,
+    source_hash: 0xdfa5d498fc81949d,
 };
 
 pub(crate) const NLM_ACCUMULATE_C1_32X16: KernelEntry = KernelEntry {

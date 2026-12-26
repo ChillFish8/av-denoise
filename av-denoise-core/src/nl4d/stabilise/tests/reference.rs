@@ -14,10 +14,28 @@ const SIGMA_TEX_LO_MIN: f32 = 4.0 / 255.0;
 const SIGMA_TEX_TH_MULT: f32 = 1.25;
 const SIGMA_TEX_SPAN: f32 = 8.0 / 255.0;
 const CONF_FULL_WEIGHT: f32 = 0.78;
+const CONF_HARD_OCCLUSION: f32 = -0.99;
+const FLAT_SIGMA_LO: f32 = 1.5 / 255.0;
+const FLAT_SIGMA_HI: f32 = 3.5 / 255.0;
+const VALID_NONE: u8 = 0;
+const VALID_DRIFT: u8 = 1;
+const VALID_HIGH: u8 = 2;
 const FADE_MIN_PIXELS: u32 = 16;
 const FADE_DEADZONE: f32 = 1.75 / 255.0;
 const FADE_MAX: f32 = 5.0 / 255.0;
 const FADE_DAMP_END: f32 = 9.0 / 255.0;
+
+fn classify_history_validity(in_bounds_warp: bool, conf: f32, conf_floor: f32) -> u8 {
+    if in_bounds_warp && conf > CONF_HARD_OCCLUSION {
+        if conf > conf_floor {
+            VALID_HIGH
+        } else {
+            VALID_DRIFT
+        }
+    } else {
+        VALID_NONE
+    }
+}
 
 fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
@@ -220,9 +238,19 @@ fn cpu_warp_history_pixel(
             let top_y = (vy10 - vy00).mul_add(wx, vy00);
             let bot_y = (vy11 - vy01).mul_add(wx, vy01);
             let mv_y = (bot_y - top_y).mul_add(wy, top_y);
-            let c_min = confidence[idx00]
-                .min(confidence[idx10])
-                .min(confidence[idx01].min(confidence[idx11]));
+            let c00 = confidence[idx00];
+            let c10 = confidence[idx10];
+            let c01 = confidence[idx01];
+            let c11 = confidence[idx11];
+            let all_valid = c00 > CONF_HARD_OCCLUSION
+                && c10 > CONF_HARD_OCCLUSION
+                && c01 > CONF_HARD_OCCLUSION
+                && c11 > CONF_HARD_OCCLUSION;
+            let c_min = if all_valid {
+                c00.min(c10).min(c01.min(c11))
+            } else {
+                -1.0
+            };
             (mv_x, mv_y, c_min)
         }
     };
@@ -282,7 +310,7 @@ pub(super) fn cpu_stabilise_iir(
     let mut conf_frame = vec![0.0_f32; pixels];
     let mut f_frac_frame = vec![0.0_f32; pixels];
     let mut in_bounds_frame = vec![false; pixels];
-    let mut valid_frame = vec![false; pixels];
+    let mut valid_frame = vec![VALID_NONE; pixels];
 
     for py in 0..geom.height {
         for px in 0..geom.width {
@@ -293,7 +321,7 @@ pub(super) fn cpu_stabilise_iir(
             conf_frame[idx] = conf;
             f_frac_frame[idx] = f_frac;
             in_bounds_frame[idx] = in_bounds;
-            valid_frame[idx] = in_bounds && conf > preset.conf_floor;
+            valid_frame[idx] = classify_history_validity(in_bounds, conf, preset.conf_floor);
         }
     }
 
@@ -363,6 +391,7 @@ pub(super) fn cpu_stabilise_iir(
 
                     let idx = (py * geom.width + px) as usize;
                     let pixel_idx = idx * channels_usize;
+                    let center_valid = valid_frame[idx];
                     let mut h_clamped = [0.0_f32; 2];
                     let mut d_eff = 0.0_f32;
                     let mut sigma_max = 0.0_f32;
@@ -392,7 +421,7 @@ pub(super) fn cpu_stabilise_iir(
                                 let c_nb = denoised[nb_idx * channels_usize + lane];
                                 let diff = c_nb - mean;
                                 var_sum += diff * diff;
-                                if valid_frame[nb_idx] {
+                                if center_valid != VALID_NONE && valid_frame[nb_idx] == center_valid {
                                     let h_nb =
                                         (warped_frame[nb_idx][lane] + fade_shift[lane]).clamp(0.0, 1.0);
                                     mad_sum += (h_nb - c_nb).abs();
@@ -420,9 +449,15 @@ pub(super) fn cpu_stabilise_iir(
                     let w_pixel = 1.0 - smoothstep(W_PIXEL_LO_RATIO * th, W_PIXEL_HI_RATIO * th, d_eff);
 
                     let conf = conf_frame[idx];
-                    let w_conf = if in_bounds_frame[idx] && conf > preset.conf_floor {
+                    let w_conf_base = if in_bounds_frame[idx] && conf > preset.conf_floor {
                         ((conf - preset.conf_floor) / (CONF_FULL_WEIGHT - preset.conf_floor).max(0.05))
                             .clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let w_conf = if in_bounds_frame[idx] && conf > CONF_HARD_OCCLUSION {
+                        let flat_w = 1.0 - smoothstep(FLAT_SIGMA_LO, FLAT_SIGMA_HI, sigma_max);
+                        w_conf_base.max(flat_w)
                     } else {
                         0.0
                     };

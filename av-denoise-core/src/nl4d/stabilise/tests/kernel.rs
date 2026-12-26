@@ -87,15 +87,16 @@ fn assert_iir_parity(width: u32, height: u32, channels: u32) {
         let tweak = ((block_idx % 5) as f32 - 2.0) * 0.125;
         backward_flow[block_idx * 2] = 0.35 + tweak;
         backward_flow[block_idx * 2 + 1] = -0.25 - tweak * 0.5;
-        confidence[block_idx] = match block_idx % 4 {
-            0 => 0.15,
-            1 => 0.45,
-            2 => 0.78,
-            _ => 0.98,
+        confidence[block_idx] = match block_idx % 5 {
+            0 => -1.0,
+            1 => -0.5,
+            2 => 0.15,
+            3 => 0.55,
+            _ => 0.95,
         };
     }
 
-    for sigma_est in [0.0_f32, 6.0 / 255.0] {
+    for sigma_est in [0.0_f32, 2.0 / 255.0, 6.0 / 255.0] {
         let expected = cpu_stabilise_iir(
             &geom,
             preset,
@@ -568,13 +569,46 @@ fn resets_and_repeat_flags_behave_as_specified() {
         "PAIR_FLAG_CUT must copy denoised bit-identically"
     );
 
+    for hard_occ in [-1.0_f32, -0.99] {
+        let occ_conf = vec![hard_occ; blocks];
+        let occ_out = run_gpu_iir(
+            width, height, 1, preset, 0.0, true, &denoised, &history, &zero_flow, &occ_conf, 0,
+        );
+        assert_eq!(
+            occ_out, denoised,
+            "hard occlusion conf={hard_occ} must copy denoised bit-identically"
+        );
+    }
+
+    // Textured ramp (sigma_3x3 >= 3.77/255 >= FLAT_SIGMA_HI everywhere) disables flat rescue,
+    // so conf <= conf_floor must copy denoised bit-identically everywhere.
+    let mut tex_denoised = vec![0.0_f32; (width * height) as usize];
+    let mut tex_history = vec![0.0_f32; (width * height) as usize];
+    for row in 0..height {
+        for col in 0..width {
+            let idx = (row * width + col) as usize;
+            let val = 0.02 + col as f32 * (8.0 / 255.0);
+            tex_denoised[idx] = val;
+            tex_history[idx] = val - 0.5 / 255.0;
+        }
+    }
     let low_conf = vec![preset.conf_floor; blocks];
     let low_conf_out = run_gpu_iir(
-        width, height, 1, preset, 0.0, true, &denoised, &history, &zero_flow, &low_conf, 0,
+        width,
+        height,
+        1,
+        preset,
+        0.0,
+        true,
+        &tex_denoised,
+        &tex_history,
+        &zero_flow,
+        &low_conf,
+        0,
     );
     assert_eq!(
-        low_conf_out, denoised,
-        "conf <= conf_floor must copy denoised bit-identically"
+        low_conf_out, tex_denoised,
+        "conf <= conf_floor on textured pixels must copy denoised bit-identically"
     );
 
     let mut oob_flow = vec![0.0_f32; blocks * 2];
