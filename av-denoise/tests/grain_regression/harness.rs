@@ -72,16 +72,23 @@ const AR_OFFSETS: [(i32, i32); AR_COEFFS] = [
 
 #[derive(Debug, Clone)]
 pub(super) struct ParsedEntry {
+    pub(super) first_tick: u64,
+    pub(super) last_tick: u64,
+    pub(super) seed: u16,
     pub(super) ar_shift: u32,
+    pub(super) grain_scale_shift: u32,
+    pub(super) scaling_shift: u32,
     pub(super) sy_active: bool,
     pub(super) scb_active: bool,
     pub(super) scr_active: bool,
+    pub(super) sy_points: Vec<(u8, u8)>,
     pub(super) cy: [i32; AR_COEFFS],
     pub(super) ccb: [i32; AR_COEFFS],
     pub(super) ccr: [i32; AR_COEFFS],
 }
 
 pub(super) struct RunResult {
+    pub(super) scene: SceneGrain,
     pub(super) rows: Vec<FrameGrain>,
     pub(super) luma_curves: Vec<[f64; 5]>,
     pub(super) calm_weights: Vec<f64>,
@@ -249,6 +256,7 @@ fn run_scene_inner(frames: &[Planes], full_range: bool, capture_outputs: bool) -
 
     (
         RunResult {
+            scene,
             rows,
             luma_curves,
             calm_weights,
@@ -259,7 +267,7 @@ fn run_scene_inner(frames: &[Planes], full_range: bool, capture_outputs: bool) -
     )
 }
 
-fn parse_filmgrn1(text: &str) -> Vec<ParsedEntry> {
+pub(super) fn parse_filmgrn1(text: &str) -> Vec<ParsedEntry> {
     let mut entries = Vec::new();
     let mut cur: Option<ParsedEntry> = None;
     for raw_line in text.lines() {
@@ -268,11 +276,21 @@ fn parse_filmgrn1(text: &str) -> Vec<ParsedEntry> {
             if let Some(prev) = cur.take() {
                 entries.push(prev);
             }
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let first_tick = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let last_tick = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let seed = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
             cur = Some(ParsedEntry {
+                first_tick,
+                last_tick,
+                seed,
                 ar_shift: 7,
+                grain_scale_shift: 0,
+                scaling_shift: 8,
                 sy_active: false,
                 scb_active: false,
                 scr_active: false,
+                sy_points: Vec::new(),
                 cy: [0; AR_COEFFS],
                 ccb: [0; AR_COEFFS],
                 ccr: [0; AR_COEFFS],
@@ -280,10 +298,15 @@ fn parse_filmgrn1(text: &str) -> Vec<ParsedEntry> {
         } else if let Some(entry) = cur.as_mut() {
             let parts: Vec<&str> = line.split_whitespace().collect();
             match parts.first().copied() {
-                Some("p") if parts.len() >= 3 => {
+                Some("p") if parts.len() >= 5 => {
                     entry.ar_shift = parts[2].parse().unwrap_or(7);
+                    entry.grain_scale_shift = parts[3].parse().unwrap_or(0);
+                    entry.scaling_shift = parts[4].parse().unwrap_or(8);
                 },
-                Some("sY") => entry.sy_active = has_nonzero_scaling(&parts),
+                Some("sY") => {
+                    entry.sy_points = parse_scaling_points(&parts);
+                    entry.sy_active = entry.sy_points.iter().any(|&(_, y)| y > 0);
+                },
                 Some("sCb") => entry.scb_active = has_nonzero_scaling(&parts),
                 Some("sCr") => entry.scr_active = has_nonzero_scaling(&parts),
                 Some("cY") => parse_coeffs(&parts[1..], &mut entry.cy),
@@ -297,6 +320,49 @@ fn parse_filmgrn1(text: &str) -> Vec<ParsedEntry> {
         entries.push(last);
     }
     entries
+}
+
+fn parse_scaling_points(parts: &[&str]) -> Vec<(u8, u8)> {
+    if parts.len() < 4 {
+        return Vec::new();
+    }
+    parts[2..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|[x_str, y_str]| Some((x_str.parse().ok()?, y_str.parse().ok()?)))
+        .collect()
+}
+
+/// Decoded effective luma grain standard deviations (in 8-bit codes) at each `sY` knot.
+pub(super) fn decoded_sy_knot_sigmas(entry: &ParsedEntry) -> Vec<(u8, f64)> {
+    let template_sigma =
+        av_denoise::testing::luma_seed_sigma(&entry.cy, entry.ar_shift, entry.grain_scale_shift, entry.seed);
+    let denom = f64::from(1_u32 << entry.scaling_shift);
+    entry
+        .sy_points
+        .iter()
+        .map(|&(luma, scaled)| (luma, f64::from(scaled) * template_sigma / denom))
+        .collect()
+}
+
+/// Piecewise-linear interpolation over decoded `(luma, sigma_codes)` scaling points.
+pub(super) fn interp_sy_sigma(points: &[(u8, f64)], luma: u8) -> f64 {
+    if points.is_empty() {
+        return 0.0;
+    }
+    if luma <= points[0].0 {
+        return points[0].1;
+    }
+    for pair in points.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        if luma <= x1 && x1 > x0 {
+            let frac = f64::from(luma - x0) / f64::from(x1 - x0);
+            return y0 + frac * (y1 - y0);
+        }
+    }
+    points.last().map_or(0.0, |&(_, sigma)| sigma)
 }
 
 fn has_nonzero_scaling(parts: &[&str]) -> bool {

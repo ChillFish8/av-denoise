@@ -1,5 +1,7 @@
 use std::str::FromStr;
 
+pub use av_denoise_core::testing::luma_seed_sigma;
+
 use crate::Device;
 use crate::accelerate::Accelerator;
 

@@ -23,7 +23,7 @@ mod segment;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) mod snapshot;
 mod table;
-mod template;
+pub(crate) mod template;
 
 #[cfg(test)]
 mod tests;
