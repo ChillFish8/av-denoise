@@ -129,11 +129,13 @@ jobs:
       - name: Clippy
         run: |
           set -euo pipefail
-          cargo clippy -p av1-fgs --all-targets --no-deps -- -D warnings
-          cargo clippy -p av-gpu-client --no-default-features --features vulkan,test-support --all-targets --no-deps -- -D warnings
-          cargo clippy -p av-denoise-core --no-default-features --features vulkan,avds --all-targets --no-deps -- -D warnings
-          cargo clippy -p av-denoise --no-default-features --features vulkan,static-bestsource --all-targets --no-deps -- -D warnings
-          cargo clippy -p av-denoise-vs --no-default-features --features vulkan --all-targets --no-deps -- -D warnings
+          status=0
+          cargo clippy -p av1-fgs --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-gpu-client --no-default-features --features vulkan,test-support --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise-core --no-default-features --features vulkan,avds --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise --no-default-features --features vulkan,static-bestsource --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise-vs --no-default-features --features vulkan --all-targets --no-deps --keep-going -- -D warnings || status=1
+          exit "$status"
 
   rust-macos:
     name: build and clippy (macos metal)
@@ -234,11 +236,13 @@ jobs:
       - name: Clippy
         run: |
           set -euo pipefail
-          cargo clippy -p av1-fgs --all-targets --no-deps -- -D warnings
-          cargo clippy -p av-gpu-client --no-default-features --features metal,test-support --all-targets --no-deps -- -D warnings
-          cargo clippy -p av-denoise-core --no-default-features --features metal,avds --all-targets --no-deps -- -D warnings
-          cargo clippy -p av-denoise --no-default-features --features metal,static-bestsource --all-targets --no-deps -- -D warnings
-          cargo clippy -p av-denoise-vs --no-default-features --features metal --all-targets --no-deps -- -D warnings
+          status=0
+          cargo clippy -p av1-fgs --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-gpu-client --no-default-features --features metal,test-support --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise-core --no-default-features --features metal,avds --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise --no-default-features --features metal,static-bestsource --all-targets --no-deps --keep-going -- -D warnings || status=1
+          cargo clippy -p av-denoise-vs --no-default-features --features metal --all-targets --no-deps --keep-going -- -D warnings || status=1
+          exit "$status"
 
       # Recent Xcode releases ship the Metal compiler as a separate component. Skip the
       # download when the compiler is already present on the runner image.
