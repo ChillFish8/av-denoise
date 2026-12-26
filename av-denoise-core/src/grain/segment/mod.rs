@@ -33,9 +33,12 @@ use super::consts::{
     CHROMA_PLANES,
     CURVE_KNOTS,
     DRIFT,
+    FADE_EXIT_SIGMA,
     FRAME_RECORD_LEN,
     LAG_COUNT,
+    LOW_CALM_SPATIAL_TOL,
     MIN_AR_PIXELS,
+    MIN_LOW_CALM_SPLIT_SPATIAL_PIXELS,
     MIN_SPLIT_CALM,
     PERSIST_RECOVER_MAX_P1,
     SPATIAL_CONTAM_RATIO,
@@ -179,8 +182,11 @@ pub(crate) struct EntryPlan {
     chroma: [Option<ChromaScaling>; CHROMA_PLANES],
 }
 
-/// Splits a scene into segments, closing one when a calm chunk's grain drifts past [DRIFT].
+/// Splits a scene into segments, closing one when a calm chunk's grain drifts past [DRIFT] or
+/// when a low-calm chunk's drift is symmetrically corroborated by smooth-cell `SPAT(16x16)` and
+/// either sustained into the next chunk or exiting a dark fade-in.
 pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
+    let edges = bucket_edges();
     let mut segments: Vec<Segment> = Vec::new();
     let mut next_frame = scene.first_frame;
 
@@ -202,8 +208,18 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
         let starts_new = match segments.last() {
             None => true,
             Some(open) => {
-                chunk_mean_calm >= MIN_SPLIT_CALM
-                    && drifted(&open.sigmas, &open.calm_weights, &sigmas, &calm_weights)
+                let has_drifted = drifted(&open.sigmas, &open.calm_weights, &sigmas, &calm_weights);
+                has_drifted
+                    && (chunk_mean_calm >= MIN_SPLIT_CALM
+                        || can_split_low_calm(
+                            open,
+                            scene,
+                            index,
+                            &sigmas,
+                            &calm_weights,
+                            &spatial_table,
+                            &edges,
+                        ))
             },
         };
         if starts_new {
@@ -235,6 +251,56 @@ pub(crate) fn segment_scene(scene: &SceneGrain) -> Vec<Segment> {
     }
 
     segments
+}
+
+fn can_split_low_calm(
+    open: &Segment,
+    scene: &SceneGrain,
+    index: usize,
+    sigmas: &[f64],
+    calm_weights: &[f64],
+    spatial_table: &TableSums,
+    edges: &[f32],
+) -> bool {
+    let (Some(open_med), Some(chunk_med)) = (
+        weighted_median(&open.sigmas, &open.calm_weights),
+        weighted_median(sigmas, calm_weights),
+    ) else {
+        return false;
+    };
+
+    let Some(spatial_anchor) = anchor_std_of_min(spatial_table, edges, MIN_LOW_CALM_SPLIT_SPATIAL_PIXELS)
+    else {
+        return false;
+    };
+
+    let upward = chunk_med > open_med;
+    let corroborated = if upward {
+        chunk_med <= LOW_CALM_SPATIAL_TOL * spatial_anchor && spatial_anchor > DRIFT * open_med
+    } else {
+        spatial_anchor <= LOW_CALM_SPATIAL_TOL * chunk_med && spatial_anchor < open_med / DRIFT
+    };
+    if !corroborated {
+        return false;
+    }
+
+    if open_med < FADE_EXIT_SIGMA {
+        return true;
+    }
+
+    let Some(next_chunk) = scene.chunks.get(index + 1) else {
+        return false;
+    };
+    let (next_sigmas, next_weights, _, _) = chunk_luma_sigmas_with_calm(next_chunk);
+    let Some(next_med) = weighted_median(&next_sigmas, &next_weights) else {
+        return false;
+    };
+
+    if upward {
+        next_med > DRIFT * open_med
+    } else {
+        next_med < open_med / DRIFT
+    }
 }
 
 fn drifted(open_sigmas: &[f64], open_weights: &[f64], chunk_sigmas: &[f64], chunk_weights: &[f64]) -> bool {
@@ -331,13 +397,19 @@ pub(super) fn solve_texture_with_source(
 ///
 /// Returns `None` when total accepted pixels are below [MIN_AR_PIXELS].
 pub(crate) fn anchor_std_of(stats: &TableSums, edges: &[f32]) -> Option<f64> {
+    anchor_std_of_min(stats, edges, MIN_AR_PIXELS)
+}
+
+/// Pixel-weighted median std interpolated in log-std directly from `stats`'s group pixel counts,
+/// returning `None` when total accepted pixels are below `min_pixels`.
+pub(crate) fn anchor_std_of_min(stats: &TableSums, edges: &[f32], min_pixels: f64) -> Option<f64> {
     let total: f64 = stats
         .pixels
         .iter()
         .copied()
         .filter(|pixels| pixels.is_finite() && *pixels > 0.0)
         .sum();
-    if total < MIN_AR_PIXELS {
+    if total < min_pixels {
         return None;
     }
 

@@ -35,7 +35,15 @@ pub(crate) const REMOVED_PARTIAL_LEN: usize = 4;
 /// Minimum chunk mean calm weight required to split a scene segment on sigma drift.
 pub(crate) const MIN_SPLIT_CALM: f64 = 0.50;
 /// Lower clamp on per-frame calm weights in weighted medians.
-pub(crate) const MIN_FRAME_CALM_WEIGHT: f64 = 0.05;
+pub(crate) const MIN_FRAME_CALM_WEIGHT: f64 = 0.20;
+/// Minimum smooth `16x16` spatial pixels in a single low-calm chunk to corroborate a segment split.
+pub(crate) const MIN_LOW_CALM_SPLIT_SPATIAL_PIXELS: f64 = 10_000.0;
+/// Maximum ratio between `chunk_median` and `spatial_anchor` (in the drift direction) allowed for
+/// a low-calm chunk to split a segment.
+pub(crate) const LOW_CALM_SPATIAL_TOL: f64 = 1.35;
+/// Open-segment sigma below which a spatially-corroborated chunk may split as a fade-in exit
+/// without requiring a second drifted chunk ahead.
+pub(crate) const FADE_EXIT_SIGMA: f64 = 0.50 / 255.0;
 /// Headroom multiplier for the smooth-cell removed-grain variance ceiling.
 pub(crate) const REMOVED_CEILING_KAPPA: f64 = 1.35;
 /// Minimum tent weight at a luma knot for a removed-grain bin to support that knot (`+/-32` codes).

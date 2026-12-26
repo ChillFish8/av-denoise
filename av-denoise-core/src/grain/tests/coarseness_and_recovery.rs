@@ -30,7 +30,9 @@ use crate::grain::segment::{
     apply_removed_ceiling_luma,
     fresh_prefer_spatial,
     segment_luma_strength_with_p1,
+    segment_scene,
     solve_luma_weights_for_fresh,
+    weighted_median,
 };
 use crate::grain::table::{FitOptions, build_table_with_scorer, format_table};
 
@@ -633,5 +635,165 @@ fn open_loop_and_closed_loop_pass0_match_identically_on_fresh_spat16_persistent_
         legacy_fitter.active_windows()[0].window_first < 24,
         "empty frame_spatial_tables must fall back to frame_tables (chunk 0), got {:?}",
         legacy_fitter.active_windows()[0]
+    );
+}
+
+fn low_calm_test_chunk(
+    sigma_codes: f64,
+    calm: f32,
+    spat_sigma_codes: Option<f64>,
+    edges: &[f32],
+) -> GrainChunk {
+    let frames = CHUNK_FRAMES as usize;
+    let sigma = sigma_codes / 255.0;
+    let mut frame_sigma = Vec::with_capacity(frames * LUMA_SIGMA_LEN);
+    for _ in 0..frames {
+        frame_sigma.extend_from_slice(&[sigma as f32; LUMA_SIGMA_LEN]);
+    }
+    let frame_spatial_tables = match spat_sigma_codes {
+        Some(spat_codes) => {
+            let spat_sigma = spat_codes / 255.0;
+            let mut rec = vec![0.0_f64; LAG_COUNT + 1];
+            rec[0] = spat_sigma * spat_sigma * 1_000.0;
+            rec[LAG_COUNT] = 1_000.0;
+            frame_table_with_record(spat_sigma, &rec, 1_000.0, edges).repeat(frames)
+        },
+        None => Vec::new(),
+    };
+    GrainChunk {
+        frames: CHUNK_FRAMES,
+        frame_tables: Vec::new(),
+        frame_records: Vec::new(),
+        frame_sigma,
+        frame_calm: vec![calm; frames],
+        frame_removed: Vec::new(),
+        frame_spatial_tables,
+    }
+}
+
+#[test]
+fn low_calm_split_separates_sustained_spatially_corroborated_motion_shot_and_fade_exit() {
+    let edges = bucket_edges();
+
+    // Case A: sustained panning shot (3.0c, calm 0.10, SPAT 3.0c) after calm fade-in (1.0c, calm 0.90).
+    let scene_a = SceneGrain {
+        first_frame: 0,
+        chunks: vec![
+            low_calm_test_chunk(1.0, 0.90, Some(1.0), &edges),
+            low_calm_test_chunk(1.0, 0.90, Some(1.0), &edges),
+            low_calm_test_chunk(3.0, 0.10, Some(3.0), &edges),
+            low_calm_test_chunk(3.0, 0.10, Some(3.0), &edges),
+            low_calm_test_chunk(3.0, 0.10, Some(3.0), &edges),
+        ],
+        chroma_chunks: Vec::new(),
+    };
+    let segs_a = segment_scene(&scene_a);
+    assert_eq!(segs_a.len(), 2, "sustained panning shot must split cleanly");
+    assert_eq!(segs_a[0].chunks, 0..2);
+    assert_eq!(segs_a[1].chunks, 2..5);
+
+    // Case B: dark fade-in exit (0.30c < FADE_EXIT_SIGMA) -> 1 low-calm lit chunk (1.8c, SPAT 1.8c).
+    let scene_b = SceneGrain {
+        first_frame: 0,
+        chunks: vec![
+            low_calm_test_chunk(0.30, 0.95, Some(0.30), &edges),
+            low_calm_test_chunk(1.80, 0.15, Some(1.80), &edges),
+        ],
+        chroma_chunks: Vec::new(),
+    };
+    let segs_b = segment_scene(&scene_b);
+    assert_eq!(segs_b.len(), 2, "dark fade-in exit must split on final chunk");
+    assert_eq!(segs_b[0].chunks, 0..1);
+    assert_eq!(segs_b[1].chunks, 1..2);
+
+    // Case C: isolated 1-chunk low-calm pan burst -> fails sustained-next -> stays 1 segment.
+    let scene_c = SceneGrain {
+        first_frame: 0,
+        chunks: vec![
+            low_calm_test_chunk(2.0, 0.90, Some(2.0), &edges),
+            low_calm_test_chunk(5.0, 0.10, Some(5.0), &edges),
+            low_calm_test_chunk(2.0, 0.90, Some(2.0), &edges),
+        ],
+        chroma_chunks: Vec::new(),
+    };
+    assert_eq!(
+        segment_scene(&scene_c).len(),
+        1,
+        "isolated 1-chunk low-calm pan burst must not split"
+    );
+
+    // Case D: uncorroborated upward motion-breakdown explosion (6.0c vs SPAT 2.0c) -> stays 1 segment.
+    let scene_d = SceneGrain {
+        first_frame: 0,
+        chunks: vec![
+            low_calm_test_chunk(2.0, 0.90, Some(2.0), &edges),
+            low_calm_test_chunk(6.0, 0.10, Some(2.0), &edges),
+            low_calm_test_chunk(6.0, 0.10, Some(2.0), &edges),
+        ],
+        chroma_chunks: Vec::new(),
+    };
+    assert_eq!(
+        segment_scene(&scene_d).len(),
+        1,
+        "uncorroborated upward motion-breakdown explosion must not split"
+    );
+
+    // Case E: uncorroborated 2-chunk downward under-read (1.5c vs SPAT 4.0c) -> stays 1 segment.
+    let scene_e = SceneGrain {
+        first_frame: 0,
+        chunks: vec![
+            low_calm_test_chunk(4.0, 0.90, Some(4.0), &edges),
+            low_calm_test_chunk(1.5, 0.10, Some(4.0), &edges),
+            low_calm_test_chunk(1.5, 0.10, Some(4.0), &edges),
+        ],
+        chroma_chunks: Vec::new(),
+    };
+    assert_eq!(
+        segment_scene(&scene_e).len(),
+        1,
+        "uncorroborated downward under-read must not split"
+    );
+}
+
+#[test]
+fn low_calm_split_handles_final_chunk_fade_exit_and_sustained_downward_drift() {
+    let edges = bucket_edges();
+
+    // Case A: final chunk with open_med >= FADE_EXIT_SIGMA must NOT split (no next chunk).
+    let scene_a = SceneGrain {
+        first_frame: 0,
+        chunks: vec![
+            low_calm_test_chunk(2.0, 0.90, Some(2.0), &edges),
+            low_calm_test_chunk(5.0, 0.10, Some(5.0), &edges),
+        ],
+        chroma_chunks: Vec::new(),
+    };
+    assert_eq!(
+        segment_scene(&scene_a).len(),
+        1,
+        "final low-calm chunk without fade-in open segment must not split"
+    );
+
+    // Case B: sustained downward corroborated drop (4.0c -> 1.5c with SPAT 1.5c) splits cleanly.
+    let scene_b = SceneGrain {
+        first_frame: 0,
+        chunks: vec![
+            low_calm_test_chunk(4.0, 0.90, Some(4.0), &edges),
+            low_calm_test_chunk(1.5, 0.10, Some(1.5), &edges),
+            low_calm_test_chunk(1.5, 0.10, Some(1.5), &edges),
+        ],
+        chroma_chunks: Vec::new(),
+    };
+    let segs_b = segment_scene(&scene_b);
+    assert_eq!(segs_b.len(), 2, "sustained corroborated downward drop must split");
+    assert_eq!(segs_b[0].chunks, 0..1);
+    assert_eq!(segs_b[1].chunks, 1..3);
+
+    // Case C: MIN_FRAME_CALM_WEIGHT = 0.20 gives exact 1.0 vs 5*0.20 = 1.0 tie -> median 1.5.
+    let med = weighted_median(&[1.0, 2.0, 2.0, 2.0, 2.0, 2.0], &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .expect("weighted median");
+    assert!(
+        (med - 1.5).abs() < 1.0e-9,
+        "expected exact 1.5 tie at MIN_FRAME_CALM_WEIGHT = 0.20, got {med}"
     );
 }
