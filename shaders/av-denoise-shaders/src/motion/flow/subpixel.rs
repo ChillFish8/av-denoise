@@ -113,6 +113,7 @@ pub fn flow_ic_subpixel(
             write_unchecked(out_flows, flow_idx + 2, prev_cost);
             write_unchecked(out_ic_active, active_idx, 0.0);
         }
+
         return;
     }
 
@@ -263,6 +264,7 @@ fn principal_eigenvector_2x2(h00: f32, h01: f32, h11: f32, l_max: f32) -> (f32, 
         if norm > 1.0e-7 {
             return (vx / norm, vy / norm);
         }
+
         return (1.0, 0.0);
     }
 
@@ -272,6 +274,7 @@ fn principal_eigenvector_2x2(h00: f32, h01: f32, h11: f32, l_max: f32) -> (f32, 
     if norm > 1.0e-7 {
         return (vx / norm, vy / norm);
     }
+
     (0.0, 1.0)
 }
 

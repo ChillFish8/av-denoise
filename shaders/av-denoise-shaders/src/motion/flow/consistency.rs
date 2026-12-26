@@ -583,6 +583,7 @@ pub fn flow_fb_consistency(
             let counter = unsafe { repeat_state.index_unchecked_mut(STATE_CUT_COUNTERS as usize) };
             atomic_add_relaxed_u32(counter, 1);
         }
+
         if is_textured {
             // SAFETY: `STATE_CUT_COUNTERS + 1` is within the 16-word `repeat_state` buffer.
             let total_ref = unsafe { repeat_state.index_unchecked_mut((STATE_CUT_COUNTERS + 1) as usize) };

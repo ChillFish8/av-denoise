@@ -215,6 +215,7 @@ pub fn flow_edge_aware_smooth(
             } else {
                 true
             };
+
             if same_luma && same_chroma {
                 if similar_count < 4 {
                     write_unchecked(&mut sim_vx_arr, similar_count, nvx);

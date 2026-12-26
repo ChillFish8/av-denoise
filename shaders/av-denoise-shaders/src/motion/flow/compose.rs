@@ -82,6 +82,7 @@ pub fn flow_compose_lags(
             write_unchecked(out_stats, out_stats_base + STATS_PAIR_FLAGS, PAIR_FLAG_CUT);
             write_unchecked(out_stats, out_stats_base + STATS_CUT, 1);
         }
+
         return;
     }
 
@@ -117,6 +118,7 @@ pub fn flow_compose_lags(
             write_unchecked(out_stats, out_stats_base + STATS_PAIR_FLAGS, accum_flags);
             write_unchecked(out_stats, out_stats_base + STATS_CUT, 1);
         }
+
         return;
     }
 
@@ -176,6 +178,7 @@ pub fn flow_compose_lags(
                 r += 1;
                 continue;
             }
+
             if rx < -0.5 || ry < -0.5 || rx > max_xf || ry > max_yf {
                 rev_oob = true;
                 break;

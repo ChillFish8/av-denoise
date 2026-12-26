@@ -259,6 +259,7 @@ pub fn grain_seed_ifft_row(
     if tid < HALF_ROWS {
         write_unchecked(autocov_half, dst_base + tid, read_unchecked(re, tid));
     }
+
     if tid < HALF_ROWS - 1 {
         write_unchecked(
             autocov_half,
@@ -266,6 +267,7 @@ pub fn grain_seed_ifft_row(
             read_unchecked(re, FIELD_SIZE - (HALF_ROWS - 1) + tid),
         );
     }
+
     if tid == HALF_SIZE - 1 {
         write_unchecked(autocov_half, dst_base + (HALF_COLS - 1), 0.0_f32);
     }

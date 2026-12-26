@@ -213,6 +213,7 @@ fn glsl_unary<const INSTRUCTION: u32>(value: f32) -> f32 {
             instruction = const INSTRUCTION,
         );
     }
+
     result
 }
 
@@ -238,6 +239,7 @@ fn glsl_binary<const INSTRUCTION: u32>(a: f32, b: f32) -> f32 {
             instruction = const INSTRUCTION,
         );
     }
+
     result
 }
 
@@ -285,6 +287,7 @@ pub(crate) fn fadd_unfused(a: f32, b: f32) -> f32 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -328,6 +331,7 @@ pub(crate) fn half2_from_bits(bits: u32) -> Half2 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -366,6 +370,7 @@ pub(crate) fn sub_f16x2(a: Half2, b: Half2) -> Half2 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -436,6 +441,7 @@ fn glsl_ternary<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> 
             instruction = const INSTRUCTION,
         );
     }
+
     result
 }
 
@@ -461,6 +467,7 @@ fn glsl_ternary_int<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T)
             instruction = const INSTRUCTION,
         );
     }
+
     result
 }
 
@@ -512,6 +519,7 @@ pub(crate) fn udiv_unchecked(a: u32, b: u32) -> u32 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -544,6 +552,7 @@ pub(crate) fn urem_unchecked(a: u32, b: u32) -> u32 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -725,6 +734,7 @@ pub(crate) fn bit_count(value: u32) -> u32 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 

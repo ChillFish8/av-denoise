@@ -624,6 +624,7 @@ pub fn nl4d_stabilise_fir(
                 }
             });
         }
+
         return;
     }
 

@@ -711,6 +711,7 @@ pub fn grain_measure(
                     let weight = periodic_sinc(distance, shift_w);
                     write_unchecked(shift_rows, TAPS_X_BASE + thread_id, weight);
                 }
+
                 if thread_id < TAPS_Y {
                     let distance = thread_id as f32 - TAP_CENTRE_Y + frac_y;
                     let weight = periodic_sinc(distance, shift_h);

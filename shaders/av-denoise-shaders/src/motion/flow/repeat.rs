@@ -129,6 +129,7 @@ pub fn flow_repeat_energy(
             let d_cr = c_cr - p_cr;
             total_sq += d_cb * d_cb + d_cr * d_cr;
         }
+
         total_sq
     } else {
         0.0
