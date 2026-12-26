@@ -125,7 +125,7 @@ fn held_frames_and_window_span_for_fir_stabilise() {
         let lookahead = lookahead_frames(radius) as usize;
 
         let measured_off = options(radius, false);
-        let measured_on = stabilised_options(radius, StabilizeStrength::Medium);
+        let measured_on = stabilised_options(radius, StabilizeStrength::MEDIUM);
         let expected_measured_off = 2 * r + lookahead;
         let expected_measured_on = 3 * r + lookahead;
 
@@ -200,7 +200,7 @@ fn stabilised_empty_finish_and_short_streams_emit_exact_frame_counts() {
 
     for radius in [1_u32, 2] {
         let geom = geometry(ChannelMode::Luma);
-        let opts = stabilised_options(radius, StabilizeStrength::Medium);
+        let opts = stabilised_options(radius, StabilizeStrength::MEDIUM);
 
         // Empty finish() on 0 pushes must return 0 and leave engine usable.
         let mut empty_engine = Nl4d::new(&client, opts, geom).expect("build empty");
@@ -249,7 +249,7 @@ fn stabilised_reset_mid_stream_and_mid_tail_matches_fresh_engine() {
     let client = make_client();
     let radius = 2_u32;
     let frames = noisy_frames(WIDTH, HEIGHT, 1, 14);
-    let opts = stabilised_options(radius, StabilizeStrength::Medium);
+    let opts = stabilised_options(radius, StabilizeStrength::MEDIUM);
     let geom = geometry(ChannelMode::Luma);
 
     let mut fresh = Nl4d::new(&client, opts, geom).expect("build fresh");
@@ -297,7 +297,7 @@ fn stabilise_cut_isolates_scenes_and_preserves_in_scene_blending() {
     let geom = geometry(ChannelMode::Luma);
     let opts = Nl4dOptions {
         sigma: Some(0.02),
-        ..stabilised_options(radius, StabilizeStrength::High)
+        ..stabilised_options(radius, StabilizeStrength::HIGH)
     };
     let plain_opts = Nl4dOptions {
         sigma: Some(0.02),
@@ -369,12 +369,12 @@ fn push_context_seek_matches_streaming_bit_exact() {
     let geom = geometry(ChannelMode::Luma);
 
     let configs = [
-        ("measured", stabilised_options(radius, StabilizeStrength::Medium)),
+        ("measured", stabilised_options(radius, StabilizeStrength::MEDIUM)),
         (
             "pinned",
             Nl4dOptions {
                 sigma: Some(0.02),
-                ..stabilised_options(radius, StabilizeStrength::Medium)
+                ..stabilised_options(radius, StabilizeStrength::MEDIUM)
             },
         ),
     ];
@@ -419,7 +419,7 @@ fn stabilised_coexists_with_grain_data() {
     let geom = geometry(ChannelMode::Luma);
 
     let stab_opts = Nl4dOptions {
-        stabilize: Some(StabilizeStrength::Medium),
+        stabilize: Some(StabilizeStrength::MEDIUM),
         ..options(radius, true)
     };
     let plain_opts = options(radius, true);
@@ -459,7 +459,7 @@ fn stabilised_coexists_with_grain_data() {
 fn guides_only_stabilise_lockstep_streaming_and_seek() {
     let client = make_client();
     let radius = 2_u32;
-    let opts = stabilised_options(radius, StabilizeStrength::Medium);
+    let opts = stabilised_options(radius, StabilizeStrength::MEDIUM);
     let geom = geometry(ChannelMode::Luma);
 
     let mut real = Nl4d::with_kernels(&client, opts, geom, EngineKernels::default(), None, false, false)
@@ -556,7 +556,7 @@ fn stabilise_measured_sigma_cut_and_slot_isolation_reseed_parity() {
     let geom = geometry(ChannelMode::Luma);
     let opts = Nl4dOptions {
         sigma: None,
-        ..stabilised_options(radius, StabilizeStrength::High)
+        ..stabilised_options(radius, StabilizeStrength::HIGH)
     };
 
     let mut sequential = Nl4d::new(&client, opts, geom).expect("build sequential");

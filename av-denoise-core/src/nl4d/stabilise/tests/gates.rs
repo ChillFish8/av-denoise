@@ -46,7 +46,7 @@ fn parallax_discontinuity_snaps_mv_without_smearing() {
         }
     }
     let confidence = vec![0.95_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::High.preset();
+    let preset = StabilizeStrength::HIGH.preset();
     let sigma_est = 1.0 / 255.0;
 
     // Matched moving foreground: MV-discontinuity snap skips the 0.50 wake so BOTH border pixels
@@ -109,16 +109,76 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
     let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
 
-    let all_strengths = [
-        StabilizeStrength::VeryLow,
-        StabilizeStrength::Low,
-        StabilizeStrength::Medium,
-        StabilizeStrength::High,
-        StabilizeStrength::VeryHigh,
-    ];
-
-    // 20/255 1-px moving specular dot -> bit-exact centre across all 5 presets at sigma=0 and 10/255.
+    // 24/255 1-px moving specular dot -> bit-exact centre across all 10 levels at sigma=0 and 10/255.
     let dot_idx = (16 * width + 16) as usize;
+    let mut dot24_centre = vec![0.35_f32; frame_elems];
+    let mut dot24_nb = vec![0.35_f32; frame_elems];
+    dot24_centre[dot_idx] = 0.35 + 24.0 / 255.0;
+    dot24_nb[(16 * width + 18) as usize] = 0.35 + 24.0 / 255.0;
+    let mut dot24_frames = Vec::with_capacity(3 * frame_elems);
+    dot24_frames.extend_from_slice(&dot24_nb);
+    dot24_frames.extend_from_slice(&dot24_centre);
+    dot24_frames.extend_from_slice(&dot24_nb);
+
+    for strength in StabilizeStrength::ALL {
+        let preset = strength.preset();
+        for sigma_est in [0.0_f32, 10.0 / 255.0] {
+            let out = assert_fir_gpu_cpu_parity(
+                &geom,
+                preset,
+                sigma_est,
+                1,
+                &dot24_frames,
+                &zero_mv,
+                &high_conf,
+                &[0, 2],
+                "specular_dot_24",
+            );
+            assert_eq!(
+                out[dot_idx].to_bits(),
+                dot24_centre[dot_idx].to_bits(),
+                "24/255 1-px dot must be bit-exact centre for {strength:?} sigma={sigma_est}"
+            );
+        }
+    }
+
+    // 40/255 1-px moving hair strand -> bit-exact centre across all 10 levels at sigma=0 and 10/255.
+    let mut hair40_centre = vec![0.35_f32; frame_elems];
+    let mut hair40_nb = vec![0.35_f32; frame_elems];
+    for row in 6..26 {
+        hair40_centre[(row * width + 16) as usize] = 0.35 + 40.0 / 255.0;
+        hair40_nb[(row * width + 18) as usize] = 0.35 + 40.0 / 255.0;
+    }
+    let mut hair40_frames = Vec::with_capacity(3 * frame_elems);
+    hair40_frames.extend_from_slice(&hair40_nb);
+    hair40_frames.extend_from_slice(&hair40_centre);
+    hair40_frames.extend_from_slice(&hair40_nb);
+
+    let strand_px = (16 * width + 16) as usize;
+    for strength in StabilizeStrength::ALL {
+        let preset = strength.preset();
+        for sigma_est in [0.0_f32, 10.0 / 255.0] {
+            let out = assert_fir_gpu_cpu_parity(
+                &geom,
+                preset,
+                sigma_est,
+                1,
+                &hair40_frames,
+                &zero_mv,
+                &high_conf,
+                &[0, 2],
+                "hair_strand_40",
+            );
+            assert_eq!(
+                out[strand_px].to_bits(),
+                hair40_centre[strand_px].to_bits(),
+                "40/255 1-px hair must be bit-exact centre for {strength:?} sigma={sigma_est}"
+            );
+        }
+    }
+
+    // 20/255 1-px moving specular dot -> bit-exact centre across 1..=8 at sigma=0 and 10/255,
+    // and across 9..=10 at Blu-ray 1.9/255.
     let mut dot_centre = vec![0.35_f32; frame_elems];
     let mut dot_nb = vec![0.35_f32; frame_elems];
     dot_centre[dot_idx] = 0.35 + 20.0 / 255.0;
@@ -128,7 +188,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
     dot_frames.extend_from_slice(&dot_centre);
     dot_frames.extend_from_slice(&dot_nb);
 
-    for strength in all_strengths {
+    for strength in &StabilizeStrength::ALL[..8] {
         let preset = strength.preset();
         for sigma_est in [0.0_f32, 10.0 / 255.0] {
             let out = assert_fir_gpu_cpu_parity(
@@ -140,7 +200,7 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
                 &zero_mv,
                 &high_conf,
                 &[0, 2],
-                "specular_dot",
+                "specular_dot_20",
             );
             assert_eq!(
                 out[dot_idx].to_bits(),
@@ -150,7 +210,28 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         }
     }
 
-    // 15/255 1-px moving hair strand -> bit-exact centre across VeryLow..High at max sigma and VeryHigh at 2.0c.
+    for strength in &StabilizeStrength::ALL[8..] {
+        let sigma_est = 1.9 / 255.0;
+        let out = assert_fir_gpu_cpu_parity(
+            &geom,
+            strength.preset(),
+            sigma_est,
+            1,
+            &dot_frames,
+            &zero_mv,
+            &high_conf,
+            &[0, 2],
+            "specular_dot_20_high_levels",
+        );
+        assert_eq!(
+            out[dot_idx].to_bits(),
+            dot_centre[dot_idx].to_bits(),
+            "20/255 1-px dot must be bit-exact centre for {strength:?} sigma={sigma_est}"
+        );
+    }
+
+    // 15/255 1-px moving hair strand -> bit-exact centre across 1..=5 at max sigma,
+    // level 6 (MEDIUM) at 2.9c, level 7 at 1.9c, and level 8 (HIGH) at 1.1c.
     let mut hair_centre = vec![0.35_f32; frame_elems];
     let mut hair_nb = vec![0.35_f32; frame_elems];
     for row in 6..26 {
@@ -163,12 +244,16 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
     hair_frames.extend_from_slice(&hair_nb);
 
     let hair_cases = [
-        (StabilizeStrength::VeryLow, 10.0 / 255.0),
-        (StabilizeStrength::Low, 10.0 / 255.0),
-        (StabilizeStrength::Medium, 10.0 / 255.0),
-        (StabilizeStrength::High, 10.0 / 255.0),
-        (StabilizeStrength::VeryHigh, 2.0 / 255.0),
+        (StabilizeStrength::ALL[0], 10.0 / 255.0),
+        (StabilizeStrength::ALL[1], 10.0 / 255.0),
+        (StabilizeStrength::ALL[2], 10.0 / 255.0),
+        (StabilizeStrength::ALL[3], 10.0 / 255.0),
+        (StabilizeStrength::ALL[4], 10.0 / 255.0),
+        (StabilizeStrength::MEDIUM, 2.9 / 255.0),
+        (StabilizeStrength::ALL[6], 1.9 / 255.0),
+        (StabilizeStrength::HIGH, 1.1 / 255.0),
     ];
+
     for (strength, sigma_est) in hair_cases {
         let out = assert_fir_gpu_cpu_parity(
             &geom,
@@ -181,7 +266,6 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
             &[0, 2],
             "hair_strand",
         );
-        let strand_px = (16 * width + 16) as usize;
         assert_eq!(
             out[strand_px].to_bits(),
             hair_centre[strand_px].to_bits(),
@@ -189,7 +273,8 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
         );
     }
 
-    // 10/255 1-px moving step edge -> bit-exact centre across VeryLow..Medium at 2.0c and High at 1.5c.
+    // 10/255 1-px moving step edge -> bit-exact centre across 1..=3 at max sigma,
+    // level 4 (LOW) at 2.5c, and level 5 at 1.1c.
     let mut edge_centre = vec![0.35_f32; frame_elems];
     let mut edge_nb = vec![0.35_f32; frame_elems];
     for row in 0..height {
@@ -207,11 +292,13 @@ fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
     edge_frames.extend_from_slice(&edge_nb);
 
     let edge_cases = [
-        (StabilizeStrength::VeryLow, 2.0 / 255.0),
-        (StabilizeStrength::Low, 2.0 / 255.0),
-        (StabilizeStrength::Medium, 2.0 / 255.0),
-        (StabilizeStrength::High, 1.5 / 255.0),
+        (StabilizeStrength::ALL[0], 10.0 / 255.0),
+        (StabilizeStrength::ALL[1], 10.0 / 255.0),
+        (StabilizeStrength::ALL[2], 10.0 / 255.0),
+        (StabilizeStrength::LOW, 2.5 / 255.0),
+        (StabilizeStrength::ALL[4], 1.1 / 255.0),
     ];
+
     for (strength, sigma_est) in edge_cases {
         let out = assert_fir_gpu_cpu_parity(
             &geom,
@@ -252,7 +339,7 @@ fn hard_cut_and_hard_occlusion_zero_bleed() {
         let start = nb_k * geom.conf_stride as usize;
         partial_cut_conf[start..start + geom.conf_stride as usize].fill(-1.0);
     }
-    let preset = StabilizeStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VERY_HIGH.preset();
     let sigma_est = 2.0 / 255.0;
 
     let out = assert_fir_gpu_cpu_parity(
@@ -301,7 +388,7 @@ fn nan_confidence_and_oob_warp_zero_weight() {
     let height = 32_u32;
     let geom = make_fir_geom(width, height, 1, 1);
     let frame_elems = (width * height) as usize;
-    let preset = StabilizeStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VERY_HIGH.preset();
     let sigma_est = 2.0 / 255.0;
 
     let mut frames = Vec::with_capacity(3 * frame_elems);
@@ -398,7 +485,7 @@ fn coarse_5x5_grain_averaging_and_no_variance_clamp_pinch() {
 
     let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VERY_HIGH.preset();
     let sigma_est = 2.0 / 255.0;
 
     let out = assert_fir_gpu_cpu_parity(
@@ -434,8 +521,9 @@ fn detail_cap_invariant_across_radius_r1_to_r8_and_half_pixel_pan() {
 
     // Horizontal stripe texture (sigma_max >= 9.5/255) constant along x, all neighbours at f_frac = 0.5.
     for (strength, expected_cap) in [
-        (StabilizeStrength::Medium, 0.28_f32),
-        (StabilizeStrength::High, 0.32_f32),
+        (StabilizeStrength::MEDIUM, 0.48_f32),
+        (StabilizeStrength::HIGH, 0.64_f32),
+        (StabilizeStrength::VERY_HIGH, 0.76_f32),
     ] {
         let preset = strength.preset();
         let sigma_est = 2.0 / 255.0;
@@ -511,25 +599,30 @@ fn detail_cap_invariant_across_radius_r1_to_r8_and_half_pixel_pan() {
         }
     }
     let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::High.preset();
     let sigma_est = 2.0 / 255.0;
-    let pan_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        sigma_est,
-        2,
-        &frames,
-        &pan_mv,
-        &high_conf,
-        &[0, 1, 3, 4],
-        "half_pixel_pan",
-    );
     let centre_val = frames[2 * frame_elems + center_px];
-    assert!(
-        pan_out[center_px] > centre_val + 0.05 / 255.0,
-        "integer lags ±2 (w_detail=1.0) must dominate nb_mean over fractional lags ±1: out={}, centre={centre_val}",
-        pan_out[center_px]
-    );
+
+    for (strength, min_shift_codes) in [
+        (StabilizeStrength::MEDIUM, 0.05_f32),
+        (StabilizeStrength::HIGH, 0.03_f32),
+    ] {
+        let pan_out = assert_fir_gpu_cpu_parity(
+            &geom,
+            strength.preset(),
+            sigma_est,
+            2,
+            &frames,
+            &pan_mv,
+            &high_conf,
+            &[0, 1, 3, 4],
+            "half_pixel_pan",
+        );
+        assert!(
+            pan_out[center_px] > centre_val + min_shift_codes / 255.0,
+            "{strength:?}: integer lags ±2 (w_detail=1.0) must dominate nb_mean over fractional lags ±1: out={}, centre={centre_val}",
+            pan_out[center_px]
+        );
+    }
 }
 
 #[test]
@@ -540,7 +633,7 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
     let frame_elems = (width * height) as usize;
     let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::High.preset();
+    let preset = StabilizeStrength::HIGH.preset();
     let sigma_est = 2.0 / 255.0;
 
     // Symmetric 2.5/255 per-frame linear fade: ±1 = ∓2.5c, ±2 = ∓5.0c -> residual lag < 1e-4,
@@ -624,7 +717,8 @@ fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
         &[0, 1, 3, 4],
         "deadzone_swim",
     );
-    let expected_swim = base - preset.max_blend * (1.5 / 255.0);
+    let expected_blend = (4.0_f32 / 5.0_f32).min(preset.max_blend);
+    let expected_swim = base - expected_blend * (1.5 / 255.0);
     assert!(
         (swim_out[0] - expected_swim).abs() < 1e-5,
         "1.5c swimming below FADE_DEADZONE should have fade_shift=0: got {}, expected {expected_swim}",
@@ -661,7 +755,7 @@ fn chroma_two_channel_couples_d_eff_w_fade_and_sigma_max_across_lanes() {
     let frame_elems = (width * height * 2) as usize;
     let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::High.preset();
+    let preset = StabilizeStrength::HIGH.preset();
     let sigma_est = 2.0 / 255.0;
     let target_px = (16 * width + 16) as usize;
 

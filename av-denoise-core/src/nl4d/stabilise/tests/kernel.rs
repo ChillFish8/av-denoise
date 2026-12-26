@@ -49,7 +49,7 @@ fn build_mixed_fields(
 fn gpu_matches_cpu_reference_on_odd_dims_and_partial_edge_tiles() {
     let client = test_gpu_client();
     let align = StorageAlign::from_gpu_client(&client);
-    let preset = StabilizeStrength::Medium.preset();
+    let preset = StabilizeStrength::MEDIUM.preset();
     let sigma_est = 2.0 / 255.0;
 
     for (width, height) in [(37_u32, 29_u32), (65_u32, 51_u32)] {
@@ -135,13 +135,7 @@ fn gpu_matches_cpu_reference_across_radii_r1_r2_r4_r8_and_mixed_slots() {
     let mv_stride = grid.mv_stride();
     let conf_stride = grid.conf_stride();
 
-    let strengths = [
-        StabilizeStrength::VeryLow,
-        StabilizeStrength::Low,
-        StabilizeStrength::Medium,
-        StabilizeStrength::High,
-        StabilizeStrength::VeryHigh,
-    ];
+    let strengths = StabilizeStrength::ALL;
 
     for radius in [1_u32, 2, 4, 8] {
         let neighbours = 2 * radius;
@@ -228,7 +222,7 @@ fn all_inactive_neighbour_slots_passthrough_bit_exact() {
     let (subpixel_mv, confidence) =
         build_mixed_fields(grid.blocks_x, grid.blocks_y, neighbours, mv_stride, conf_stride);
     let inactive_slots = [u32::MAX; 4];
-    let preset = StabilizeStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VERY_HIGH.preset();
     let sigma_est = 3.0 / 255.0;
 
     for channels in [1_u32, 2_u32] {
@@ -294,7 +288,7 @@ fn integer_fast_path_and_catmull_rom_subpixel_match_cpu() {
         conf_stride,
         ring_frames,
     };
-    let preset = StabilizeStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VERY_HIGH.preset();
     let sigma_est = 0.0;
 
     // 1-tap integer fast path: identical checkerboard across slots with |frac| < 0.05 has zero blur.
@@ -441,7 +435,7 @@ fn ring_slot_boundary_isolation_never_bleeds_adjacent_slots() {
         subpixel_mv[mv_stride as usize + block_idx * 2 + 1] = 3.5;
     }
     let confidence = vec![1.0_f32; neighbours as usize * conf_stride as usize];
-    let preset = StabilizeStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VERY_HIGH.preset();
     let sigma_est = 2.0 / 255.0;
 
     let expected = cpu_stabilise_fir(
@@ -492,7 +486,7 @@ fn launch_stabilise_fir_validates_geometry_and_handles_zero_neighbours_passthrou
     let mv_stride = blocks * 2;
     let conf_stride = blocks;
     let ring_frames = 3_u32;
-    let preset = StabilizeStrength::Medium.preset();
+    let preset = StabilizeStrength::MEDIUM.preset();
     let sigma_est = 1.0 / 255.0;
 
     let frame_elems = (width * height) as usize;

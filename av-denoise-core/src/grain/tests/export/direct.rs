@@ -661,7 +661,7 @@ fn subpixel_panning_420_luma_and_chroma_export_recovers_unbiased_lags() {
 #[test]
 fn buffer_sizes_deduplicates_subpixel_field_and_zero_radius_grain_data_is_safe() {
     let both = Nl4dParams {
-        stabilize: Some(StabilizeStrength::Medium),
+        stabilize: Some(StabilizeStrength::MEDIUM),
         grain_data: true,
         temporal_radius: 2,
         ..Nl4dParams::default()

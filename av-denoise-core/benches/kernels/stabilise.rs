@@ -55,7 +55,7 @@ fn bench_case(name: &str, gpu: &GpuClient, width: u32, height: u32, channels: u3
                 neighbour_slots: &neighbour_slots,
                 output: &output,
             };
-            stabilise_fir(client, &plane, StabilizeStrength::Medium, &buffers)
+            stabilise_fir(client, &plane, StabilizeStrength::MEDIUM, &buffers)
         })
     };
 

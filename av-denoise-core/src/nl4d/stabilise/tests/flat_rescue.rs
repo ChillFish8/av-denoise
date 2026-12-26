@@ -8,7 +8,7 @@ fn flat_surface_fb_drift_rescues_to_full_weight() {
     let geom = make_fir_geom(width, height, 1, 2);
     let frame_elems = (width * height) as usize;
     let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let preset = StabilizeStrength::Medium.preset();
+    let preset = StabilizeStrength::MEDIUM.preset();
     let sigma_est = 2.0 / 255.0;
 
     // Completely flat wall (sigma_max = 0 <= 1.5/255) with 0.5/255 matching neighbour offset.
@@ -48,7 +48,7 @@ fn hard_occlusion_on_flat_wall_never_rescued() {
     let geom = make_fir_geom(width, height, 1, 1);
     let frame_elems = (width * height) as usize;
     let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let preset = StabilizeStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VERY_HIGH.preset();
     let sigma_est = 2.0 / 255.0;
 
     let base = 0.45_f32;
@@ -84,7 +84,7 @@ fn textured_edge_with_fb_drift_never_rescued() {
     let geom = make_fir_geom(width, height, 1, 1);
     let frame_elems = (width * height) as usize;
     let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let preset = StabilizeStrength::VeryHigh.preset();
+    let preset = StabilizeStrength::VERY_HIGH.preset();
     let sigma_est = 2.0 / 255.0;
 
     // Textured ramp where 3x3 sigma >= 3.77/255 >= FLAT_SIGMA_HI everywhere.
@@ -131,7 +131,7 @@ fn same_class_5x5_mad_isolates_drift_high_and_none_classes() {
     let geom = make_fir_geom(width, height, 1, 1);
     let frame_elems = (width * height) as usize;
     let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let preset = StabilizeStrength::Medium.preset();
+    let preset = StabilizeStrength::MEDIUM.preset();
     let sigma_est = 0.0;
 
     // Tile (0..16, 0..16) with smooth MV (0, 0), so each block (bx, by) covers pixels
@@ -148,12 +148,12 @@ fn same_class_5x5_mad_isolates_drift_high_and_none_classes() {
         conf[conf_base + 3] = -1.0;
     }
 
-    // Sub-case 1: Moderate +3.5c mismatch on VALID_DRIFT (0.45 * 3.5 = 1.575c < 1.5 * th_mad = 2.775c,
-    // so center_diff alone cannot reject it; only undiluted 5x5 same-class MAD = 3.5c > 2.775c rejects it).
+    // Sub-case 1: Moderate +5.5c mismatch on VALID_DRIFT (0.45 * 5.5 = 2.475c < 1.5 * th_mad = 4.425c,
+    // so center_diff alone cannot reject it; only undiluted 5x5 same-class MAD = 5.5c > 4.425c rejects it).
     let mut nb_moderate = vec![base - 0.4 / 255.0; frame_elems];
     for row in 2..=9 {
         for col in 2..=9 {
-            nb_moderate[(row * width + col) as usize] = base + 3.5 / 255.0;
+            nb_moderate[(row * width + col) as usize] = base + 5.5 / 255.0;
         }
     }
 
@@ -180,18 +180,18 @@ fn same_class_5x5_mad_isolates_drift_high_and_none_classes() {
     );
 
     // Border VALID_DRIFT pixel (9, 9) has 9 VALID_DRIFT + 16 VALID_HIGH pixels in its 5x5 window.
-    // Diluted MAD would be 1.516c (< 2.775c), so bit-exact centre proves undiluted same-class MAD.
+    // Diluted MAD would be 2.236c (< 4.425c), so bit-exact centre proves undiluted same-class MAD.
     let drift_border_px = (9 * width + 9) as usize;
     assert_eq!(
         out_moderate[drift_border_px].to_bits(),
         base.to_bits(),
-        "border VALID_DRIFT pixel (9, 9) must reject +3.5c via undiluted same-class 5x5 MAD"
+        "border VALID_DRIFT pixel (9, 9) must reject +5.5c via undiluted same-class 5x5 MAD"
     );
 
     // Adjacent VALID_HIGH pixel (10, 10) has 4 VALID_DRIFT pixels in its 5x5 window and shares the tile
-    // with both VALID_DRIFT and VALID_NONE; it must still blend cleanly at full max_blend.
+    // with both VALID_DRIFT and VALID_NONE; it must still blend cleanly at full R=1 natural blend.
     let high_border_px = (10 * width + 10) as usize;
-    let expected_high = base + preset.max_blend * (-0.4 / 255.0);
+    let expected_high = base + (2.0_f32 / 3.0_f32).min(preset.max_blend) * (-0.4 / 255.0);
     assert!(
         (out_moderate[high_border_px] - expected_high).abs() < 1e-5,
         "adjacent VALID_HIGH pixel (10, 10) must exclude VALID_DRIFT/VALID_NONE from 5x5 MAD: got {}, expected {expected_high}",

@@ -215,7 +215,7 @@ fn nl4d_options_default_to_stabilize_none() {
 #[test]
 fn resolve_params_propagates_stabilize_for_both_planes() {
     let options = Nl4dOptions {
-        stabilize: Some(StabilizeStrength::High),
+        stabilize: Some(StabilizeStrength::HIGH),
         ..Nl4dOptions::default()
     };
 
@@ -223,7 +223,7 @@ fn resolve_params_propagates_stabilize_for_both_planes() {
         let params = resolve_params(&options, channels).expect("resolve");
         assert_eq!(
             params.stabilize,
-            Some(StabilizeStrength::High),
+            Some(StabilizeStrength::HIGH),
             "channels {channels:?}"
         );
     }
@@ -233,49 +233,94 @@ fn resolve_params_propagates_stabilize_for_both_planes() {
 fn stabilize_strength_presets_match_spec() {
     let expected = [
         (
-            StabilizeStrength::VeryLow,
-            0.30_f32,
-            0.15_f32 / 0.30_f32,
-            1.00_f32 / 255.0_f32,
-            1.80_f32 / 255.0_f32,
-            0.16_f32,
-            0.55_f32,
+            StabilizeStrength::ALL[0],
+            0.26_f32,
+            0.12_f32 / 0.26_f32,
+            0.90_f32 / 255.0_f32,
+            1.65_f32 / 255.0_f32,
+            0.15_f32,
+            0.56_f32,
         ),
         (
-            StabilizeStrength::Low,
-            0.45_f32,
-            0.22_f32 / 0.45_f32,
-            1.40_f32 / 255.0_f32,
-            2.50_f32 / 255.0_f32,
-            0.24_f32,
-            0.45_f32,
-        ),
-        (
-            StabilizeStrength::Medium,
-            0.60_f32,
-            0.28_f32 / 0.60_f32,
-            1.85_f32 / 255.0_f32,
-            3.25_f32 / 255.0_f32,
-            0.32_f32,
-            0.35_f32,
-        ),
-        (
-            StabilizeStrength::High,
-            0.72_f32,
-            0.32_f32 / 0.72_f32,
-            2.35_f32 / 255.0_f32,
-            4.05_f32 / 255.0_f32,
-            0.42_f32,
-            0.25_f32,
-        ),
-        (
-            StabilizeStrength::VeryHigh,
-            0.85_f32,
-            0.35_f32 / 0.85_f32,
-            2.90_f32 / 255.0_f32,
-            4.85_f32 / 255.0_f32,
-            0.52_f32,
+            StabilizeStrength::ALL[1],
+            0.36_f32,
+            0.18_f32 / 0.36_f32,
+            1.20_f32 / 255.0_f32,
+            2.15_f32 / 255.0_f32,
             0.20_f32,
+            0.48_f32,
+        ),
+        (
+            StabilizeStrength::ALL[2],
+            0.48_f32,
+            0.25_f32 / 0.48_f32,
+            1.60_f32 / 255.0_f32,
+            2.80_f32 / 255.0_f32,
+            0.27_f32,
+            0.42_f32,
+        ),
+        (
+            StabilizeStrength::ALL[3],
+            0.60_f32,
+            0.32_f32 / 0.60_f32,
+            2.05_f32 / 255.0_f32,
+            3.50_f32 / 255.0_f32,
+            0.35_f32,
+            0.34_f32,
+        ),
+        (
+            StabilizeStrength::ALL[4],
+            0.70_f32,
+            0.40_f32 / 0.70_f32,
+            2.50_f32 / 255.0_f32,
+            4.25_f32 / 255.0_f32,
+            0.44_f32,
+            0.28_f32,
+        ),
+        (
+            StabilizeStrength::ALL[5],
+            0.78_f32,
+            0.48_f32 / 0.78_f32,
+            2.95_f32 / 255.0_f32,
+            5.00_f32 / 255.0_f32,
+            0.52_f32,
+            0.22_f32,
+        ),
+        (
+            StabilizeStrength::ALL[6],
+            0.82_f32,
+            0.56_f32 / 0.82_f32,
+            3.35_f32 / 255.0_f32,
+            5.55_f32 / 255.0_f32,
+            0.58_f32,
+            0.18_f32,
+        ),
+        (
+            StabilizeStrength::ALL[7],
+            0.85_f32,
+            0.64_f32 / 0.85_f32,
+            3.75_f32 / 255.0_f32,
+            6.00_f32 / 255.0_f32,
+            0.63_f32,
+            0.15_f32,
+        ),
+        (
+            StabilizeStrength::ALL[8],
+            0.88_f32,
+            0.70_f32 / 0.88_f32,
+            4.15_f32 / 255.0_f32,
+            6.50_f32 / 255.0_f32,
+            0.69_f32,
+            0.12_f32,
+        ),
+        (
+            StabilizeStrength::ALL[9],
+            0.90_f32,
+            0.76_f32 / 0.90_f32,
+            4.55_f32 / 255.0_f32,
+            7.00_f32 / 255.0_f32,
+            0.75_f32,
+            0.10_f32,
         ),
     ];
 
@@ -324,6 +369,7 @@ fn stabilize_strength_presets_match_spec() {
         assert!(
             pair[0].max_blend * pair[0].detail_min_weight < pair[1].max_blend * pair[1].detail_min_weight
         );
+        assert!(pair[0].detail_min_weight < pair[1].detail_min_weight);
         assert!(pair[0].th_mad_min < pair[1].th_mad_min);
         assert!(pair[0].th_mad_max < pair[1].th_mad_max);
         assert!(pair[0].sigma_scale < pair[1].sigma_scale);

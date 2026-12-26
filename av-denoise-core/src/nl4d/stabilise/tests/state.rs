@@ -57,7 +57,7 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
         ring_frames,
     };
 
-    let mut stabiliser = Stabiliser::new(&client, StabilizeStrength::High, width, height, 1, radius, &grid)
+    let mut stabiliser = Stabiliser::new(&client, StabilizeStrength::HIGH, width, height, 1, radius, &grid)
         .expect("build stabiliser");
 
     let frame_elems = (width * height) as usize;
@@ -114,7 +114,7 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
     let conf_host = vec![1.0_f32; (neighbours * conf_stride) as usize];
     let exp0 = cpu_stabilise_fir(
         &geom,
-        StabilizeStrength::High.preset(),
+        StabilizeStrength::HIGH.preset(),
         0.0,
         0,
         &ring_host,
@@ -189,10 +189,10 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
             conf_stride,
             ring_frames,
         };
-        let preset = StabilizeStrength::Medium.preset();
+        let preset = StabilizeStrength::MEDIUM.preset();
         let mut stabiliser = Stabiliser::new(
             &client,
-            StabilizeStrength::Medium,
+            StabilizeStrength::MEDIUM,
             width,
             height,
             1,
