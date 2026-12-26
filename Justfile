@@ -18,7 +18,7 @@ format:
 # The backend comes first and defaults to vulkan, so `just clippy -- -D warnings` lints Vulkan and
 # `just clippy metal -- -D warnings` lints Metal.
 #
-# Lints all three crates on one backend, matching the feature sets `test-rust` uses.
+# Lints all five workspace crates on one backend, matching the feature sets `test-rust` uses.
 clippy backend="vulkan" *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -28,12 +28,14 @@ clippy backend="vulkan" *ARGS:
         -*) args=("$backend" "${args[@]}"); backend=vulkan ;;
     esac
     features=(--no-default-features --features "$backend")
+    gpu_features=(--no-default-features --features "$backend,test-support")
     core_features=(--no-default-features --features "$backend,avds")
     host_features=(--no-default-features --features "$backend,binary")
-    cargo clippy -p av1-fgs --all-targets "${args[@]}"
-    cargo clippy -p av-denoise-core "${core_features[@]}" --all-targets "${args[@]}"
-    cargo clippy -p av-denoise "${host_features[@]}" --all-targets "${args[@]}"
-    cargo clippy -p av-denoise-vs "${features[@]}" --all-targets "${args[@]}"
+    cargo clippy -p av1-fgs --all-targets --no-deps "${args[@]}"
+    cargo clippy -p av-gpu-client "${gpu_features[@]}" --all-targets --no-deps "${args[@]}"
+    cargo clippy -p av-denoise-core "${core_features[@]}" --all-targets --no-deps "${args[@]}"
+    cargo clippy -p av-denoise "${host_features[@]}" --all-targets --no-deps "${args[@]}"
+    cargo clippy -p av-denoise-vs "${features[@]}" --all-targets --no-deps "${args[@]}"
 
 # Compiles the rust-gpu shaders and rewrites the packed blobs and the index in av-denoise-core.
 # The index is formatted with the shader workspace's pinned nightly, so the output never depends on
@@ -61,7 +63,7 @@ shaders-check: shaders
 
 # Lints the shader workspace on its pinned nightly.
 shaders-clippy:
-    cd shaders && cargo clippy --workspace --all-targets -- -D warnings
+    cd shaders && cargo clippy --workspace --all-targets --no-deps -- -D warnings
 
 # Formats the shipped Python, matching the `python` job in the PR checks workflow. scripts/ is excluded.
 format-py *ARGS:
