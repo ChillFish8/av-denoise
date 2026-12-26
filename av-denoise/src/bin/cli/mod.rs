@@ -32,8 +32,10 @@ pub use self::synthesize::{
     run_synthesize,
     seed_scorer,
 };
+#[cfg(all(test, feature = "vulkan"))]
+pub use self::synthesize::{Av1FgsArgs, ReportArgs, SynthesizeKind, report_text};
 #[cfg(test)]
-pub use self::synthesize::{Av1FgsArgs, GrainFitArgs, GrainPlane, ReportArgs, SynthesizeKind, report_text};
+pub use self::synthesize::{GrainFitArgs, GrainPlane};
 pub use self::tune::{TuneArgs, run_tune};
 
 /// Controls which progress indicators are drawn on a terminal.
