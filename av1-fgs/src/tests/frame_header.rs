@@ -580,11 +580,13 @@ fn obu_frame_rewrite_preserves_tile_bytes_verbatim_across_bit_shifts() {
 
     let new_params = FilmGrainParams {
         seed: 0x1337,
+        ar_coeff_lag: 3,
         ar_shift: 7,
         scaling_shift: 9,
         grain_scale_shift: 1,
-        luma_points: [(0, 12), (64, 18), (128, 22), (192, 16), (255, 10)],
-        luma_ar_coeffs: [3; 24],
+        overlap_flag: true,
+        luma_points: vec![(0, 12), (64, 18), (128, 22), (192, 16), (255, 10)],
+        luma_ar_coeffs: vec![3; 24],
         chroma: None,
     };
 

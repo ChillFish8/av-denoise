@@ -38,7 +38,9 @@ fn test_globals() -> Args {
 fn default_apply_args(input: PathBuf, avds: PathBuf, output: PathBuf) -> Av1ApplyArgs {
     Av1ApplyArgs {
         input,
-        avds,
+        avds: Some(avds),
+        table: None,
+        fps: None,
         output,
         export_table: None,
         passes: 3,
@@ -53,6 +55,41 @@ fn default_apply_args(input: PathBuf, avds: PathBuf, output: PathBuf) -> Av1Appl
         fit: GrainFitArgs {
             planes: vec![GrainPlane::Luma, GrainPlane::Chroma],
             fine_noise_floor: 0.5,
+            strength: 1.0,
+            bit_depth: None,
+            static_grain: false,
+            no_static: false,
+            static_scenes: Vec::new(),
+            static_frames: Vec::new(),
+        },
+    }
+}
+
+fn table_apply_args(
+    input: PathBuf,
+    table: PathBuf,
+    output: PathBuf,
+    fps: Option<(u64, u64)>,
+) -> Av1ApplyArgs {
+    Av1ApplyArgs {
+        input,
+        avds: None,
+        table: Some(table),
+        fps,
+        output,
+        export_table: None,
+        passes: 3,
+        window_frames: 24,
+        tolerance: 0.05,
+        temp_dir: None,
+        workers: None,
+        tune: TuningMode::Off,
+        deterministic: false,
+        shared_device: false,
+        skip_base_scan: false,
+        fit: GrainFitArgs {
+            planes: vec![GrainPlane::Luma, GrainPlane::Chroma],
+            fine_noise_floor: 0.0,
             strength: 1.0,
             bit_depth: None,
             static_grain: false,
@@ -398,11 +435,13 @@ fn direct_diff_matches_dav1d_injected_fgs_sigma_and_spectrum() {
     ar_coeffs[20] = 16;
     let params = FilmGrainParams {
         seed: 7391,
+        ar_coeff_lag: 3,
         ar_shift: 7,
         scaling_shift: 9,
         grain_scale_shift: 0,
-        luma_points: [(0, 40), (64, 50), (128, 60), (192, 50), (255, 40)],
-        luma_ar_coeffs: ar_coeffs,
+        overlap_flag: true,
+        luma_points: vec![(0, 40), (64, 50), (128, 60), (192, 50), (255, 40)],
+        luma_ar_coeffs: ar_coeffs.to_vec(),
         chroma: None,
     };
     let fgs_ivf = dir.path().join("fgs.ivf");
@@ -474,11 +513,13 @@ fn preexisting_fgs_is_stripped_before_diff_measurement() {
         &stale_ivf,
         FilmGrainParams {
             seed: 1234,
+            ar_coeff_lag: 3,
             ar_shift: 7,
             scaling_shift: 8,
             grain_scale_shift: 0,
-            luma_points: [(0, 120), (64, 120), (128, 120), (192, 120), (255, 120)],
-            luma_ar_coeffs: [0; 24],
+            overlap_flag: true,
+            luma_points: vec![(0, 120), (64, 120), (128, 120), (192, 120), (255, 120)],
+            luma_ar_coeffs: vec![0; 24],
             chroma: None,
         },
     );
@@ -615,11 +656,13 @@ fn empty_measurable_avds_skips_closed_loop_without_slicing_empty_base_ivf() {
         &fgs_ivf,
         FilmGrainParams {
             seed: 42,
+            ar_coeff_lag: 3,
             ar_shift: 7,
             scaling_shift: 9,
             grain_scale_shift: 0,
-            luma_points: [(0, 40), (64, 40), (128, 40), (192, 40), (255, 40)],
-            luma_ar_coeffs: [0; 24],
+            overlap_flag: true,
+            luma_points: vec![(0, 40), (64, 40), (128, 40), (192, 40), (255, 40)],
+            luma_ar_coeffs: vec![0; 24],
             chroma: None,
         },
     );
@@ -653,4 +696,180 @@ fn empty_measurable_avds_skips_closed_loop_without_slicing_empty_base_ivf() {
 
     run_av1_apply(&args, &test_globals()).expect("empty measurable avds must skip closed-loop cleanly");
     assert!(out_ivf.exists());
+}
+
+#[test]
+fn table_mode_applies_multi_entry_active_gap_and_reuse_spans() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 64, 64, 16) else {
+        return;
+    };
+
+    // Stream is 25 fps (400_000 ticks/frame):
+    // frames 0..4 (0..1_600_000): active grain
+    // frames 4..8 (1_600_000..3_200_000): explicit apply_grain = 0 gap
+    // frames 8..16 (3_200_000..6_400_000): update_params = 0 with new seed
+    let table_path = dir.path().join("grain.tbl");
+    let table_text = "\
+filmgrn1
+E 0 1600000 1 11111 1
+\tp 0 7 1 8 0 1 128 192 256 128 192 256
+\tsY 2 0 100 255 100
+\tsCb 0
+\tsCr 0
+\tcY
+E 1600000 3200000 0 0 0
+E 3200000 6400000 1 22222 0
+";
+    std::fs::write(&table_path, table_text).expect("write table");
+
+    let out_ivf = dir.path().join("out.ivf");
+    let args = table_apply_args(clean_ivf.clone(), table_path, out_ivf.clone(), None);
+    run_av1_apply(&args, &test_globals()).expect("table mode apply succeeds");
+
+    let out_index = scan_ivf(&out_ivf).expect("scan output IVF");
+    assert!(out_index.sequence().film_grain_params_present);
+
+    let (mut clean_reader, clean_info) =
+        open_bestsource(&clean_ivf, IndexCache::Disabled, false).expect("open clean");
+    let (mut out_reader, out_info) =
+        open_bestsource(&out_ivf, IndexCache::Disabled, false).expect("open out");
+
+    for frame_idx in 0..16i64 {
+        let clean = clean_reader
+            .read_planes_at(frame_idx, clean_info.layout)
+            .expect("decode clean");
+        let out = out_reader
+            .read_planes_at(frame_idx, out_info.layout)
+            .expect("decode out");
+
+        if (4..8).contains(&frame_idx) {
+            assert_eq!(out.y, clean.y, "gap frame {frame_idx} Y must match clean");
+            assert_eq!(out.u, clean.u, "gap frame {frame_idx} U must match clean");
+            assert_eq!(out.v, clean.v, "gap frame {frame_idx} V must match clean");
+        } else {
+            let std = plane_std_u8(&out.y);
+            assert!(
+                std > 2.0,
+                "active frame {frame_idx} should carry synthesized grain (std={std:.2})"
+            );
+        }
+    }
+}
+
+#[test]
+fn table_mode_empty_table_strips_preexisting_fgs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 64, 64, 12) else {
+        return;
+    };
+
+    let grainy_ivf = dir.path().join("grainy.ivf");
+    inject_uniform_fgs(
+        &clean_ivf,
+        &grainy_ivf,
+        FilmGrainParams {
+            seed: 7391,
+            ar_coeff_lag: 0,
+            ar_shift: 7,
+            scaling_shift: 8,
+            grain_scale_shift: 1,
+            overlap_flag: true,
+            luma_points: vec![(0, 100), (255, 100)],
+            luma_ar_coeffs: Vec::new(),
+            chroma: None,
+        },
+    );
+
+    let empty_table = dir.path().join("empty.tbl");
+    std::fs::write(&empty_table, "filmgrn1\n").expect("write empty table");
+
+    let stripped_ivf = dir.path().join("stripped.ivf");
+    let args = table_apply_args(grainy_ivf, empty_table, stripped_ivf.clone(), None);
+    run_av1_apply(&args, &test_globals()).expect("empty table strip succeeds");
+
+    let (mut clean_reader, clean_info) =
+        open_bestsource(&clean_ivf, IndexCache::Disabled, false).expect("open clean");
+    let (mut stripped_reader, stripped_info) =
+        open_bestsource(&stripped_ivf, IndexCache::Disabled, false).expect("open stripped");
+
+    for frame_idx in 0..12i64 {
+        let clean = clean_reader
+            .read_planes_at(frame_idx, clean_info.layout)
+            .expect("decode clean");
+        let stripped = stripped_reader
+            .read_planes_at(frame_idx, stripped_info.layout)
+            .expect("decode stripped");
+        assert_eq!(stripped.y, clean.y, "frame {frame_idx} Y must match clean");
+        assert_eq!(stripped.u, clean.u, "frame {frame_idx} U must match clean");
+        assert_eq!(stripped.v, clean.v, "frame {frame_idx} V must match clean");
+    }
+}
+
+#[test]
+fn table_mode_invalid_table_fails_fast_without_leaving_output_or_tmp_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 64, 64, 8) else {
+        return;
+    };
+
+    let bad_table = dir.path().join("bad.tbl");
+    std::fs::write(&bad_table, "not_a_valid_header\n").expect("write bad table");
+
+    let out_ivf = dir.path().join("out.ivf");
+    let args = table_apply_args(clean_ivf, bad_table, out_ivf.clone(), None);
+    let err = run_av1_apply(&args, &test_globals()).expect_err("invalid table must fail");
+    assert!(err.to_string().contains("grain table"), "got {err}");
+    assert!(!out_ivf.exists());
+    assert!(!dir.path().join("out.ivf.tmp").exists());
+}
+
+#[test]
+fn table_mode_fps_override_maps_ntsc_table_cleanly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(clean_ivf) = ffmpeg_flat_av1_ivf(dir.path(), "clean.ivf", 64, 64, 8) else {
+        return;
+    };
+
+    // Authored at 24000/1001 (~417_083 ticks/frame): active on frames 0..4 (0..1_668_333).
+    let table_path = dir.path().join("ntsc.tbl");
+    let table_text = "\
+filmgrn1
+E 0 1668333 1 4242 1
+\tp 0 7 1 8 0 1 128 192 256 128 192 256
+\tsY 2 0 100 255 100
+\tsCb 0
+\tsCr 0
+\tcY
+";
+    std::fs::write(&table_path, table_text).expect("write ntsc table");
+
+    let out_ivf = dir.path().join("out_ntsc.ivf");
+    let args = table_apply_args(
+        clean_ivf.clone(),
+        table_path,
+        out_ivf.clone(),
+        Some((24_000, 1_001)),
+    );
+    run_av1_apply(&args, &test_globals()).expect("fps override apply succeeds");
+
+    let (mut clean_reader, clean_info) =
+        open_bestsource(&clean_ivf, IndexCache::Disabled, false).expect("open clean");
+    let (mut out_reader, out_info) =
+        open_bestsource(&out_ivf, IndexCache::Disabled, false).expect("open out");
+
+    for frame_idx in 0..8i64 {
+        let clean = clean_reader
+            .read_planes_at(frame_idx, clean_info.layout)
+            .expect("decode clean");
+        let out = out_reader
+            .read_planes_at(frame_idx, out_info.layout)
+            .expect("decode out");
+
+        if frame_idx < 4 {
+            assert!(plane_std_u8(&out.y) > 2.0, "frame {frame_idx} should be grainy");
+        } else {
+            assert_eq!(out.y, clean.y, "frame {frame_idx} should be clean");
+        }
+    }
 }

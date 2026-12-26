@@ -639,3 +639,75 @@ fn chroma_only_table_formats_sy_2_0_0_255_0_and_active_chroma() {
             .all(|line| *line != "sCr 2 0 0 255 0")
     );
 }
+
+#[test]
+fn head_tables_roundtrip_through_av1_fgs_parser() {
+    let default_parsed = av1_fgs::GrainTable::parse(HEAD_TABLE).expect("HEAD_TABLE parses");
+    assert_eq!(default_parsed.len(), PINNED_FRAMES.len());
+
+    let first = &default_parsed.entries()[0];
+    assert_eq!(first.start_ts, 0);
+    assert_eq!(first.end_ts, 208_541);
+    let first_params = first.params.as_ref().expect("entry 0 has params");
+    assert_eq!(first_params.seed, 31_192);
+    assert_eq!(first_params.ar_coeff_lag, 3);
+    assert_eq!(first_params.ar_shift, 8);
+    assert_eq!(first_params.grain_scale_shift, 0);
+    assert_eq!(first_params.scaling_shift, 11);
+    assert!(first_params.overlap_flag);
+    assert_eq!(
+        first_params.luma_points,
+        vec![(0, 116), (64, 116), (128, 116), (192, 116), (255, 116)]
+    );
+    assert_eq!(first_params.luma_ar_coeffs.len(), 24);
+    assert_eq!(first_params.luma_ar_coeffs[23], 106);
+    assert!(
+        first_params.chroma.is_none(),
+        "luma-only HEAD_TABLE must normalize zeroed chroma sentinels to None"
+    );
+
+    let fine_parsed =
+        av1_fgs::GrainTable::parse(HEAD_FINE_NOISE_TABLE).expect("HEAD_FINE_NOISE_TABLE parses");
+    assert_eq!(fine_parsed.len(), PINNED_FRAMES.len());
+    let fine_first = fine_parsed.entries()[0].params.as_ref().expect("fine entry 0");
+    assert_eq!(fine_first.ar_shift, 7);
+    assert_eq!(fine_first.luma_ar_coeffs[22], -8);
+    assert_eq!(fine_first.luma_ar_coeffs[23], 71);
+    assert!(fine_first.chroma.is_none());
+}
+
+#[test]
+fn live_chroma_build_table_roundtrips_through_av1_fgs_cfr_mapping() {
+    let scenes = measured_scenes();
+    let options = chroma_options();
+    let text = table_text(&scenes, NTSC, &options);
+
+    let parsed = av1_fgs::GrainTable::parse(&text).expect("live chroma table parses");
+    assert_eq!(parsed.len(), MEASURED_FRAMES);
+
+    let grain_map = parsed
+        .to_frame_grain_map_cfr(MEASURED_FRAMES as u64, NTSC)
+        .expect("CFR mapping succeeds");
+    assert_eq!(grain_map.len(), MEASURED_FRAMES);
+
+    for frame_idx in 0..MEASURED_FRAMES {
+        let mapped = grain_map
+            .get(frame_idx as u64)
+            .expect("every frame in MEASURED_FRAMES must match an entry");
+        let entry_params = parsed.entries()[frame_idx]
+            .params
+            .as_ref()
+            .expect("entry must have params");
+        assert_eq!(mapped.seed, entry_params.seed, "frame {frame_idx} seed mismatch");
+        let chroma = mapped.chroma.as_ref().expect("chroma must be active");
+        assert!(!chroma.chroma_scaling_from_luma);
+        assert!(
+            chroma.cb_points.iter().any(|&(_, scale)| scale > 0),
+            "frame {frame_idx} Cb must be active"
+        );
+        assert!(
+            chroma.cr_points.iter().any(|&(_, scale)| scale > 0),
+            "frame {frame_idx} Cr must be active"
+        );
+    }
+}

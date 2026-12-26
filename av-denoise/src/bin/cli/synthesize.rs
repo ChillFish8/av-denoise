@@ -55,11 +55,10 @@ pub struct SynthesizeArgs {
 pub enum SynthesizeKind {
     /// Write an AV1 film grain table.
     ///
-    /// Apply it with `regrain apply --static-grain`. Every table needs `--static-grain`, moving grain
-    /// included, because each entry's strength is fitted to the seed it carries. SVT-AV1 and
-    /// grav1synth apply only its first entry. Its timestamps suit constant frame rate video.
+    /// Apply it directly to an AV1 IVF bitstream with `av-denoise synthesize av1-apply --table <PATH>`.
+    /// Its timestamps suit constant frame rate video.
     Av1Fgs(Av1FgsArgs),
-    /// Fit and apply AV1 film grain directly to an AV1 IVF bitstream with closed-loop refinement.
+    /// Apply AV1 film grain directly to an AV1 IVF bitstream from an `.avds` file or a `filmgrn1` table.
     #[command(name = "av1-apply")]
     Av1Apply(Av1ApplyArgs),
     /// Write the per-frame grain report as JSON lines.
@@ -168,8 +167,52 @@ pub struct Av1ApplyArgs {
     pub input: PathBuf,
 
     /// Source `.avds` grain data file written by `nl4d --export-avds`.
-    #[arg(long, value_name = "PATH")]
-    pub avds: PathBuf,
+    #[arg(
+        long,
+        value_name = "PATH",
+        required_unless_present = "table",
+        conflicts_with = "table"
+    )]
+    pub avds: Option<PathBuf>,
+
+    /// Pre-built AV1 `filmgrn1` grain table file to apply verbatim (CPU-only, no fitting or GPU).
+    #[arg(
+        long,
+        value_name = "PATH",
+        required_unless_present = "avds",
+        conflicts_with_all = [
+            "avds",
+            "export_table",
+            "passes",
+            "window_frames",
+            "tolerance",
+            "temp_dir",
+            "workers",
+            "tune",
+            "deterministic",
+            "shared_device",
+            "skip_base_scan",
+            "planes",
+            "fine_noise_floor",
+            "strength",
+            "bit_depth",
+            "static_grain",
+            "no_static",
+            "static_scenes",
+            "static_frames",
+        ]
+    )]
+    pub table: Option<PathBuf>,
+
+    /// Override stream frame rate when mapping `--table` timestamps (`NUM` or `NUM/DEN`, e.g. `24000/1001`).
+    #[arg(
+        long,
+        value_name = "NUM[/DEN]",
+        value_parser = parse_fps,
+        conflicts_with = "avds",
+        allow_negative_numbers = true
+    )]
+    pub fps: Option<(u64, u64)>,
 
     /// Output AV1 `.ivf` file with converged film grain synthesis parameters.
     #[arg(short, long, value_name = "PATH")]
@@ -348,22 +391,30 @@ pub fn run_synthesize(
     match &args.kind {
         SynthesizeKind::Av1Fgs(av1_fgs) => write_av1_table(av1_fgs, globals),
         SynthesizeKind::Av1Apply(av1_apply) => {
-            warn_explicit_global_flags(explicit);
+            warn_explicit_global_flags(explicit, av1_apply.table.is_some());
             crate::pipeline::run_av1_apply(av1_apply, globals)
         },
         SynthesizeKind::Report(report) => write_report(report),
     }
 }
 
-pub(super) fn warn_explicit_global_flags(explicit: ExplicitGlobalFlags) {
+pub(super) fn warn_explicit_global_flags(explicit: ExplicitGlobalFlags, table_mode: bool) {
     if explicit.channel_mode {
-        tracing::warn!("--channel-mode is ignored by synthesize av1-apply; use --planes instead");
+        if table_mode {
+            tracing::warn!("--channel-mode is ignored by synthesize av1-apply --table");
+        } else {
+            tracing::warn!("--channel-mode is ignored by synthesize av1-apply; use --planes instead");
+        }
     }
 
     if explicit.preset {
-        tracing::warn!(
-            "--preset is ignored by synthesize av1-apply; closed-loop measurement always runs nl4d base"
-        );
+        if table_mode {
+            tracing::warn!("--preset is ignored by synthesize av1-apply --table");
+        } else {
+            tracing::warn!(
+                "--preset is ignored by synthesize av1-apply; closed-loop measurement always runs nl4d base"
+            );
+        }
     }
 }
 
@@ -562,4 +613,29 @@ fn parse_workers(text: &str) -> Result<usize, String> {
 
 fn parse_tuning_mode(raw: &str) -> Result<TuningMode, String> {
     raw.parse()
+}
+
+fn parse_fps(text: &str) -> Result<(u64, u64), String> {
+    let invalid = || {
+        format!(
+            "invalid frame rate {text:?}; expected a positive integer NUM or rational NUM/DEN (e.g. 24000/1001)"
+        )
+    };
+
+    if let Some((num_text, den_text)) = text.split_once('/') {
+        let num: u64 = num_text.parse().map_err(|_| invalid())?;
+        let den: u64 = den_text.parse().map_err(|_| invalid())?;
+        if num == 0 || den == 0 {
+            return Err(invalid());
+        }
+
+        return Ok((num, den));
+    }
+
+    let num: u64 = text.parse().map_err(|_| invalid())?;
+    if num == 0 {
+        return Err(invalid());
+    }
+
+    Ok((num, 1))
 }

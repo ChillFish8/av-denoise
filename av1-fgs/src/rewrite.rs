@@ -4,10 +4,11 @@ use std::io::{Read, Seek, Write};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
+use crate::bitstream::BitReader;
 use crate::error::Av1FgsError;
 use crate::frame_header::{ParsedFrameHeader, parse_uncompressed_header, rewrite_frame_obu_payload};
 use crate::frame_refs::{FrameLocation, FrameType, RefSlots};
-use crate::grain_params::FilmGrainParams;
+use crate::grain_params::{FilmGrainParams, ParsedFullGrain, parse_film_grain_params_full};
 use crate::ivf::{IvfHeader, IvfReader, IvfWriter};
 use crate::obu::{ObuSlice, ObuType, parse_tu_obus, write_obu};
 use crate::seq_header::{SequenceHeader, SequenceInfo};
@@ -73,6 +74,7 @@ pub struct IvfIndex {
     ivf_header: IvfHeader,
     sequence: SequenceInfo,
     display_frame_count: u64,
+    display_pts: Vec<u64>,
     display_width: u32,
     display_height: u32,
     reused_show_existing: u64,
@@ -94,6 +96,11 @@ impl IvfIndex {
     /// Returns the exact count of displayed frames (including `show_existing_frame`).
     pub fn display_frame_count(&self) -> u64 {
         self.display_frame_count
+    }
+
+    /// Returns the IVF packet PTS for each display frame in presentation order (`0..display_frame_count`).
+    pub fn display_pts(&self) -> &[u64] {
+        &self.display_pts
     }
 
     /// Returns the first displayed frame's upscaled width in pixels.
@@ -139,6 +146,7 @@ struct ScanState {
     active_patched_seq_obu: Option<Vec<u8>>,
     refs: RefSlots,
     display_idx: u64,
+    display_pts: Vec<u64>,
     display_width: u32,
     display_height: u32,
     reused_show_existing: u64,
@@ -173,6 +181,7 @@ impl ScanState {
         obu: &ObuSlice<'_>,
         tu_idx: usize,
         obu_idx: usize,
+        pts: u64,
         first_coded_frame_in_tu: &mut bool,
     ) -> Result<(), Av1FgsError> {
         let seq = self.active_seq.as_ref().ok_or_else(|| {
@@ -194,9 +203,9 @@ impl ScanState {
         }
 
         if parsed.show_existing_frame {
-            self.record_show_existing(&parsed)
+            self.record_show_existing(&parsed, pts)
         } else {
-            self.record_coded_frame(&parsed, loc);
+            self.record_coded_frame(&parsed, loc, pts);
             Ok(())
         }
     }
@@ -223,7 +232,7 @@ impl ScanState {
         });
     }
 
-    fn record_show_existing(&mut self, parsed: &ParsedFrameHeader) -> Result<(), Av1FgsError> {
+    fn record_show_existing(&mut self, parsed: &ParsedFrameHeader, pts: u64) -> Result<(), Av1FgsError> {
         let map_idx = parsed
             .frame_to_show_map_idx
             .ok_or_else(|| Av1FgsError::InvalidBitstream("missing frame_to_show_map_idx".into()))?;
@@ -254,11 +263,12 @@ impl ScanState {
             self.display_idx,
             self.active_patched_seq_obu.as_deref(),
         );
+        self.display_pts.push(pts);
         self.display_idx += 1;
         Ok(())
     }
 
-    fn record_coded_frame(&mut self, parsed: &ParsedFrameHeader, loc: FrameLocation) {
+    fn record_coded_frame(&mut self, parsed: &ParsedFrameHeader, loc: FrameLocation, pts: u64) {
         self.frame_display_map.entry(loc).or_insert(None);
 
         if parsed.show_frame {
@@ -272,6 +282,7 @@ impl ScanState {
                 self.display_idx,
                 self.active_patched_seq_obu.as_deref(),
             );
+            self.display_pts.push(pts);
             self.display_idx += 1;
         }
 
@@ -314,10 +325,13 @@ impl ScanState {
             "scanned av1 ivf stream"
         );
 
+        debug_assert_eq!(self.display_pts.len() as u64, self.display_idx);
+
         Ok(IvfIndex {
             ivf_header,
             sequence: seq.info(),
             display_frame_count: self.display_idx,
+            display_pts: self.display_pts,
             display_width: self.display_width,
             display_height: self.display_height,
             reused_show_existing: self.reused_show_existing,
@@ -342,7 +356,7 @@ pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsErro
             match obu.header.obu_type {
                 ObuType::SequenceHeader => state.handle_sequence_header(obu)?,
                 ObuType::FrameHeader | ObuType::Frame => {
-                    state.handle_frame_obu(obu, tu_idx, obu_idx, &mut first_coded_frame_in_tu)?;
+                    state.handle_frame_obu(obu, tu_idx, obu_idx, pkt.pts, &mut first_coded_frame_in_tu)?;
                 },
                 ObuType::RedundantFrameHeader => {
                     // Per AV1 §5.3.1, redundant frame headers repeat the preceding frame header
@@ -355,6 +369,111 @@ pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsErro
     }
 
     state.into_index(ivf_header, tu_idx)
+}
+
+/// Reads the effective AV1 [FilmGrainParams] for every displayed frame in presentation order.
+///
+/// Resolves `update_grain = 0` reference-slot inheritance and `show_existing_frame` altref display.
+/// Returns `None` for frames where `apply_grain == 0` or `film_grain_params_present == 0`.
+pub fn read_ivf_grain_params(path: &Path) -> Result<Vec<Option<FilmGrainParams>>, Av1FgsError> {
+    let file = File::open(path)?;
+    read_ivf_grain_params_reader(file)
+}
+
+/// Reader-generic implementation of [read_ivf_grain_params].
+pub(crate) fn read_ivf_grain_params_reader<R: Read>(
+    reader: R,
+) -> Result<Vec<Option<FilmGrainParams>>, Av1FgsError> {
+    let mut ivf = IvfReader::new(reader)?;
+    let mut active_seq: Option<SequenceHeader> = None;
+    let mut refs = RefSlots::new();
+    let mut ref_grain: [Option<FilmGrainParams>; 8] = std::array::from_fn(|_| None);
+    let mut out = Vec::new();
+    let mut tu_idx = 0usize;
+
+    while let Some(pkt) = ivf.next_packet()? {
+        let obus = parse_tu_obus(&pkt.payload)?;
+        for (obu_idx, obu) in obus.iter().enumerate() {
+            match obu.header.obu_type {
+                ObuType::SequenceHeader => {
+                    let seq = SequenceHeader::parse(obu.payload)?;
+                    if let Some(prev) = &active_seq {
+                        prev.check_compatible(&seq)?;
+                    }
+                    active_seq = Some(seq);
+                },
+                ObuType::FrameHeader | ObuType::Frame => {
+                    let seq = active_seq.as_ref().ok_or_else(|| {
+                        Av1FgsError::InvalidBitstream(
+                            "frame header encountered before sequence header".into(),
+                        )
+                    })?;
+                    let loc = FrameLocation { tu_idx, obu_idx };
+                    let parsed = parse_uncompressed_header(
+                        obu.payload,
+                        seq,
+                        &refs,
+                        obu.header.temporal_id,
+                        obu.header.spatial_id,
+                        loc,
+                    )?;
+
+                    if parsed.show_existing_frame {
+                        let map_idx = parsed.frame_to_show_map_idx.ok_or_else(|| {
+                            Av1FgsError::InvalidBitstream("missing frame_to_show_map_idx".into())
+                        })?;
+                        let slot_grain = ref_grain[map_idx].clone();
+                        out.push(slot_grain.clone());
+
+                        if parsed.frame_type == FrameType::Key {
+                            refs.refresh_all_from(map_idx);
+                            for slot in &mut ref_grain {
+                                *slot = slot_grain.clone();
+                            }
+                        }
+                    } else {
+                        let frame_grain = if seq.film_grain_params_present && parsed.has_film_grain_slot {
+                            let mut br = BitReader::new_at(obu.payload, parsed.fg_start_bit);
+                            match parse_film_grain_params_full(
+                                &mut br,
+                                seq,
+                                parsed.frame_type == FrameType::Inter,
+                            )? {
+                                ParsedFullGrain::None => None,
+                                ParsedFullGrain::Ref { seed, ref_idx } => {
+                                    ref_grain[ref_idx].clone().map(|mut inherited| {
+                                        inherited.seed = seed;
+                                        inherited
+                                    })
+                                },
+                                ParsedFullGrain::Full(params) => Some(params),
+                            }
+                        } else {
+                            None
+                        };
+
+                        if parsed.show_frame {
+                            out.push(frame_grain.clone());
+                        }
+
+                        if let Some(slot_state) = &parsed.next_slot_state {
+                            refs.refresh(parsed.refresh_frame_flags, slot_state);
+                            for (slot_idx, slot) in ref_grain.iter_mut().enumerate() {
+                                if (parsed.refresh_frame_flags & (1u8 << slot_idx)) != 0 {
+                                    *slot = frame_grain.clone();
+                                }
+                            }
+                        }
+                    }
+                },
+                ObuType::RedundantFrameHeader => {},
+                _ => {},
+            }
+        }
+        tu_idx += 1;
+    }
+
+    Ok(out)
 }
 
 /// Streams `input`, strips any pre-existing FGS, and writes a new AV1 IVF with `grain` applied.

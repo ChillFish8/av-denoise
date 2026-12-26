@@ -12,6 +12,13 @@ impl<'a> BitReader<'a> {
         Self { data, bit_pos: 0 }
     }
 
+    pub(crate) fn new_at(data: &'a [u8], bit_pos: usize) -> Self {
+        Self {
+            data,
+            bit_pos: bit_pos.min(data.len().saturating_mul(8)),
+        }
+    }
+
     pub(crate) fn bit_pos(&self) -> usize {
         self.bit_pos
     }

@@ -273,6 +273,7 @@ dependencies = [
  "arrow-schema",
  "ash",
  "av-gpu-client",
+ "av1-fgs",
  "bytemuck",
  "clap",
  "half",
@@ -351,6 +352,7 @@ dependencies = [
 name = "av1-fgs"
 version = "0.1.0"
 dependencies = [
+ "tempfile",
  "thiserror",
  "tracing",
 ]

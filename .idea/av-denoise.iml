@@ -15,6 +15,9 @@
       <sourceFolder url="file://$MODULE_DIR$/av-denoise/tests" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/av-denoise/benches" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/av-gpu-client/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/av1-fgs/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/av-denoise/examples" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/av1-fgs/tests" isTestSource="true" />
       <excludeFolder url="file://$MODULE_DIR$/packages/vs-avd/.venv" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
       <excludeFolder url="file://$MODULE_DIR$/scripts/.venv" />

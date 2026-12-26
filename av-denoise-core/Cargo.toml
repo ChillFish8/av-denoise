@@ -39,6 +39,7 @@ parquet = { workspace = true, optional = true }
 
 [dev-dependencies]
 av-gpu-client = { workspace = true, features = ["test-support"] }
+av1-fgs = { workspace = true }
 ash = "0.38"
 clap = { version = "4", features = ["derive"] }
 y4m = "0.8"
