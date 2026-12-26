@@ -1,244 +1,27 @@
-use super::pan_reseed::stream;
-use super::reseed::test_plane_options;
-use super::*;
-use crate::{Nl4dOptions, StabilizeStrength};
-
-const STATIC_WIDTH: u32 = 96;
-const STATIC_HEIGHT: u32 = 96;
-const STATIC_FRAMES: usize = 16;
-
-const PAN_WIDTH: u32 = 160;
-const PAN_HEIGHT: u32 = 128;
-const PAN_FRAMES: usize = 16;
-const PAN_DX: f32 = 1.0;
-const PAN_DY: f32 = 0.5;
-
-fn yuv420_layout(width: u32, height: u32) -> FrameLayout {
-    FrameLayout {
-        width,
-        height,
-        subsampling: Subsampling::Yuv420,
-        depth: Depth::Eight,
-        chroma_siting: ChromaSiting::Unknown,
-        full_range: false,
-    }
-}
-
-fn nl4d_stabilise_options(
-    stabilize: Option<StabilizeStrength>,
-    intent: ChannelIntent,
-    deterministic: bool,
-) -> PlaneOptions {
-    let nl4d = Nl4dOptions {
-        sigma: Some(1.0 / 255.0),
-        stabilize,
-        ..Nl4dOptions::default()
-    };
-
-    PlaneOptions {
-        intent,
-        algorithm: Algorithm::Nl4d(nl4d),
-        deterministic,
-        ..test_plane_options(2)
-    }
-}
-
-fn hash_lattice(cell_x: i32, cell_y: i32, seed: u32) -> f32 {
-    let mut hash = (cell_x as u32).wrapping_mul(0x8DA6_B343) ^ (cell_y as u32).wrapping_mul(0xD816_3841);
-    hash ^= seed.wrapping_mul(0x9E37_79B9);
-    hash ^= hash >> 15;
-    hash = hash.wrapping_mul(0x2C1B_3C6D);
-    hash ^= hash >> 12;
-
-    hash as f32 / u32::MAX as f32
-}
-
-fn value_noise(world_x: f32, world_y: f32, spacing: f32, seed: u32) -> f32 {
-    let scaled_x = world_x / spacing;
-    let scaled_y = world_y / spacing;
-    let cell_x = scaled_x.floor();
-    let cell_y = scaled_y.floor();
-    let blend_x = scaled_x - cell_x;
-    let blend_y = scaled_y - cell_y;
-    let left = cell_x as i32;
-    let top_row = cell_y as i32;
-    let top_left = hash_lattice(left, top_row, seed);
-    let top_right = hash_lattice(left + 1, top_row, seed);
-    let bottom_left = hash_lattice(left, top_row + 1, seed);
-    let bottom_right = hash_lattice(left + 1, top_row + 1, seed);
-    let top = top_left + (top_right - top_left) * blend_x;
-    let bottom = bottom_left + (bottom_right - bottom_left) * blend_x;
-
-    top + (bottom - top) * blend_y
-}
-
-fn static_dither_plane(width: u32, height: u32, frame_index: usize, seed: u32) -> Vec<u8> {
-    let sign = if frame_index.is_multiple_of(2) { 2.0 } else { -2.0 };
-    let mut samples = Vec::with_capacity((width * height) as usize);
-
-    for row in 0..height {
-        for column in 0..width {
-            let gradient = (column as f32 / width as f32) * 80.0 + (row as f32 / height as f32) * 50.0;
-            let texture = value_noise(column as f32, row as f32, 8.0, seed) * 40.0;
-            let value = (40.0 + gradient + texture + sign).clamp(16.0, 235.0);
-            samples.push(value.round() as u8);
-        }
-    }
-
-    samples
-}
-
-fn static_dither_clip(layout: &FrameLayout, frame_count: usize) -> Vec<Planes> {
-    let (chroma_width, chroma_height) = layout.chroma_dims();
-
-    (0..frame_count)
-        .map(|frame_index| Planes {
-            y: static_dither_plane(layout.width, layout.height, frame_index, 11),
-            u: static_dither_plane(chroma_width, chroma_height, frame_index, 22),
-            v: static_dither_plane(chroma_width, chroma_height, frame_index, 33),
-        })
-        .collect()
-}
-
-/// Textured background with sharp step-edge rectangles so both motion tracking and edge sharpness
-/// are well defined.
-fn pan_scene_value(world_x: f32, world_y: f32, seed: u32) -> f32 {
-    let background = value_noise(world_x, world_y, 6.0, seed) * 70.0;
-    let cell_x = world_x.rem_euclid(32.0);
-    let cell_y = world_y.rem_euclid(32.0);
-    let inside_box = (8.0..22.0).contains(&cell_x) && (8.0..22.0).contains(&cell_y);
-    let edge_boost = if inside_box { 80.0 } else { 0.0 };
-
-    45.0 + background + edge_boost
-}
-
-fn pan_flicker_plane(width: u32, height: u32, scale: u32, frame_index: usize, seed: u32) -> Vec<u8> {
-    let shift_x = frame_index as f32 * PAN_DX;
-    let shift_y = frame_index as f32 * PAN_DY;
-    let flicker = if frame_index.is_multiple_of(2) { 2.0 } else { -2.0 };
-    let mut samples = Vec::with_capacity((width * height) as usize);
-
-    for row in 0..height {
-        for column in 0..width {
-            let world_x = (column * scale) as f32 + shift_x;
-            let world_y = (row * scale) as f32 + shift_y;
-            let clean = pan_scene_value(world_x, world_y, seed);
-            let value = (clean + flicker).clamp(16.0, 235.0);
-            samples.push(value.round() as u8);
-        }
-    }
-
-    samples
-}
-
-fn pan_flicker_clip(layout: &FrameLayout, frame_count: usize) -> Vec<Planes> {
-    let (chroma_width, chroma_height) = layout.chroma_dims();
-
-    (0..frame_count)
-        .map(|frame_index| Planes {
-            y: pan_flicker_plane(layout.width, layout.height, 1, frame_index, 101),
-            u: pan_flicker_plane(chroma_width, chroma_height, 2, frame_index, 202),
-            v: pan_flicker_plane(chroma_width, chroma_height, 2, frame_index, 303),
-        })
-        .collect()
-}
-
-fn plane_temporal_mse(frames: &[&[u8]], start: usize, end: usize) -> f64 {
-    let mut sum_sq = 0.0f64;
-    let mut count = 0usize;
-
-    for index in start..end {
-        let prev = frames[index - 1];
-        let curr = frames[index];
-        for (&prev_sample, &curr_sample) in prev.iter().zip(curr.iter()) {
-            let delta = i32::from(prev_sample) - i32::from(curr_sample);
-            let diff = f64::from(delta);
-            sum_sq += diff * diff;
-            count += 1;
-        }
-    }
-
-    sum_sq / count as f64
-}
-
-fn sample_bilinear(plane: &[u8], width: usize, height: usize, sample_x: f32, sample_y: f32) -> f64 {
-    let clamped_x = sample_x.clamp(0.0, (width - 1) as f32);
-    let clamped_y = sample_y.clamp(0.0, (height - 1) as f32);
-    let x0 = clamped_x.floor() as usize;
-    let y0 = clamped_y.floor() as usize;
-    let x1 = (x0 + 1).min(width - 1);
-    let y1 = (y0 + 1).min(height - 1);
-    let frac_x = f64::from(clamped_x - x0 as f32);
-    let frac_y = f64::from(clamped_y - y0 as f32);
-
-    let top_left = f64::from(plane[y0 * width + x0]);
-    let top_right = f64::from(plane[y0 * width + x1]);
-    let bottom_left = f64::from(plane[y1 * width + x0]);
-    let bottom_right = f64::from(plane[y1 * width + x1]);
-    let top = top_left + (top_right - top_left) * frac_x;
-    let bottom = bottom_left + (bottom_right - bottom_left) * frac_x;
-
-    top + (bottom - top) * frac_y
-}
-
-/// Mean temporal variance along the true motion trajectory over interior frames and pixels.
-fn trajectory_temporal_variance(
-    planes: &[&[u8]],
-    width: usize,
-    height: usize,
-    step_x: f32,
-    step_y: f32,
-    start_frame: usize,
-    end_frame: usize,
-) -> f64 {
-    let margin_x = (end_frame as f32 * step_x).ceil() as usize + 8;
-    let margin_y = (end_frame as f32 * step_y).ceil() as usize + 8;
-    let frame_count = (end_frame - start_frame) as f64;
-    let mut total_variance = 0.0f64;
-    let mut point_count = 0usize;
-
-    for base_y in margin_y..(height - margin_y) {
-        for base_x in margin_x..(width - margin_x) {
-            let mut sum = 0.0f64;
-            let mut sum_sq = 0.0f64;
-
-            for (frame_offset, plane) in planes[start_frame..end_frame].iter().enumerate() {
-                let frame_index = start_frame + frame_offset;
-                let sample_x = base_x as f32 - frame_index as f32 * step_x;
-                let sample_y = base_y as f32 - frame_index as f32 * step_y;
-                let sample = sample_bilinear(plane, width, height, sample_x, sample_y);
-                sum += sample;
-                sum_sq += sample * sample;
-            }
-
-            let mean = sum / frame_count;
-            let variance = (sum_sq / frame_count - mean * mean).max(0.0);
-            total_variance += variance;
-            point_count += 1;
-        }
-    }
-
-    total_variance / point_count as f64
-}
-
-/// Mean interior L1 gradient magnitude, measuring preserved edge sharpness.
-fn interior_edge_sharpness(plane: &[u8], width: usize, height: usize, margin: usize) -> f64 {
-    let mut gradient_sum = 0.0f64;
-    let mut count = 0usize;
-
-    for row in margin..(height - margin) {
-        for column in margin..(width - margin) {
-            let center = i32::from(plane[row * width + column]);
-            let right = i32::from(plane[row * width + column + 1]);
-            let down = i32::from(plane[(row + 1) * width + column]);
-            let grad = (right - center).abs() + (down - center).abs();
-            gradient_sum += f64::from(grad);
-            count += 1;
-        }
-    }
-
-    gradient_sum / count as f64
-}
+use super::{
+    PAN_DX,
+    PAN_DY,
+    PAN_FRAMES,
+    PAN_HEIGHT,
+    PAN_WIDTH,
+    STATIC_FRAMES,
+    STATIC_HEIGHT,
+    STATIC_WIDTH,
+    interior_edge_sharpness,
+    nl4d_measured_stabilise_options,
+    nl4d_stabilise_options,
+    pan_flicker_clip,
+    plane_temporal_mse,
+    sample_bilinear,
+    static_dither_clip,
+    synthetic_grain_sample,
+    trajectory_temporal_variance,
+    value_noise,
+    yuv420_layout,
+};
+use crate::planar::PlanarDenoiser;
+use crate::planar::tests::pan_reseed::stream;
+use crate::{ChannelIntent, Planes, StabilizeStrength};
 
 #[test]
 fn stabilise_reduces_static_dither_monotonically() {
@@ -464,7 +247,6 @@ fn stabilise_preserves_moving_fine_detail_at_medium_and_high() {
                 for col in 0..width {
                     let world_x = col as f32 + shift_x;
                     let world_y = row as f32 + shift_y;
-                    // Left half: flat region with subtle flicker; right half: 1-px high-frequency lines.
                     let clean = if col < width / 2 {
                         90.0 + value_noise(world_x, world_y, 16.0, 401) * 8.0
                     } else {
@@ -658,35 +440,9 @@ fn stabilise_tracks_brightness_fade_without_lag() {
         let lag = (base_mean - stab_mean).abs();
 
         assert!(
-            lag <= 1.5,
-            "frame {frame_index}: fade tracking lag {lag:.4} > 1.5 codes (base={base_mean:.2}, stab={stab_mean:.2})"
+            lag <= 1.0,
+            "frame {frame_index}: fade tracking lag {lag:.4} > 1.0 code (base={base_mean:.2}, stab={stab_mean:.2})"
         );
-    }
-}
-
-fn synthetic_grain_sample(col: u32, row: u32, frame_index: usize, seed: u32, sigma: f32) -> f32 {
-    let base_seed = seed.wrapping_add((frame_index as u32 + 1).wrapping_mul(131));
-    let u0 = hash_lattice(col as i32, row as i32, base_seed);
-    let u1 = hash_lattice(col as i32, row as i32, base_seed + 1);
-    let u2 = hash_lattice(col as i32, row as i32, base_seed + 2);
-    2.0 * (u0 + u1 + u2 - 1.5) * sigma
-}
-
-fn nl4d_measured_stabilise_options(
-    stabilize: Option<StabilizeStrength>,
-    intent: ChannelIntent,
-) -> PlaneOptions {
-    let nl4d = Nl4dOptions {
-        sigma: None,
-        stabilize,
-        ..Nl4dOptions::default()
-    };
-
-    PlaneOptions {
-        intent,
-        algorithm: Algorithm::Nl4d(nl4d),
-        deterministic: true,
-        ..test_plane_options(2)
     }
 }
 
@@ -833,7 +589,6 @@ fn stabilise_hardens_live_action_grain_monotonically_under_measured_sigma() {
         "expected >= 30% smooth-region temporal variance reduction at VeryHigh: vh={vh_var:.6}, base={base_var:.6}"
     );
 
-    // Deterministic bit-exact repeatability at VeryHigh.
     let repeat_options =
         nl4d_measured_stabilise_options(Some(StabilizeStrength::VeryHigh), ChannelIntent::Luma);
     let mut repeat_denoiser = PlanarDenoiser::create(&repeat_options, layout).expect("create repeat");
@@ -844,74 +599,135 @@ fn stabilise_hardens_live_action_grain_monotonically_under_measured_sigma() {
 }
 
 #[test]
-fn stabilise_measured_reseed_after_cut_matches_streaming_bit_exact() {
-    let width = 96_u32;
-    let height = 96_u32;
+fn stabilise_zero_ghosting_on_parallax_and_1px_hair_pan() {
+    let width = 160_u32;
+    let height = 112_u32;
+    let frame_count = 16_usize;
     let layout = yuv420_layout(width, height);
     let (chroma_width, chroma_height) = layout.chroma_dims();
 
-    for intent in [ChannelIntent::LumaChroma, ChannelIntent::Chroma] {
-        let options = nl4d_measured_stabilise_options(Some(StabilizeStrength::High), intent);
-        let mut denoiser = PlanarDenoiser::create(&options, layout).expect("create denoiser");
-        let span = denoiser.window_span();
-        let cut_frame = span.behind + 2;
-        let target_frame = cut_frame + 2;
-        let total_frames = target_frame + span.ahead + 1;
+    let box_w = 24_i32;
+    let box_top = 28_u32;
+    let box_bottom = 76_u32;
 
-        let frames: Vec<Planes> = (0..total_frames)
-            .map(|frame_index| {
-                let mut y_plane = Vec::with_capacity((width * height) as usize);
-                for row in 0..height {
-                    for col in 0..width {
-                        let value = if frame_index < cut_frame {
-                            45.0 + 25.0 * (col as f32 / width as f32)
-                        } else {
-                            let base = 165.0 + 30.0 * (row as f32 / height as f32);
-                            base + synthetic_grain_sample(col, row, frame_index, 801, 8.0)
-                        };
-                        y_plane.push(value.clamp(16.0, 235.0).round() as u8);
-                    }
+    // Dual-layer parallax: background pans (+1.0, 0.0) px/frame with subtle flicker; foreground
+    // rectangle pans (-2.0, 0.0) px/frame; 1-px bright hair strands move at (+3, 0) px/frame across
+    // the lower dark band.
+    let frames: Vec<Planes> = (0..frame_count)
+        .map(|frame_index| {
+            let t = frame_index as i32;
+            let flicker = if frame_index.is_multiple_of(2) { 2.0 } else { -2.0 };
+            let fg_left = 104 - 2 * t;
+            let fg_right = fg_left + box_w;
+            let hair_col = 28 + 3 * t;
+
+            let mut y_plane = Vec::with_capacity((width * height) as usize);
+            for row in 0..height {
+                for col in 0..width {
+                    let bg_x = col as f32 + t as f32;
+                    let bg = 55.0 + value_noise(bg_x, row as f32, 8.0, 901) * 24.0;
+                    let col_i32 = col as i32;
+                    let in_fg =
+                        (fg_left..fg_right).contains(&col_i32) && (box_top..box_bottom).contains(&row);
+                    let in_hair =
+                        (82..104).contains(&row) && (col_i32 == hair_col || col_i32 == hair_col + 14);
+                    let val = if in_fg {
+                        175.0 + value_noise((col_i32 - fg_left) as f32, row as f32, 6.0, 902) * 16.0
+                    } else if in_hair {
+                        165.0
+                    } else {
+                        bg + flicker
+                    };
+                    y_plane.push(val.clamp(16.0, 235.0).round() as u8);
                 }
+            }
 
-                let mut u_plane = Vec::with_capacity((chroma_width * chroma_height) as usize);
-                let mut v_plane = Vec::with_capacity((chroma_width * chroma_height) as usize);
-                for row in 0..chroma_height {
-                    for col in 0..chroma_width {
-                        let (u_val, v_val) = if frame_index < cut_frame {
-                            (115.0_f32, 115.0_f32)
-                        } else {
-                            let u_grain = synthetic_grain_sample(col, row, frame_index, 802, 5.0);
-                            let v_grain = synthetic_grain_sample(col, row, frame_index, 803, 5.0);
-                            (145.0 + u_grain, 145.0 + v_grain)
-                        };
-                        u_plane.push(u_val.clamp(16.0, 240.0).round() as u8);
-                        v_plane.push(v_val.clamp(16.0, 240.0).round() as u8);
-                    }
+            let neutral_chroma = vec![128_u8; (chroma_width * chroma_height) as usize];
+            Planes {
+                y: y_plane,
+                u: neutral_chroma.clone(),
+                v: neutral_chroma,
+            }
+        })
+        .collect();
+
+    let base_options = nl4d_stabilise_options(None, ChannelIntent::Luma, true);
+    let mut base_denoiser = PlanarDenoiser::create(&base_options, layout).expect("create baseline");
+    let baseline = stream(&mut base_denoiser, &frames);
+
+    // Measure background temporal variance on the upper static-depth panning band (rows 6..22).
+    let bg_var = |clip: &[Planes]| -> f64 {
+        let start = 4_usize;
+        let end = frame_count - 3;
+        let span_frames = (end - start) as f64;
+        let mut total = 0.0_f64;
+        let mut count = 0_usize;
+        for row in 6..22_usize {
+            for base_x in 24..(width as usize - 24) {
+                let mut sum = 0.0_f64;
+                let mut sum_sq = 0.0_f64;
+                for (offset, planes) in clip[start..end].iter().enumerate() {
+                    let sample_x = base_x as f32 - offset as f32;
+                    let sample =
+                        sample_bilinear(&planes.y, width as usize, height as usize, sample_x, row as f32);
+                    sum += sample;
+                    sum_sq += sample * sample;
                 }
+                let mean = sum / span_frames;
+                total += (sum_sq / span_frames - mean * mean).max(0.0);
+                count += 1;
+            }
+        }
+        total / count as f64
+    };
+    let base_bg_var = bg_var(&baseline);
 
-                Planes {
-                    y: y_plane,
-                    u: u_plane,
-                    v: v_plane,
-                }
-            })
-            .collect();
+    for strength in [
+        StabilizeStrength::Medium,
+        StabilizeStrength::High,
+        StabilizeStrength::VeryHigh,
+    ] {
+        let stab_options = nl4d_stabilise_options(Some(strength), ChannelIntent::Luma, true);
+        let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
+        let stabilised = stream(&mut stab_denoiser, &frames);
 
-        let streamed = stream(&mut denoiser, &frames);
-        let window = &frames[(target_frame - span.behind)..=(target_frame + span.ahead)];
-        let reseeded = denoiser.reseed(window).expect("reseed after cut");
-
-        assert_eq!(
-            reseeded.y, streamed[target_frame].y,
-            "{intent:?}: Y diverged between reseed and streaming"
+        let stab_bg_var = bg_var(&stabilised);
+        assert!(
+            stab_bg_var < base_bg_var,
+            "{strength:?}: background variance must drop on parallax pan: stab={stab_bg_var:.6}, base={base_bg_var:.6}"
         );
-        assert_eq!(
-            reseeded.u, streamed[target_frame].u,
-            "{intent:?}: U diverged between reseed and streaming"
-        );
-        assert_eq!(
-            reseeded.v, streamed[target_frame].v,
-            "{intent:?}: V diverged between reseed and streaming"
+
+        let mut max_ghost_err = 0_i32;
+        for frame_index in 4..(frame_count - 3) {
+            let t = frame_index as i32;
+            let fg_right = 104 - 2 * t + box_w;
+            // Disoccluded wake just right of the leftward-moving foreground silhouette.
+            for row in (box_top + 2)..(box_bottom - 2) {
+                for col in fg_right..(fg_right + 3) {
+                    let idx = (row as usize) * width as usize + col as usize;
+                    let err = (i32::from(stabilised[frame_index].y[idx])
+                        - i32::from(baseline[frame_index].y[idx]))
+                    .abs();
+                    max_ghost_err = max_ghost_err.max(err);
+                }
+            }
+
+            // 1-px moving hair strand positions and their 1-frame-earlier ghost trails.
+            let hair_col = 28 + 3 * t;
+            for row in 84..102_usize {
+                for check_col in [hair_col - 3, hair_col, hair_col + 11, hair_col + 14] {
+                    let idx = row * width as usize + check_col as usize;
+                    let err = (i32::from(stabilised[frame_index].y[idx])
+                        - i32::from(baseline[frame_index].y[idx]))
+                    .abs();
+                    max_ghost_err = max_ghost_err.max(err);
+                }
+            }
+        }
+
+        assert!(
+            max_ghost_err <= 3,
+            "{strength:?}: parallax silhouette / 1-px hair ghosting residual {max_ghost_err} > 3"
         );
     }
 }

@@ -138,21 +138,8 @@ fn map_is_identical_after_a_seek() {
     assert!(seeked.v == streamed.v, "v differs after a seek");
 }
 
-fn plane_diff_stats(lhs: &[u8], rhs: &[u8]) -> (f64, i32) {
-    let mut sum = 0_u64;
-    let mut max_diff = 0_i32;
-
-    for (&left, &right) in lhs.iter().zip(rhs.iter()) {
-        let diff = (i32::from(left) - i32::from(right)).abs();
-        sum += diff as u64;
-        max_diff = max_diff.max(diff);
-    }
-
-    (sum as f64 / lhs.len() as f64, max_diff)
-}
-
 #[test]
-fn stabilised_seek_converges_to_streaming() {
+fn stabilised_seek_matches_streaming_bit_exact() {
     let frame_layout = layout();
     let frames = synthetic_clip(&frame_layout);
     let options = PlaneOptions {
@@ -172,16 +159,58 @@ fn stabilised_seek_converges_to_streaming() {
     let seeking = driver(&options, frame_layout);
     let seeked = request(&seeking, &frames, SEEK_FRAME);
 
-    for (name, lhs, rhs) in [
-        ("Y", seeked.y.as_slice(), streamed.y.as_slice()),
-        ("U", seeked.u.as_slice(), streamed.u.as_slice()),
-        ("V", seeked.v.as_slice(), streamed.v.as_slice()),
-    ] {
-        let (mean_diff, max_diff) = plane_diff_stats(lhs, rhs);
-        assert!(
-            mean_diff < 1.0 && max_diff <= 3,
-            "{name} plane seek divergence too high: mean_abs_diff={mean_diff:.4}, max_abs_diff={max_diff}"
-        );
+    assert_eq!(
+        seeked.y, streamed.y,
+        "Y plane differed between seek and streaming"
+    );
+    assert_eq!(
+        seeked.u, streamed.u,
+        "U plane differed between seek and streaming"
+    );
+    assert_eq!(
+        seeked.v, streamed.v,
+        "V plane differed between seek and streaming"
+    );
+}
+
+#[test]
+fn stabilised_shuffled_driver_matches_streaming_bit_exact() {
+    let frame_layout = layout();
+    let frames = synthetic_clip(&frame_layout);
+    let order = [
+        25_usize, 0, 39, 12, 13, 14, 1, 38, 7, 30, 31, 3, 20, 21, 39, 19, 0, 26,
+    ];
+
+    for strength in [StabilizeStrength::Medium, StabilizeStrength::High] {
+        let options = PlaneOptions {
+            algorithm: Algorithm::Nl4d(Nl4dOptions {
+                stabilize: Some(strength),
+                ..Nl4dOptions::default()
+            }),
+            ..nl4d_options()
+        };
+
+        let linear = driver(&options, frame_layout);
+        let streamed: Vec<Planes> = (0..CLIP_FRAMES)
+            .map(|frame_index| request(&linear, &frames, frame_index))
+            .collect();
+
+        let shuffled = driver(&options, frame_layout);
+        for &frame_index in &order {
+            let got = request(&shuffled, &frames, frame_index);
+            assert_eq!(
+                got.y, streamed[frame_index].y,
+                "{strength:?}: Y diverged in shuffled StreamDriver at frame {frame_index}"
+            );
+            assert_eq!(
+                got.u, streamed[frame_index].u,
+                "{strength:?}: U diverged in shuffled StreamDriver at frame {frame_index}"
+            );
+            assert_eq!(
+                got.v, streamed[frame_index].v,
+                "{strength:?}: V diverged in shuffled StreamDriver at frame {frame_index}"
+            );
+        }
     }
 }
 
