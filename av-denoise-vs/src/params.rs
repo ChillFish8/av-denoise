@@ -15,12 +15,12 @@ use av_denoise::{
     PlaneOptions,
     PrefilterMode,
     Preset,
-    StabilizeStrength,
     Subsampling,
     TuningMode,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
     parse_prefilter,
+    parse_stabilize_strength,
 };
 use vapoursynth::format::{ColorFamily, SampleType};
 
@@ -173,25 +173,6 @@ fn parse_channel_mode(raw: &str) -> Result<ChannelIntent, anyhow::Error> {
     };
 
     Ok(intent)
-}
-
-/// Parses a `stabilize_strength` name.
-fn parse_stabilize_strength(raw: &str) -> Result<Option<StabilizeStrength>, anyhow::Error> {
-    let strength = match raw.to_ascii_lowercase().as_str() {
-        "off" => None,
-        "verylow" => Some(StabilizeStrength::VeryLow),
-        "low" => Some(StabilizeStrength::Low),
-        "medium" => Some(StabilizeStrength::Medium),
-        "high" => Some(StabilizeStrength::High),
-        "veryhigh" => Some(StabilizeStrength::VeryHigh),
-        other => {
-            anyhow::bail!(
-                "unknown stabilize_strength '{other}', expected one of off, verylow, low, medium, high, veryhigh"
-            );
-        },
-    };
-
-    Ok(strength)
 }
 
 /// Rejects a parameter set on an algorithm that never reads it.

@@ -144,7 +144,7 @@ fn stabilised_seek_matches_streaming_bit_exact() {
     let frames = synthetic_clip(&frame_layout);
     let options = PlaneOptions {
         algorithm: Algorithm::Nl4d(Nl4dOptions {
-            stabilize: Some(StabilizeStrength::Medium),
+            stabilize: Some(StabilizeStrength::MEDIUM),
             ..Nl4dOptions::default()
         }),
         ..nl4d_options()
@@ -181,7 +181,7 @@ fn stabilised_shuffled_driver_matches_streaming_bit_exact() {
         25_usize, 0, 39, 12, 13, 14, 1, 38, 7, 30, 31, 3, 20, 21, 39, 19, 0, 26,
     ];
 
-    for strength in [StabilizeStrength::Medium, StabilizeStrength::High] {
+    for strength in [StabilizeStrength::MEDIUM, StabilizeStrength::HIGH] {
         let options = PlaneOptions {
             algorithm: Algorithm::Nl4d(Nl4dOptions {
                 stabilize: Some(strength),
@@ -244,7 +244,7 @@ fn stabilised_seek_after_cut_is_bit_identical() {
 
     let options = PlaneOptions {
         algorithm: Algorithm::Nl4d(Nl4dOptions {
-            stabilize: Some(StabilizeStrength::Medium),
+            stabilize: Some(StabilizeStrength::MEDIUM),
             ..Nl4dOptions::default()
         }),
         ..nl4d_options()
