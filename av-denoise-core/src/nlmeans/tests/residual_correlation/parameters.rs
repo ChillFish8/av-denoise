@@ -63,52 +63,17 @@ fn nlm_residual_correlation_exceeds_input_correlation_and_tracks_window_overlap(
     let clean = vec![base; (width * height) as usize];
     for case in &cases {
         for &(search_radius, temporal_radius) in &configs {
-            let measurement = match case.label {
-                "rho_in=0.00" => {
-                    let sigma = tap_sigma(sigma_pre, 0.0);
-                    measure_flat(
-                        &client,
-                        width,
-                        height,
-                        &clean,
-                        sigma,
-                        |clean, seed| noisy_field_over(clean, width, height, sigma_pre, seed),
-                        search_radius,
-                        temporal_radius,
-                        2,
-                    )
-                },
-                "rho_in=0.32" => {
-                    let sigma = tap_sigma(sigma_pre, 0.125);
-                    measure_flat(
-                        &client,
-                        width,
-                        height,
-                        &clean,
-                        sigma,
-                        |_clean, seed| {
-                            correlated_noisy_frame_with_tap(width, height, base, sigma_pre, seed, 0.125)
-                        },
-                        search_radius,
-                        temporal_radius,
-                        2,
-                    )
-                },
-                _ => {
-                    let sigma = tap_sigma(sigma_pre, 0.25);
-                    measure_flat(
-                        &client,
-                        width,
-                        height,
-                        &clean,
-                        sigma,
-                        |_clean, seed| correlated_noisy_frame(width, height, base, sigma_pre, seed),
-                        search_radius,
-                        temporal_radius,
-                        2,
-                    )
-                },
-            };
+            let measurement = measure_correlation_case(
+                &client,
+                case.label,
+                width,
+                height,
+                &clean,
+                base,
+                sigma_pre,
+                search_radius,
+                temporal_radius,
+            );
 
             eprintln!(
                 "{:<12} {:>6} {:>6} | {:>8.4} {:>8.4} | {:>8.4} {:>8.4} | {:>8.4}",
@@ -313,4 +278,65 @@ fn nlm_residual_correlation_patch_radius_temporal_radius_and_input_correlation()
         "correlated input rho_out_h={:.4} must stay below 1.0",
         correlated_input.rho_out_h
     );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper dispatching one correlation case through measure_flat"
+)]
+fn measure_correlation_case(
+    client: &crate::gpu::GpuClient,
+    label: &str,
+    width: u32,
+    height: u32,
+    clean: &[f32],
+    base: f32,
+    sigma_pre: f32,
+    search_radius: u32,
+    temporal_radius: u32,
+) -> Sample {
+    match label {
+        "rho_in=0.00" => {
+            let sigma = tap_sigma(sigma_pre, 0.0);
+            measure_flat(
+                client,
+                width,
+                height,
+                clean,
+                sigma,
+                |clean, seed| noisy_field_over(clean, width, height, sigma_pre, seed),
+                search_radius,
+                temporal_radius,
+                2,
+            )
+        },
+        "rho_in=0.32" => {
+            let sigma = tap_sigma(sigma_pre, 0.125);
+            measure_flat(
+                client,
+                width,
+                height,
+                clean,
+                sigma,
+                |_clean, seed| correlated_noisy_frame_with_tap(width, height, base, sigma_pre, seed, 0.125),
+                search_radius,
+                temporal_radius,
+                2,
+            )
+        },
+        _ => {
+            let sigma = tap_sigma(sigma_pre, 0.25);
+            measure_flat(
+                client,
+                width,
+                height,
+                clean,
+                sigma,
+                |_clean, seed| correlated_noisy_frame(width, height, base, sigma_pre, seed),
+                search_radius,
+                temporal_radius,
+                2,
+            )
+        },
+    }
 }

@@ -598,6 +598,7 @@ pub(crate) fn fit_scene_calibrated(
     } else {
         None
     };
+
     let (sat_on, hue_on, dc0, chroma_weights, marginal_scale) = match chroma_fit {
         Some(fitted) => fitted,
         None => (false, false, 0.0, Vec::new(), 1.0),

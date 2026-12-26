@@ -283,17 +283,18 @@ fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::Phy
             (physical, properties.device_type)
         })
         .collect();
-    let nth_of_type = |wanted: vk::PhysicalDeviceType, index: usize| {
-        typed
-            .iter()
-            .filter(|(_, device_type)| *device_type == wanted)
-            .nth(index)
-            .map(|(physical, _)| *physical)
-    };
+    select_matching_physical(&typed, selector)
+}
 
+fn select_matching_physical(
+    typed: &[(vk::PhysicalDevice, vk::PhysicalDeviceType)],
+    selector: Device,
+) -> Result<vk::PhysicalDevice, GpuError> {
     let found = match selector {
-        Device::Discrete { index } => nth_of_type(vk::PhysicalDeviceType::DISCRETE_GPU, index),
-        Device::Integrated { index } => nth_of_type(vk::PhysicalDeviceType::INTEGRATED_GPU, index),
+        Device::Discrete { index } => nth_device_of_type(typed, vk::PhysicalDeviceType::DISCRETE_GPU, index),
+        Device::Integrated { index } => {
+            nth_device_of_type(typed, vk::PhysicalDeviceType::INTEGRATED_GPU, index)
+        },
         Device::Default => {
             let preference = [
                 vk::PhysicalDeviceType::DISCRETE_GPU,
@@ -303,7 +304,7 @@ fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::Phy
             ];
             preference
                 .into_iter()
-                .find_map(|device_type| nth_of_type(device_type, 0))
+                .find_map(|device_type| nth_device_of_type(typed, device_type, 0))
         },
         Device::Virtual { .. } | Device::Cpu => {
             let message =
@@ -319,6 +320,18 @@ fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::Phy
     };
 
     Ok(physical)
+}
+
+fn nth_device_of_type(
+    typed: &[(vk::PhysicalDevice, vk::PhysicalDeviceType)],
+    wanted: vk::PhysicalDeviceType,
+    index: usize,
+) -> Option<vk::PhysicalDevice> {
+    typed
+        .iter()
+        .filter(|(_, device_type)| *device_type == wanted)
+        .nth(index)
+        .map(|(physical, _)| *physical)
 }
 
 /// What a physical device reports about the features the shader modules need.

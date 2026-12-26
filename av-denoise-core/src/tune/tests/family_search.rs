@@ -622,20 +622,24 @@ fn collab_micros(variant: CollabVariant) -> u64 {
         Centre::SlidingBox => 0.99,
         Centre::SlidingBoxWide => 0.99,
     };
+
     let batched = match (variant.batched, variant.centre) {
         (false, _) => 1.0,
         (true, Centre::Tiled) => 0.94,
         (true, _) => 1.05,
     };
+
     let groups = match variant.groups {
         4 => 0.995,
         16 => 1.02,
         _ => 1.0,
     };
+
     let walk = match variant.walk {
         Walk::Clipped => 1.0,
         Walk::Uniform => 1.1,
     };
+
     let scale = centre * batched * groups * walk;
 
     (10_000.0 * scale).round() as u64

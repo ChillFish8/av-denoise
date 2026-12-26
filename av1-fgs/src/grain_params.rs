@@ -126,35 +126,8 @@ pub(crate) fn parse_film_grain_params(
     }
 
     let chroma_scaling_from_luma = if seq.mono_chrome { false } else { r.read_bool()? };
-
-    let (num_cb_points, num_cr_points) = if seq.mono_chrome
-        || chroma_scaling_from_luma
-        || (seq.subsampling_x && seq.subsampling_y && num_y_points == 0)
-    {
-        (0u8, 0u8)
-    } else {
-        let num_cb = r.read_bits(4)? as u8;
-        if num_cb > 10 {
-            return Err(Av1FgsError::InvalidBitstream(format!(
-                "num_cb_points {num_cb} exceeds maximum 10"
-            )));
-        }
-        for _ in 0..num_cb {
-            let _val = r.read_bits(8)?;
-            let _scaling = r.read_bits(8)?;
-        }
-        let num_cr = r.read_bits(4)? as u8;
-        if num_cr > 10 {
-            return Err(Av1FgsError::InvalidBitstream(format!(
-                "num_cr_points {num_cr} exceeds maximum 10"
-            )));
-        }
-        for _ in 0..num_cr {
-            let _val = r.read_bits(8)?;
-            let _scaling = r.read_bits(8)?;
-        }
-        (num_cb, num_cr)
-    };
+    let (num_cb_points, num_cr_points) =
+        skip_chroma_scaling_points(r, seq, chroma_scaling_from_luma, num_y_points)?;
 
     let grain_scaling_minus_8 = r.read_bits(2)? as u8;
     let ar_coeff_lag = r.read_bits(2)?;
@@ -317,4 +290,42 @@ pub(crate) fn write_film_grain_params(
 
     writer.write_bool(true); // overlap_flag = 1
     writer.write_bool(!seq.color_range); // clip_to_restricted_range
+}
+
+fn skip_chroma_scaling_points(
+    reader: &mut BitReader<'_>,
+    seq: &SequenceHeader,
+    chroma_scaling_from_luma: bool,
+    num_y_points: u8,
+) -> Result<(u8, u8), Av1FgsError> {
+    if seq.mono_chrome
+        || chroma_scaling_from_luma
+        || (seq.subsampling_x && seq.subsampling_y && num_y_points == 0)
+    {
+        return Ok((0, 0));
+    }
+
+    let num_cb = reader.read_bits(4)? as u8;
+    if num_cb > 10 {
+        return Err(Av1FgsError::InvalidBitstream(format!(
+            "num_cb_points {num_cb} exceeds maximum 10"
+        )));
+    }
+    for _ in 0..num_cb {
+        let _val = reader.read_bits(8)?;
+        let _scaling = reader.read_bits(8)?;
+    }
+
+    let num_cr = reader.read_bits(4)? as u8;
+    if num_cr > 10 {
+        return Err(Av1FgsError::InvalidBitstream(format!(
+            "num_cr_points {num_cr} exceeds maximum 10"
+        )));
+    }
+    for _ in 0..num_cr {
+        let _val = reader.read_bits(8)?;
+        let _scaling = reader.read_bits(8)?;
+    }
+
+    Ok((num_cb, num_cr))
 }

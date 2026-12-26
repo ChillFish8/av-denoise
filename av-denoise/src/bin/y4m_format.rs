@@ -35,15 +35,15 @@ pub fn subsampling_to_y4m(
     depth: Depth,
     siting: ChromaSiting,
 ) -> Result<y4m::Colorspace, anyhow::Error> {
+    if depth == Depth::Float {
+        anyhow::bail!(FLOAT_UNSUPPORTED);
+    }
+    if depth == Depth::Sixteen {
+        anyhow::bail!(SIXTEEN_UNSUPPORTED);
+    }
+
     let colorspace = match (subsampling, depth) {
-        (_, Depth::Float) => anyhow::bail!(FLOAT_UNSUPPORTED),
-        (_, Depth::Sixteen) => anyhow::bail!(SIXTEEN_UNSUPPORTED),
-        (Subsampling::Yuv420, Depth::Eight) => match siting {
-            ChromaSiting::Left => y4m::Colorspace::C420mpeg2,
-            ChromaSiting::Center => y4m::Colorspace::C420jpeg,
-            ChromaSiting::TopLeft => y4m::Colorspace::C420paldv,
-            ChromaSiting::Unknown => y4m::Colorspace::C420,
-        },
+        (Subsampling::Yuv420, Depth::Eight) => yuv420_eight_colorspace(siting),
         (Subsampling::Yuv420, Depth::Ten) => y4m::Colorspace::C420p10,
         (Subsampling::Yuv420, Depth::Twelve) => y4m::Colorspace::C420p12,
         (Subsampling::Yuv422, Depth::Eight) => y4m::Colorspace::C422,
@@ -52,9 +52,19 @@ pub fn subsampling_to_y4m(
         (Subsampling::Yuv444, Depth::Eight) => y4m::Colorspace::C444,
         (Subsampling::Yuv444, Depth::Ten) => y4m::Colorspace::C444p10,
         (Subsampling::Yuv444, Depth::Twelve) => y4m::Colorspace::C444p12,
+        (_, Depth::Float | Depth::Sixteen) => unreachable!("checked above"),
     };
 
     Ok(colorspace)
+}
+
+fn yuv420_eight_colorspace(siting: ChromaSiting) -> y4m::Colorspace {
+    match siting {
+        ChromaSiting::Left => y4m::Colorspace::C420mpeg2,
+        ChromaSiting::Center => y4m::Colorspace::C420jpeg,
+        ChromaSiting::TopLeft => y4m::Colorspace::C420paldv,
+        ChromaSiting::Unknown => y4m::Colorspace::C420,
+    }
 }
 
 /// Maps a [y4m::Colorspace] back onto a [Subsampling] and [Depth].

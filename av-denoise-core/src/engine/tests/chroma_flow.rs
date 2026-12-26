@@ -69,7 +69,14 @@ fn ar1_noise(width: usize, height: usize, sigma: f32, rho: f32, seed: u32) -> Ve
 }
 
 fn encode_plane(samples: &[f32], format: SampleFormat, chroma: bool) -> Vec<u8> {
-    let mut bytes = match format {
+    let mut bytes = encode_plane_raw(samples, format, chroma);
+    let padded_len = (bytes.len() + 3) & !3;
+    bytes.resize(padded_len, 0);
+    bytes
+}
+
+fn encode_plane_raw(samples: &[f32], format: SampleFormat, chroma: bool) -> Vec<u8> {
+    match format {
         SampleFormat::U8 => samples
             .iter()
             .map(|&value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -90,10 +97,7 @@ fn encode_plane(samples: &[f32], format: SampleFormat, chroma: bool) -> Vec<u8> 
                 .collect();
             bytemuck::cast_slice(&encoded).to_vec()
         },
-    };
-    let padded_len = (bytes.len() + 3) & !3;
-    bytes.resize(padded_len, 0);
-    bytes
+    }
 }
 
 fn upload_bytes(client: &GpuClient, planes: &[Vec<u8>]) -> Vec<GpuBuffer> {

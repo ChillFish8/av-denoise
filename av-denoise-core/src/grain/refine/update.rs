@@ -355,20 +355,8 @@ pub(super) fn compute_scalar_error_curves(
     } else {
         meas_luma.map_or(0.0, |ml| curve_rms_rel(target_luma, ml, populated_luma))
     };
-    let rms_cbcr = match (target_chroma, meas_chroma) {
-        (Some(tc), Some(mc)) => {
-            let mut sum = 0.0;
-            let mut count = 0.0;
-            for p in 0..CHROMA_PLANES {
-                if chroma_active[p] {
-                    sum += curve_rms_rel(&tc[p], &mc[p], &populated_chroma[p]);
-                    count += 1.0;
-                }
-            }
-            if count > 0.0 { sum / count } else { 0.0 }
-        },
-        _ => 0.0,
-    };
+
+    let rms_cbcr = chroma_curve_rms_rel(chroma_active, target_chroma, meas_chroma, populated_chroma);
     let lsd_y_val = if luma_absent { 0.0 } else { lsd_y.unwrap_or(0.0) };
     let mut lsd_c_sum = 0.0;
     let mut lsd_c_cnt = 0.0;
@@ -527,50 +515,21 @@ pub(super) fn update_scaling_curve(
         if !populated[k] {
             continue;
         }
-        let t = target[k];
-        let m = meas[k];
-        let c = cmd[k];
-        let e = eff[k];
-
-        let updated = if (c == 0.0 || e == 0.0) && m < t {
-            // Zero-trap recovery directly from variance deficit.
-            (ZERO_TRAP_ALPHA * step_scale) * (t * t - m * m).max(0.0).sqrt()
-        } else if pass >= 2
-            && ar_lsd_cmd <= SECANT_MAX_AR_LSD
-            && let (Some(pe), Some(pm)) = (prev_eff, prev_meas)
-            && ((e - pe[k]).abs() / e.max(pe[k]).max(SIGMA_FLOOR)) >= SECANT_MIN_REL_STEP
-        {
-            let denom = e * e - pe[k] * pe[k];
-            let g2 = if denom.abs() > 1e-18 {
-                (m * m - pm[k] * pm[k]) / denom
-            } else {
-                f64::NAN
-            };
-            if g2.is_finite() && (SECANT_GAIN_MIN..=SECANT_GAIN_MAX).contains(&g2) {
-                let base2 = (m * m - g2 * e * e).max(0.0);
-                let cmd_star = ((t * t - base2).max(0.0) / g2).sqrt();
-                let beta = SECANT_BETA * step_scale;
-                let blended = ((1.0 - beta) * e + beta * cmd_star).clamp(0.0, 2.5 * t);
-                if cmd_star == 0.0 && blended < 0.5 * SIGMA_FLOOR {
-                    0.0
-                } else {
-                    blended
-                }
-            } else {
-                damped_ratio_update(c, t, m, FALLBACK_ALPHA * step_scale)
-            }
-        } else {
-            let alpha = if pass == 1 {
-                PASS1_ALPHA * step_scale
-            } else {
-                FALLBACK_ALPHA * step_scale
-            };
-            damped_ratio_update(c, t, m, alpha)
-        };
+        let updated = compute_knot_secant_update(
+            pass,
+            target[k],
+            cmd[k],
+            eff[k],
+            meas[k],
+            prev_eff.map(|prev| prev[k]),
+            prev_meas.map(|prev| prev[k]),
+            ar_lsd_cmd,
+            step_scale,
+        );
 
         next[k] = updated;
-        if c > 1e-5 {
-            ratios.push(updated / c);
+        if cmd[k] > 1e-5 {
+            ratios.push(updated / cmd[k]);
         }
     }
 
@@ -706,4 +665,78 @@ pub(super) fn make_fitted_entry(
         points,
         chroma: Some([make_chroma_plane(0), make_chroma_plane(1)]),
     }
+}
+
+fn chroma_curve_rms_rel(
+    chroma_active: [bool; CHROMA_PLANES],
+    target_chroma: Option<&[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+    meas_chroma: Option<&[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
+    populated_chroma: &[[bool; CURVE_KNOTS]; CHROMA_PLANES],
+) -> f64 {
+    let (Some(target_c), Some(meas_c)) = (target_chroma, meas_chroma) else {
+        return 0.0;
+    };
+
+    let mut sum = 0.0;
+    let mut count = 0.0;
+    for plane in 0..CHROMA_PLANES {
+        if chroma_active[plane] {
+            sum += curve_rms_rel(&target_c[plane], &meas_c[plane], &populated_chroma[plane]);
+            count += 1.0;
+        }
+    }
+    if count > 0.0 { sum / count } else { 0.0 }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "computes a single knot update with zero-trap recovery and variance-secant fallback"
+)]
+fn compute_knot_secant_update(
+    pass: u32,
+    target_sigma: f64,
+    cmd_sigma: f64,
+    eff_sigma: f64,
+    meas_sigma: f64,
+    prev_eff_sigma: Option<f64>,
+    prev_meas_sigma: Option<f64>,
+    ar_lsd_cmd: f64,
+    step_scale: f64,
+) -> f64 {
+    if (cmd_sigma == 0.0 || eff_sigma == 0.0) && meas_sigma < target_sigma {
+        // Zero-trap recovery directly from variance deficit.
+        let deficit = (target_sigma * target_sigma - meas_sigma * meas_sigma).max(0.0);
+        return (ZERO_TRAP_ALPHA * step_scale) * deficit.sqrt();
+    }
+
+    if pass >= 2
+        && ar_lsd_cmd <= SECANT_MAX_AR_LSD
+        && let (Some(prev_eff), Some(prev_meas)) = (prev_eff_sigma, prev_meas_sigma)
+        && ((eff_sigma - prev_eff).abs() / eff_sigma.max(prev_eff).max(SIGMA_FLOOR)) >= SECANT_MIN_REL_STEP
+    {
+        let denom = eff_sigma * eff_sigma - prev_eff * prev_eff;
+        let g2 = if denom.abs() > 1e-18 {
+            (meas_sigma * meas_sigma - prev_meas * prev_meas) / denom
+        } else {
+            f64::NAN
+        };
+        if g2.is_finite() && (SECANT_GAIN_MIN..=SECANT_GAIN_MAX).contains(&g2) {
+            let base2 = (meas_sigma * meas_sigma - g2 * eff_sigma * eff_sigma).max(0.0);
+            let cmd_star = ((target_sigma * target_sigma - base2).max(0.0) / g2).sqrt();
+            let beta = SECANT_BETA * step_scale;
+            let blended = ((1.0 - beta) * eff_sigma + beta * cmd_star).clamp(0.0, 2.5 * target_sigma);
+            if cmd_star == 0.0 && blended < 0.5 * SIGMA_FLOOR {
+                return 0.0;
+            }
+            return blended;
+        }
+        return damped_ratio_update(cmd_sigma, target_sigma, meas_sigma, FALLBACK_ALPHA * step_scale);
+    }
+
+    let alpha = if pass == 1 {
+        PASS1_ALPHA * step_scale
+    } else {
+        FALLBACK_ALPHA * step_scale
+    };
+    damped_ratio_update(cmd_sigma, target_sigma, meas_sigma, alpha)
 }

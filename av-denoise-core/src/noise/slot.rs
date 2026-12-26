@@ -366,34 +366,7 @@ fn dispatch_block_derive(
     let scale = immerkaer_sigma_scale();
     let push = [scale.to_bits()];
 
-    let immerkaer = &scratch.immerkaer;
-    let dummy = client.dummy_buffer().whole();
-    let bindings = match (scratch.sample.as_ref(), views.records) {
-        (Some(sample), Some(records)) => [
-            views.partials,
-            records,
-            sample.block_values.whole(),
-            sample.block_flags.whole(),
-            immerkaer.keys().whole(),
-            immerkaer.tags().whole(),
-            immerkaer.histogram().whole(),
-            immerkaer.state().whole(),
-            sample.batch.histogram().whole(),
-            sample.batch.state().whole(),
-        ],
-        _ => [
-            views.partials,
-            dummy,
-            dummy,
-            dummy,
-            immerkaer.keys().whole(),
-            immerkaer.tags().whole(),
-            immerkaer.histogram().whole(),
-            immerkaer.state().whole(),
-            dummy,
-            dummy,
-        ],
-    };
+    let bindings = derive_bindings(client, scratch, views);
     let launch = Launch {
         kernel: &NOISE_BLOCK_DERIVE,
         spec: &spec,
@@ -404,6 +377,42 @@ fn dispatch_block_derive(
     client.dispatch(&launch)?;
 
     Ok(1)
+}
+
+fn derive_bindings<'a>(
+    client: &'a GpuClient,
+    scratch: &'a ReadingScratch,
+    views: ReadingViews<'a>,
+) -> [BufferRange<'a>; 10] {
+    let immerkaer = &scratch.immerkaer;
+    let dummy = client.dummy_buffer().whole();
+    if let (Some(sample), Some(records)) = (scratch.sample.as_ref(), views.records) {
+        return [
+            views.partials,
+            records,
+            sample.block_values.whole(),
+            sample.block_flags.whole(),
+            immerkaer.keys().whole(),
+            immerkaer.tags().whole(),
+            immerkaer.histogram().whole(),
+            immerkaer.state().whole(),
+            sample.batch.histogram().whole(),
+            sample.batch.state().whole(),
+        ];
+    }
+
+    [
+        views.partials,
+        dummy,
+        dummy,
+        dummy,
+        immerkaer.keys().whole(),
+        immerkaer.tags().whole(),
+        immerkaer.histogram().whole(),
+        immerkaer.state().whole(),
+        dummy,
+        dummy,
+    ]
 }
 
 /// Queues the outlier ceiling and the sample batch's lanes, returning how many launches that took.

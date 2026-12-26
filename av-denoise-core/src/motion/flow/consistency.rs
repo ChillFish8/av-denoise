@@ -78,6 +78,7 @@ pub(crate) fn run_fb_consistency_and_cut(
     } else {
         placeholder
     };
+
     let curr_chroma = if has_chroma {
         curr_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
     } else {

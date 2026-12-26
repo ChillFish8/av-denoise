@@ -168,6 +168,7 @@ fn usable_cache(path: &Path, cache: IndexCache) -> IndexCache {
         IndexCache::BesideSource => path.parent().map(Path::to_path_buf).unwrap_or_default(),
         IndexCache::Directory(directory) => directory.clone(),
     };
+
     let directory = if directory.as_os_str().is_empty() {
         PathBuf::from(".")
     } else {

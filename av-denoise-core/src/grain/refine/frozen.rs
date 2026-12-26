@@ -51,29 +51,7 @@ impl ClosedLoopFitter {
             unit.luma_weights
         };
 
-        let next_chroma_w = if let (Some(target_c), Some(cmd_c), Some(cur_cw), Some(target_cs)) = (
-            unit.target_chroma,
-            unit.cmd_chroma,
-            unit.chroma_weights,
-            unit.target_chroma_spec.as_ref(),
-        ) {
-            let mut updated = cur_cw;
-            for p in 0..CHROMA_PLANES {
-                if !unit.chroma_active[p] {
-                    continue;
-                }
-                let c_active = curve_median_val(&cmd_c[p]) >= 0.25 * curve_median_val(&target_c[p]);
-                if c_active
-                    && let Some(meas_spec) = chroma_meas_spec[p]
-                    && let Some(w) = spectral_ratio_ar_update(&cur_cw[p], &target_cs[p], meas_spec, eta)
-                {
-                    updated[p] = w;
-                }
-            }
-            Some(updated)
-        } else {
-            None
-        };
+        let next_chroma_w = update_unit_chroma_weights(unit, chroma_meas_spec, eta);
 
         let luma_t = curve_targets(&unit.cmd_luma);
         let reconciled = if let (Some(cw), Some(cmd_c)) = (next_chroma_w, unit.cmd_chroma) {
@@ -244,28 +222,15 @@ impl ClosedLoopFitter {
             run_state.luma_weights
         };
 
-        let next_chroma_w = if has_chroma
-            && let (Some(cur_cw), Some(target_cs)) =
-                (run_state.chroma_weights, run_state.target_chroma_spec.as_ref())
-        {
-            let mut updated = cur_cw;
-            for p in 0..CHROMA_PLANES {
-                if any_chroma_active[p]
-                    && let Some(rec) = pooled_chroma_acc[p]
-                        .as_ref()
-                        .cloned()
-                        .or_else(|| pooled_record(&pooled_chroma[p], &self.edges))
-                    && let Some(meas_spec) = spectrum_from_record(&rec)
-                    && log_spectral_distance(&meas_spec, &target_cs[p]) > AR_LSD_TOL
-                    && let Some(w) = spectral_ratio_ar_update(&cur_cw[p], &target_cs[p], &meas_spec, eta)
-                {
-                    updated[p] = w;
-                }
-            }
-            Some(updated)
-        } else {
-            run_state.chroma_weights
-        };
+        let next_chroma_w = update_frozen_chroma_weights(
+            has_chroma,
+            &run_state,
+            any_chroma_active,
+            &pooled_chroma_acc,
+            &pooled_chroma,
+            &self.edges,
+            eta,
+        );
 
         let luma_t = curve_targets(&max_luma_cmd);
         let reconciled = if has_chroma && let Some(cw) = next_chroma_w {
@@ -433,26 +398,13 @@ impl ClosedLoopFitter {
             run_state.luma_weights
         };
 
-        let next_chroma_w = if has_chroma
-            && let (Some(cur_cw), Some(target_cs)) =
-                (run_state.chroma_weights, run_state.target_chroma_spec.as_ref())
-        {
-            let mut updated = cur_cw;
-            for p in 0..CHROMA_PLANES {
-                if chroma_weight_sum[p] >= MIN_AR_PIXELS {
-                    let cov = chroma_cov_sum[p].map(|val| val / chroma_weight_sum[p]);
-                    if let Some(meas_spec) = spectrum_from_unbiased_autocov(&cov)
-                        && log_spectral_distance(&meas_spec, &target_cs[p]) > AR_LSD_TOL
-                        && let Some(w) = spectral_ratio_ar_update(&cur_cw[p], &target_cs[p], &meas_spec, eta)
-                    {
-                        updated[p] = w;
-                    }
-                }
-            }
-            Some(updated)
-        } else {
-            run_state.chroma_weights
-        };
+        let next_chroma_w = update_frozen_diff_chroma_weights(
+            has_chroma,
+            &run_state,
+            &chroma_cov_sum,
+            &chroma_weight_sum,
+            eta,
+        );
 
         let luma_t = curve_targets(&max_luma_cmd);
         let reconciled = if has_chroma && let Some(cw) = next_chroma_w {
@@ -576,4 +528,106 @@ impl ClosedLoopFitter {
             .calmest(coeffs, ar_shift, grain_scale_shift, &[], chroma_mask, scorer)?
             .expect("FGSE_SEEDS is non-empty"))
     }
+}
+
+fn update_unit_chroma_weights(
+    unit: &super::TargetUnit,
+    chroma_meas_spec: [Option<&[f64]>; CHROMA_PLANES],
+    eta: f64,
+) -> Option<[[f64; AR_COEFFS]; CHROMA_PLANES]> {
+    let (Some(target_c), Some(cmd_c), Some(cur_cw), Some(target_cs)) = (
+        unit.target_chroma,
+        unit.cmd_chroma,
+        unit.chroma_weights,
+        unit.target_chroma_spec.as_ref(),
+    ) else {
+        return None;
+    };
+
+    let mut updated = cur_cw;
+    for plane in 0..CHROMA_PLANES {
+        if !unit.chroma_active[plane] {
+            continue;
+        }
+        let chroma_active = curve_median_val(&cmd_c[plane]) >= 0.25 * curve_median_val(&target_c[plane]);
+        if chroma_active
+            && let Some(meas_spec) = chroma_meas_spec[plane]
+            && let Some(weights) = spectral_ratio_ar_update(&cur_cw[plane], &target_cs[plane], meas_spec, eta)
+        {
+            updated[plane] = weights;
+        }
+    }
+    Some(updated)
+}
+
+fn update_frozen_chroma_weights(
+    has_chroma: bool,
+    run_state: &super::FrozenRunState,
+    any_chroma_active: [bool; CHROMA_PLANES],
+    pooled_chroma_acc: &[Option<Vec<f64>>; CHROMA_PLANES],
+    pooled_chroma: &[TableSums; CHROMA_PLANES],
+    edges: &[f32],
+    eta: f64,
+) -> Option<[[f64; AR_COEFFS]; CHROMA_PLANES]> {
+    if !has_chroma {
+        return run_state.chroma_weights;
+    }
+
+    let (Some(cur_cw), Some(target_cs)) = (run_state.chroma_weights, run_state.target_chroma_spec.as_ref())
+    else {
+        return run_state.chroma_weights;
+    };
+
+    let mut updated = cur_cw;
+    for plane in 0..CHROMA_PLANES {
+        if !any_chroma_active[plane] {
+            continue;
+        }
+        let record = pooled_chroma_acc[plane]
+            .as_ref()
+            .cloned()
+            .or_else(|| pooled_record(&pooled_chroma[plane], edges));
+        if let Some(rec) = record
+            && let Some(meas_spec) = spectrum_from_record(&rec)
+            && log_spectral_distance(&meas_spec, &target_cs[plane]) > AR_LSD_TOL
+            && let Some(weights) =
+                spectral_ratio_ar_update(&cur_cw[plane], &target_cs[plane], &meas_spec, eta)
+        {
+            updated[plane] = weights;
+        }
+    }
+    Some(updated)
+}
+
+fn update_frozen_diff_chroma_weights(
+    has_chroma: bool,
+    run_state: &super::FrozenRunState,
+    chroma_cov_sum: &[[f64; LAG_COUNT]; CHROMA_PLANES],
+    chroma_weight_sum: &[f64; CHROMA_PLANES],
+    eta: f64,
+) -> Option<[[f64; AR_COEFFS]; CHROMA_PLANES]> {
+    if !has_chroma {
+        return run_state.chroma_weights;
+    }
+
+    let (Some(cur_cw), Some(target_cs)) = (run_state.chroma_weights, run_state.target_chroma_spec.as_ref())
+    else {
+        return run_state.chroma_weights;
+    };
+
+    let mut updated = cur_cw;
+    for plane in 0..CHROMA_PLANES {
+        if chroma_weight_sum[plane] < MIN_AR_PIXELS {
+            continue;
+        }
+        let cov = chroma_cov_sum[plane].map(|val| val / chroma_weight_sum[plane]);
+        if let Some(meas_spec) = spectrum_from_unbiased_autocov(&cov)
+            && log_spectral_distance(&meas_spec, &target_cs[plane]) > AR_LSD_TOL
+            && let Some(weights) =
+                spectral_ratio_ar_update(&cur_cw[plane], &target_cs[plane], &meas_spec, eta)
+        {
+            updated[plane] = weights;
+        }
+    }
+    Some(updated)
 }

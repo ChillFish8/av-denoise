@@ -106,40 +106,41 @@ pub(crate) fn chroma_entries(
     subsampling: Subsampling,
 ) -> Result<ChromaEntries, GpuError> {
     let (covers_x, covers_y) = covers(luma, chroma, subsampling);
-    let shift_x = subsampling.shift_x;
-    let shift_y = subsampling.shift_y;
+    select_chroma_entries(covers_x, covers_y, subsampling.shift_x, subsampling.shift_y)
+}
 
-    let (fields, confidence, subpixel) = match (covers_x, covers_y, shift_x, shift_y) {
-        (1, 1, 0, 0) => (
-            &MC_MAP_LUMA_FIELDS_YUV444,
-            &MC_MAP_LUMA_CONFIDENCE_YUV444,
-            &MC_MAP_LUMA_SUBPIXEL_YUV444,
-        ),
-        (3, 1, 1, 0) => (
-            &MC_MAP_LUMA_FIELDS_YUV422,
-            &MC_MAP_LUMA_CONFIDENCE_YUV422,
-            &MC_MAP_LUMA_SUBPIXEL_YUV422,
-        ),
-        (3, 3, 1, 1) => (
-            &MC_MAP_LUMA_FIELDS_YUV420,
-            &MC_MAP_LUMA_CONFIDENCE_YUV420,
-            &MC_MAP_LUMA_SUBPIXEL_YUV420,
-        ),
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+fn select_chroma_entries(
+    covers_x: u32,
+    covers_y: u32,
+    shift_x: u32,
+    shift_y: u32,
+) -> Result<ChromaEntries, GpuError> {
+    match (covers_x, covers_y, shift_x, shift_y) {
+        (1, 1, 0, 0) => Ok(ChromaEntries {
+            fields: &MC_MAP_LUMA_FIELDS_YUV444,
+            confidence: &MC_MAP_LUMA_CONFIDENCE_YUV444,
+            subpixel: &MC_MAP_LUMA_SUBPIXEL_YUV444,
+        }),
+        (3, 1, 1, 0) => Ok(ChromaEntries {
+            fields: &MC_MAP_LUMA_FIELDS_YUV422,
+            confidence: &MC_MAP_LUMA_CONFIDENCE_YUV422,
+            subpixel: &MC_MAP_LUMA_SUBPIXEL_YUV422,
+        }),
+        (3, 3, 1, 1) => Ok(ChromaEntries {
+            fields: &MC_MAP_LUMA_FIELDS_YUV420,
+            confidence: &MC_MAP_LUMA_CONFIDENCE_YUV420,
+            subpixel: &MC_MAP_LUMA_SUBPIXEL_YUV420,
+        }),
         _ => {
             let footprint = format!("{covers_x} by {covers_y} luma blocks");
             let variant = format!("{footprint} at shifts {shift_x} and {shift_y}");
-            return Err(GpuError::MissingVariant {
+            Err(GpuError::MissingVariant {
                 name: "mc_map_luma",
                 variant,
-            });
+            })
         },
-    };
-
-    Ok(ChromaEntries {
-        fields,
-        confidence,
-        subpixel,
-    })
+    }
 }
 
 /// The spec constants both maps take, the luma grid then the chroma grid.

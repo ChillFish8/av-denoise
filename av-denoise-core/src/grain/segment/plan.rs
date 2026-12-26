@@ -29,6 +29,7 @@ use crate::grain::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, CURVE_LUMA_KNO
 use crate::grain::fit::{finest_scaling_shift, scaling_peak, scaling_points, scaling_points_at};
 use crate::grain::guard::reconcile_ar_and_shift;
 use crate::grain::modes::{GrainMode, GrainRun};
+use crate::grain::refine::pick_calmest_seed;
 use crate::grain::repeat::{SeedScorer, SeedScores};
 use crate::grain::seeds::SeedSigmas;
 use crate::grain::table::FitOptions;
@@ -403,46 +404,18 @@ pub(super) fn frozen_group_seed(
         return Ok(seed);
     }
 
-    let seed = if let Some(seed) = scores.calmest(
+    let seed = pick_calmest_seed(
         &plan.ar_coeffs,
         plan.ar_shift,
         plan.grain_scale_shift,
         taken,
+        last_seed,
         chroma_pass_mask,
+        scores,
         scorer,
-    )? {
-        seed
-    } else {
-        taken.clear();
-        if let Some(prev) = *last_seed {
-            taken.push(prev);
-        }
-        match scores.calmest(
-            &plan.ar_coeffs,
-            plan.ar_shift,
-            plan.grain_scale_shift,
-            taken,
-            chroma_pass_mask,
-            scorer,
-        )? {
-            Some(seed) => seed,
-            None => scores
-                .calmest(
-                    &plan.ar_coeffs,
-                    plan.ar_shift,
-                    plan.grain_scale_shift,
-                    &[],
-                    chroma_pass_mask,
-                    scorer,
-                )?
-                .expect("the seed list has seeds"),
-        }
-    };
+    )?;
 
-    taken.push(seed);
-    *last_seed = Some(seed);
     held.insert(key, seed);
-
     Ok(seed)
 }
 

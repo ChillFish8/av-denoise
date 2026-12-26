@@ -167,46 +167,68 @@ fn banded_pooled_reference(
 
     let mut result = *group;
     let mut retained = 0.0_f32;
-    for sub in 0..SIDE {
-        for member in 0..k_use {
-            for col in 0..SIDE {
-                let is_dc = sub == 0 && col == 0;
-                let keep = if is_dc {
-                    let dc_bar = dc_lambda * bands[0] * variance(sub, member, col).sqrt();
-                    let own = group[sub][member][col].abs() >= dc_bar;
-                    own || member == 0
-                } else {
-                    let mut sum = energy(sub, member, col);
-                    let mut count = 1.0_f32;
-                    let neighbours = [
-                        (sub as i32, col as i32 - 1),
-                        (sub as i32, col as i32 + 1),
-                        (sub as i32 - 1, col as i32),
-                        (sub as i32 + 1, col as i32),
-                    ];
-                    for (row, neighbour_col) in neighbours {
-                        let in_range =
-                            (0..SIDE as i32).contains(&row) && (0..SIDE as i32).contains(&neighbour_col);
-                        let is_neighbour_dc = row == 0 && neighbour_col == 0;
-                        if in_range && !is_neighbour_dc {
-                            sum += energy(row as usize, member, neighbour_col as usize);
-                            count += 1.0;
-                        }
-                    }
-
-                    sum >= threshold * threshold * count
-                };
+    for (sub, sub_plane) in result.iter_mut().enumerate() {
+        for (member, row) in sub_plane.iter_mut().enumerate().take(k_use) {
+            for (col, coeff) in row.iter_mut().enumerate() {
+                let keep = should_keep_coeff(
+                    group, sub, member, col, dc_lambda, bands[0], threshold, &variance, &energy,
+                );
 
                 if keep {
                     retained += variance(sub, member, col);
                 } else {
-                    result[sub][member][col] = 0.0;
+                    *coeff = 0.0;
                 }
             }
         }
     }
 
     (result, retained)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reference test helper evaluating collaborative shrinkage keep predicate"
+)]
+fn should_keep_coeff<V, E>(
+    group: &Group,
+    sub: usize,
+    member: usize,
+    col: usize,
+    dc_lambda: f32,
+    dc_band: f32,
+    threshold: f32,
+    variance: &V,
+    energy: &E,
+) -> bool
+where
+    V: Fn(usize, usize, usize) -> f32,
+    E: Fn(usize, usize, usize) -> f32,
+{
+    if sub == 0 && col == 0 {
+        let dc_bar = dc_lambda * dc_band * variance(sub, member, col).sqrt();
+        let own = group[sub][member][col].abs() >= dc_bar;
+        return own || member == 0;
+    }
+
+    let mut sum = energy(sub, member, col);
+    let mut count = 1.0_f32;
+    let neighbours = [
+        (sub as i32, col as i32 - 1),
+        (sub as i32, col as i32 + 1),
+        (sub as i32 - 1, col as i32),
+        (sub as i32 + 1, col as i32),
+    ];
+    for (row, neighbour_col) in neighbours {
+        let in_range = (0..SIDE as i32).contains(&row) && (0..SIDE as i32).contains(&neighbour_col);
+        let is_neighbour_dc = row == 0 && neighbour_col == 0;
+        if in_range && !is_neighbour_dc {
+            sum += energy(row as usize, member, neighbour_col as usize);
+            count += 1.0;
+        }
+    }
+
+    sum >= threshold * threshold * count
 }
 
 #[expect(

@@ -534,20 +534,7 @@ pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
             continue;
         }
 
-        let inject_seq = if tu_idx == spans[span_idx].start_tu {
-            // Reset reference slots at each closed-GOP span boundary.
-            refs = RefSlots::new();
-            let has_seq = obus
-                .iter()
-                .any(|obu| obu.header.obu_type == ObuType::SequenceHeader);
-            if has_seq || spans[span_idx].patched_seq_obu.is_empty() {
-                None
-            } else {
-                Some(spans[span_idx].patched_seq_obu)
-            }
-        } else {
-            None
-        };
+        let inject_seq = resolve_span_seq_injection(tu_idx, &spans[span_idx], &obus, &mut refs);
 
         out_tu.clear();
         rewrite_tu_obus(
@@ -718,4 +705,25 @@ fn rewrite_tu_obus(
     }
 
     Ok(())
+}
+
+fn resolve_span_seq_injection<'a>(
+    tu_idx: usize,
+    span: &GopSpan<'a>,
+    obus: &[ObuSlice<'_>],
+    refs: &mut RefSlots,
+) -> Option<&'a [u8]> {
+    if tu_idx != span.start_tu {
+        return None;
+    }
+
+    // Reset reference slots at each closed-GOP span boundary.
+    *refs = RefSlots::new();
+    let has_seq = obus
+        .iter()
+        .any(|obu| obu.header.obu_type == ObuType::SequenceHeader);
+    if has_seq || span.patched_seq_obu.is_empty() {
+        return None;
+    }
+    Some(span.patched_seq_obu)
 }

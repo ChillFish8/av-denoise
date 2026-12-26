@@ -9,7 +9,7 @@ use super::compose::{
 use super::consistency::run_fb_consistency_and_cut;
 #[cfg(test)]
 use super::constants::PAIR_FLAG_CUT;
-use super::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
+use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame};
 use super::params::FlowParams;
 use super::patchmatch::{PatchMatchScratch, run_patchmatch};
 use super::repeat::{RepeatScratch, run_repeat_check};
@@ -213,28 +213,7 @@ impl FlowPass {
                 &self.placeholder,
             )?;
 
-            let smooth_in = if self.subpixel_enabled {
-                let ic_out = if std::ptr::eq(pm_out, &self.pm_scratch.ping) {
-                    &self.pm_scratch.pong
-                } else {
-                    &self.pm_scratch.ping
-                };
-                run_ic_subpixel(
-                    client,
-                    prev_guide,
-                    curr_guide,
-                    &self.guide_layout,
-                    pm_out,
-                    ic_out,
-                    &self.ic_active,
-                    self.pm_scratch.dir_stride_words(),
-                    &self.repeat_scratch,
-                    &self.params,
-                )?;
-                ic_out
-            } else {
-                pm_out
-            };
+            let smooth_in = self.maybe_run_ic_subpixel(client, prev_guide, curr_guide, pm_out)?;
 
             run_edge_aware_smooth(
                 client,
@@ -375,6 +354,37 @@ impl FlowPass {
             None,
             offset_mode,
         )
+    }
+
+    fn maybe_run_ic_subpixel<'a>(
+        &'a self,
+        client: &GpuClient,
+        prev_guide: &GuideFrame,
+        curr_guide: &GuideFrame,
+        pm_out: &'a GpuBuffer,
+    ) -> Result<&'a GpuBuffer, GpuError> {
+        if !self.subpixel_enabled {
+            return Ok(pm_out);
+        }
+
+        let ic_out = if std::ptr::eq(pm_out, &self.pm_scratch.ping) {
+            &self.pm_scratch.pong
+        } else {
+            &self.pm_scratch.ping
+        };
+        run_ic_subpixel(
+            client,
+            prev_guide,
+            curr_guide,
+            &self.guide_layout,
+            pm_out,
+            ic_out,
+            &self.ic_active,
+            self.pm_scratch.dir_stride_words(),
+            &self.repeat_scratch,
+            &self.params,
+        )?;
+        Ok(ic_out)
     }
 
     /// Composes scene-reading lags (typically `[-2, -1, 1, 2]`) into a depth-1 [ComposedSceneLags].

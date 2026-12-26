@@ -153,18 +153,11 @@ impl SequenceHeader {
                 if seq_level_idx > 7 {
                     let _seq_tier = reader.read_bool()?;
                 }
-                let dm_present = if decoder_model_info_present_flag {
-                    let present = reader.read_bool()?;
-                    if present {
-                        let delay_bits = buffer_delay_length_minus_1 + 1;
-                        let _decoder_buffer_delay = reader.read_bits(delay_bits)?;
-                        let _encoder_buffer_delay = reader.read_bits(delay_bits)?;
-                        let _low_delay_mode_flag = reader.read_bool()?;
-                    }
-                    present
-                } else {
-                    false
-                };
+                let dm_present = read_decoder_model_present(
+                    &mut reader,
+                    decoder_model_info_present_flag,
+                    buffer_delay_length_minus_1,
+                )?;
                 decoder_model_present_for_this_op.push(dm_present);
 
                 if initial_display_delay_present_flag && reader.read_bool()? {
@@ -199,59 +192,7 @@ impl SequenceHeader {
         let enable_cdef = reader.read_bool()?;
         let enable_restoration = reader.read_bool()?;
 
-        // AV1 §5.5.2 color_config()
-        let high_bitdepth = reader.read_bool()?;
-        let bit_depth = if seq_profile == 2 && high_bitdepth {
-            if reader.read_bool()? { 12 } else { 10 }
-        } else if high_bitdepth {
-            10
-        } else {
-            8
-        };
-
-        let mono_chrome = if seq_profile == 1 {
-            false
-        } else {
-            reader.read_bool()?
-        };
-        let num_planes = if mono_chrome { 1 } else { 3 };
-
-        let (color_primaries, transfer_characteristics, matrix_coefficients) = if reader.read_bool()? {
-            (reader.read_bits(8)?, reader.read_bits(8)?, reader.read_bits(8)?)
-        } else {
-            (CP_UNSPECIFIED, TC_UNSPECIFIED, MC_UNSPECIFIED)
-        };
-
-        let (color_range, subsampling_x, subsampling_y, separate_uv_delta_q) = if mono_chrome {
-            let color_range = reader.read_bool()?;
-            (color_range, true, true, false)
-        } else if color_primaries == CP_BT_709
-            && transfer_characteristics == TC_SRGB
-            && matrix_coefficients == MC_IDENTITY
-        {
-            let separate_uv_delta_q = reader.read_bool()?;
-            (true, false, false, separate_uv_delta_q)
-        } else {
-            let color_range = reader.read_bool()?;
-            let (sub_x, sub_y) = match seq_profile {
-                0 => (true, true),
-                1 => (false, false),
-                _ => {
-                    if bit_depth == 12 {
-                        let sx = reader.read_bool()?;
-                        let sy = if sx { reader.read_bool()? } else { false };
-                        (sx, sy)
-                    } else {
-                        (true, false)
-                    }
-                },
-            };
-            if sub_x && sub_y {
-                let _chroma_sample_position = reader.read_bits(2)?;
-            }
-            let separate_uv_delta_q = reader.read_bool()?;
-            (color_range, sub_x, sub_y, separate_uv_delta_q)
-        };
+        let color_config = parse_color_config(&mut reader, seq_profile)?;
 
         let fg_flag_bit = reader.bit_pos();
         let film_grain_params_present = reader.read_bool()?;
@@ -292,13 +233,13 @@ impl SequenceHeader {
             enable_superres,
             enable_cdef,
             enable_restoration,
-            bit_depth,
-            mono_chrome,
-            num_planes,
-            subsampling_x,
-            subsampling_y,
-            color_range,
-            separate_uv_delta_q,
+            bit_depth: color_config.bit_depth,
+            mono_chrome: color_config.mono_chrome,
+            num_planes: color_config.num_planes,
+            subsampling_x: color_config.subsampling_x,
+            subsampling_y: color_config.subsampling_y,
+            color_range: color_config.color_range,
+            separate_uv_delta_q: color_config.separate_uv_delta_q,
             film_grain_params_present,
             fg_flag_bit,
         })
@@ -411,27 +352,16 @@ fn parse_coding_tools(
     let enable_warped_motion = reader.read_bool()?;
     let enable_dual_filter = reader.read_bool()?;
     let enable_order_hint = reader.read_bool()?;
+
     let (enable_jnt_comp, enable_ref_frame_mvs) = if enable_order_hint {
         (reader.read_bool()?, reader.read_bool()?)
     } else {
         (false, false)
     };
-    let seq_choose_screen_content_tools = reader.read_bool()?;
-    let seq_force_screen_content_tools = if seq_choose_screen_content_tools {
-        SELECT_SCREEN_CONTENT_TOOLS
-    } else {
-        reader.read_bit()?
-    };
-    let seq_force_integer_mv = if seq_force_screen_content_tools > 0 {
-        let seq_choose_integer_mv = reader.read_bool()?;
-        if seq_choose_integer_mv {
-            SELECT_INTEGER_MV
-        } else {
-            reader.read_bit()?
-        }
-    } else {
-        SELECT_INTEGER_MV
-    };
+
+    let seq_force_screen_content_tools = read_force_screen_content_tools(reader)?;
+    let seq_force_integer_mv = read_force_integer_mv(reader, seq_force_screen_content_tools)?;
+
     let order_hint_bits = if enable_order_hint {
         reader.read_bits(3)? as u8 + 1
     } else {
@@ -450,4 +380,141 @@ fn parse_coding_tools(
         seq_force_integer_mv,
         order_hint_bits,
     })
+}
+
+fn read_decoder_model_present(
+    reader: &mut BitReader<'_>,
+    decoder_model_info_present_flag: bool,
+    buffer_delay_length_minus_1: u8,
+) -> Result<bool, Av1FgsError> {
+    if !decoder_model_info_present_flag {
+        return Ok(false);
+    }
+
+    let present = reader.read_bool()?;
+    if present {
+        let delay_bits = buffer_delay_length_minus_1 + 1;
+        let _decoder_buffer_delay = reader.read_bits(delay_bits)?;
+        let _encoder_buffer_delay = reader.read_bits(delay_bits)?;
+        let _low_delay_mode_flag = reader.read_bool()?;
+    }
+    Ok(present)
+}
+
+fn read_force_screen_content_tools(reader: &mut BitReader<'_>) -> Result<u8, Av1FgsError> {
+    if reader.read_bool()? {
+        return Ok(SELECT_SCREEN_CONTENT_TOOLS);
+    }
+    reader.read_bit()
+}
+
+fn read_force_integer_mv(
+    reader: &mut BitReader<'_>,
+    seq_force_screen_content_tools: u8,
+) -> Result<u8, Av1FgsError> {
+    if seq_force_screen_content_tools == 0 || reader.read_bool()? {
+        return Ok(SELECT_INTEGER_MV);
+    }
+    reader.read_bit()
+}
+
+struct ColorConfig {
+    bit_depth: u8,
+    mono_chrome: bool,
+    num_planes: u8,
+    subsampling_x: bool,
+    subsampling_y: bool,
+    color_range: bool,
+    separate_uv_delta_q: bool,
+}
+
+/// Parses AV1 §5.5.2 `color_config()`.
+fn parse_color_config(reader: &mut BitReader<'_>, seq_profile: u8) -> Result<ColorConfig, Av1FgsError> {
+    let bit_depth = parse_bit_depth(reader, seq_profile)?;
+    let mono_chrome = if seq_profile == 1 {
+        false
+    } else {
+        reader.read_bool()?
+    };
+    let num_planes = if mono_chrome { 1 } else { 3 };
+
+    let (color_primaries, transfer_characteristics, matrix_coefficients) = if reader.read_bool()? {
+        (reader.read_bits(8)?, reader.read_bits(8)?, reader.read_bits(8)?)
+    } else {
+        (CP_UNSPECIFIED, TC_UNSPECIFIED, MC_UNSPECIFIED)
+    };
+
+    if mono_chrome {
+        let color_range = reader.read_bool()?;
+        return Ok(ColorConfig {
+            bit_depth,
+            mono_chrome,
+            num_planes,
+            subsampling_x: true,
+            subsampling_y: true,
+            color_range,
+            separate_uv_delta_q: false,
+        });
+    }
+
+    if color_primaries == CP_BT_709
+        && transfer_characteristics == TC_SRGB
+        && matrix_coefficients == MC_IDENTITY
+    {
+        let separate_uv_delta_q = reader.read_bool()?;
+        return Ok(ColorConfig {
+            bit_depth,
+            mono_chrome,
+            num_planes,
+            subsampling_x: false,
+            subsampling_y: false,
+            color_range: true,
+            separate_uv_delta_q,
+        });
+    }
+
+    let color_range = reader.read_bool()?;
+    let (subsampling_x, subsampling_y) = parse_subsampling(reader, seq_profile, bit_depth)?;
+    if subsampling_x && subsampling_y {
+        let _chroma_sample_position = reader.read_bits(2)?;
+    }
+    let separate_uv_delta_q = reader.read_bool()?;
+
+    Ok(ColorConfig {
+        bit_depth,
+        mono_chrome,
+        num_planes,
+        subsampling_x,
+        subsampling_y,
+        color_range,
+        separate_uv_delta_q,
+    })
+}
+
+fn parse_bit_depth(reader: &mut BitReader<'_>, seq_profile: u8) -> Result<u8, Av1FgsError> {
+    let high_bitdepth = reader.read_bool()?;
+    if !high_bitdepth {
+        return Ok(8);
+    }
+    if seq_profile == 2 && reader.read_bool()? {
+        return Ok(12);
+    }
+    Ok(10)
+}
+
+fn parse_subsampling(
+    reader: &mut BitReader<'_>,
+    seq_profile: u8,
+    bit_depth: u8,
+) -> Result<(bool, bool), Av1FgsError> {
+    match seq_profile {
+        0 => Ok((true, true)),
+        1 => Ok((false, false)),
+        _ if bit_depth == 12 => {
+            let subsampling_x = reader.read_bool()?;
+            let subsampling_y = if subsampling_x { reader.read_bool()? } else { false };
+            Ok((subsampling_x, subsampling_y))
+        },
+        _ => Ok((true, false)),
+    }
 }

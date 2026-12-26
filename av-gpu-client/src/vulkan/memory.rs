@@ -149,6 +149,7 @@ impl FitCheck {
             Some(reported) => (reported.budget, reported.usage),
             None => (self.heap_sizes[heap], self.tracked[heap]),
         };
+
         let capped = match self.budget_override {
             Some(cap) => limit.min(cap),
             None => limit,

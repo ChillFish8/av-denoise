@@ -243,6 +243,7 @@ pub fn window_shared_words(
         true => (block_y + patch_halo) * block_x,
         false => 1,
     };
+
     let distance_tiles = match pair {
         true => 2,
         false => 1,

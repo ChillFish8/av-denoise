@@ -257,12 +257,14 @@ impl Stabiliser {
         } else {
             self.vectors.range(0, WORD_BYTES)
         };
+
         let conf_range = if self.geom.neighbours > 0 {
             self.confidence
                 .range(slot_u64 * self.conf_set_bytes, self.conf_set_bytes)
         } else {
             self.confidence.range(0, WORD_BYTES)
         };
+
         let slots_range = if self.geom.neighbours > 0 {
             self.neighbour_slots
                 .range(0, u64::from(self.geom.neighbours) * WORD_BYTES)

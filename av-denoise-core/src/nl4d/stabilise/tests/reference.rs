@@ -204,45 +204,16 @@ fn warp_neighbour_pixel(
     let idx01 = (by1 * geom.blocks_x + bx0) as usize;
     let idx11 = (by1 * geom.blocks_x + bx1) as usize;
 
-    let vx00 = mv_slice[idx00 * 2];
-    let vy00 = mv_slice[idx00 * 2 + 1];
-    let vx10 = mv_slice[idx10 * 2];
-    let vy10 = mv_slice[idx10 * 2 + 1];
-    let vx01 = mv_slice[idx01 * 2];
-    let vy01 = mv_slice[idx01 * 2 + 1];
-    let vx11 = mv_slice[idx11 * 2];
-    let vy11 = mv_slice[idx11 * 2 + 1];
-
-    let span_x = vx00.max(vx10).max(vx01.max(vx11)) - vx00.min(vx10).min(vx01.min(vx11));
-    let span_y = vy00.max(vy10).max(vy01.max(vy11)) - vy00.min(vy10).min(vy01.min(vy11));
-
-    let (mv_x, mv_y, conf) = if span_x > MV_DISCONTINUITY_THRESH || span_y > MV_DISCONTINUITY_THRESH {
-        let nbx = (fx >> 2).min(geom.blocks_x - 1);
-        let nby = (fy >> 2).min(geom.blocks_y - 1);
-        let nb_idx = (nby * geom.blocks_x + nbx) as usize;
-        (mv_slice[nb_idx * 2], mv_slice[nb_idx * 2 + 1], conf_slice[nb_idx])
-    } else {
-        let top_x = (vx10 - vx00).mul_add(wx, vx00);
-        let bot_x = (vx11 - vx01).mul_add(wx, vx01);
-        let mv_x = (bot_x - top_x).mul_add(wy, top_x);
-        let top_y = (vy10 - vy00).mul_add(wx, vy00);
-        let bot_y = (vy11 - vy01).mul_add(wx, vy01);
-        let mv_y = (bot_y - top_y).mul_add(wy, top_y);
-        let c00 = conf_slice[idx00];
-        let c10 = conf_slice[idx10];
-        let c01 = conf_slice[idx01];
-        let c11 = conf_slice[idx11];
-        let all_valid = c00 > CONF_HARD_OCCLUSION
-            && c10 > CONF_HARD_OCCLUSION
-            && c01 > CONF_HARD_OCCLUSION
-            && c11 > CONF_HARD_OCCLUSION;
-        let min_conf = if all_valid {
-            c00.min(c10).min(c01.min(c11))
-        } else {
-            -1.0
-        };
-        (mv_x, mv_y, min_conf)
-    };
+    let (mv_x, mv_y, conf) = interpolate_or_snap_mv(
+        geom,
+        mv_slice,
+        conf_slice,
+        fx,
+        fy,
+        [idx00, idx10, idx01, idx11],
+        wx,
+        wy,
+    );
 
     let sx = fx as f32 + mv_x;
     let sy = fy as f32 + mv_y;
@@ -480,6 +451,7 @@ pub(super) fn cpu_stabilise_fir(
                         } else {
                             0.0
                         };
+
                         let w_conf = if in_bounds_frame[idx] && conf > CONF_HARD_OCCLUSION {
                             w_conf_base.max(flat_w_frame[idx])
                         } else {
@@ -546,16 +518,19 @@ pub(super) fn run_fir_gpu(
     neighbour_slots: &[u32],
 ) -> Vec<f32> {
     let frames_gpu = client.upload(frames).expect("upload frames ring");
+
     let mv_gpu = if subpixel_mv.is_empty() {
         client.upload(&[0.0_f32]).expect("upload dummy mv")
     } else {
         client.upload(subpixel_mv).expect("upload subpixel_mv")
     };
+
     let conf_gpu = if confidence.is_empty() {
         client.upload(&[0.0_f32]).expect("upload dummy confidence")
     } else {
         client.upload(confidence).expect("upload confidence")
     };
+
     let slots_gpu = if neighbour_slots.is_empty() {
         client.upload(&[u32::MAX]).expect("upload dummy slots")
     } else {
@@ -674,4 +649,59 @@ pub(super) fn make_fir_geom(width: u32, height: u32, channels: u32, radius: u32)
         conf_stride: grid.conf_stride(),
         ring_frames: 2 * radius + 1,
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test reference helper for bilinear MV interpolation with discontinuity snap"
+)]
+fn interpolate_or_snap_mv(
+    geom: &StabiliseFirGeometry,
+    mv_slice: &[f32],
+    conf_slice: &[f32],
+    fx: u32,
+    fy: u32,
+    corner_indices: [usize; 4],
+    wx: f32,
+    wy: f32,
+) -> (f32, f32, f32) {
+    let [idx00, idx10, idx01, idx11] = corner_indices;
+    let vx00 = mv_slice[idx00 * 2];
+    let vy00 = mv_slice[idx00 * 2 + 1];
+    let vx10 = mv_slice[idx10 * 2];
+    let vy10 = mv_slice[idx10 * 2 + 1];
+    let vx01 = mv_slice[idx01 * 2];
+    let vy01 = mv_slice[idx01 * 2 + 1];
+    let vx11 = mv_slice[idx11 * 2];
+    let vy11 = mv_slice[idx11 * 2 + 1];
+
+    let span_x = vx00.max(vx10).max(vx01.max(vx11)) - vx00.min(vx10).min(vx01.min(vx11));
+    let span_y = vy00.max(vy10).max(vy01.max(vy11)) - vy00.min(vy10).min(vy01.min(vy11));
+    if span_x > MV_DISCONTINUITY_THRESH || span_y > MV_DISCONTINUITY_THRESH {
+        let nbx = (fx >> 2).min(geom.blocks_x - 1);
+        let nby = (fy >> 2).min(geom.blocks_y - 1);
+        let nb_idx = (nby * geom.blocks_x + nbx) as usize;
+        return (mv_slice[nb_idx * 2], mv_slice[nb_idx * 2 + 1], conf_slice[nb_idx]);
+    }
+
+    let top_x = (vx10 - vx00).mul_add(wx, vx00);
+    let bot_x = (vx11 - vx01).mul_add(wx, vx01);
+    let mv_x = (bot_x - top_x).mul_add(wy, top_x);
+    let top_y = (vy10 - vy00).mul_add(wx, vy00);
+    let bot_y = (vy11 - vy01).mul_add(wx, vy01);
+    let mv_y = (bot_y - top_y).mul_add(wy, top_y);
+    let c00 = conf_slice[idx00];
+    let c10 = conf_slice[idx10];
+    let c01 = conf_slice[idx01];
+    let c11 = conf_slice[idx11];
+    let all_valid = c00 > CONF_HARD_OCCLUSION
+        && c10 > CONF_HARD_OCCLUSION
+        && c01 > CONF_HARD_OCCLUSION
+        && c11 > CONF_HARD_OCCLUSION;
+    let min_conf = if all_valid {
+        c00.min(c10).min(c01.min(c11))
+    } else {
+        -1.0
+    };
+    (mv_x, mv_y, min_conf)
 }

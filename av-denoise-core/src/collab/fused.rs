@@ -316,6 +316,7 @@ pub(crate) fn run_collab_fused(
         Some(buffer) => buffer.whole(),
         None => dummy.whole(),
     };
+
     let grain_range = match launch.grain_autocov {
         Some(buffer) => {
             let grain_bytes = u64::from(GRAIN_AUTOCOV_WORDS) * WORD_BYTES;

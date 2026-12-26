@@ -121,6 +121,7 @@ impl PlanarDenoiser {
         } else {
             span.ahead
         };
+
         let expected_behind = if window.at_clip_start {
             window.target
         } else {

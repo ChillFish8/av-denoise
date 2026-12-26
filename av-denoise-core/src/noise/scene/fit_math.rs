@@ -334,6 +334,7 @@ pub(super) fn solve_irls_ridge<const N: usize>(
     } else {
         HUBER_DELTA_NEG
     };
+
     let neg_scale = if matches!(mode, IrlsMode::Symmetric) {
         1.0
     } else {

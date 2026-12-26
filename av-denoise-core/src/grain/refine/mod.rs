@@ -7,6 +7,7 @@ mod update;
 
 use std::collections::HashMap;
 
+pub(crate) use self::init::pick_calmest_seed;
 use self::update::make_fitted_entry;
 use super::chunk::{GrainChunk, TableSums};
 use super::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT};
@@ -307,6 +308,7 @@ impl ClosedLoopFitter {
             } else {
                 unit.cmd_luma
             };
+
             let cmd_chroma = if use_best {
                 unit.best_state.cmd_chroma
             } else {
@@ -315,23 +317,8 @@ impl ClosedLoopFitter {
 
             if let Some(run_id) = unit.frozen_run_id {
                 let run_state = &self.frozen_runs[&run_id];
-                let (seed, ar_coeffs, ar_shift, grain_scale_shift, chroma_coeffs) = if use_best {
-                    (
-                        run_state.best_state.seed,
-                        run_state.best_state.ar_coeffs,
-                        run_state.best_state.ar_shift,
-                        run_state.best_state.grain_scale_shift,
-                        run_state.best_state.chroma_coeffs.as_ref(),
-                    )
-                } else {
-                    (
-                        run_state.seed,
-                        run_state.ar_coeffs,
-                        run_state.ar_shift,
-                        run_state.grain_scale_shift,
-                        run_state.chroma_coeffs.as_ref(),
-                    )
-                };
+                let (seed, ar_coeffs, ar_shift, grain_scale_shift, chroma_coeffs) =
+                    frozen_run_entry_params(run_state, use_best);
                 let entry = make_fitted_entry(
                     unit.first_frame,
                     unit.last_frame,
@@ -347,23 +334,8 @@ impl ClosedLoopFitter {
                 );
                 entries.push(entry);
             } else {
-                let (ar_coeffs, ar_shift, grain_scale_shift, chroma_coeffs, pool) = if use_best {
-                    (
-                        unit.best_state.ar_coeffs,
-                        unit.best_state.ar_shift,
-                        unit.best_state.grain_scale_shift,
-                        unit.best_state.chroma_coeffs.as_ref(),
-                        unit.best_state.fresh_pool.as_slice(),
-                    )
-                } else {
-                    (
-                        unit.ar_coeffs,
-                        unit.ar_shift,
-                        unit.grain_scale_shift,
-                        unit.chroma_coeffs.as_ref(),
-                        unit.fresh_pool.as_slice(),
-                    )
-                };
+                let (ar_coeffs, ar_shift, grain_scale_shift, chroma_coeffs, pool) =
+                    fresh_unit_entry_params(unit, use_best);
 
                 for frame in unit.first_frame..=unit.last_frame {
                     let seed = pool[(frame as usize) % pool.len()];
@@ -386,4 +358,70 @@ impl ClosedLoopFitter {
         }
         entries
     }
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "internal helper unpacking frozen-run entry parameters"
+)]
+fn frozen_run_entry_params(
+    run_state: &FrozenRunState,
+    use_best: bool,
+) -> (
+    u16,
+    [i32; AR_COEFFS],
+    u32,
+    u32,
+    Option<&[[i32; AR_COEFFS]; CHROMA_PLANES]>,
+) {
+    if use_best {
+        return (
+            run_state.best_state.seed,
+            run_state.best_state.ar_coeffs,
+            run_state.best_state.ar_shift,
+            run_state.best_state.grain_scale_shift,
+            run_state.best_state.chroma_coeffs.as_ref(),
+        );
+    }
+
+    (
+        run_state.seed,
+        run_state.ar_coeffs,
+        run_state.ar_shift,
+        run_state.grain_scale_shift,
+        run_state.chroma_coeffs.as_ref(),
+    )
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "internal helper unpacking fresh-unit entry parameters"
+)]
+fn fresh_unit_entry_params(
+    unit: &TargetUnit,
+    use_best: bool,
+) -> (
+    [i32; AR_COEFFS],
+    u32,
+    u32,
+    Option<&[[i32; AR_COEFFS]; CHROMA_PLANES]>,
+    &[u16],
+) {
+    if use_best {
+        return (
+            unit.best_state.ar_coeffs,
+            unit.best_state.ar_shift,
+            unit.best_state.grain_scale_shift,
+            unit.best_state.chroma_coeffs.as_ref(),
+            unit.best_state.fresh_pool.as_slice(),
+        );
+    }
+
+    (
+        unit.ar_coeffs,
+        unit.ar_shift,
+        unit.grain_scale_shift,
+        unit.chroma_coeffs.as_ref(),
+        unit.fresh_pool.as_slice(),
+    )
 }

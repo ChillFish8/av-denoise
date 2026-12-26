@@ -83,21 +83,7 @@ pub(crate) fn parse_tu_obus(tu: &[u8]) -> Result<Vec<ObuSlice<'_>>, Av1FgsError>
         let has_extension = (hdr_byte & 0x04) != 0;
         let has_size_field = (hdr_byte & 0x02) != 0;
 
-        let (temporal_id, spatial_id) = if has_extension {
-            if pos >= tu.len() {
-                return Err(Av1FgsError::UnexpectedEof);
-            }
-            let ext = tu[pos];
-            pos += 1;
-            let tid = (ext >> 5) & 0x07;
-            let sid = (ext >> 3) & 0x03;
-            if sid > 0 {
-                return Err(Av1FgsError::UnsupportedScalableStream { spatial_id: sid });
-            }
-            (tid, sid)
-        } else {
-            (0, 0)
-        };
+        let (temporal_id, spatial_id) = read_obu_extension(tu, &mut pos, has_extension)?;
 
         let payload_len = if has_size_field {
             let mut reader = BitReader::new(&tu[pos..]);
@@ -152,4 +138,23 @@ pub(crate) fn write_obu(header: ObuHeader, payload: &[u8], out: &mut Vec<u8>) {
     let size = u32::try_from(payload.len()).expect("OBU payload size exceeds u32::MAX");
     write_leb128(size, out);
     out.extend_from_slice(payload);
+}
+
+fn read_obu_extension(tu: &[u8], pos: &mut usize, has_extension: bool) -> Result<(u8, u8), Av1FgsError> {
+    if !has_extension {
+        return Ok((0, 0));
+    }
+
+    if *pos >= tu.len() {
+        return Err(Av1FgsError::UnexpectedEof);
+    }
+
+    let ext = tu[*pos];
+    *pos += 1;
+    let temporal_id = (ext >> 5) & 0x07;
+    let spatial_id = (ext >> 3) & 0x03;
+    if spatial_id > 0 {
+        return Err(Av1FgsError::UnsupportedScalableStream { spatial_id });
+    }
+    Ok((temporal_id, spatial_id))
 }

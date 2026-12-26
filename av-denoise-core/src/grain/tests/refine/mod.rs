@@ -313,41 +313,8 @@ pub(super) fn mock_measure_unit(
 
     let frames = (window_last - window_first + 1) as u32;
     let luma_chunk = synthetic_luma_chunk(frames, meas_luma, &vec![5_000.0; frames as usize], &lags);
-
-    let chroma_chunks = if let Some(chroma) = &entry.chroma {
-        let base_c = base_chroma.unwrap_or([[0.0; CURVE_KNOTS]; 2]);
-        let eff_cb = entry_eff_chroma(entry, 0, sigmas);
-        let eff_cr = entry_eff_chroma(entry, 1, sigmas);
-        let mut meas_cb = [0.0f64; CURVE_KNOTS];
-        let mut meas_cr = [0.0f64; CURVE_KNOTS];
-        for k in 0..CURVE_KNOTS {
-            meas_cb[k] = (base_c[0][k].powi(2) + (gain * eff_cb[k]).powi(2)).sqrt();
-            meas_cr[k] = (base_c[1][k].powi(2) + (gain * eff_cr[k]).powi(2)).sqrt();
-        }
-        let cb_f64 = chroma[0]
-            .ar_coeffs
-            .map(|c| c as f64 / (1u32 << entry.ar_shift) as f64);
-        let cr_f64 = chroma[1]
-            .ar_coeffs
-            .map(|c| c as f64 / (1u32 << entry.ar_shift) as f64);
-        let mut cb_spec = ar_spectrum(&cb_f64);
-        let mut cr_spec = ar_spectrum(&cr_f64);
-        if let Some(filt) = spectral_filter {
-            for (s, &f) in cb_spec.iter_mut().zip(filt.iter()) {
-                *s *= f;
-            }
-            for (s, &f) in cr_spec.iter_mut().zip(filt.iter()) {
-                *s *= f;
-            }
-        }
-        let cb_lags = lags_from_spectrum(&cb_spec);
-        let cr_lags = lags_from_spectrum(&cr_spec);
-        vec![synthetic_chroma_chunk(
-            frames, meas_cb, meas_cr, 5_000.0, &cb_lags, &cr_lags,
-        )]
-    } else {
-        Vec::new()
-    };
+    let chroma_chunks =
+        build_synthetic_chroma_chunks(entry, frames, base_chroma, gain, spectral_filter, sigmas);
 
     UnitMeasurement {
         unit_id,
@@ -355,6 +322,50 @@ pub(super) fn mock_measure_unit(
         chroma_chunks,
         luma_histogram: histogram,
     }
+}
+
+fn build_synthetic_chroma_chunks(
+    entry: &FittedEntry,
+    frames: u32,
+    base_chroma: Option<[[f64; CURVE_KNOTS]; 2]>,
+    gain: f64,
+    spectral_filter: Option<&[f64]>,
+    sigmas: &mut SeedSigmas,
+) -> Vec<GrainChunk> {
+    let Some(chroma) = &entry.chroma else {
+        return Vec::new();
+    };
+
+    let base_c = base_chroma.unwrap_or([[0.0; CURVE_KNOTS]; 2]);
+    let eff_cb = entry_eff_chroma(entry, 0, sigmas);
+    let eff_cr = entry_eff_chroma(entry, 1, sigmas);
+    let mut meas_cb = [0.0f64; CURVE_KNOTS];
+    let mut meas_cr = [0.0f64; CURVE_KNOTS];
+    for k in 0..CURVE_KNOTS {
+        meas_cb[k] = (base_c[0][k].powi(2) + (gain * eff_cb[k]).powi(2)).sqrt();
+        meas_cr[k] = (base_c[1][k].powi(2) + (gain * eff_cr[k]).powi(2)).sqrt();
+    }
+    let cb_f64 = chroma[0]
+        .ar_coeffs
+        .map(|coeff| coeff as f64 / (1u32 << entry.ar_shift) as f64);
+    let cr_f64 = chroma[1]
+        .ar_coeffs
+        .map(|coeff| coeff as f64 / (1u32 << entry.ar_shift) as f64);
+    let mut cb_spec = ar_spectrum(&cb_f64);
+    let mut cr_spec = ar_spectrum(&cr_f64);
+    if let Some(filt) = spectral_filter {
+        for (spec, &weight) in cb_spec.iter_mut().zip(filt.iter()) {
+            *spec *= weight;
+        }
+        for (spec, &weight) in cr_spec.iter_mut().zip(filt.iter()) {
+            *spec *= weight;
+        }
+    }
+    let cb_lags = lags_from_spectrum(&cb_spec);
+    let cr_lags = lags_from_spectrum(&cr_spec);
+    vec![synthetic_chroma_chunk(
+        frames, meas_cb, meas_cr, 5_000.0, &cb_lags, &cr_lags,
+    )]
 }
 
 /// Synthesizes a mock direct-diff measurement (`r_fgs` only, independent of `sigma_base`).

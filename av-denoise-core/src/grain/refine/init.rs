@@ -574,43 +574,16 @@ fn build_frozen_run_state(
         reconciled.grain_scale_shift,
         chroma_cache,
     );
-    let seed = if let Some(seed) = scores.calmest(
+    let seed = pick_calmest_seed(
         &reconciled.luma_coeffs,
         reconciled.ar_shift,
         reconciled.grain_scale_shift,
         taken,
-        mask.as_ref().map(|m| m.as_slice()),
+        last_seed,
+        mask.as_ref().map(|values| values.as_slice()),
+        scores,
         scorer,
-    )? {
-        seed
-    } else {
-        taken.clear();
-        if let Some(prev) = *last_seed {
-            taken.push(prev);
-        }
-        match scores.calmest(
-            &reconciled.luma_coeffs,
-            reconciled.ar_shift,
-            reconciled.grain_scale_shift,
-            taken,
-            mask.as_ref().map(|m| m.as_slice()),
-            scorer,
-        )? {
-            Some(seed) => seed,
-            None => scores
-                .calmest(
-                    &reconciled.luma_coeffs,
-                    reconciled.ar_shift,
-                    reconciled.grain_scale_shift,
-                    &[],
-                    mask.as_ref().map(|m| m.as_slice()),
-                    scorer,
-                )?
-                .expect("FGSE_SEEDS is non-empty"),
-        }
-    };
-    taken.push(seed);
-    *last_seed = Some(seed);
+    )?;
 
     let target_luma_spec = normalized_ar_spectrum(&reconciled.luma_weights);
     let target_luma_hv_ratio = hv_ratio_from_spectrum(&target_luma_spec);
@@ -639,6 +612,65 @@ fn build_frozen_run_state(
         best_run_error: f64::INFINITY,
         best_state: initial_snapshot,
     }))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "selects the calmest available seed with reset fallback when all candidates are taken"
+)]
+pub(crate) fn pick_calmest_seed(
+    ar_coeffs: &[i32; AR_COEFFS],
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    taken: &mut Vec<u16>,
+    last_seed: &mut Option<u16>,
+    chroma_pass_mask: Option<&[bool]>,
+    scores: &mut SeedScores,
+    scorer: &mut dyn SeedScorer,
+) -> Result<u16, anyhow::Error> {
+    if let Some(seed) = scores.calmest(
+        ar_coeffs,
+        ar_shift,
+        grain_scale_shift,
+        taken,
+        chroma_pass_mask,
+        scorer,
+    )? {
+        taken.push(seed);
+        *last_seed = Some(seed);
+        return Ok(seed);
+    }
+
+    taken.clear();
+    if let Some(prev) = *last_seed {
+        taken.push(prev);
+    }
+
+    let seed = if let Some(seed) = scores.calmest(
+        ar_coeffs,
+        ar_shift,
+        grain_scale_shift,
+        taken,
+        chroma_pass_mask,
+        scorer,
+    )? {
+        seed
+    } else {
+        scores
+            .calmest(
+                ar_coeffs,
+                ar_shift,
+                grain_scale_shift,
+                &[],
+                chroma_pass_mask,
+                scorer,
+            )?
+            .expect("FGSE_SEEDS is non-empty")
+    };
+
+    taken.push(seed);
+    *last_seed = Some(seed);
+    Ok(seed)
 }
 
 fn unit_eligible(parts: &[InitPart], index: usize, chroma_on: bool) -> bool {

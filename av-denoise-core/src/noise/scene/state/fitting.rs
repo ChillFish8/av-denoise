@@ -75,35 +75,7 @@ impl SceneReading {
         }
 
         let current_snapshots = self.calibration_snapshots(centre, last);
-        let prefetched = self.prefetched.take();
-        let fitted = match prefetched {
-            Some(prefetched)
-                if prefetched.centre == centre
-                    && prefetched.last == last
-                    && prefetched.cal_snapshots == current_snapshots =>
-            {
-                #[cfg(test)]
-                {
-                    self.prefetch_hits += 1;
-                }
-                let worker = self
-                    .prefetch_worker
-                    .as_ref()
-                    .expect("prefetch worker exists while a fit is in flight");
-                worker.wait(prefetched.centre)?
-            },
-            Some(stale) => {
-                #[cfg(test)]
-                {
-                    self.stale_prefetch_discards += 1;
-                }
-                if let Some(worker) = self.prefetch_worker.as_ref() {
-                    let _ = worker.wait(stale.centre);
-                }
-                self.fit_now(centre, &current_snapshots)
-            },
-            None => self.fit_now(centre, &current_snapshots),
-        };
+        let fitted = self.resolve_window_fit(centre, last, &current_snapshots)?;
         let WindowFit {
             fits,
             sigmas,
@@ -152,6 +124,41 @@ impl SceneReading {
         self.prefetch(centre + 1, prefetch_newest)?;
 
         Ok(sigmas)
+    }
+
+    fn resolve_window_fit(
+        &mut self,
+        centre: u64,
+        last: u64,
+        current_snapshots: &[CalibrationSnapshot],
+    ) -> Result<WindowFit, anyhow::Error> {
+        let Some(prefetched) = self.prefetched.take() else {
+            return Ok(self.fit_now(centre, current_snapshots));
+        };
+
+        if prefetched.centre == centre
+            && prefetched.last == last
+            && prefetched.cal_snapshots == current_snapshots
+        {
+            #[cfg(test)]
+            {
+                self.prefetch_hits += 1;
+            }
+            let worker = self
+                .prefetch_worker
+                .as_ref()
+                .expect("prefetch worker exists while a fit is in flight");
+            return worker.wait(prefetched.centre);
+        }
+
+        #[cfg(test)]
+        {
+            self.stale_prefetch_discards += 1;
+        }
+        if let Some(worker) = self.prefetch_worker.as_ref() {
+            let _ = worker.wait(prefetched.centre);
+        }
+        Ok(self.fit_now(centre, current_snapshots))
     }
 
     /// Checks every frame of the window of `centre` up to `last` has its cell readings.

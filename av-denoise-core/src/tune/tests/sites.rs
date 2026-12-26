@@ -52,43 +52,7 @@ fn gpu_window_site(client: &GpuClient, spec: &WindowSpec) -> WindowSite {
     let noise = upload_derived(client, h2_field, H2_INV_NORM, NOISE_OFFSET);
     let outputs = AccumBuffers::alloc(client, geometry).expect("alloc accum");
 
-    let pass = if spec.pair {
-        let confidence = if spec.confidence {
-            let step = 8_u32;
-            let blocks_x = spec.width.div_ceil(step);
-            let blocks_y = spec.height.div_ceil(step);
-            let count = (blocks_x * blocks_y) as usize;
-            let fwd_data: Vec<f32> = (0..count).map(|index| hashed_unit(index as u32, 41)).collect();
-            let bwd_data: Vec<f32> = (0..count).map(|index| hashed_unit(index as u32, 43)).collect();
-            let forward = client.upload_read_only(&fwd_data).expect("upload fwd conf");
-            let backward = client.upload_read_only(&bwd_data).expect("upload bwd conf");
-            let bytes = count as u64 * WORD_BYTES;
-            Some(ConfidenceBinding {
-                forward,
-                forward_offset: 0,
-                backward,
-                backward_offset: 0,
-                bytes,
-                step,
-                blocks_x,
-                blocks_y,
-            })
-        } else {
-            None
-        };
-
-        WindowPass::Pair {
-            frame_fwd: 0,
-            frame_bwd: 2,
-            confidence,
-        }
-    } else {
-        let side = 2 * spec.search_radius + 1;
-        let offsets_len = (side * side) as usize;
-        let offsets_data: Vec<f32> = (0..offsets_len).map(|index| 0.25 * (index % 5) as f32).collect();
-        let offsets = client.upload_read_only(&offsets_data).expect("upload offsets");
-        WindowPass::Single { offsets }
-    };
+    let pass = build_window_pass(client, spec);
 
     WindowSite::new(
         client.clone(),
@@ -103,6 +67,46 @@ fn gpu_window_site(client: &GpuClient, spec: &WindowSpec) -> WindowSite {
         radii,
     )
     .expect("valid window radii")
+}
+
+fn build_window_pass(client: &GpuClient, spec: &WindowSpec) -> WindowPass {
+    if !spec.pair {
+        let side = 2 * spec.search_radius + 1;
+        let offsets_len = (side * side) as usize;
+        let offsets_data: Vec<f32> = (0..offsets_len).map(|index| 0.25 * (index % 5) as f32).collect();
+        let offsets = client.upload_read_only(&offsets_data).expect("upload offsets");
+        return WindowPass::Single { offsets };
+    }
+
+    let confidence = if spec.confidence {
+        let step = 8_u32;
+        let blocks_x = spec.width.div_ceil(step);
+        let blocks_y = spec.height.div_ceil(step);
+        let count = (blocks_x * blocks_y) as usize;
+        let fwd_data: Vec<f32> = (0..count).map(|index| hashed_unit(index as u32, 41)).collect();
+        let bwd_data: Vec<f32> = (0..count).map(|index| hashed_unit(index as u32, 43)).collect();
+        let forward = client.upload_read_only(&fwd_data).expect("upload fwd conf");
+        let backward = client.upload_read_only(&bwd_data).expect("upload bwd conf");
+        let bytes = count as u64 * WORD_BYTES;
+        Some(ConfidenceBinding {
+            forward,
+            forward_offset: 0,
+            backward,
+            backward_offset: 0,
+            bytes,
+            step,
+            blocks_x,
+            blocks_y,
+        })
+    } else {
+        None
+    };
+
+    WindowPass::Pair {
+        frame_fwd: 0,
+        frame_bwd: 2,
+        confidence,
+    }
 }
 
 fn gpu_accumulate_site(

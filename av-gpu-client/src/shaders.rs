@@ -1,3 +1,5 @@
+#[cfg(feature = "metal")]
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use zstd::bulk::Decompressor;
@@ -157,32 +159,32 @@ pub fn words_from_bytes(name: &'static str, bytes: &[u8]) -> Result<Vec<u32>, Gp
 /// One `#define AVD_SPEC_<id> <value>u` line is added per spec id, in order.
 #[cfg(feature = "metal")]
 pub fn msl_source(entry: &KernelEntry, spec: &[u32]) -> Result<String, GpuError> {
-    let owned: String;
-    let source = match entry.msl_dict {
-        Some([]) => {
-            let bytes = decompress(entry.name, entry.msl, None)?;
-            owned = String::from_utf8(bytes).map_err(|error| GpuError::Shader {
+    let source = decode_msl_source(entry)?;
+    prefix_spec_defines(entry.name, &source, entry.spec_ids, spec)
+}
+
+#[cfg(feature = "metal")]
+fn decode_msl_source(entry: &KernelEntry) -> Result<Cow<'_, str>, GpuError> {
+    let bytes = match entry.msl_dict {
+        None => {
+            let text = std::str::from_utf8(entry.msl).map_err(|error| GpuError::Shader {
                 name: entry.name,
                 reason: error.to_string(),
             })?;
-            owned.as_str()
+            return Ok(Cow::Borrowed(text));
         },
+        Some([]) => decompress(entry.name, entry.msl, None)?,
         Some(dict) => {
             let dictionary = prepared_dictionary(dict);
-            let bytes = decompress(entry.name, entry.msl, Some(&dictionary))?;
-            owned = String::from_utf8(bytes).map_err(|error| GpuError::Shader {
-                name: entry.name,
-                reason: error.to_string(),
-            })?;
-            owned.as_str()
+            decompress(entry.name, entry.msl, Some(&dictionary))?
         },
-        None => std::str::from_utf8(entry.msl).map_err(|error| GpuError::Shader {
-            name: entry.name,
-            reason: error.to_string(),
-        })?,
     };
 
-    prefix_spec_defines(entry.name, source, entry.spec_ids, spec)
+    let owned = String::from_utf8(bytes).map_err(|error| GpuError::Shader {
+        name: entry.name,
+        reason: error.to_string(),
+    })?;
+    Ok(Cow::Owned(owned))
 }
 
 /// Prepends one `#define AVD_SPEC_<id> <value>u` line per spec id to `source`.

@@ -99,6 +99,7 @@ fn build_seq_payload(cfg: SeqConfig) -> (Vec<u8>, usize) {
             _ if cfg.high_bitdepth && cfg.twelve_bit => cfg.subsampling_x,
             _ => true,
         };
+
         let eff_sub_y = match cfg.profile {
             0 => true,
             1 => false,

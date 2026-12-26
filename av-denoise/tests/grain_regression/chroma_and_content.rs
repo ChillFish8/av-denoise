@@ -35,11 +35,13 @@ fn build_channel_clip(
             } else {
                 vec![0.0; WIDTH * HEIGHT]
             };
+
             let gcb = if cb_sigma > 0.0 {
                 ar1_2d_field(CW, CH, cb_rho, &mut rng)
             } else {
                 vec![0.0; CW * CH]
             };
+
             let gcr = if cr_sigma > 0.0 {
                 ar1_2d_field(CW, CH, cr_rho, &mut rng)
             } else {

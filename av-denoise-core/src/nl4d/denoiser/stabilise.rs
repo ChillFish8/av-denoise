@@ -133,6 +133,7 @@ impl Nl4dDenoiser {
         } else {
             radius + 1
         };
+
         let clear_first = if short_stream || self.passes_run == 0 {
             AccumClear::WholeRing
         } else {

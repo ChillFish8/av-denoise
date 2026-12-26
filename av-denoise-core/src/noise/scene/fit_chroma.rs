@@ -173,6 +173,7 @@ pub(super) fn fit_chroma_stage(
         } else {
             None
         };
+
         let sigma_t_res_raw = if t_count >= MIN_BIN_CELLS {
             let quantile = quantile_u32_in_place(&mut bin.norm_level_keys, LOWER_ENVELOPE_Q);
             let median_looks = median_u32_in_place(&mut bin.looks_keys);

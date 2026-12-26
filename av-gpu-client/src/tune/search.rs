@@ -135,22 +135,7 @@ pub fn search_candidates<C: SiteCandidate, S: Sampler>(
 
     let families = C::families();
     let first = first_batch(allowed, space.priority);
-    let opened = match space.mode {
-        SearchMode::Exhaustive => {
-            let every: Vec<usize> = (0..allowed.len()).collect();
-            search.run_batch(&every, SearchStep::Exhaustive, true)?;
-            every_family(&families)
-        },
-        SearchMode::Families => {
-            let indices: Vec<usize> = first.representatives.iter().map(|&(_, index)| index).collect();
-            search.run_batch(&indices, SearchStep::Representative, true)?;
-
-            match &families {
-                Families::Flat(_) => search.open_families(&families, &first)?,
-                Families::Dimensions(dimensions) => search.build_up(dimensions, &first.skipped)?,
-            }
-        },
-    };
+    let opened = search.run_mode(space.mode, &families, &first)?;
 
     let searched = searched_candidates(allowed, &families, &first, &search.steps);
     let dimensions = dimension_names(&families);
@@ -264,6 +249,50 @@ where
     P: FnMut(&[usize]) -> Result<Precompiled, anyhow::Error>,
     K: FnMut(&[usize]) -> Vec<usize>,
 {
+    fn run_mode(
+        &mut self,
+        mode: SearchMode,
+        families: &Families<C>,
+        first: &FirstBatch,
+    ) -> Result<Vec<FamilyId>, anyhow::Error> {
+        if mode == SearchMode::Exhaustive {
+            let every: Vec<usize> = (0..self.allowed.len()).collect();
+            self.run_batch(&every, SearchStep::Exhaustive, true)?;
+            return Ok(every_family(families));
+        }
+
+        let indices: Vec<usize> = first.representatives.iter().map(|&(_, index)| index).collect();
+        self.run_batch(&indices, SearchStep::Representative, true)?;
+
+        match families {
+            Families::Flat(_) => self.open_families(families, first),
+            Families::Dimensions(dimensions) => self.build_up(dimensions, &first.skipped),
+        }
+    }
+
+    fn prescreen_batch(
+        &mut self,
+        kept: Vec<usize>,
+        step: SearchStep,
+        first: bool,
+    ) -> Result<Option<Vec<usize>>, anyhow::Error> {
+        if !self.prescreen {
+            return Ok(Some(kept));
+        }
+        if first {
+            let survivors = prescreen(self.sampler, &kept, BASELINE_INDEX, self.limits)?;
+            return Ok(Some(survivors));
+        }
+
+        match prescreen(self.sampler, &kept, BASELINE_INDEX, self.limits) {
+            Ok(survivors) => Ok(Some(survivors)),
+            Err(error) => {
+                tracing::warn!(?step, %error, "skipping a batch with no pre-screen survivor");
+                Ok(None)
+            },
+        }
+    }
+
     /// Compiles, screens, checks and times the indices not yet tried, returning those it timed.
     ///
     /// The first batch holds the baseline, so a failing pre-screen fails the site. A later batch with
@@ -306,20 +335,8 @@ where
             return Ok(Vec::new());
         }
 
-        let screened = if !self.prescreen {
-            kept
-        } else if first {
-            prescreen(self.sampler, &kept, BASELINE_INDEX, self.limits)?
-        } else {
-            let survivors = prescreen(self.sampler, &kept, BASELINE_INDEX, self.limits);
-
-            match survivors {
-                Ok(survivors) => survivors,
-                Err(error) => {
-                    tracing::warn!(?step, %error, "skipping a batch with no pre-screen survivor");
-                    return Ok(Vec::new());
-                },
-            }
+        let Some(screened) = self.prescreen_batch(kept, step, first)? else {
+            return Ok(Vec::new());
         };
 
         let checked = (self.check)(&screened);
