@@ -285,13 +285,14 @@ fn eval_curve_at_luma(curve: &[f64; CURVE_KNOTS], luma_code: f64) -> f64 {
 fn expected_luma_rms(curve: &[f64; CURVE_KNOTS], removed: &RemovedSums) -> Option<f64> {
     let mut total_count = 0.0;
     let mut weighted_sq = 0.0;
-    for bin in 0..REMOVED_BINS {
-        let count = removed.count[bin];
+    for (bin, &count) in removed.count.iter().enumerate() {
         if !count.is_finite() || count <= 0.0 {
             continue;
         }
+
         let luma_center = (bin as f64 + 0.5) * 255.0 / REMOVED_BINS as f64;
         let sigma = eval_curve_at_luma(curve, luma_center);
+
         if sigma.is_finite() && sigma >= 0.0 {
             total_count += count;
             weighted_sq += count * sigma * sigma;
