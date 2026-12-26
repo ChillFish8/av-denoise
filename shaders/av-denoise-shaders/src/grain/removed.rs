@@ -12,6 +12,7 @@ use super::{
     PLANE_COORD_SS_8,
     PlaneLayout,
     REDUCE_THREADS,
+    in_band,
 };
 use crate::helpers::{ffma, fmax, fmin, read_unchecked, sync_cube, to_u32_fast, unroll, write_unchecked};
 
@@ -171,9 +172,10 @@ pub fn grain_removed_measure(
 
         let slope_ok = (b_c.abs() <= MAX_CLEAN_SLOPE) & (c_c.abs() <= MAX_CLEAN_SLOPE);
         let flat = slope_ok & ((clean_resid_hi - clean_resid_lo) < FLAT_RANGE);
+        let banded = in_band(a_c, luma_binned);
         let clean_unclipped = (clean_lo >= CLIP_LOW) & (clean_hi <= CLIP_HIGH);
         let curr_unclipped = (curr_lo >= CLIP_LOW) & (curr_hi <= CLIP_HIGH);
-        let passes = flat & clean_unclipped & curr_unclipped;
+        let passes = flat & banded & clean_unclipped & curr_unclipped;
 
         let cell_index = cell_y * cells_x + cell_x;
         let base = cell_index * REMOVED_PARTIAL_LEN;

@@ -365,3 +365,98 @@ fn gpu_removed_measure_accepts_gentle_linear_ramp_and_rejects_steep_slope() {
         "steep 2.0 codes/px slope must reject all cells"
     );
 }
+
+#[test]
+fn gpu_removed_measure_excludes_tv_black_and_tv_white_cells() {
+    let client = test_gpu_client();
+    let width = 256_u32;
+    let height = 192_u32;
+    let band_h = 48_u32;
+    let pixels = (width * height) as usize;
+    let band_pixels = f64::from(width * band_h);
+
+    let levels: [f32; 4] = [16.0 / 255.0, 24.0 / 255.0, 228.0 / 255.0, 235.0 / 255.0];
+    let noise = white_field(width as usize, height as usize, 2.0 / 255.0, 760);
+    let mut input = vec![0.0_f32; pixels];
+    let mut output = vec![0.0_f32; pixels];
+
+    for py in 0..height {
+        let level = levels[(py / band_h) as usize];
+        for px in 0..width {
+            let idx = (py * width + px) as usize;
+            let delta = (noise[idx] as f32).clamp(-8.0 / 255.0, 8.0 / 255.0);
+            output[idx] = level;
+            input[idx] = level + delta;
+        }
+    }
+
+    let input_buf = client.upload(&input).expect("upload input");
+    let out_buf = client.upload(&output).expect("upload out");
+    let cells = cell_count(width, height) as usize;
+    let partials_buf = client
+        .alloc((cells * REMOVED_PARTIAL_LEN * size_of::<f32>()) as u64)
+        .expect("alloc partials");
+    let geometry = GrainGeometry {
+        width,
+        height,
+        channels: 1,
+        blocks_x: width / 4,
+        blocks_y: height / 4,
+        step: 4,
+        ring_frames: 1,
+    };
+    let frame = GrainFrame {
+        input: &input_buf,
+        output: &out_buf,
+        frame_slot: 0,
+        next_or_own_slot: 0,
+        has_source: false,
+    };
+
+    let luma_removed_buf = client
+        .upload(&[0.0_f32; FRAME_REMOVED_LEN])
+        .expect("upload luma removed");
+    let luma_plan = RemovedPlan {
+        channel: 0,
+        luma_binned: true,
+    };
+    let luma_buffers = RemovedBuffers {
+        partials: &partials_buf,
+        removed: &luma_removed_buf,
+    };
+    run_grain_removed_plan(&client, &geometry, &frame, &luma_plan, &luma_buffers, 0)
+        .expect("run luma removed");
+    let luma_reduced: Vec<f32> = client.read(&luma_removed_buf).expect("read luma removed");
+
+    assert_eq!(
+        f64::from(luma_reduced[REMOVED_BIN_WORDS]),
+        band_pixels,
+        "bin 1 must accept Y=24 band and exclude TV-black Y=16 band"
+    );
+    assert_eq!(
+        f64::from(luma_reduced[14 * REMOVED_BIN_WORDS]),
+        band_pixels,
+        "bin 14 must accept Y=228 band and exclude TV-white Y=235 band"
+    );
+
+    let chroma_removed_buf = client
+        .upload(&[0.0_f32; FRAME_REMOVED_LEN])
+        .expect("upload chroma removed");
+    let chroma_plan = RemovedPlan {
+        channel: 0,
+        luma_binned: false,
+    };
+    let chroma_buffers = RemovedBuffers {
+        partials: &partials_buf,
+        removed: &chroma_removed_buf,
+    };
+    run_grain_removed_plan(&client, &geometry, &frame, &chroma_plan, &chroma_buffers, 0)
+        .expect("run chroma removed");
+    let chroma_reduced: Vec<f32> = client.read(&chroma_removed_buf).expect("read chroma removed");
+
+    assert_eq!(
+        f64::from(chroma_reduced[0]),
+        pixels as f64,
+        "chroma mode must bypass luma in_band and pool all smooth bands into bin 0"
+    );
+}
