@@ -293,3 +293,36 @@ def test_channel_mode_joins_sequence(fake, monkeypatch, value, expected):
     NlmHQ("clip", channel_mode=value)
     Nl4d("clip", channel_mode=value)
     assert [kwargs for _, kwargs in fake.calls] == [{"channel_mode": expected}] * 3
+
+
+def test_nl4d_declares_stabilize_smoothing_as_keyword_only():
+    parameter = inspect.signature(Nl4d).parameters["stabilize_smoothing"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is None
+    assert "stabilize_smoothing" not in inspect.signature(Nlm).parameters
+    assert "stabilize_smoothing" not in inspect.signature(NlmHQ).parameters
+    assert "StabilizeSmoothing" in vsavd.__all__
+
+
+def test_nl4d_omits_unset_stabilize_smoothing(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip")
+    Nl4d("clip", stabilize_smoothing=None)
+    assert fake.calls == [("clip", {}), ("clip", {})]
+
+
+@pytest.mark.parametrize("value", [*range(0, 11), -1, 11])
+def test_nl4d_forwards_int_stabilize_smoothing_verbatim(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", stabilize_smoothing=value)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {"stabilize_smoothing": value}
+    assert type(kwargs["stabilize_smoothing"]) is int
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_nl4d_rejects_bool_stabilize_smoothing(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    with pytest.raises(TypeError, match="bool"):
+        Nl4d("clip", stabilize_smoothing=value)
+    assert fake.calls == []

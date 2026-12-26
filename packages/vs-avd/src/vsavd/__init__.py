@@ -4,7 +4,16 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from . import _plugin
-from ._types import Accelerators, ChannelMode, ChannelPlane, Nl4dPreset, Preset, StabilizeStrength, Tune
+from ._types import (
+    Accelerators,
+    ChannelMode,
+    ChannelPlane,
+    Nl4dPreset,
+    Preset,
+    StabilizeSmoothing,
+    StabilizeStrength,
+    Tune,
+)
 
 if TYPE_CHECKING:
     # vapoursynth ships a vapoursynth.pyi stub but no py.typed marker, so mypy
@@ -22,6 +31,7 @@ __all__ = [
     "ChannelPlane",
     "Tune",
     "StabilizeStrength",
+    "StabilizeSmoothing",
 ]
 
 
@@ -226,6 +236,7 @@ def Nl4d(
     frame_spectrum: bool | None = None,
     pooled_threshold: bool | None = None,
     stabilize_strength: StabilizeStrength | None = None,
+    stabilize_smoothing: StabilizeSmoothing | None = None,
     avds: str | os.PathLike[str] | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
@@ -265,10 +276,13 @@ def Nl4d(
         stabilize_strength: Post-denoising temporal stabilization strength. Accepts `"off"`,
             an integer in `1..=10` (or its string form `"1"`..`"10"`), or a named alias
             (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to `"off"`.
+        stabilize_smoothing: Smoothing level (`0..=10`) relaxing Flow-FIR detail protection
+            toward confidence-weighted temporal averaging. `0` (default) preserves sharp
+            Flow-FIR detail protection. Requires `stabilize_strength` when set to `1..=10`.
         avds: Optional destination path for an `.avds` Parquet grain-data file. Streams grain
             measurements into a temporary file in the destination directory and atomically
             persists it once every frame of the clip has been rendered and served. Requires a
-            constant-fps clip and luma denoising (`channel_mode` `"luma"` or `"lumachroma"`).
+            constant-fps clip and luma denoising (`channel_mode` `"luma"` or `"luma,chroma"`).
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -297,6 +311,9 @@ def Nl4d(
             str(stabilize_strength) if isinstance(stabilize_strength, int) else stabilize_strength
         )
 
+    if isinstance(stabilize_smoothing, bool):
+        raise TypeError("stabilize_smoothing must be an integer, not bool")
+
     avds_path: str | None = None
     if avds is not None:
         raw_avds = os.fspath(avds)
@@ -321,6 +338,7 @@ def Nl4d(
         frame_spectrum=frame_spectrum,
         pooled_threshold=pooled_threshold,
         stabilize_strength=stabilize_strength_value,
+        stabilize_smoothing=stabilize_smoothing,
         avds=avds_path,
         accelerators=accelerators_string,
         tune=tune,

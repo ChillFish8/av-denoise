@@ -11,6 +11,7 @@ from vsavd._types import (
     ChannelModeName,
     Nl4dPreset,
     Preset,
+    StabilizeSmoothing,
     StabilizeStrengthLevel,
     StabilizeStrengthName,
     StabilizeStrengthNumericStr,
@@ -185,6 +186,36 @@ def test_nl4d_rejects_invalid_stabilize_strength(value):
     src = synthetic_clip()
     with pytest.raises(vs.Error, match="stabilize_strength"):
         Nl4d(src, stabilize_strength=value).get_frame(0)
+
+
+@pytest.mark.gpu
+def test_every_stabilize_smoothing_literal_is_accepted():
+    src = synthetic_clip()
+    for level in get_args(StabilizeSmoothing):
+        Nl4d(src, stabilize_strength=6, stabilize_smoothing=level).get_frame(0)
+    Nl4d(src, stabilize_smoothing=0).get_frame(0)
+    Nl4d(src, stabilize_strength="off", stabilize_smoothing=0).get_frame(0)
+
+
+@pytest.mark.gpu
+def test_stabilize_smoothing_zero_matches_unset_bit_identical():
+    src = synthetic_clip()
+    f_zero = Nl4d(src, stabilize_strength=6, stabilize_smoothing=0, deterministic=True).get_frame(3)
+    f_unset = Nl4d(src, stabilize_strength=6, deterministic=True).get_frame(3)
+    for plane in (0, 1, 2):
+        assert f_zero[plane].tolist() == f_unset[plane].tolist()
+
+
+@pytest.mark.gpu
+def test_nl4d_rejects_invalid_stabilize_smoothing():
+    src = synthetic_clip()
+    with pytest.raises(vs.Error, match="stabilize_smoothing"):
+        Nl4d(src, stabilize_smoothing=5).get_frame(0)
+    with pytest.raises(vs.Error, match="stabilize_smoothing"):
+        Nl4d(src, stabilize_strength="off", stabilize_smoothing=5).get_frame(0)
+    for bad in (-1, 11):
+        with pytest.raises(vs.Error, match="stabilize_smoothing"):
+            Nl4d(src, stabilize_strength=6, stabilize_smoothing=bad).get_frame(0)
 
 
 _TUNE_SCRIPT = """
