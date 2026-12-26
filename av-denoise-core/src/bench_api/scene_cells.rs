@@ -46,6 +46,8 @@ pub struct SceneCells {
     vectors: GpuBuffer,
     /// The ring's sub-pixel offsets.
     offsets: GpuBuffer,
+    /// The ring's per-block confidence.
+    confidence: GpuBuffer,
     /// The ring's per-lag stats, every lag uncut.
     stats: GpuBuffer,
     /// The cell readings.
@@ -73,6 +75,8 @@ impl SceneCells {
             offsets[target..target + member_words].copy_from_slice(member_offsets);
         }
 
+        let confidence_words = layout.confidence_bytes() as usize / WORD_BYTES;
+        let confidence = vec![1.0_f32; confidence_words];
         let stats_words = layout.stats_bytes() as usize / WORD_BYTES;
         let stats = vec![0_u32; stats_words];
         let out_len = cell_readings_len(data.width, data.height);
@@ -86,6 +90,7 @@ impl SceneCells {
 
         let vectors = client.upload(&vectors)?;
         let offsets = client.upload(&offsets)?;
+        let confidence = client.upload(&confidence)?;
         let stats = client.upload(&stats)?;
         let out = client.alloc(out_bytes)?;
 
@@ -99,6 +104,7 @@ impl SceneCells {
             layout,
             vectors,
             offsets,
+            confidence,
             stats,
             out,
         })
@@ -120,6 +126,7 @@ impl SceneCells {
         let ring = PassRing {
             vectors: &self.vectors,
             offsets: &self.offsets,
+            confidence: &self.confidence,
             stats: &self.stats,
             layout: &self.layout,
         };

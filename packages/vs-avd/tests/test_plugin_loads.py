@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+
 def test_artefact_suffixes_cover_this_platforms_extension_suffix():
     """`plugin_path` must recognise whatever setuptools-rust names the artefact.
 

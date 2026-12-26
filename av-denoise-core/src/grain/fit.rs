@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::consts::{
     AR_COEFFS,
     AR_OFFSETS,
@@ -15,8 +17,8 @@ use super::consts::{
 const MEAN_REMOVAL_ROUNDS: usize = 20;
 /// The largest offset between two pixels of one cell, on either axis.
 const CELL_SPAN: i32 = CELL as i32 - 1;
-/// Frequencies on each axis of the grid [floor_fraction] reads.
-const SPECTRUM_STEPS: usize = 64;
+/// Frequencies on each axis of the grid [ar_spectrum] and [ar_denominators] read.
+pub(crate) const SPECTRUM_STEPS: usize = 64;
 
 /// The 65 std bucket edges, log-spaced between `STD_MIN` and `STD_MAX`.
 pub(crate) fn bucket_edges() -> [f32; STD_BUCKETS + 1] {
@@ -57,6 +59,7 @@ pub(crate) fn measured_lane(dy: i32, dx: i32) -> Option<usize> {
     } else {
         (MAX_LAG_X + 1) + (dy - 1) * row_width + dx + MAX_LAG_X
     };
+
     Some(lane as usize)
 }
 
@@ -87,34 +90,56 @@ fn cell_mean_term(rho: &[f64], dy: i32, dx: i32) -> f64 {
     total
 }
 
-/// Undoes the bias that removing each cell's mean puts in a measured record.
+/// Fixed-point solver for the unbiased correlation `rho` given a cell-mean-removed record.
 ///
 /// The mean-removed products average `R(l) - a(l)`. Normalised by the zero lag, the true
 /// correlation solves `rho(l) = m(l) * (1 - a(0)) + a(l)` for the measured `m`, found by
-/// fixed-point iteration from `rho = m`. Lags past the measured set count as zero. The result
-/// holds `rho` scaled by the measured zero-lag sum, then the unchanged pixel count.
-pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
-    let zero_lag = record[0];
-    let mut corrected = record.to_vec();
-    if zero_lag <= 0.0 {
-        return corrected;
+/// fixed-point iteration from `rho = m`. Lags past the measured set count as zero.
+fn solve_unbiased_rho(record: &[f64]) -> Option<[f64; LAG_COUNT]> {
+    if record.len() < LAG_COUNT {
+        return None;
     }
 
-    let measured: Vec<f64> = record[..LAG_COUNT].iter().map(|&sum| sum / zero_lag).collect();
-    let mut rho = measured.clone();
+    let zero_lag = record[0];
+    if !zero_lag.is_finite() || zero_lag <= 0.0 {
+        return None;
+    }
+
+    let mut measured = [0.0f64; LAG_COUNT];
+    for (dst, &sum) in measured.iter_mut().zip(&record[..LAG_COUNT]) {
+        if !sum.is_finite() {
+            return None;
+        }
+        *dst = sum / zero_lag;
+    }
+
+    let mut rho = measured;
     rho[0] = 1.0;
 
     for _ in 0..MEAN_REMOVAL_ROUNDS {
         let zero_term = cell_mean_term(&rho, 0, 0);
-        let mut next = Vec::with_capacity(LAG_COUNT);
-        for (&(dy, dx), &measured_lag) in LAGS.iter().zip(&measured) {
+        let mut next = [0.0f64; LAG_COUNT];
+        for (dst, (&(dy, dx), &measured_lag)) in next.iter_mut().zip(LAGS.iter().zip(&measured)) {
             let lag_term = cell_mean_term(&rho, dy, dx);
-            next.push(measured_lag * (1.0 - zero_term) + lag_term);
+            *dst = measured_lag * (1.0 - zero_term) + lag_term;
         }
 
         rho = next;
     }
 
+    rho.iter().all(|value| value.is_finite()).then_some(rho)
+}
+
+/// Undoes the bias that removing each cell's mean puts in a measured record.
+///
+/// The result holds `rho` scaled by the measured zero-lag sum, then the unchanged pixel count.
+pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
+    let mut corrected = record.to_vec();
+    let Some(rho) = solve_unbiased_rho(record) else {
+        return corrected;
+    };
+
+    let zero_lag = record[0];
     for (sum, &value) in corrected.iter_mut().zip(&rho) {
         *sum = value * zero_lag;
     }
@@ -122,11 +147,262 @@ pub(crate) fn undo_mean_removal(record: &[f64]) -> Vec<f64> {
     corrected
 }
 
+const PLANE_SIDE: i32 = 16;
+const PLANE_AREA: f64 = 256.0;
+const PLANE_COORD_SS: f64 = 5440.0;
+
+fn plane_projection_kernel(rx: f64, ry: f64, qx: f64, qy: f64) -> f64 {
+    1.0 / PLANE_AREA + (rx * qx + ry * qy) / PLANE_COORD_SS
+}
+
+fn accumulate_halo_cross_terms(row: &mut [f64; LAG_COUNT], dx: i32, dy: i32) {
+    let dx_f = f64::from(dx);
+    let dy_f = f64::from(dy);
+
+    // Term 1a & 1b: mean_{p in C} sum_{q in C} [K(p, q) R(q - p - d) + K(p + d, q) R(q - p)].
+    for py in 0..PLANE_SIDE {
+        let vp = f64::from(py) - 7.5;
+        let qy_min = (py - 6).max(0);
+        let qy_max = (py + 6).min(PLANE_SIDE - 1);
+        for px in 0..PLANE_SIDE {
+            let up = f64::from(px) - 7.5;
+            let qx_min = (px - 12).max(0);
+            let qx_max = (px + 12).min(PLANE_SIDE - 1);
+            accumulate_halo_pixel(
+                row,
+                (px, py, up, vp),
+                (dx, dy, dx_f, dy_f),
+                (qx_min..=qx_max, qy_min..=qy_max),
+            );
+        }
+    }
+}
+
+fn accumulate_halo_pixel(
+    row: &mut [f64; LAG_COUNT],
+    point: (i32, i32, f64, f64),
+    lag: (i32, i32, f64, f64),
+    ranges: (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>),
+) {
+    let (px, py, up, vp) = point;
+    let (dx, dy, dx_f, dy_f) = lag;
+    let (qx_range, qy_range) = ranges;
+
+    for qy in qy_range {
+        let oy = qy - py;
+        let vq = f64::from(qy) - 7.5;
+        for qx in qx_range.clone() {
+            let ox = qx - px;
+            let uq = f64::from(qx) - 7.5;
+
+            if let Some(lane) = measured_lane(oy - dy, ox - dx) {
+                row[lane] += plane_projection_kernel(up, vp, uq, vq) / PLANE_AREA;
+            }
+
+            if let Some(lane) = measured_lane(oy, ox) {
+                row[lane] += plane_projection_kernel(up + dx_f, vp + dy_f, uq, vq) / PLANE_AREA;
+            }
+        }
+    }
+}
+
+fn subtract_projection_cross_terms(row: &mut [f64; LAG_COUNT], dx: i32, dy: i32) {
+    let dx_f = f64::from(dx);
+    let dy_f = f64::from(dy);
+
+    // Term 2: -sum_{q1, q2 in C} W_d(q1, q2) R(q2 - q1).
+    for q1y in 0..PLANE_SIDE {
+        let v1 = f64::from(q1y) - 7.5;
+        let q2y_range = (q1y - 3).max(0)..=(q1y + 3).min(PLANE_SIDE - 1);
+        for q1x in 0..PLANE_SIDE {
+            let u1 = f64::from(q1x) - 7.5;
+            let q2x_range = (q1x - 6).max(0)..=(q1x + 6).min(PLANE_SIDE - 1);
+            subtract_projection_pixel(
+                row,
+                (q1x, q1y, u1, v1),
+                (dx_f, dy_f),
+                (q2x_range, q2y_range.clone()),
+            );
+        }
+    }
+}
+
+fn subtract_projection_pixel(
+    row: &mut [f64; LAG_COUNT],
+    point: (i32, i32, f64, f64),
+    lag: (f64, f64),
+    ranges: (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>),
+) {
+    let (q1x, q1y, u1, v1) = point;
+    let (dx_f, dy_f) = lag;
+    let (q2x_range, q2y_range) = ranges;
+
+    for q2y in q2y_range {
+        let v2 = f64::from(q2y) - 7.5;
+        for q2x in q2x_range.clone() {
+            let Some(lane) = measured_lane(q2y - q1y, q2x - q1x) else {
+                continue;
+            };
+            let u2 = f64::from(q2x) - 7.5;
+            let w_d = (1.0 / PLANE_AREA) * (1.0 / PLANE_AREA + (dx_f * u2 + dy_f * v2) / PLANE_COORD_SS)
+                + (u1 * u2 + v1 * v2) / (PLANE_AREA * PLANE_COORD_SS);
+            row[lane] -= w_d;
+        }
+    }
+}
+
+/// Exact `46 x 46` plane-projection bias matrix for `16x16` plane-detrended autocovariance,
+/// including non-orthogonal shifted halo cross-terms `K(p + d, q)`.
+fn plane_bias_matrix_16() -> &'static [[f64; LAG_COUNT]; LAG_COUNT] {
+    static MATRIX: OnceLock<[[f64; LAG_COUNT]; LAG_COUNT]> = OnceLock::new();
+    MATRIX.get_or_init(|| {
+        let mut matrix = [[0.0_f64; LAG_COUNT]; LAG_COUNT];
+
+        for (lag_idx, &(dy, dx)) in LAGS.iter().enumerate() {
+            let row = &mut matrix[lag_idx];
+            accumulate_halo_cross_terms(row, dx, dy);
+            subtract_projection_cross_terms(row, dx, dy);
+        }
+
+        matrix
+    })
+}
+
+/// Fixed-point solver for the unbiased correlation `rho` and converged zero-lag plane-detrending
+/// bias `bias_0` from a `16x16` plane-detrended spatial AR record.
+fn solve_unbiased_rho_16(record: &[f64]) -> Option<([f64; LAG_COUNT], f64)> {
+    if record.len() < LAG_COUNT {
+        return None;
+    }
+
+    let zero_lag = record[0];
+    if !zero_lag.is_finite() || zero_lag <= 0.0 {
+        return None;
+    }
+
+    let mut measured = [0.0_f64; LAG_COUNT];
+    for (dst, &sum) in measured.iter_mut().zip(&record[..LAG_COUNT]) {
+        if !sum.is_finite() {
+            return None;
+        }
+        *dst = sum / zero_lag;
+    }
+
+    let bias_matrix = plane_bias_matrix_16();
+    let mut rho = measured;
+    rho[0] = 1.0;
+
+    for _ in 0..MEAN_REMOVAL_ROUNDS {
+        let mut bias_0 = 0.0;
+        for (coeff, &rho_val) in bias_matrix[0].iter().zip(&rho) {
+            bias_0 += coeff * rho_val;
+        }
+        let mut next = [0.0_f64; LAG_COUNT];
+        for (lag, (dst, &measured_lag)) in next.iter_mut().zip(&measured).enumerate() {
+            let mut bias_lag = 0.0;
+            for (coeff, &rho_val) in bias_matrix[lag].iter().zip(&rho) {
+                bias_lag += coeff * rho_val;
+            }
+            *dst = measured_lag * (1.0 - bias_0) + bias_lag;
+        }
+        rho = next;
+    }
+
+    let bias_0: f64 = bias_matrix[0]
+        .iter()
+        .zip(&rho)
+        .map(|(coeff, &rho_val)| coeff * rho_val)
+        .sum();
+    let all_finite = bias_0.is_finite() && rho.iter().all(|value| value.is_finite());
+    all_finite.then_some((rho, bias_0))
+}
+
+/// Undoes the plane-detrending bias of `16x16` spatial AR autocovariance records.
+///
+/// The result holds unbiased `rho` scaled by the measured zero-lag sum, then the unchanged pixel
+/// count.
+pub(crate) fn undo_plane_removal_16(record: &[f64]) -> Vec<f64> {
+    let mut corrected = record.to_vec();
+    let Some((rho, _)) = solve_unbiased_rho_16(record) else {
+        return corrected;
+    };
+
+    let zero_lag = record[0];
+    for (sum, &value) in corrected.iter_mut().zip(&rho) {
+        *sum = value * zero_lag;
+    }
+
+    corrected
+}
+
+/// Recovers the unbiased per-pixel 46-lag autocovariance from a `16x16` plane-detrended spatial
+/// AR record (`[lag_0..lag_45, pixels]`).
+pub(crate) fn unbiased_spatial_autocov_16(record: &[f64]) -> Option<[f64; LAG_COUNT]> {
+    if record.len() <= LAG_COUNT {
+        return None;
+    }
+
+    let zero_lag = record[0];
+    let pixels = record[LAG_COUNT];
+    if !zero_lag.is_finite() || zero_lag <= 0.0 || !pixels.is_finite() || pixels <= 0.0 {
+        return None;
+    }
+
+    let (rho, bias_0) = solve_unbiased_rho_16(record)?;
+    let r0_true = (zero_lag / pixels) / (1.0 - bias_0).max(0.25);
+    if !r0_true.is_finite() || r0_true <= 0.0 {
+        return None;
+    }
+
+    let cov = rho.map(|corr| r0_true * corr);
+    cov.iter().all(|value| value.is_finite()).then_some(cov)
+}
+
+/// Recovers the unbiased per-pixel variance from a `16x16` plane-detrended spatial AR record
+/// (`[lag_0..lag_45, pixels]`).
+pub(crate) fn unbiased_spatial_variance_16(record: &[f64]) -> Option<f64> {
+    unbiased_spatial_autocov_16(record).map(|cov| cov[0])
+}
+
+/// Recovers the unbiased per-pixel 46-lag autocovariance `C_base` from a cell-mean-removed
+/// `nl4d` record (`[lag_0..lag_45, pixels]`).
+///
+/// Unlike [undo_mean_removal], which leaves the `(1 - a(0))` cell-mean attenuation in lag 0,
+/// this also divides the zero-lag per-pixel variance by `(1 - a(0))` so `C_base` is on the exact
+/// same per-pixel variance scale as direct-diff `C_fgs` and can be added directly.
+pub(crate) fn unbiased_autocov(record: &[f64]) -> Option<[f64; LAG_COUNT]> {
+    if record.len() <= LAG_COUNT {
+        return None;
+    }
+
+    let zero_lag = record[0];
+    let pixels = record[LAG_COUNT];
+    if !zero_lag.is_finite() || zero_lag <= 0.0 || !pixels.is_finite() || pixels <= 0.0 {
+        return None;
+    }
+
+    let rho = solve_unbiased_rho(record)?;
+    let zero_term = cell_mean_term(&rho, 0, 0);
+    let r0_true = (zero_lag / pixels) / (1.0 - zero_term).max(0.25);
+    if !r0_true.is_finite() || r0_true <= 0.0 {
+        return None;
+    }
+
+    let cov = rho.map(|corr| r0_true * corr);
+    cov.iter().all(|value| value.is_finite()).then_some(cov)
+}
+
 /// Solves AV1's 24 lag-3 weights from the summed autocovariance.
 ///
 /// `autocov` holds the 46 lag sums and then the pixel count. Returns `None` for an empty or
 /// singular system.
+#[cfg(test)]
 pub(crate) fn yule_walker(autocov: &[f64]) -> Option<[f64; AR_COEFFS]> {
+    yule_walker_ridge(autocov, 0.0)
+}
+
+/// Solves AV1's 24 lag-3 weights with diagonal ridge loading `R(0) * (1 + ridge)`.
+pub(crate) fn yule_walker_ridge(autocov: &[f64], ridge: f64) -> Option<[f64; AR_COEFFS]> {
     let pixels = autocov[LAG_COUNT];
     if pixels <= 0.0 {
         return None;
@@ -137,6 +413,10 @@ pub(crate) fn yule_walker(autocov: &[f64]) -> Option<[f64; AR_COEFFS]> {
         for (col, &(col_y, col_x)) in AR_OFFSETS.iter().enumerate() {
             let lag = lag_index(row_y - col_y, row_x - col_x);
             matrix[row][col] = autocov[lag] / pixels;
+        }
+
+        if ridge > 0.0 {
+            matrix[row][row] *= 1.0 + ridge;
         }
 
         let target = lag_index(row_y, row_x);
@@ -203,26 +483,34 @@ pub(crate) fn floor_fraction(coeffs: &[f64; AR_COEFFS]) -> f64 {
     fraction.clamp(0.0, 1.0)
 }
 
-/// The power of unit noise through the AR filter on a grid of [SPECTRUM_STEPS] by
+/// The denominator `|1 - H(omega)|^2` of the AR filter on a grid of [SPECTRUM_STEPS] by
 /// [SPECTRUM_STEPS] frequencies, row by row.
-pub(crate) fn ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> Vec<f64> {
+pub(crate) fn ar_denominators(coeffs: &[f64; AR_COEFFS]) -> Vec<f64> {
     let step = std::f64::consts::TAU / SPECTRUM_STEPS as f64;
-    let mut spectrum = Vec::with_capacity(SPECTRUM_STEPS * SPECTRUM_STEPS);
+    let mut denoms = Vec::with_capacity(SPECTRUM_STEPS * SPECTRUM_STEPS);
 
     for row in 0..SPECTRUM_STEPS {
         for col in 0..SPECTRUM_STEPS {
             let frequency_y = row as f64 * step;
             let frequency_x = col as f64 * step;
-            let power = ar_power(coeffs, frequency_y, frequency_x);
-            spectrum.push(power);
+            denoms.push(ar_denominator(coeffs, frequency_y, frequency_x));
         }
     }
 
-    spectrum
+    denoms
 }
 
-/// The power of unit noise through the AR filter at one spatial frequency.
-fn ar_power(coeffs: &[f64; AR_COEFFS], frequency_y: f64, frequency_x: f64) -> f64 {
+/// The power of unit noise through the AR filter on a grid of [SPECTRUM_STEPS] by
+/// [SPECTRUM_STEPS] frequencies, row by row.
+pub(crate) fn ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> Vec<f64> {
+    ar_denominators(coeffs)
+        .into_iter()
+        .map(|denom| 1.0 / denom)
+        .collect()
+}
+
+/// `|1 - H(omega)|^2` of the AR filter at one spatial frequency.
+fn ar_denominator(coeffs: &[f64; AR_COEFFS], frequency_y: f64, frequency_x: f64) -> f64 {
     let mut real = 1.0;
     let mut imaginary = 0.0;
     for (&(dy, dx), &coeff) in AR_OFFSETS.iter().zip(coeffs) {
@@ -231,14 +519,13 @@ fn ar_power(coeffs: &[f64; AR_COEFFS], frequency_y: f64, frequency_x: f64) -> f6
         imaginary -= coeff * phase.sin();
     }
 
-    let gain = real * real + imaginary * imaginary;
-
-    1.0 / gain
+    real * real + imaginary * imaginary
 }
 
 /// Rounds the weights to AV1 integers with the finest shift that keeps each in a signed byte.
 ///
 /// AV1 allows an AR shift between 6 and 9. Weights that overflow at a shift of 6 are clamped.
+#[cfg(test)]
 pub(crate) fn quantise_ar(coeffs: &[f64; AR_COEFFS]) -> ([i32; AR_COEFFS], u32) {
     let shift = finest_ar_shift(coeffs);
     let quantised = quantise_at(coeffs, shift);

@@ -1,6 +1,26 @@
 use super::GrainGeometry;
-use super::consts::{AUTOCOV_LEN, CELL, GROUPED_AUTOCOV_LEN, PARTIAL_LEN, REDUCE_THREADS, STD_BUCKETS};
-use crate::gpu::shader_index::{GRAIN_MEASURE, GRAIN_REDUCE_PARTIALS, GRAIN_SAVE_VECTORS};
+use super::consts::{
+    AUTOCOV_LEN,
+    CELL,
+    FRAME_REMOVED_LEN,
+    GROUPED_AUTOCOV_LEN,
+    PARTIAL_LEN,
+    REDUCE_THREADS,
+    REMOVED_BIN_WORDS,
+    REMOVED_PARTIAL_LEN,
+    SPATIAL_CELL,
+    STD_BUCKETS,
+    cell_count,
+    spatial_cell_count,
+};
+use crate::gpu::shader_index::{
+    GRAIN_MEASURE,
+    GRAIN_REDUCE_PARTIALS,
+    GRAIN_REMOVED_MEASURE,
+    GRAIN_REMOVED_REDUCE,
+    GRAIN_SAVE_VECTORS,
+    GRAIN_SPATIAL_MEASURE,
+};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
 use crate::noise::check_bytes;
 
@@ -9,6 +29,15 @@ const SAVE_THREADS: u32 = 256;
 
 /// The sample std's divisor, one less than the pixels of a cell.
 const STD_DIVISOR: f32 = 63.0;
+
+/// The sample std's divisor for `16x16` plane-detrended spatial AR (`256 - 3` DoF).
+const SPATIAL_STD_DIVISOR: f32 = 253.0;
+
+/// The odd horizontal period of the unitary periodic-sinc phase shift.
+const SHIFT_W_DIVISOR: f32 = 25.0;
+
+/// The odd vertical period of the unitary periodic-sinc phase shift.
+const SHIFT_H_DIVISOR: f32 = 15.0;
 
 /// The std bucket edges, one more than the bucket count.
 const EDGES_LEN: u64 = STD_BUCKETS as u64 + 1;
@@ -27,6 +56,10 @@ const _: () = assert!(
 const _: () = assert!(
     GRAIN_MEASURE.binding_slots() == MEASURE_SLOTS,
     "grain_measure binds its six slots"
+);
+const _: () = assert!(
+    GRAIN_SPATIAL_MEASURE.workgroup[0] == SPATIAL_CELL && GRAIN_SPATIAL_MEASURE.workgroup[1] == SPATIAL_CELL,
+    "grain_spatial_measure runs one thread per pixel of a 16x16 cell"
 );
 const _: () = assert!(
     GRAIN_REDUCE_PARTIALS.workgroup[0] == REDUCE_THREADS,
@@ -68,7 +101,7 @@ fn check_at_least(kernel: &KernelEntry, what: &'static str, value: u32, least: u
 
 /// One pass's motion fields, each neighbour's slice `mv_stride` and `conf_stride` words apart.
 pub(crate) struct PassFields<'a> {
-    /// Every neighbour's vectors, two `i32` words per block.
+    /// Every neighbour's vectors, two `f32` words per block.
     pub mv_field: &'a GpuBuffer,
     /// Every neighbour's confidence, one word per block.
     pub confidence: &'a GpuBuffer,
@@ -82,7 +115,7 @@ pub(crate) struct PassFields<'a> {
 
 /// The saved vectors ring, one entry per ring frame.
 pub(crate) struct SavedVectors<'a> {
-    /// Each entry's vectors, two `i32` words per block.
+    /// Each entry's vectors, two `f32` words per block.
     pub saved_mv: &'a GpuBuffer,
     /// Each entry's confidence, one word per block.
     pub saved_conf: &'a GpuBuffer,
@@ -185,6 +218,8 @@ pub(crate) struct TablePlan {
     pub channel: u32,
     /// Whether a cell must sit inside the luma band to count.
     pub luma_band: bool,
+    /// Normalized frame sigma hint for this plane, or `0.0` when unmeasured/clean.
+    pub sigma_hint: f32,
 }
 
 /// The buffers a table measure reads and writes besides the frame's own.
@@ -260,12 +295,15 @@ pub(crate) fn run_grain_measure(
         plan.channel,
         u32::from(plan.luma_band),
         STD_DIVISOR.to_bits(),
+        SHIFT_W_DIVISOR.to_bits(),
+        SHIFT_H_DIVISOR.to_bits(),
     ];
     let push = [
         frame.frame_slot,
         frame.next_or_own_slot,
         frame.frame_slot,
         u32::from(frame.has_source),
+        plan.sigma_hint.to_bits(),
     ];
     let bindings = [
         frame.input.range(0, ring_bytes),
@@ -334,4 +372,217 @@ pub(crate) fn run_grain_measure_plan(
     let chunk = buffers.autocov.whole();
 
     run_grain_reduce_partials(client, partials, chunk, record_offset, cells)
+}
+
+/// Buffers for `16x16` plane-detrended spatial AR measurement.
+pub(crate) struct SpatialTableBuffers<'a> {
+    /// The std bucket edges.
+    pub edges: &'a GpuBuffer,
+    /// Per-cell partials (`spatial_cell_count(w, h) * PARTIAL_LEN`), overwritten unconditionally.
+    pub partials: &'a GpuBuffer,
+    /// The chunk's grouped spatial AR records, one set per plane of each frame.
+    pub autocov: &'a GpuBuffer,
+}
+
+/// Queues the `16x16` plane-detrended spatial AR measurement of one plane of `frame`.
+pub(crate) fn run_grain_spatial_measure(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &GrainFrame,
+    plan: &TablePlan,
+    buffers: &SpatialTableBuffers,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_SPATIAL_MEASURE;
+    check_index(kernel, "ring frames", frame.frame_slot, geometry.ring_frames)?;
+    check_index(kernel, "channels", plan.channel, geometry.channels)?;
+
+    let width = geometry.width;
+    let height = geometry.height;
+    let cells_x = width / SPATIAL_CELL;
+    let cells_y = height / SPATIAL_CELL;
+    let frame_bytes = u64::from(width * height * geometry.channels) * WORD_BYTES;
+    let ring_bytes = frame_bytes * u64::from(geometry.ring_frames);
+    let edges_bytes = EDGES_LEN * WORD_BYTES;
+    let partials_bytes = spatial_cell_count(width, height) * PARTIAL_LEN as u64 * WORD_BYTES;
+
+    let checks = [
+        ("ring bytes", ring_bytes, frame.input),
+        ("output bytes", frame_bytes, frame.output),
+        ("edge bytes", edges_bytes, buffers.edges),
+        ("partial bytes", partials_bytes, buffers.partials),
+    ];
+    for (what, bytes, buffer) in checks {
+        check_bytes(kernel.name, what, bytes, buffer.whole())?;
+    }
+
+    if (cells_x == 0) | (cells_y == 0) {
+        return Ok(());
+    }
+
+    let spec = [
+        width,
+        height,
+        geometry.channels,
+        plan.channel,
+        u32::from(plan.luma_band),
+        SPATIAL_STD_DIVISOR.to_bits(),
+    ];
+    let push = [frame.frame_slot, plan.sigma_hint.to_bits()];
+    let bindings = [
+        frame.input.range(0, ring_bytes),
+        frame.output.range(0, frame_bytes),
+        buffers.edges.range(0, edges_bytes),
+        buffers.partials.range(0, partials_bytes),
+    ];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [cells_x, cells_y, 1],
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Queues the `16x16` spatial AR measure of one plane of `frame` into slot `frame_plane`, then
+/// reduces its partials into the slot's grouped records.
+pub(crate) fn run_grain_spatial_measure_plan(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &GrainFrame,
+    plan: &TablePlan,
+    buffers: &SpatialTableBuffers,
+    frame_plane: u32,
+) -> Result<(), GpuError> {
+    let record_offset = frame_plane * GROUPED_AUTOCOV_LEN as u32;
+    let cells = spatial_cell_count(geometry.width, geometry.height) as u32;
+
+    run_grain_spatial_measure(client, geometry, frame, plan, buffers)?;
+
+    let partials = buffers.partials.whole();
+    let chunk = buffers.autocov.whole();
+
+    run_grain_reduce_partials(client, partials, chunk, record_offset, cells)
+}
+
+/// Which plane `grain_removed_measure` reads and whether it bins by luma.
+pub(crate) struct RemovedPlan {
+    /// The channel read from each pixel.
+    pub channel: u32,
+    /// True for luma (16 luma bins); false for chroma (pooled into bin 0).
+    pub luma_binned: bool,
+}
+
+/// Buffers for smooth-cell removed-grain variance measurement.
+pub(crate) struct RemovedBuffers<'a> {
+    /// Per-cell partials (`cell_count(w, h) * REMOVED_PARTIAL_LEN`), overwritten unconditionally.
+    pub partials: &'a GpuBuffer,
+    /// Chunk-level binned removed-grain records, `FRAME_REMOVED_LEN` words per frame-plane.
+    pub removed: &'a GpuBuffer,
+}
+
+/// Queues smooth-cell removed-grain measurement of one plane of `frame`.
+pub(crate) fn run_grain_removed_measure(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &GrainFrame,
+    plan: &RemovedPlan,
+    buffers: &RemovedBuffers,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_REMOVED_MEASURE;
+    check_index(kernel, "ring frames", frame.frame_slot, geometry.ring_frames)?;
+    check_index(kernel, "channels", plan.channel, geometry.channels)?;
+
+    let width = geometry.width;
+    let height = geometry.height;
+    let cells_x = width / CELL;
+    let cells_y = height / CELL;
+    let frame_bytes = u64::from(width * height * geometry.channels) * WORD_BYTES;
+    let ring_bytes = frame_bytes * u64::from(geometry.ring_frames);
+    let partials_bytes = cell_count(width, height) * REMOVED_PARTIAL_LEN as u64 * WORD_BYTES;
+
+    let checks = [
+        ("ring bytes", ring_bytes, frame.input),
+        ("output bytes", frame_bytes, frame.output),
+        ("partial bytes", partials_bytes, buffers.partials),
+    ];
+    for (what, bytes, buffer) in checks {
+        check_bytes(kernel.name, what, bytes, buffer.whole())?;
+    }
+
+    if (cells_x == 0) | (cells_y == 0) {
+        return Ok(());
+    }
+
+    let spec = [
+        width,
+        height,
+        geometry.channels,
+        plan.channel,
+        u32::from(plan.luma_binned),
+    ];
+    let push = [frame.frame_slot];
+    let bindings = [
+        frame.input.range(0, ring_bytes),
+        frame.output.range(0, frame_bytes),
+        buffers.partials.range(0, partials_bytes),
+    ];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [cells_x, cells_y, 1],
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Queues reduction of `cells` removed-grain partials into `chunk_removed` at `record_offset`.
+pub(crate) fn run_grain_removed_reduce(
+    client: &GpuClient,
+    partials: BufferRange,
+    chunk_removed: BufferRange,
+    record_offset: u32,
+    cells: u32,
+) -> Result<(), GpuError> {
+    let kernel = &GRAIN_REMOVED_REDUCE;
+    let partials_bytes = u64::from(cells) * REMOVED_PARTIAL_LEN as u64 * WORD_BYTES;
+    let chunk_bytes = (u64::from(record_offset) + FRAME_REMOVED_LEN as u64) * WORD_BYTES;
+    check_bytes(kernel.name, "partial bytes", partials_bytes, partials)?;
+    check_bytes(kernel.name, "chunk removed bytes", chunk_bytes, chunk_removed)?;
+
+    let push = [record_offset, cells];
+    let bindings = [partials, chunk_removed];
+    let launch = Launch {
+        kernel,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [REMOVED_BIN_WORDS as u32, 1, 1],
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Queues smooth-cell removed-grain measurement of one plane of `frame` into slot `frame_plane`,
+/// then reduces its partials into the slot's 16-bin record.
+pub(crate) fn run_grain_removed_plan(
+    client: &GpuClient,
+    geometry: &GrainGeometry,
+    frame: &GrainFrame,
+    plan: &RemovedPlan,
+    buffers: &RemovedBuffers,
+    frame_plane: u32,
+) -> Result<(), GpuError> {
+    let record_offset = frame_plane * FRAME_REMOVED_LEN as u32;
+    let cells = cell_count(geometry.width, geometry.height) as u32;
+
+    run_grain_removed_measure(client, geometry, frame, plan, buffers)?;
+
+    let partials = buffers.partials.whole();
+    let chunk_removed = buffers.removed.whole();
+
+    run_grain_removed_reduce(client, partials, chunk_removed, record_offset, cells)
 }

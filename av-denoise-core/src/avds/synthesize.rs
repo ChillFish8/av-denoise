@@ -1,18 +1,39 @@
 use super::{AvdsFrame, AvdsGroup, AvdsMeta, PlanesMeasured, scenes_from_rows};
-use crate::{ChromaLayout, FitOptions, FrameGrain, GrainTable, MAX_STRENGTH, build_table, frame_rows};
+use crate::{
+    ChromaLayout,
+    CpuSeedScorer,
+    FitOptions,
+    FrameGrain,
+    GrainTable,
+    MAX_STRENGTH,
+    SeedScorer,
+    build_table_with_scorer,
+    frame_rows,
+};
 
 /// The groups [av1_table] reads, for [read_avds_groups](crate::avds::read_avds_groups).
-pub const AV1_TABLE_GROUPS: [AvdsGroup; 3] =
-    [AvdsGroup::Table, AvdsGroup::Persistence, AvdsGroup::FrameSigma];
+pub const AV1_TABLE_GROUPS: [AvdsGroup; 6] = [
+    AvdsGroup::Table,
+    AvdsGroup::Persistence,
+    AvdsGroup::FrameSigma,
+    AvdsGroup::FrameCalm,
+    AvdsGroup::RemovedGrain,
+    AvdsGroup::SpatialTable,
+];
 
 /// The groups [av1_table] reads with chroma grain on, for
 /// [read_avds_groups](crate::avds::read_avds_groups).
-pub const AV1_CHROMA_TABLE_GROUPS: [AvdsGroup; 5] = [
+pub const AV1_CHROMA_TABLE_GROUPS: [AvdsGroup; 10] = [
     AvdsGroup::Table,
     AvdsGroup::ChromaTable,
     AvdsGroup::Persistence,
     AvdsGroup::FrameSigma,
     AvdsGroup::ChromaSigma,
+    AvdsGroup::FrameCalm,
+    AvdsGroup::RemovedGrain,
+    AvdsGroup::ChromaRemovedGrain,
+    AvdsGroup::SpatialTable,
+    AvdsGroup::ChromaSpatialTable,
 ];
 
 /// The groups [report_rows] reads, for [read_avds_groups](crate::avds::read_avds_groups).
@@ -60,6 +81,16 @@ pub fn av1_table(
     rows: Vec<AvdsFrame>,
     options: &FitOptions,
 ) -> Result<GrainTable, anyhow::Error> {
+    av1_table_with_scorer(meta, rows, options, &mut CpuSeedScorer)
+}
+
+/// The AV1 film grain table the rows describe, using `scorer` for 512x512 FFT seed vetting.
+pub fn av1_table_with_scorer(
+    meta: &AvdsMeta,
+    rows: Vec<AvdsFrame>,
+    options: &FitOptions,
+    scorer: &mut dyn SeedScorer,
+) -> Result<GrainTable, anyhow::Error> {
     let (numerator, denominator) = meta.frame_rate;
     if numerator == 0 || denominator == 0 {
         anyhow::bail!("the grain data file's frame rate {numerator}/{denominator} is not valid");
@@ -100,7 +131,7 @@ pub fn av1_table(
         ..options.clone()
     };
 
-    build_table(&scenes, meta.frame_rate, &depth_options)
+    build_table_with_scorer(&scenes, meta.frame_rate, &depth_options, scorer)
 }
 
 /// The per-frame grain report the rows describe.

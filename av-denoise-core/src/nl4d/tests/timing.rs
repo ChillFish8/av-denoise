@@ -1,6 +1,5 @@
 use super::helpers::{make_client, static_clip_params};
 use crate::bench_api::HostIo;
-use crate::motion::pass::ring::pass_reach;
 use crate::nl4d::Nl4dDenoiser;
 use crate::options::HqParams;
 use crate::testing::signals::noisy_frames;
@@ -46,11 +45,7 @@ fn sampled_frames_report_device_time() {
 
     let timing = denoiser.timing();
 
-    // A push reads a frame once the motion pass has run it, which the first pushes of a stream
-    // do not.
-    let reading_pushes = FRAMES - 2 * pass_reach(1);
-
-    // RADV and every desktop Vulkan driver this runs on expose timestamp queries.
-    assert_eq!(timing.device_samples, u64::from(reading_pushes));
+    // FlowPass processes every pushed frame eagerly as it arrives.
+    assert_eq!(timing.device_samples, u64::from(FRAMES));
     assert!(timing.device_time > std::time::Duration::ZERO);
 }

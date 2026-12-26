@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, GRADIENT, LEVEL, LUMA};
+use crate::noise::scene::cells::cell_fields::{CB, CR, FIELDS, LEVEL, LUMA, MOTION};
 use crate::noise::scene::window::{CellHistory, CutHistory, FRAME_SAMPLE_CELLS, cell_sample, window_samples};
 
 const RADIUS: u32 = 8;
@@ -17,7 +17,7 @@ fn frame_readings(columns: u32, rows: u32, frame: u64) -> Vec<f32> {
     for (cell, reading) in cell_readings.iter_mut().enumerate() {
         reading[LEVEL as usize] = 1.0;
         reading[LUMA as usize] = frame as f32;
-        reading[GRADIENT as usize] = cell as f32;
+        reading[MOTION as usize] = cell as f32;
         reading[CB as usize] = 128.0;
         reading[CR as usize] = 128.0;
     }
@@ -147,8 +147,8 @@ fn subsample_keeps_the_same_cells_every_frame() {
         "{per_frame} cells per frame"
     );
 
-    let first_cells: Vec<f32> = first.iter().map(|sample| sample.gradient).collect();
-    let second_cells: Vec<f32> = second.iter().map(|sample| sample.gradient).collect();
+    let first_cells: Vec<f32> = first.iter().map(|sample| sample.motion).collect();
+    let second_cells: Vec<f32> = second.iter().map(|sample| sample.motion).collect();
     assert_eq!(first_cells, second_cells);
 }
 

@@ -476,6 +476,7 @@ fn chain_reading(
     } else {
         raw_unboosted
     };
+
     let later_reading = if chain == CHAIN_TEMPORAL_ONLY {
         raw_temporal
     } else {

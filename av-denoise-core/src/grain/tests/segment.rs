@@ -73,7 +73,13 @@ fn decoded_stds(entry: &FittedEntry, plane: Option<ChromaPlane>) -> Vec<(f64, f6
         },
     };
 
-    let sigma_template = seed_sigma(coeffs, entry.ar_shift, template_plane, entry.seed);
+    let sigma_template = seed_sigma(
+        coeffs,
+        entry.ar_shift,
+        entry.grain_scale_shift,
+        template_plane,
+        entry.seed,
+    );
     let scale = (1u32 << entry.scaling_shift) as f64;
     let step = sigma_template / (255.0 * scale);
 
@@ -242,8 +248,6 @@ fn a_fitted_entry_has_points_and_weights() {
     assert!(entries[0].ar_coeffs.iter().any(|&coeff| coeff != 0));
 }
 
-/// The chunks around the thin one read different curve strengths, so one segment over all three
-/// gives frames 24 and 72 the same strength.
 #[test]
 fn a_thin_chunk_never_gets_its_own_entry() {
     let first_chunk = chunk_at(1.0, 300, None);
@@ -351,15 +355,26 @@ fn a_group_overlapping_the_band_edge_gives_the_texture() {
 }
 
 #[test]
-fn a_group_past_the_band_gives_no_texture() {
+fn a_group_past_the_band_is_excluded_from_the_pooled_texture() {
+    use crate::grain::consts::LAG_COUNT;
+
     let (mut chunk, edge_group) = edge_chunk();
-    let record = grain_record();
-    add_group_record(&mut chunk, edge_group + 1, &record);
+    let base_record = grain_record();
+    let mut outlier_record = vec![0.0f64; LAG_COUNT + 1];
+    outlier_record[0] = 1_000_000.0;
+    outlier_record[1] = 0.0;
+    outlier_record[LAG_COUNT] = 20_000.0;
 
-    let scene = scene_of(0, vec![chunk]);
-    let entries = fit_measured(&[scene]);
+    let anchor_group = bucket_of(2.0 / 255.0, &bucket_edges()) / BUCKETS_PER_GROUP;
+    add_group_record(&mut chunk, anchor_group, &base_record);
+    let mut chunk_with_outlier = chunk.clone();
+    add_group_record(&mut chunk_with_outlier, edge_group + 1, &outlier_record);
 
-    assert!(entries.is_empty());
+    let clean_entries = fit_measured(&[scene_of(0, vec![chunk])]);
+    let outlier_entries = fit_measured(&[scene_of(0, vec![chunk_with_outlier])]);
+
+    assert!(!clean_entries.is_empty());
+    assert_eq!(clean_entries[0].ar_coeffs, outlier_entries[0].ar_coeffs);
 }
 
 #[test]
@@ -495,4 +510,274 @@ fn faint_grain_gives_finite_small_points() {
     for point in points {
         assert!(point.is_finite() && point > 0.0, "{point}");
     }
+}
+
+#[test]
+fn pooled_record_anchors_to_table_histogram_ignoring_spiked_scene_sigma() {
+    use crate::grain::chunk::TableSums;
+    use crate::grain::consts::{BUCKETS_PER_GROUP, LAG_COUNT};
+    use crate::grain::fit::bucket_edges;
+    use crate::grain::segment::{anchor_std_of, pooled_record};
+
+    let edges = bucket_edges();
+    let mut stats = TableSums::zeroed();
+    let clean_group = 6usize;
+    let spike_group = 14usize;
+
+    // 100k clean pixels in group 6 with lag-0 = 1.0, lag-1 = 0.6; 15k spike outliers in group 14.
+    stats.pixels[clean_group] = 100_000.0;
+    stats.autocov[clean_group * LAG_COUNT] = 100_000.0;
+    stats.autocov[clean_group * LAG_COUNT + 1] = 60_000.0;
+
+    stats.pixels[spike_group] = 15_000.0;
+    stats.autocov[spike_group * LAG_COUNT] = 15_000.0 * 100.0;
+    stats.autocov[spike_group * LAG_COUNT + 1] = 0.0;
+
+    let anchor = anchor_std_of(&stats, &edges).expect("anchor std");
+    let g6_lo = f64::from(edges[clean_group * BUCKETS_PER_GROUP]);
+    let g6_hi = f64::from(edges[(clean_group + 1) * BUCKETS_PER_GROUP]);
+    assert!(
+        anchor >= g6_lo && anchor <= g6_hi,
+        "anchor {anchor} outside group 6 ({g6_lo}..={g6_hi})"
+    );
+
+    let pooled = pooled_record(&stats, &edges).expect("pooled record");
+    assert_eq!(pooled[LAG_COUNT], 100_000.0, "spike group 14 must be excluded");
+    assert!((pooled[1] / pooled[0] - 0.6).abs() < 1.0e-12);
+
+    // Spiking SceneGrain frame_sigma 10x does not perturb AR coefficients at all.
+    let normal_chunk = chunk_at(1.5, 300, Some(1.5));
+    let spiked_chunk = chunk_at(15.0, 300, Some(1.5));
+    let normal_entry = fit_chunk(normal_chunk);
+    let spiked_entry = fit_chunk(spiked_chunk);
+    assert_eq!(normal_entry.ar_coeffs, spiked_entry.ar_coeffs);
+}
+
+#[test]
+fn anchor_std_of_interpolates_across_adjacent_straddling_groups() {
+    use crate::grain::chunk::TableSums;
+    use crate::grain::consts::{BUCKETS_PER_GROUP, LAG_COUNT};
+    use crate::grain::fit::bucket_edges;
+    use crate::grain::segment::{anchor_std_of, pooled_record};
+
+    let edges = bucket_edges();
+    let mut stats = TableSums::zeroed();
+    stats.pixels[8] = 50_000.0;
+    stats.autocov[8 * LAG_COUNT] = 50_000.0;
+    stats.pixels[9] = 50_000.0;
+    stats.autocov[9 * LAG_COUNT] = 50_000.0;
+
+    let anchor = anchor_std_of(&stats, &edges).expect("straddling anchor");
+    let boundary = f64::from(edges[9 * BUCKETS_PER_GROUP]);
+    assert!(
+        (anchor - boundary).abs() / boundary < 0.01,
+        "anchor {anchor} not within 1% of boundary {boundary}"
+    );
+
+    let pooled = pooled_record(&stats, &edges).expect("pooled straddling groups");
+    assert_eq!(pooled[LAG_COUNT], 100_000.0);
+}
+
+#[test]
+fn pan_burst_low_calm_chunk_does_not_split_segment_or_shift_curve() {
+    use crate::grain::segment::segment_scene;
+
+    let mut c0 = chunk_at(2.0, 300, Some(2.0));
+    c0.frame_calm = vec![1.0_f32; c0.frames as usize];
+
+    let mut c1 = chunk_at(10.0, 300, Some(10.0));
+    c1.frame_calm = vec![0.1_f32; c1.frames as usize];
+
+    let mut c2 = chunk_at(2.0, 300, Some(2.0));
+    c2.frame_calm = vec![1.0_f32; c2.frames as usize];
+
+    let scene = scene_of(0, vec![c0, c1, c2]);
+    let segments = segment_scene(&scene);
+    assert_eq!(
+        segments.len(),
+        1,
+        "low-calm pan burst chunk must not split the scene into multiple segments"
+    );
+
+    let entries = fit_measured(&[scene]);
+    let baseline_scene = scene_of(0, vec![chunk_at(2.0, 300, Some(2.0))]);
+    let baseline = fit_measured(&[baseline_scene]);
+    assert!(
+        same_strength(&entries[0], &baseline[0], None),
+        "weighted median should keep curve anchored to calm chunks"
+    );
+}
+
+#[test]
+fn removed_grain_ceiling_caps_inflated_curve_when_sufficient_smooth_pixels() {
+    use crate::grain::chunk::RemovedSums;
+    use crate::grain::consts::{CURVE_KNOTS, REMOVED_BINS, REMOVED_CEILING_KAPPA};
+    use crate::grain::segment::apply_removed_ceiling_luma;
+
+    let inflated = [8.0 / 255.0; CURVE_KNOTS];
+    let removed_sigma = 3.0 / 255.0;
+    let count_per_bin = 10_000.0;
+    let mut removed = RemovedSums::zeroed();
+    for bin in 0..REMOVED_BINS {
+        removed.count[bin] = count_per_bin;
+        removed.sum[bin] = 0.0;
+        removed.sum_sq[bin] = (count_per_bin - 1.0) * removed_sigma * removed_sigma;
+    }
+
+    let capped = apply_removed_ceiling_luma(inflated, &removed);
+    let expected_cap = REMOVED_CEILING_KAPPA * removed_sigma;
+    for (knot, &value) in capped.iter().enumerate() {
+        assert!(
+            (value - expected_cap).abs() < 1.0e-6,
+            "knot {knot} should be capped to {expected_cap:.6}, got {value:.6}"
+        );
+    }
+}
+
+#[test]
+fn removed_grain_ceiling_skips_sparse_knots_below_pixel_floor() {
+    use crate::grain::chunk::RemovedSums;
+    use crate::grain::consts::{CURVE_KNOTS, REMOVED_BINS};
+    use crate::grain::segment::apply_removed_ceiling_luma;
+
+    let inflated = [8.0 / 255.0; CURVE_KNOTS];
+    let removed_sigma = 2.0 / 255.0;
+    let mut removed = RemovedSums::zeroed();
+    // Populate only 500 pixels per bin (below MIN_REMOVED_BIN_PIXELS = 1024).
+    for bin in 0..REMOVED_BINS {
+        removed.count[bin] = 500.0;
+        removed.sum[bin] = 0.0;
+        removed.sum_sq[bin] = 499.0 * removed_sigma * removed_sigma;
+    }
+
+    let result = apply_removed_ceiling_luma(inflated, &removed);
+    assert_eq!(
+        result, inflated,
+        "sparse knots below pixel floor must remain untouched"
+    );
+}
+
+#[test]
+fn frozen_run_prefers_spatial_ar_over_empty_or_sparse_temporal_ar() {
+    use crate::grain::modes::{GrainMode, GrainRun};
+    use crate::grain::segment::fit_scenes;
+
+    let mut chunk = chunk_at(2.0, 300, Some(2.0));
+    // Move the populated temporal table into `frame_spatial_tables` and clear temporal `frame_tables`.
+    chunk.frame_spatial_tables = chunk.frame_tables.clone();
+    clear_pixels(&mut chunk);
+
+    let frames = u64::from(chunk.frames);
+    let scene = scene_of(0, vec![chunk]);
+    let runs = [GrainRun {
+        first_frame: 0,
+        last_frame: frames - 1,
+        mode: GrainMode::Frozen,
+    }];
+    let options = FitOptions::default();
+    let entries = fit_scenes(&[&scene], &options, &runs);
+
+    assert_eq!(entries.len(), 1, "frozen run produces one entry");
+    assert!(
+        entries[0].ar_coeffs.iter().any(|&coeff| coeff != 0),
+        "frozen run must solve non-zero AR coefficients from spatial table when temporal table is empty"
+    );
+}
+
+#[test]
+fn legacy_v2_0_chunks_without_calm_removed_or_spatial_behave_cleanly() {
+    let chunk = chunk_at(2.5, 300, Some(2.5));
+    assert!(chunk.frame_calm.is_empty());
+    assert!(chunk.frame_removed.is_empty());
+    assert!(chunk.frame_spatial_tables.is_empty());
+
+    let scene = scene_of(0, vec![chunk]);
+    let entries = fit_measured(&[scene]);
+    assert!(!entries.is_empty());
+    assert!(entries[0].ar_coeffs.iter().any(|&coeff| coeff != 0));
+}
+
+#[test]
+fn single_active_chroma_plane_does_not_zero_sibling() {
+    let luma = chunk_at(4.0, 300, Some(4.0));
+    let cb = chunk_at(6.0, 300, Some(6.0));
+    let cr = table_chunk();
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![luma],
+        chroma_chunks: vec![chroma_chunk(&cb, &cr)],
+    };
+
+    let entries = fit_with_chroma(&[scene]);
+    assert_eq!(entries.len(), CHUNK_FRAMES as usize);
+    let [cb_entry, cr_entry] = entries[0]
+        .chroma
+        .as_ref()
+        .expect("single active chroma plane must still emit chroma");
+    assert!(
+        cb_entry.points.iter().any(|&(_, val)| val > 0),
+        "active Cb must keep non-zero scaling"
+    );
+    assert_eq!(cr_entry.points, [(0, 0), (255, 0)], "absent Cr must be zeroed");
+    assert_eq!(
+        cr_entry.ar_coeffs, [0; AR_COEFFS],
+        "absent Cr must have zero AR coeffs"
+    );
+}
+
+#[test]
+fn starved_ar_falls_back_to_white_ar_preserving_measured_sigma() {
+    let mut luma = chunk_at(8.0, 300, Some(8.0));
+    clear_pixels(&mut luma);
+    let mut cb = chunk_at(8.0, 300, Some(8.0));
+    clear_pixels(&mut cb);
+    let mut cr = chunk_at(8.0, 300, Some(8.0));
+    clear_pixels(&mut cr);
+
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![luma],
+        chroma_chunks: vec![chroma_chunk(&cb, &cr)],
+    };
+
+    let entries = fit_with_chroma(&[scene]);
+    assert_eq!(
+        entries.len(),
+        CHUNK_FRAMES as usize,
+        "starved AR must still emit entries via white-AR fallback"
+    );
+    assert_eq!(entries[0].ar_coeffs, [0; AR_COEFFS]);
+    assert!(
+        entries[0].points.iter().any(|&(_, val)| val > 0),
+        "luma white-AR fallback must preserve measured sigma"
+    );
+    let [cb_entry, cr_entry] = entries[0].chroma.as_ref().expect("chroma must be emitted");
+    assert_eq!(cb_entry.ar_coeffs, [0; AR_COEFFS]);
+    assert_eq!(cr_entry.ar_coeffs, [0; AR_COEFFS]);
+    assert!(cb_entry.points.iter().any(|&(_, val)| val > 0));
+    assert!(cr_entry.points.iter().any(|&(_, val)| val > 0));
+}
+
+#[test]
+fn chroma_only_scene_emits_zeroed_luma_and_active_chroma() {
+    let luma = table_chunk();
+    let cb = chunk_at(12.0, 300, Some(12.0));
+    let cr = chunk_at(6.0, 300, Some(6.0));
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![luma],
+        chroma_chunks: vec![chroma_chunk(&cb, &cr)],
+    };
+
+    let entries = fit_with_chroma(&[scene]);
+    assert_eq!(
+        entries.len(),
+        CHUNK_FRAMES as usize,
+        "chroma-only scene must emit entries"
+    );
+    assert_eq!(entries[0].points, [(0, 0), (255, 0)]);
+    assert_eq!(entries[0].ar_coeffs, [0; AR_COEFFS]);
+    let [cb_entry, cr_entry] = entries[0].chroma.as_ref().expect("chroma must be active");
+    assert!(cb_entry.points.iter().any(|&(_, val)| val > 0));
+    assert!(cr_entry.points.iter().any(|&(_, val)| val > 0));
 }

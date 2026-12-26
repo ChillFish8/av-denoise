@@ -60,12 +60,25 @@ impl Nl4dDenoiser {
         let neighbour_slots = view.neighbour_slots_buf.clone();
 
         let centre_frame = self.front.slot_frame(centre_slot);
-        if let Some(stabiliser) = self.stabiliser.as_ref() {
+        let sigma_est = self.pass_stabilise_sigma();
+        if let Some(stabiliser) = self.stabiliser.as_mut() {
+            let neighbour_frames: Vec<u32> = view
+                .neighbour_slots
+                .iter()
+                .map(|&slot| self.front.slot_frame(slot))
+                .collect();
             let subpixel_mv = view
                 .subpixel_mv
                 .as_ref()
                 .expect("stabilisation enables subpixel motion fields");
-            stabiliser.save_fields(&client, centre_frame, subpixel_mv, &view.confidence)?;
+            stabiliser.save_fields(
+                &client,
+                centre_frame,
+                subpixel_mv,
+                &view.confidence,
+                &neighbour_frames,
+                sigma_est,
+            )?;
         }
 
         let history = self.front.reading_history();
@@ -114,7 +127,9 @@ impl Nl4dDenoiser {
         self.last_fields = Some(LastFields {
             #[cfg(test)]
             centre_slot,
+            #[cfg(any(test, feature = "bench-api"))]
             mv_field: mv_field.clone(),
+            subpixel_mv: view.subpixel_mv.clone(),
             confidence: confidence.clone(),
             mv_stride: view.mv_stride,
             conf_stride: view.conf_stride,

@@ -244,6 +244,7 @@ impl Recorder {
             } else {
                 vk::PipelineStageFlags::empty()
             };
+
             for &(_, stage) in &self.pending_writes {
                 src_stage |= stage;
             }
@@ -260,6 +261,7 @@ impl Recorder {
             if src_stage.contains(vk::PipelineStageFlags::COMPUTE_SHADER) {
                 src_access |= vk::AccessFlags::SHADER_WRITE;
             }
+
             if src_stage.contains(vk::PipelineStageFlags::TRANSFER) {
                 src_access |= vk::AccessFlags::TRANSFER_WRITE;
             }
@@ -326,6 +328,7 @@ impl Recorder {
         for &buffer in reads {
             record_pending(&mut self.pending_reads, buffer, dst_stage);
         }
+
         for &buffer in writes {
             record_pending(&mut self.pending_writes, buffer, dst_stage);
         }

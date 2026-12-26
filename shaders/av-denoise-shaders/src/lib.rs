@@ -16,6 +16,8 @@ mod sized;
 pub mod collab;
 #[cfg(feature = "core-misc")]
 pub mod engine;
+#[cfg(feature = "core-misc")]
+pub mod grain;
 #[cfg(any(feature = "core-motion", feature = "core-misc"))]
 pub mod motion;
 #[cfg(feature = "core-misc")]
@@ -131,7 +133,4 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("collab_fused_tiled_g16_c1_f16_r16", 64),
     ("collab_fused_tiled_g16_c2_f16_r9", 64),
     ("collab_fused_tiled_g16_c2_f16_r16", 64),
-    ("pass_subpixel_t64", 32),
-    ("pass_level_search_level3_w32_4blk_5wide", 32),
-    ("pass_quick_search_w32_4blk_t128_7wide", 32),
 ];

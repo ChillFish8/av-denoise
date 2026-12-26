@@ -58,7 +58,7 @@ pub fn frame_rows(scenes: &[SceneGrain]) -> Vec<FrameGrain> {
 }
 
 /// The chunks' frame records joined in frame order, with zeros for any that are missing.
-fn joined_records(chunks: &[GrainChunk], record_len: usize) -> Vec<f64> {
+pub(crate) fn joined_records(chunks: &[GrainChunk], record_len: usize) -> Vec<f64> {
     let total_frames: usize = chunks.iter().map(|chunk| chunk.frames as usize).sum();
     let mut records = vec![0.0; total_frames * record_len];
 
@@ -133,7 +133,7 @@ fn window_sums(records: &[f64], index: usize) -> [[f64; LAG_RECORD_LEN]; PERSIST
 /// of the record `lag` frames ahead when it exists.
 ///
 /// All zeros when the records end before frame `index`.
-fn pooled_sums(
+pub(crate) fn pooled_sums(
     records: &[f64],
     record_len: usize,
     index: usize,

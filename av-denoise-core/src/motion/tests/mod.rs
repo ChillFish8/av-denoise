@@ -10,8 +10,6 @@ pub(crate) mod match_runner;
 mod model_candidate;
 pub(crate) mod model_candidate_checks;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-mod producer_kernels;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod pyramid;
 pub(crate) mod runner;
 pub(crate) mod seeding;

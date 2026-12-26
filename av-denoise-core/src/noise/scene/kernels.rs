@@ -1,8 +1,14 @@
 use super::cells::cell_readings_len;
 use super::constants::{CELL_UNITS, COEFF_WORDS, COLOUR_UNITS, MEMBER_WORDS, PREDICT_UNITS, STACK_MEMBERS};
-use super::fit::{CHROMA_RANGE, LUMA_KNOTS};
+use super::fit::{CHROMA_RANGE, CODE_RANGE};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
-use crate::gpu::shader_index::{SCENE_CELL_COLOUR, SCENE_CELL_READINGS, SCENE_MAP_PREDICT};
+use crate::gpu::shader_index::{
+    SCENE_CELL_COLOUR,
+    SCENE_CELL_READINGS,
+    SCENE_MAP_EB_APPLY,
+    SCENE_MAP_EB_BLOCKS,
+    SCENE_MAP_PREDICT,
+};
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, Launch};
 use crate::motion::pass::grid::PassGrid;
 #[cfg(any(test, feature = "bench-api"))]
@@ -11,20 +17,11 @@ use crate::motion::pass::ring::{RingLayout, lag_slice};
 use crate::noise::colour::COLOUR_MEAN_FIELDS;
 use crate::noise::{FrameGeometry, WORD_BYTES, temporal_stats_blocks};
 
-/// The distance between the last two luma knots.
-const TOP_SPAN: f32 = (LUMA_KNOTS[4] - LUMA_KNOTS[3]) as f32;
-
 /// The side of a cell reading's shift tile, the period of its phase shift.
 const SHIFT_SIDE: u32 = 25;
 
 /// [SHIFT_SIDE] as the shader divides by it.
 const SHIFT_TILE: f32 = SHIFT_SIDE as f32;
-
-/// The side of a cell reading's box mean.
-const BOX_SIDE: u32 = 3;
-
-/// The taps of a cell reading's box mean.
-const BOX_TAPS: f32 = (BOX_SIDE * BOX_SIDE) as f32;
 
 /// The push constant words of a cell reading that precede its lag table.
 const CELL_SHAPE_WORDS: usize = 8;
@@ -96,12 +93,14 @@ pub(crate) struct CellStack<'a> {
     pub members: &'a [StackMember<'a>],
 }
 
-/// The pass ring a cell reading takes each member's field and cut flag from.
+/// The pass ring a cell reading takes each member's field, confidence and cut flag from.
 pub(crate) struct PassRing<'a> {
     /// Each fine block's whole-pixel vector, two `i32` words per block.
     pub vectors: &'a GpuBuffer,
     /// Each fine block's sub-pixel offset, laid out as the vectors.
     pub offsets: &'a GpuBuffer,
+    /// Each fine block's forward-backward confidence.
+    pub confidence: &'a GpuBuffer,
     /// The pair stats of each centre slot and lag.
     pub stats: &'a GpuBuffer,
     /// Where each centre slot and lag sits in the ring's buffers.
@@ -173,11 +172,13 @@ fn cell_push(
     for (index, member) in members.iter().enumerate() {
         let entry = CELL_SHAPE_WORDS + index * MEMBER_WORDS as usize;
         let vector_base = layout.vector_offset(centre_slot, member.lag) / word;
+        let conf_base = layout.confidence_offset(centre_slot, member.lag) / word;
         let stats_base = layout.stats_offset(centre_slot, member.lag) / word;
         push[entry] = member.lag as u32;
         push[entry + 1] = vector_base as u32;
-        push[entry + 2] = stats_base as u32;
-        push[entry + 3] = 1;
+        push[entry + 2] = conf_base as u32;
+        push[entry + 3] = stats_base as u32;
+        push[entry + 4] = 1;
     }
 
     push
@@ -223,7 +224,7 @@ pub(crate) fn run_scene_cells_sampled(
     }
 
     let push = cell_push(layout, centre_slot, members, frame, vector_grid, sampling);
-    let spec = [SHIFT_TILE.to_bits(), BOX_TAPS.to_bits()];
+    let spec = [SHIFT_TILE.to_bits()];
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
     let plane_bytes = plane_pixels * u64::from(sampling.channel_stride) * WORD_BYTES;
@@ -236,6 +237,7 @@ pub(crate) fn run_scene_cells_sampled(
         .collect();
 
     let vector_bytes = layout.vector_bytes();
+    let conf_bytes = layout.confidence_bytes();
     let stats_bytes = layout.stats_bytes();
     let out_words = cell_readings_len(frame.width, frame.height) as u64;
     let out_bytes = out_words * WORD_BYTES;
@@ -249,6 +251,7 @@ pub(crate) fn run_scene_cells_sampled(
         ring.offsets.range(0, vector_bytes),
         ring.stats.range(0, stats_bytes),
         out.range(0, out_bytes),
+        ring.confidence.range(0, conf_bytes),
     ];
     let launch = Launch {
         kernel: &SCENE_CELL_READINGS,
@@ -343,7 +346,7 @@ pub(crate) fn run_map_predict_at(
     let map_words = u64::from(map_offset) + u64::from(cells);
     let map_bytes = map_words * WORD_BYTES;
 
-    let spec = [CHROMA_RANGE.to_bits(), TOP_SPAN.to_bits()];
+    let spec = [CHROMA_RANGE.to_bits(), CODE_RANGE.to_bits()];
     let push = [cells, map_offset];
     let bindings = [
         readings.range(0, readings_bytes),
@@ -358,4 +361,74 @@ pub(crate) fn run_map_predict_at(
         groups: [cells.div_ceil(PREDICT_UNITS), 1, 1],
     };
     client.dispatch(&launch)
+}
+
+/// Number of `f32` words needed in the `32x32` super-block scratch buffer for [run_map_eb_refine].
+pub(crate) fn eb_blocks_len(width: u32, height: u32) -> usize {
+    let cells_x = width.div_ceil(CELL_SIZE);
+    let cells_y = height.div_ceil(CELL_SIZE);
+    let sb_x = cells_x.div_ceil(4);
+    let sb_y = cells_y.div_ceil(4);
+
+    (sb_x as usize * sb_y as usize * 2).max(2)
+}
+
+/// Applies downward-safe `32x32` Empirical-Bayes local refinement in-place to `map` starting at
+/// `map_offset`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "dispatches both Empirical-Bayes super-block reduction and bilinear apply passes"
+)]
+pub(crate) fn run_map_eb_refine(
+    client: &GpuClient,
+    readings: &GpuBuffer,
+    scratch: &GpuBuffer,
+    map: &GpuBuffer,
+    map_offset: u32,
+    frame: FrameGeometry,
+    alpha_spatial: f32,
+    limits: (f32, f32),
+) -> Result<(), GpuError> {
+    let cells_x = frame.width.div_ceil(CELL_SIZE);
+    let cells_y = frame.height.div_ceil(CELL_SIZE);
+    let cells = cells_x * cells_y;
+    if cells == 0 {
+        return Ok(());
+    }
+
+    let sb_x = cells_x.div_ceil(4);
+    let sb_y = cells_y.div_ceil(4);
+    let readings_bytes = cell_readings_len(frame.width, frame.height) as u64 * WORD_BYTES;
+    let scratch_bytes = eb_blocks_len(frame.width, frame.height) as u64 * WORD_BYTES;
+    let map_bytes = (u64::from(map_offset) + u64::from(cells)) * WORD_BYTES;
+
+    let alpha_sq = alpha_spatial * alpha_spatial;
+    let blocks_push = [
+        cells_x,
+        cells_y,
+        sb_x,
+        alpha_sq.to_bits(),
+        limits.0.to_bits(),
+        limits.1.to_bits(),
+    ];
+    let blocks_bindings = [readings.range(0, readings_bytes), scratch.range(0, scratch_bytes)];
+    let blocks_launch = Launch {
+        kernel: &SCENE_MAP_EB_BLOCKS,
+        spec: &[],
+        push: bytemuck::cast_slice(&blocks_push),
+        bindings: &blocks_bindings,
+        groups: [sb_x, sb_y, 1],
+    };
+    client.dispatch(&blocks_launch)?;
+
+    let apply_push = [cells_x, cells_y, sb_x, sb_y, map_offset];
+    let apply_bindings = [scratch.range(0, scratch_bytes), map.range(0, map_bytes)];
+    let apply_launch = Launch {
+        kernel: &SCENE_MAP_EB_APPLY,
+        spec: &[],
+        push: bytemuck::cast_slice(&apply_push),
+        bindings: &apply_bindings,
+        groups: [cells.div_ceil(64), 1, 1],
+    };
+    client.dispatch(&apply_launch)
 }

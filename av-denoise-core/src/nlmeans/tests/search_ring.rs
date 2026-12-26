@@ -13,6 +13,7 @@ fn ramp(len: usize, start: f32) -> Vec<f32> {
         let step = (index % 997) as f32 / 997.0;
         values.push(start + step * 0.9);
     }
+
     values
 }
 

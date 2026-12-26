@@ -2,7 +2,13 @@ use std::ops::RangeInclusive;
 
 use super::synthetic::{FRESH_GRAIN, FROZEN_GRAIN, Record, record};
 use crate::grain::chunk::GrainChunk;
-use crate::grain::consts::{CHUNK_FRAMES, FRAME_RECORD_LEN, LAG_RECORD_LEN, PERSISTENCE_LAGS};
+use crate::grain::consts::{
+    CHUNK_FRAMES,
+    FRAME_RECORD_LEN,
+    LAG_RECORD_LEN,
+    LUMA_SIGMA_LEN,
+    PERSISTENCE_LAGS,
+};
 use crate::grain::modes::GrainMode::{Fresh, Frozen};
 use crate::grain::modes::{GrainMode, StaticGrain, absorb_short_runs, grain_runs, held_frames, snap_to_cuts};
 use crate::grain::report::frame_rows;
@@ -441,4 +447,46 @@ fn a_snap_that_would_empty_a_run_is_skipped() {
     snap_to_cuts(&rows, &mut frozen);
 
     assert_eq!(frozen, marks(&[(false, 10), (true, 20), (false, 30)]));
+}
+
+fn scene_with_sigma(first_frame: u64, records: &[Record], sigma: f32) -> SceneGrain {
+    let chunks = records
+        .chunks(CHUNK_FRAMES as usize)
+        .map(|slice| {
+            let mut chunk = chunk_of(slice);
+            chunk.frame_sigma = vec![sigma; slice.len() * LUMA_SIGMA_LEN];
+            chunk
+        })
+        .collect();
+
+    SceneGrain {
+        first_frame,
+        chunks,
+        chroma_chunks: Vec::new(),
+    }
+}
+
+#[test]
+fn clean_luma_with_high_persistence_stays_fresh() {
+    let records = repeated(FROZEN_GRAIN, 200);
+    let clip = vec![scene_with_sigma(0, &records, 0.20 / 255.0)];
+
+    assert_eq!(detected(&clip), vec![(0, 199, Fresh)]);
+}
+
+#[test]
+fn clean_luma_scene_does_not_inherit_frozen_from_adjacent_noisy_frozen_scene() {
+    let noisy = scene_with_sigma(0, &repeated(FROZEN_GRAIN, 200), 12.0 / 255.0);
+    let clean = scene_with_sigma(200, &repeated(FROZEN_GRAIN, 200), 0.0);
+    let clip = vec![noisy, clean];
+
+    assert_eq!(detected(&clip), vec![(0, 199, Frozen), (200, 399, Fresh)]);
+}
+
+#[test]
+fn noisy_static_frozen_luma_above_floor_stays_frozen() {
+    let records = repeated(FROZEN_GRAIN, 200);
+    let clip = vec![scene_with_sigma(0, &records, 12.0 / 255.0)];
+
+    assert_eq!(detected(&clip), vec![(0, 199, Frozen)]);
 }

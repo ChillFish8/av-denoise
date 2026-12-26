@@ -272,11 +272,13 @@ fn synth_pan_frame(width: u32, height: u32, channels: u32, index: usize) -> Vec<
     } else {
         index as f32
     };
+
     let pan_x = if second_scene {
         -1.5 * scene_t
     } else {
         2.0 * scene_t
     };
+
     let pan_y = if second_scene { 1.0 * scene_t } else { -scene_t };
     let freq_x = if second_scene { 5.0 } else { 3.0 };
     let freq_y = if second_scene { 4.0 } else { 2.0 };

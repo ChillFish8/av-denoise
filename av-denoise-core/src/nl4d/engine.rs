@@ -6,7 +6,7 @@ use crate::collab::PATCH_SIZE;
 use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
-use crate::front::{FrontParams, check_u32_indexable, lookahead_depth_for, reads_scene};
+use crate::front::{FrontParams, MotionChroma, check_u32_indexable, lookahead_depth_for, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::grain::GrainChunk;
 use crate::motion::shared::SharedMotion;
@@ -18,8 +18,21 @@ use crate::tune::{EngineKernels, KernelSelector};
 
 /// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
 fn held_frames(temporal_radius: u32, lookahead: usize, stabilise: bool) -> usize {
-    let extra = if stabilise { temporal_radius as usize } else { 0 };
-    2 * temporal_radius as usize + lookahead + extra
+    let radius = temporal_radius as usize;
+    let extra = if stabilise { radius } else { 0 };
+
+    2 * radius + lookahead + extra
+}
+
+/// The window span read before and after a target frame during seeks.
+fn window_span_for_params(temporal_radius: u32, lookahead: usize, stabilise: bool) -> WindowSpan {
+    let held = held_frames(temporal_radius, lookahead, stabilise);
+
+    WindowSpan {
+        behind: held,
+        ahead: held,
+        edges: EdgePadding::Shifted,
+    }
 }
 
 /// Checks plane count and that every GPU plane covers its required byte length.
@@ -79,7 +92,7 @@ impl Nl4d {
         geometry: PassGeometry,
     ) -> Result<Self, Error> {
         let kernels = EngineKernels::default();
-        Self::with_kernels(client, options, geometry, kernels, None, false)
+        Self::with_kernels(client, options, geometry, kernels, None, false, false)
     }
 
     /// Builds the engine with each launch site's candidate picked from `kernels`.
@@ -90,6 +103,7 @@ impl Nl4d {
         kernels: EngineKernels,
         motion: Option<SharedMotion>,
         guides_only: bool,
+        chroma_assisted: bool,
     ) -> Result<Self, Error> {
         if geometry.width < PATCH_SIZE || geometry.height < PATCH_SIZE {
             let message = format!(
@@ -115,6 +129,7 @@ impl Nl4d {
             geometry.width,
             geometry.height,
             reads_luma_motion,
+            chroma_assisted,
         );
         let indexable = check_u32_indexable(&sizes);
         indexable.map_err(Error::InvalidGeometry)?;
@@ -129,6 +144,7 @@ impl Nl4d {
             guides_only,
         )?;
         inner.set_full_range(geometry.full_range);
+        inner.set_chroma_assisted(chroma_assisted);
 
         if let Some(motion) = motion {
             inner.set_shared_motion(motion)?;
@@ -232,6 +248,15 @@ impl Nl4d {
         held_frames(options.temporal_radius, lookahead, options.stabilize.is_some())
     }
 
+    /// The frames before and after a target frame an engine built from `options` reads.
+    pub(crate) fn window_span_for(options: &Nl4dOptions, channels: ChannelMode) -> WindowSpan {
+        let hq = hq_params(options);
+        let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
+        let lookahead = lookahead_depth_for(&front_params);
+
+        window_span_for_params(options.temporal_radius, lookahead, options.stabilize.is_some())
+    }
+
     /// Whether an engine built from `options` reads the block means of each frame's colour.
     pub(crate) fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
         let hq = hq_params(options);
@@ -250,11 +275,21 @@ impl Nl4d {
     }
 
     pub(crate) fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
+        self.push_with_chroma(planes, None)
+    }
+
+    pub(crate) fn push_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
 
-        let pushed = self.inner.push_planes(planes, self.geometry.input);
+        let pushed = self
+            .inner
+            .push_planes_with_chroma(planes, self.geometry.input, chroma);
         self.guard(pushed)?;
 
         self.pushed = true;
@@ -264,27 +299,34 @@ impl Nl4d {
 
         self.pushes += 1;
 
-        if self.stabilise {
-            if let Some(region) = region {
+        if let Some(region) = region {
+            if self.stabilise {
                 let ingested = self.inner.ingest_stabilised_region(region);
                 self.guard(ingested)?;
-
                 if self.inner.can_emit_stabilised() {
                     self.stabilised_ready += 1;
                 }
+            } else {
+                self.pending.push_back(region);
             }
-
-            return Ok(self.stabilised_ready);
         }
 
-        if let Some(region) = region {
-            self.pending.push_back(region);
-        }
-
-        Ok(self.pending.len())
+        Ok(if self.stabilise {
+            self.stabilised_ready
+        } else {
+            self.pending.len()
+        })
     }
 
     pub(crate) fn push_context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
+        self.push_context_with_chroma(planes, None)
+    }
+
+    pub(crate) fn push_context_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<(), Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
@@ -294,7 +336,9 @@ impl Nl4d {
             self.inner.mark_continuation();
         }
 
-        let pushed = self.inner.push_planes(planes, self.geometry.input);
+        let pushed = self
+            .inner
+            .push_planes_with_chroma(planes, self.geometry.input, chroma);
         self.guard(pushed)?;
 
         if self.stabilise {
@@ -312,22 +356,22 @@ impl Nl4d {
         check_gpu_planes(&self.geometry, planes, self.geometry.output)?;
 
         if self.stabilise {
-            let result = if self.stabilised_ready > 0 {
+            let emitted = if self.stabilised_ready > 0 {
                 self.stabilised_ready -= 1;
-                let emitted = self.inner.emit_stabilised_next();
-                self.guard(emitted)?
+                let step = self.inner.emit_stabilised_next();
+                self.guard(step)?
             } else if self.tail_remaining > 0 {
-                let emitted = self.inner.step_stabilised_tail();
-                self.guard(emitted)?
+                let step = self.inner.step_stabilised_tail();
+                self.guard(step)?
             } else {
+                None
+            };
+
+            let Some((frame_id, frame)) = emitted else {
                 return Err(Error::NothingToEmit);
             };
 
-            let Some((emitted_frame, frame)) = result else {
-                return Err(Error::NothingToEmit);
-            };
-
-            self.emitted = Some(emitted_frame);
+            self.emitted = Some(frame_id);
 
             if let Some(frame) = frame {
                 let written = self.write_out(&frame, planes);
@@ -399,13 +443,9 @@ impl Nl4d {
     }
 
     pub(crate) fn window_span(&self) -> WindowSpan {
-        let held = self.max_held_frames();
+        let lookahead = self.inner.lookahead_depth();
 
-        WindowSpan {
-            behind: held,
-            ahead: held,
-            edges: EdgePadding::Shifted,
-        }
+        window_span_for_params(self.temporal_radius, lookahead, self.stabilise)
     }
 
     pub(crate) fn max_held_frames(&self) -> usize {
@@ -465,5 +505,15 @@ impl Nl4d {
     pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
         let scene = self.inner.front.scene()?;
         Some(scene.limits())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_has_chroma_for_test(&self) -> Option<bool> {
+        self.inner.flow_has_chroma_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_cut_count_for_test(&self, client: &GpuClient) -> usize {
+        self.inner.flow_cut_count_for_test(client)
     }
 }

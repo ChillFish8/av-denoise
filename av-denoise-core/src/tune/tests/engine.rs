@@ -117,8 +117,8 @@ pub(crate) fn nlmeans_outputs(
         plan,
         ..EngineKernels::default()
     };
-    let mut engine =
-        Nlmeans::with_kernels(&client, algorithm, geometry, kernels, None, false).expect("the engine builds");
+    let mut engine = Nlmeans::with_kernels(&client, algorithm, geometry, kernels, None, false, false)
+        .expect("the engine builds");
 
     run_gpu_nlmeans(&client, &mut engine, width, height, frames).expect("the frames denoise")
 }
@@ -194,8 +194,8 @@ pub(crate) fn nl4d_outputs_with(
 ) -> Vec<Vec<f32>> {
     let client = test_gpu_client();
     let geometry = f32_geometry(width, height, channels);
-    let mut engine =
-        Nl4d::with_kernels(&client, options, geometry, kernels, None, false).expect("the engine builds");
+    let mut engine = Nl4d::with_kernels(&client, options, geometry, kernels, None, false, false)
+        .expect("the engine builds");
 
     run_gpu_nl4d(&client, &mut engine, width, height, frames).expect("the frames denoise")
 }

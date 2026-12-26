@@ -258,6 +258,7 @@ fn channel_accepted_blocks(blocks: &[BlockStats], channel: usize) -> Option<Vec<
         (Some(&lowest), Some(&highest)) => highest > lowest,
         (None, _) | (_, None) => false,
     };
+
     if candidates_were_excluded && !reference_has_spread {
         return None;
     }

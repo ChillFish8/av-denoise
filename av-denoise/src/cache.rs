@@ -116,6 +116,7 @@ pub(crate) fn resolve_cache_location(
                 Some(utf8) => PathBuf::from(utf8.trim()),
                 None => PathBuf::from(raw),
             };
+
             return CacheLocation::Dir(dir);
         }
     }

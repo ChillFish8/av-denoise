@@ -16,6 +16,8 @@ const SHORTEST_RUN: usize = 24;
 const FROZEN_RATIO: f64 = 0.47;
 /// The furthest a change of mode moves to reach a scene cut, in frames.
 const CUT_REACH: u64 = 24;
+/// Minimum luma grain strength (in 8-bit codes) required for detected frozen grain.
+const MIN_FROZEN_STRENGTH: f64 = 0.50;
 
 /// How the grain's frozen frames are chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,10 +73,14 @@ pub(crate) fn grain_runs(
         return Ok(Vec::new());
     }
 
+    let has_luma_sigma = scenes
+        .iter()
+        .any(|scene| scene.chunks.iter().any(|chunk| !chunk.frame_sigma.is_empty()));
+
     let mut frozen = match options.static_grain {
         StaticGrain::All => vec![true; rows.len()],
         StaticGrain::Off => vec![false; rows.len()],
-        StaticGrain::Detect => detected_frozen(&rows),
+        StaticGrain::Detect => detected_frozen(&rows, has_luma_sigma),
     };
 
     for (row, is_frozen) in rows.iter().zip(frozen.iter_mut()) {
@@ -140,15 +146,24 @@ fn is_declared(row: &FrameGrain, options: &FitOptions) -> bool {
 }
 
 /// Whether each frame's grain is frozen, read from the persistence.
-fn detected_frozen(rows: &[FrameGrain]) -> Vec<bool> {
-    let lag_one: Vec<Option<f64>> = rows.iter().map(|row| row.persistence[0]).collect();
+fn detected_frozen(rows: &[FrameGrain], has_luma_sigma: bool) -> Vec<bool> {
+    let lag_one: Vec<Option<f64>> = rows
+        .iter()
+        .map(|row| {
+            if has_luma_sigma && row.strength.unwrap_or(0.0) < MIN_FROZEN_STRENGTH {
+                Some(0.0)
+            } else {
+                row.persistence[0]
+            }
+        })
+        .collect();
     let smoothed = smoothed_lag_one(&lag_one);
     let mut held = held_frames(&smoothed);
     absorb_short_runs(&mut held);
 
     let mut frozen = vec![false; rows.len()];
     for span in spans_of(&held) {
-        if span.marked && is_frozen_run(&rows[span.start..span.end]) {
+        if span.marked && is_frozen_run(&rows[span.start..span.end], has_luma_sigma) {
             frozen[span.start..span.end].fill(true);
         }
     }
@@ -252,7 +267,14 @@ fn flip_short_runs(held: &mut [bool], kind: bool) {
 /// Whether a held run's 8-frame persistence keeps enough of its 1-frame persistence to be frozen.
 ///
 /// A run without a readable median on either lag, or with a 1-frame median of 0, is frozen.
-fn is_frozen_run(rows: &[FrameGrain]) -> bool {
+fn is_frozen_run(rows: &[FrameGrain], has_luma_sigma: bool) -> bool {
+    if has_luma_sigma {
+        let mut strengths: Vec<f64> = rows.iter().map(|row| row.strength.unwrap_or(0.0)).collect();
+        if median_of(&mut strengths).unwrap_or(0.0) < MIN_FROZEN_STRENGTH {
+            return false;
+        }
+    }
+
     let mut lag_one: Vec<f64> = rows.iter().filter_map(|row| row.persistence[0]).collect();
     let mut lag_eight: Vec<f64> = rows.iter().filter_map(|row| row.persistence[7]).collect();
     let lag_one_median = median_of(&mut lag_one);

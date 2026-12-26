@@ -114,6 +114,7 @@ impl MetalDevice {
         if enabled.f16 {
             features |= Features::SHADER_F16;
         }
+
         if exposed.features.contains(Features::TIMESTAMP_QUERY) {
             features |= Features::TIMESTAMP_QUERY;
         }

@@ -1,30 +1,17 @@
 use crate::noise::scene::cells::{clip_limits, stack_lags};
 
 #[test]
-fn clip_limits_follow_depth_and_range() {
-    assert_eq!(clip_limits(8, false), (17.0, 234.0));
+fn clip_limits_retain_valid_dark_cells_and_exclude_true_clipping() {
+    assert_eq!(clip_limits(8, false), (16.0, 235.0));
 
     let (low, high) = clip_limits(10, false);
-    let expected_low = 68.0 * 255.0 / 1023.0;
-    let expected_high = 936.0 * 255.0 / 1023.0;
+    let expected_low = 64.0 * 255.0 / 1023.0;
+    let expected_high = 940.0 * 255.0 / 1023.0;
     assert!((low - expected_low).abs() < 1.0e-4, "10-bit low {low}");
     assert!((high - expected_high).abs() < 1.0e-4, "10-bit high {high}");
 
-    let full_8 = clip_limits(8, true);
-    let full_10 = clip_limits(10, true);
-    let expected_full_low = 255.0 / 219.0;
-    let expected_full_high = 218.0 * 255.0 / 219.0;
-    assert!(
-        (full_8.0 - expected_full_low).abs() < 1.0e-4,
-        "full low {}",
-        full_8.0
-    );
-    assert!(
-        (full_8.1 - expected_full_high).abs() < 1.0e-4,
-        "full high {}",
-        full_8.1
-    );
-    assert_eq!(full_8, full_10);
+    assert_eq!(clip_limits(8, true), (0.0, 255.0));
+    assert_eq!(clip_limits(10, true), (0.0, 255.0));
 }
 
 #[test]

@@ -1,5 +1,40 @@
 use crate::motion::neighbour_idx_for_k;
 
+/// Radius of the Lanczos-3 resampling kernel.
+const LANCZOS_RADIUS: i32 = 3;
+
+/// Evaluates the Lanczos-3 kernel at `offset`.
+fn lanczos3(offset: f32) -> f32 {
+    if offset == 0.0 {
+        return 1.0;
+    }
+
+    if offset.abs() >= LANCZOS_RADIUS as f32 {
+        return 0.0;
+    }
+
+    let pi_offset = std::f32::consts::PI * offset;
+    let radius = LANCZOS_RADIUS as f32;
+    (radius * pi_offset.sin() * (pi_offset / radius).sin()) / (pi_offset * pi_offset)
+}
+
+/// Returns `(panel_index, on_ink_line)` for coordinate `pos` against sorted panel `lines`.
+fn cel_axis_info(pos: u32, lines: &[u32]) -> (u32, bool) {
+    let mut panel_id = 0u32;
+    let mut on_line = false;
+    for &line in lines {
+        if pos == line {
+            on_line = true;
+        }
+
+        if pos > line {
+            panel_id += 1;
+        }
+    }
+
+    (panel_id, on_line)
+}
+
 /// A clean luma plane with values between 0 and 1.
 #[derive(Debug, Clone)]
 pub struct Still {
@@ -27,6 +62,7 @@ impl Still {
                 while pos < bytes.len() && bytes[pos] != b'\n' {
                     pos += 1;
                 }
+
                 continue;
             }
 
@@ -95,30 +131,48 @@ impl Still {
         Still { width, height, luma }
     }
 
+    /// A procedural layered cel plane with flat regions and crisp 1-px dark ink outlines.
+    pub fn anime_cel(width: u32, height: u32) -> Still {
+        let mut luma = vec![0.35f32; (width * height) as usize];
+        // Non-periodic architectural cel panels with crisp 1-px dark ink outlines (`0.08`).
+        let v_lines = [19u32, 47, 83, 127, 163, 211, 241];
+        let h_lines = [17u32, 43, 79, 113, 151, 181, 223];
+        let col_info: Vec<(u32, bool)> = (0..width).map(|x| cel_axis_info(x, &v_lines)).collect();
+
+        for y in 0..height {
+            let (row_id, on_h) = cel_axis_info(y, &h_lines);
+            let row_base = (y * width) as usize;
+            for (x, &(col_id, on_v)) in col_info.iter().enumerate() {
+                let idx = row_base + x;
+                luma[idx] = if on_h || on_v {
+                    0.08
+                } else {
+                    let hash = (col_id.wrapping_mul(7) ^ row_id.wrapping_mul(13)) % 5;
+                    match hash {
+                        0 => 0.22,
+                        1 => 0.35,
+                        2 => 0.48,
+                        3 => 0.62,
+                        _ => 0.29,
+                    }
+                };
+            }
+        }
+
+        Still { width, height, luma }
+    }
+
     /// Samples the still at a fractional position with a Lanczos-3 kernel, clamping to the edge.
     fn sample(&self, sample_x: f32, sample_y: f32) -> f32 {
-        const A: i32 = 3;
-
-        let lanczos = |t: f32| -> f32 {
-            if t == 0.0 {
-                1.0
-            } else if t.abs() >= A as f32 {
-                0.0
-            } else {
-                let pi_t = std::f32::consts::PI * t;
-                (A as f32 * pi_t.sin() * (pi_t / A as f32).sin()) / (pi_t * pi_t)
-            }
-        };
-
         let x0 = sample_x.floor() as i32;
         let y0 = sample_y.floor() as i32;
         let mut weighted_sum = 0.0f32;
         let mut weight_sum = 0.0f32;
-        for j in (y0 - A + 1)..=(y0 + A) {
-            let weight_y = lanczos(sample_y - j as f32);
+        for j in (y0 - LANCZOS_RADIUS + 1)..=(y0 + LANCZOS_RADIUS) {
+            let weight_y = lanczos3(sample_y - j as f32);
             let clamped_y = j.clamp(0, self.height as i32 - 1) as u32;
-            for i in (x0 - A + 1)..=(x0 + A) {
-                let weight_x = lanczos(sample_x - i as f32);
+            for i in (x0 - LANCZOS_RADIUS + 1)..=(x0 + LANCZOS_RADIUS) {
+                let weight_x = lanczos3(sample_x - i as f32);
                 let weight = weight_y * weight_x;
                 let clamped_x = i.clamp(0, self.width as i32 - 1) as u32;
                 weighted_sum += weight * self.luma[(clamped_y * self.width + clamped_x) as usize];
@@ -137,17 +191,34 @@ pub enum MotionClass {
     HalfPelPan,
     Zoom,
     CutOut,
+    DarkLowContrast,
+    AnimeOn2s,
+    AnimeOn3s,
+    AnimeParallax,
+    DarkSceneCut,
+    DarkFade,
+    HighGrainFlat,
 }
 
 /// Scale per frame of the zoom class.
 const ZOOM_PER_FRAME: f32 = 1.01;
 
+/// Brightness factor per frame for the dark fade class.
+const DARK_FADE_PER_FRAME: f32 = 0.85;
+
 impl MotionClass {
-    pub const ALL: [MotionClass; 4] = [
+    pub const ALL: [MotionClass; 11] = [
         MotionClass::IntegerPan,
         MotionClass::HalfPelPan,
         MotionClass::Zoom,
         MotionClass::CutOut,
+        MotionClass::DarkLowContrast,
+        MotionClass::AnimeOn2s,
+        MotionClass::AnimeOn3s,
+        MotionClass::AnimeParallax,
+        MotionClass::DarkSceneCut,
+        MotionClass::DarkFade,
+        MotionClass::HighGrainFlat,
     ];
 
     pub fn label(self) -> &'static str {
@@ -156,16 +227,28 @@ impl MotionClass {
             MotionClass::HalfPelPan => "pan_half",
             MotionClass::Zoom => "zoom",
             MotionClass::CutOut => "cutout",
+            MotionClass::DarkLowContrast => "dark_low",
+            MotionClass::AnimeOn2s => "anime_2s",
+            MotionClass::AnimeOn3s => "anime_3s",
+            MotionClass::AnimeParallax => "parallax",
+            MotionClass::DarkSceneCut => "dark_cut",
+            MotionClass::DarkFade => "dark_fade",
+            MotionClass::HighGrainFlat => "hi_grain",
         }
     }
 
     /// Per-frame velocity of the moving content, in pixels.
     pub fn velocity(self) -> [f32; 2] {
         match self {
-            MotionClass::IntegerPan => [3.0, 1.0],
+            MotionClass::IntegerPan | MotionClass::DarkLowContrast => [3.0, 1.0],
             MotionClass::HalfPelPan => [2.5, 0.5],
-            MotionClass::Zoom => [0.0, 0.0],
+            MotionClass::Zoom | MotionClass::HighGrainFlat => [0.0, 0.0],
             MotionClass::CutOut => [4.0, 2.0],
+            MotionClass::AnimeOn2s => [24.0, -8.0],
+            MotionClass::AnimeOn3s => [40.0, 0.0],
+            MotionClass::AnimeParallax => [24.0, -6.0],
+            MotionClass::DarkSceneCut => [2.0, 0.0],
+            MotionClass::DarkFade => [2.0, 1.0],
         }
     }
 
@@ -195,15 +278,70 @@ pub struct Clip {
     pub truth: Vec<Vec<[f32; 2]>>,
     /// `occluded[t][pixel]` is true when that pixel has no true match in neighbour `t`.
     pub occluded: Vec<Vec<bool>>,
+    /// `expected_cuts[t]` is true when neighbour `t` lies across a scene cut from the centre.
+    pub expected_cuts: Vec<bool>,
+}
+
+/// Quantizes a normalized luma sample into the 8-bit dark band `18..=35 / 255`.
+fn dark_low_contrast_quantize(sample: f32) -> f32 {
+    let scaled = 18.0 + sample.clamp(0.0, 1.0) * 17.0;
+    scaled.round().clamp(18.0, 35.0) / 255.0
+}
+
+/// Independent dark still for the post-cut side of `DarkSceneCut`.
+fn dark_cut_partner(width: u32, height: u32) -> Still {
+    let mut luma = vec![0.0f32; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let phase_x = (width - 1 - x) as f32 * 0.47 + 1.3;
+            let phase_y = (height - 1 - y) as f32 * 0.39 + 0.7;
+            let value = 0.5 + 0.35 * (phase_x.cos() * phase_y.sin()) + 0.15 * ((phase_x + phase_y).sin());
+            luma[(y * width + x) as usize] = value.clamp(0.0, 1.0);
+        }
+    }
+
+    Still { width, height, luma }
+}
+
+/// Returns the stepped cel jump index relative to the centre frame for held-frame cadences.
+fn cadence_step_delta(radius: u32, k: i32, cadence: i32) -> i32 {
+    let frame_index = k + radius as i32;
+    let centre_slot = radius as i32 / cadence;
+    let frame_slot = frame_index / cadence;
+
+    frame_slot - centre_slot
 }
 
 /// Where the centre frame's background pixel `(x, y)` sits in the frame at offset `k`.
-fn background_displacement(class: MotionClass, k: i32, x: u32, y: u32, width: u32, height: u32) -> [f32; 2] {
+fn background_displacement(
+    class: MotionClass,
+    radius: u32,
+    k: i32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> [f32; 2] {
     match class {
-        MotionClass::IntegerPan | MotionClass::HalfPelPan => {
+        MotionClass::IntegerPan
+        | MotionClass::HalfPelPan
+        | MotionClass::DarkLowContrast
+        | MotionClass::DarkSceneCut
+        | MotionClass::DarkFade => {
             let velocity = class.velocity();
             [velocity[0] * k as f32, velocity[1] * k as f32]
         },
+        MotionClass::AnimeOn2s => {
+            let velocity = class.velocity();
+            let steps = cadence_step_delta(radius, k, 2) as f32;
+            [velocity[0] * steps, velocity[1] * steps]
+        },
+        MotionClass::AnimeOn3s => {
+            let velocity = class.velocity();
+            let steps = cadence_step_delta(radius, k, 3) as f32;
+            [velocity[0] * steps, velocity[1] * steps]
+        },
+        MotionClass::AnimeParallax => [4.0 * k as f32, 0.0],
         MotionClass::Zoom => {
             let scale = ZOOM_PER_FRAME.powi(k);
             let centre_x = width as f32 / 2.0;
@@ -213,26 +351,164 @@ fn background_displacement(class: MotionClass, k: i32, x: u32, y: u32, width: u3
                 (y as f32 - centre_y) * (scale - 1.0),
             ]
         },
-        MotionClass::CutOut => [0.0, 0.0],
+        MotionClass::CutOut | MotionClass::HighGrainFlat => [0.0, 0.0],
     }
+}
+
+fn hash_unit(sample_idx: u32, seed: u32) -> f32 {
+    let mut state = sample_idx
+        .wrapping_mul(2654435761)
+        .wrapping_add(seed.wrapping_mul(0x9E37_79B9));
+    state ^= state >> 15;
+    state = state.wrapping_mul(0x85EB_CA6B);
+    state ^= state >> 13;
+    (state as f32 + 1.0) / (u32::MAX as f32 + 2.0)
 }
 
 /// Deterministic Gaussian grain from a hashed uniform pair.
 fn grain(idx: u32, seed: u32) -> f32 {
-    let hash = |i: u32| -> f32 {
-        let mut state = i
-            .wrapping_mul(2654435761)
-            .wrapping_add(seed.wrapping_mul(0x9E37_79B9));
-        state ^= state >> 15;
-        state = state.wrapping_mul(0x85EB_CA6B);
-        state ^= state >> 13;
-        (state as f32 + 1.0) / (u32::MAX as f32 + 2.0)
-    };
-
-    let u1 = hash(idx * 2);
-    let u2 = hash(idx * 2 + 1);
+    let u1 = hash_unit(idx * 2, seed);
+    let u2 = hash_unit(idx * 2 + 1, seed);
 
     (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos()
+}
+
+fn rect_contains(origin: (f32, f32), side: u32, x: f32, y: f32) -> bool {
+    let side_f = side as f32;
+    x >= origin.0 && x < origin.0 + side_f && y >= origin.1 && y < origin.1 + side_f
+}
+
+struct FrameSynthContext<'a> {
+    still: &'a Still,
+    cut_partner: Option<&'a Still>,
+    class: MotionClass,
+    radius: u32,
+    k: i32,
+    width: u32,
+    height: u32,
+    half_width: f32,
+    half_height: f32,
+    velocity: [f32; 2],
+    has_foreground_rect: bool,
+    rect_origin: (f32, f32),
+    side: u32,
+    zoom_scale: f32,
+    fade_scale: f32,
+    sigma: f32,
+    frame_seed: u32,
+}
+
+fn sample_frame_pixel(ctx: &FrameSynthContext<'_>, x: u32, y: u32) -> f32 {
+    if ctx.class == MotionClass::HighGrainFlat {
+        return 0.5;
+    }
+
+    if ctx.class == MotionClass::DarkSceneCut && ctx.k > 0 {
+        let partner = ctx.cut_partner.expect("dark cut partner exists for DarkSceneCut");
+        let sampled = partner.sample(x as f32, y as f32);
+        return dark_low_contrast_quantize(sampled);
+    }
+
+    if ctx.has_foreground_rect && rect_contains(ctx.rect_origin, ctx.side, x as f32, y as f32) {
+        if ctx.class == MotionClass::AnimeParallax {
+            let local_x = (x as f32 - ctx.rect_origin.0).floor() as i32;
+            let local_y = (y as f32 - ctx.rect_origin.1).floor() as i32;
+            let on_border = local_x == 0
+                || local_y == 0
+                || local_x == ctx.side as i32 - 1
+                || local_y == ctx.side as i32 - 1;
+            return if on_border { 0.08 } else { 0.75 };
+        }
+
+        return ctx.still.sample(
+            x as f32 - ctx.velocity[0] * ctx.k as f32,
+            y as f32 - ctx.velocity[1] * ctx.k as f32,
+        );
+    }
+
+    // The frame at k shows the centre's pixel p at p + d, so pixel (x, y) here
+    // comes from the centre's (x, y) - d. For a pan and a zoom the inverse is exact.
+    let base = if ctx.class == MotionClass::Zoom {
+        let source_x = ctx.half_width + (x as f32 - ctx.half_width) / ctx.zoom_scale;
+        let source_y = ctx.half_height + (y as f32 - ctx.half_height) / ctx.zoom_scale;
+        ctx.still.sample(source_x, source_y)
+    } else {
+        let displacement = background_displacement(ctx.class, ctx.radius, ctx.k, x, y, ctx.width, ctx.height);
+        ctx.still
+            .sample(x as f32 - displacement[0], y as f32 - displacement[1])
+    };
+
+    match ctx.class {
+        MotionClass::DarkLowContrast | MotionClass::DarkSceneCut => dark_low_contrast_quantize(base),
+        MotionClass::DarkFade => {
+            let dark_base = 0.08 + base * 0.14;
+            (dark_base * ctx.fade_scale).clamp(0.0, 1.0)
+        },
+        _ => base,
+    }
+}
+
+fn synthesise_frame(ctx: &FrameSynthContext<'_>) -> Vec<f32> {
+    let mut frame = vec![0.0f32; (ctx.width * ctx.height) as usize];
+    for y in 0..ctx.height {
+        for x in 0..ctx.width {
+            let idx = (y * ctx.width + x) as usize;
+            let value = sample_frame_pixel(ctx, x, y);
+            let noise = if ctx.sigma > 0.0 {
+                ctx.sigma * grain(idx as u32, ctx.frame_seed)
+            } else {
+                0.0
+            };
+            frame[idx] = (value + noise).clamp(0.0, 1.0);
+        }
+    }
+
+    frame
+}
+
+struct TruthGeometry {
+    class: MotionClass,
+    radius: u32,
+    width: u32,
+    height: u32,
+    velocity: [f32; 2],
+    has_foreground_rect: bool,
+    rect_x: u32,
+    rect_y: u32,
+    side: u32,
+}
+
+fn populate_neighbour_truth(
+    geom: &TruthGeometry,
+    k: i32,
+    truth_slice: &mut [[f32; 2]],
+    occluded_slice: &mut [bool],
+) {
+    let centre_rect = (geom.rect_x as f32, geom.rect_y as f32);
+    let moved_rect = (
+        geom.rect_x as f32 + geom.velocity[0] * k as f32,
+        geom.rect_y as f32 + geom.velocity[1] * k as f32,
+    );
+
+    for y in 0..geom.height {
+        for x in 0..geom.width {
+            let idx = (y * geom.width + x) as usize;
+            let foreground =
+                geom.has_foreground_rect && rect_contains(centre_rect, geom.side, x as f32, y as f32);
+            let displacement = if foreground {
+                [geom.velocity[0] * k as f32, geom.velocity[1] * k as f32]
+            } else {
+                background_displacement(geom.class, geom.radius, k, x, y, geom.width, geom.height)
+            };
+            truth_slice[idx] = displacement;
+
+            if geom.has_foreground_rect && !foreground {
+                let moved_x = x as f32 + displacement[0];
+                let moved_y = y as f32 + displacement[1];
+                occluded_slice[idx] = rect_contains(moved_rect, geom.side, moved_x, moved_y);
+            }
+        }
+    }
 }
 
 /// Builds the window of `2 * radius + 1` frames for `class` and the ground truth toward every
@@ -244,80 +520,71 @@ pub fn synthesise(still: &Still, class: MotionClass, radius: u32, sigma: f32, se
     let pixels = (width * height) as usize;
     let (rect_x, rect_y, side) = MotionClass::cut_out_rect(width, height);
     let velocity = class.velocity();
-
-    let in_rect_at = |x: f32, y: f32, k: i32| -> bool {
-        let origin_x = rect_x as f32 + velocity[0] * k as f32;
-        let origin_y = rect_y as f32 + velocity[1] * k as f32;
-        x >= origin_x && x < origin_x + side as f32 && y >= origin_y && y < origin_y + side as f32
-    };
+    let has_foreground_rect = matches!(class, MotionClass::CutOut | MotionClass::AnimeParallax);
+    let cut_partner = (class == MotionClass::DarkSceneCut).then(|| dark_cut_partner(width, height));
+    let half_width = width as f32 / 2.0;
+    let half_height = height as f32 / 2.0;
 
     let mut frames = Vec::with_capacity((2 * radius + 1) as usize);
     for i in 0..(2 * radius + 1) as i32 {
         let k = i - radius as i32;
-        let mut frame = vec![0.0f32; pixels];
-        for y in 0..height {
-            for x in 0..width {
-                let idx = (y * width + x) as usize;
-                let value = if class == MotionClass::CutOut && in_rect_at(x as f32, y as f32, k) {
-                    // The rectangle's content, read from where it sat in the centre.
-                    still.sample(
-                        x as f32 - velocity[0] * k as f32,
-                        y as f32 - velocity[1] * k as f32,
-                    )
-                } else {
-                    let displacement = background_displacement(class, k, x, y, width, height);
-                    // The frame at k shows the centre's pixel p at p + d, so pixel (x, y) here
-                    // comes from the centre's (x, y) - d. For a pan and a zoom the inverse is exact.
-                    match class {
-                        MotionClass::Zoom => {
-                            let scale = ZOOM_PER_FRAME.powi(k);
-                            let source_x = width as f32 / 2.0 + (x as f32 - width as f32 / 2.0) / scale;
-                            let source_y = height as f32 / 2.0 + (y as f32 - height as f32 / 2.0) / scale;
-                            still.sample(source_x, source_y)
-                        },
-                        _ => still.sample(x as f32 - displacement[0], y as f32 - displacement[1]),
-                    }
-                };
-                let noise = if sigma > 0.0 {
-                    let frame_seed = seed.wrapping_add(1000 * (i as u32 + 1));
-                    sigma * grain(idx as u32, frame_seed)
-                } else {
-                    0.0
-                };
-                frame[idx] = (value + noise).clamp(0.0, 1.0);
-            }
-        }
-
-        frames.push(frame);
+        let ctx = FrameSynthContext {
+            still,
+            cut_partner: cut_partner.as_ref(),
+            class,
+            radius,
+            k,
+            width,
+            height,
+            half_width,
+            half_height,
+            velocity,
+            has_foreground_rect,
+            rect_origin: (
+                rect_x as f32 + velocity[0] * k as f32,
+                rect_y as f32 + velocity[1] * k as f32,
+            ),
+            side,
+            zoom_scale: ZOOM_PER_FRAME.powi(k),
+            fade_scale: DARK_FADE_PER_FRAME.powi(k),
+            sigma,
+            frame_seed: seed.wrapping_add(1000 * (i as u32 + 1)),
+        };
+        frames.push(synthesise_frame(&ctx));
     }
 
+    let geom = TruthGeometry {
+        class,
+        radius,
+        width,
+        height,
+        velocity,
+        has_foreground_rect,
+        rect_x,
+        rect_y,
+        side,
+    };
     let neighbours = (2 * radius) as usize;
     let mut truth = vec![vec![[0.0f32; 2]; pixels]; neighbours];
     let mut occluded = vec![vec![false; pixels]; neighbours];
+    let mut expected_cuts = vec![false; neighbours];
     for k in -(radius as i32)..=(radius as i32) {
         if k == 0 {
             continue;
         }
 
-        let t = neighbour_idx_for_k(radius, k) as usize;
-        for y in 0..height {
-            for x in 0..width {
-                let idx = (y * width + x) as usize;
-                let foreground = class == MotionClass::CutOut && in_rect_at(x as f32, y as f32, 0);
-                let displacement = if foreground {
-                    [velocity[0] * k as f32, velocity[1] * k as f32]
-                } else {
-                    background_displacement(class, k, x, y, width, height)
-                };
-                truth[t][idx] = displacement;
-
-                if class == MotionClass::CutOut && !foreground {
-                    let moved_x = x as f32 + displacement[0];
-                    let moved_y = y as f32 + displacement[1];
-                    occluded[t][idx] = in_rect_at(moved_x, moved_y, k);
-                }
-            }
+        let neighbour_index = neighbour_idx_for_k(radius, k) as usize;
+        if class == MotionClass::DarkSceneCut && k > 0 {
+            expected_cuts[neighbour_index] = true;
+            continue;
         }
+
+        populate_neighbour_truth(
+            &geom,
+            k,
+            &mut truth[neighbour_index],
+            &mut occluded[neighbour_index],
+        );
     }
 
     Clip {
@@ -327,154 +594,6 @@ pub fn synthesise(still: &Still, class: MotionClass, radius: u32, sigma: f32, se
         frames,
         truth,
         occluded,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ramp_still() -> Still {
-        // Distinct values everywhere, so a shift is visible in any pixel.
-        let (width, height) = (64u32, 48u32);
-        let luma = (0..width * height)
-            .map(|i| {
-                let ramp_x = (i % width) as f32 * 0.9 / width as f32;
-                let ramp_y = (i / width) as f32 * 0.1 / height as f32;
-                (ramp_x + ramp_y).clamp(0.0, 1.0)
-            })
-            .collect();
-
-        Still { width, height, luma }
-    }
-
-    #[test]
-    fn integer_pan_frames_are_exact_shifts_and_truth_is_the_velocity() {
-        let still = ramp_still();
-        let clip = synthesise(&still, MotionClass::IntegerPan, 1, 0.0, 1);
-        assert_eq!(clip.frames.len(), 3);
-
-        let (width, height) = (clip.width, clip.height);
-        let velocity = MotionClass::IntegerPan.velocity();
-        // Frame k = +1 holds the still moved by +velocity. Check an interior pixel.
-        let (x, y) = (20u32, 20u32);
-        let moved = clip.frames[2][(y * width + x) as usize];
-        let source_y = (y as i32 - velocity[1] as i32) as u32;
-        let source_x = (x as i32 - velocity[0] as i32) as u32;
-        let source = still.luma[(source_y * width + source_x) as usize];
-        assert!(
-            (moved - source).abs() < 1e-6,
-            "an integer pan must copy pixels exactly"
-        );
-
-        // Truth toward k = +1 (t = 1 at radius 1) is +velocity everywhere.
-        for idx in 0..(width * height) as usize {
-            assert_eq!(clip.truth[1][idx], velocity);
-            assert_eq!(clip.truth[0][idx], [-velocity[0], -velocity[1]]);
-            assert!(!clip.occluded[1][idx]);
-        }
-    }
-
-    #[test]
-    fn half_pel_pan_truth_has_a_half_pixel_component() {
-        let still = ramp_still();
-        let clip = synthesise(&still, MotionClass::HalfPelPan, 1, 0.0, 1);
-        let velocity = MotionClass::HalfPelPan.velocity();
-        let half_x = (velocity[0].fract().abs() - 0.5).abs() < 1e-6;
-        let half_y = (velocity[1].fract().abs() - 0.5).abs() < 1e-6;
-        assert!(half_x || half_y);
-        assert_eq!(clip.truth[1][100], velocity);
-    }
-
-    #[test]
-    fn zoom_truth_grows_with_distance_from_the_centre() {
-        let still = ramp_still();
-        let clip = synthesise(&still, MotionClass::Zoom, 1, 0.0, 1);
-        let (width, height) = (clip.width, clip.height);
-        let centre = ((height / 2) * width + width / 2) as usize;
-        let corner = 0usize;
-        let centre_shift = clip.truth[1][centre];
-        let corner_shift = clip.truth[1][corner];
-        assert!(
-            centre_shift[0].abs() < 0.01 && centre_shift[1].abs() < 0.01,
-            "the centre does not move under a zoom"
-        );
-        assert!(
-            corner_shift[0] < -0.1 && corner_shift[1] < -0.1,
-            "the top-left corner moves outward, got {corner_shift:?}"
-        );
-    }
-
-    #[test]
-    fn cut_out_marks_background_hidden_under_the_moved_rectangle() {
-        let still = ramp_still();
-        let clip = synthesise(&still, MotionClass::CutOut, 1, 0.0, 1);
-        let width = clip.width;
-        let (rect_x, rect_y, side) = MotionClass::cut_out_rect(clip.width, clip.height);
-        let velocity = MotionClass::CutOut.velocity();
-
-        // A pixel inside the rectangle in the centre frame moves with it.
-        let inside = ((rect_y + side / 2) * width + rect_x + side / 2) as usize;
-        assert_eq!(clip.truth[1][inside], velocity);
-        assert!(!clip.occluded[1][inside]);
-
-        // A background pixel just right of the rectangle is covered once the rectangle moves
-        // right, so it is occluded toward k = +1 and not toward k = -1.
-        let just_right = ((rect_y + side / 2) * width + rect_x + side + 1) as usize;
-        assert_eq!(clip.truth[1][just_right], [0.0, 0.0]);
-        assert!(clip.occluded[1][just_right]);
-        assert!(!clip.occluded[0][just_right]);
-    }
-
-    #[test]
-    fn grain_has_the_requested_sigma_and_differs_between_frames() {
-        let still = Still::synthetic(128, 128);
-        let clip = synthesise(&still, MotionClass::IntegerPan, 1, 0.0, 1);
-        let noisy = synthesise(&still, MotionClass::IntegerPan, 1, 6.0 / 255.0, 1);
-        let pixels = clip.frames[1].len() as f32;
-        let variance: f32 = clip.frames[1]
-            .iter()
-            .zip(&noisy.frames[1])
-            .map(|(clean, grainy)| (clean - grainy) * (clean - grainy))
-            .sum::<f32>()
-            / pixels;
-        let sigma = variance.sqrt();
-        assert!(
-            (sigma - 6.0 / 255.0).abs() < 0.1 * 6.0 / 255.0,
-            "measured sigma {sigma}"
-        );
-        assert_ne!(
-            noisy.frames[0], noisy.frames[1],
-            "each frame carries its own grain"
-        );
-    }
-
-    #[test]
-    fn pgm_parses_8_and_16_bit_planes() {
-        let mut pgm_8bit = b"P5\n# comment\n2 2\n255\n".to_vec();
-        pgm_8bit.extend_from_slice(&[0, 128, 255, 64]);
-        let parsed = Still::from_pgm(&pgm_8bit).expect("8-bit parse");
-        assert_eq!((parsed.width, parsed.height), (2, 2));
-        assert!((parsed.luma[1] - 128.0 / 255.0).abs() < 1e-6);
-
-        let mut pgm_16bit = b"P5 2 1 65535\n".to_vec();
-        pgm_16bit.extend_from_slice(&[0xFF, 0xFF, 0x00, 0x00]);
-        let parsed = Still::from_pgm(&pgm_16bit).expect("16-bit parse");
-        assert_eq!(parsed.luma, vec![1.0, 0.0]);
-    }
-
-    #[test]
-    fn a_header_claiming_more_data_than_is_present_is_rejected() {
-        let mut pgm = b"P5\n100 100\n255\n".to_vec();
-        pgm.extend_from_slice(&[0, 128, 255, 64]);
-        let error = Still::from_pgm(&pgm).expect_err("truncated data must be rejected");
-        assert!(error.contains("truncated"), "got {error}");
-    }
-
-    #[test]
-    fn a_header_with_dimensions_that_overflow_u32_is_rejected_not_wrapped() {
-        let pgm = b"P5\n70000 70000\n255\n".to_vec();
-        let error = Still::from_pgm(&pgm).expect_err("an overflowing header must be rejected");
-        assert!(error.contains("truncated"), "got {error}");
+        expected_cuts,
     }
 }

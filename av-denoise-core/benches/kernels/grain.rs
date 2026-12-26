@@ -139,7 +139,9 @@ fn save_launch(
     let blocks = size.blocks();
     let mv_len = (NEIGHBOURS * blocks * 2) as usize;
     let conf_len = (NEIGHBOURS * blocks) as usize;
-    let mv_host: Vec<i32> = (0..mv_len as i32).map(|index| (index % 17) - 8).collect();
+    let mv_host: Vec<f32> = (0..mv_len)
+        .map(|index| ((index % 17) as f32 - 8.0) * 0.5)
+        .collect();
     let conf_host: Vec<f32> = (0..conf_len).map(|index| (index % 101) as f32 / 100.0).collect();
 
     let mv_field = gpu.upload_read_only(&mv_host)?;
@@ -177,7 +179,7 @@ fn measure_launch(
     let mut ring_host = frame.clone();
     ring_host.extend_from_slice(&frame);
     let blocks = size.blocks() as usize;
-    let saved_mv_host = vec![0_i32; blocks * 2 * MEASURE_RING as usize];
+    let saved_mv_host = vec![0.0_f32; blocks * 2 * MEASURE_RING as usize];
     let saved_conf_host = vec![1.0_f32; blocks * MEASURE_RING as usize];
     let edges_host: Vec<f32> = (0..EDGE_COUNT).map(|index| index as f32 / 64.0).collect();
 

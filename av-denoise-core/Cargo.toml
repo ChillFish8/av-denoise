@@ -85,11 +85,6 @@ harness = false
 required-features = ["bench-api"]
 
 [[bench]]
-name = "gmc_fit"
-harness = false
-required-features = ["bench-api"]
-
-[[bench]]
 name = "pass_dump"
 harness = false
 required-features = ["bench-api"]

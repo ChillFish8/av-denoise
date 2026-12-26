@@ -727,6 +727,111 @@ fn sliding_box_tiled_interior_centre<
     power_of_two_k(n_live)
 }
 
+/// Searches the centre frame for one tiled sliding-box thread, taking the interior or edge path.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a buffer, coordinate, or precomputed search parameter"
+)]
+fn resolve_tiled_member_count<
+    const C: u32,
+    S: TiledBoxSearch<C>,
+    const REFS_X: u32,
+    const REFS_Y: u32,
+    const SUB_X: u32,
+    const THREADS: u32,
+    const CAND_STRIDE: u32,
+    const CAND_ELEMS: usize,
+    const SUB_BUF: usize,
+>(
+    ring: &[f32],
+    search_ring: &[S::Elem],
+    cand_tile: &mut [S::Elem; CAND_ELEMS],
+    sub_buf: &mut [f32; SUB_BUF],
+    grain_autocov: &[f32],
+    bx: u32,
+    by: u32,
+    lid: u32,
+    tx: u32,
+    ty: u32,
+    ref_ix: u32,
+    ref_iy: u32,
+    max_x: u32,
+    max_y: u32,
+    centre_slot: u32,
+    width: u32,
+    height: u32,
+    spatial_radius: u32,
+    scale: f32,
+    grain_unit: f32,
+    grain_zero: f32,
+    grain_on: bool,
+    interior: bool,
+    live: bool,
+    member_pos: &mut [u32; 8],
+) -> u32 {
+    if interior {
+        let x0 = bx * REFS_X * STEP;
+        let y0 = by * REFS_Y * STEP;
+        return sliding_box_tiled_interior_centre::<
+            C,
+            S,
+            REFS_X,
+            REFS_Y,
+            SUB_X,
+            THREADS,
+            CAND_STRIDE,
+            CAND_ELEMS,
+            SUB_BUF,
+        >(
+            ring,
+            search_ring,
+            cand_tile,
+            sub_buf,
+            grain_autocov,
+            x0,
+            y0,
+            lid,
+            tx,
+            ty,
+            centre_slot,
+            width,
+            height,
+            spatial_radius,
+            scale,
+            grain_unit,
+            grain_zero,
+            grain_on,
+            member_pos,
+        );
+    }
+
+    if !live {
+        return 0;
+    }
+
+    let ref_x_raw = ref_ix * STEP;
+    let ref_y_raw = ref_iy * STEP;
+    let ref_x = ref_x_raw.min(max_x);
+    let ref_y = ref_y_raw.min(max_y);
+    sliding_box_edge_centre::<S, C>(
+        ring,
+        search_ring,
+        grain_autocov,
+        ref_x,
+        ref_y,
+        centre_slot,
+        width,
+        height,
+        spatial_radius,
+        scale,
+        grain_unit,
+        grain_zero,
+        grain_on,
+        member_pos,
+    )
+}
+
 /// Shared body for tiled sliding-box `collab_search` compute entry points.
 #[inline(always)]
 #[expect(
@@ -803,30 +908,22 @@ pub(super) fn collab_search_box_tiled_body<
         is_interior_box_dims::<REFS_X, REFS_Y, SUB_X>(bx, by, spatial_radius, width, height, refs_x, refs_y);
     let mut member_pos = [0_u32; 8];
 
-    let k_use = if interior {
-        let x0 = bx * REFS_X * STEP;
-        let y0 = by * REFS_Y * STEP;
-        sliding_box_tiled_interior_centre::<
-            C,
-            S,
-            REFS_X,
-            REFS_Y,
-            SUB_X,
-            THREADS,
-            CAND_STRIDE,
-            CAND_ELEMS,
-            SUB_BUF,
-        >(
+    let k_use =
+        resolve_tiled_member_count::<C, S, REFS_X, REFS_Y, SUB_X, THREADS, CAND_STRIDE, CAND_ELEMS, SUB_BUF>(
             ring,
             search_ring,
             cand_tile,
             sub_buf,
             grain_autocov,
-            x0,
-            y0,
+            bx,
+            by,
             lid,
             tx,
             ty,
+            ref_ix,
+            ref_iy,
+            max_x,
+            max_y,
             push.centre_slot,
             width,
             height,
@@ -835,32 +932,10 @@ pub(super) fn collab_search_box_tiled_body<
             grain_unit,
             grain_zero,
             grain_on,
+            interior,
+            live,
             &mut member_pos,
-        )
-    } else if live {
-        let ref_x_raw = ref_ix * STEP;
-        let ref_y_raw = ref_iy * STEP;
-        let ref_x = ref_x_raw.min(max_x);
-        let ref_y = ref_y_raw.min(max_y);
-        sliding_box_edge_centre::<S, C>(
-            ring,
-            search_ring,
-            grain_autocov,
-            ref_x,
-            ref_y,
-            push.centre_slot,
-            width,
-            height,
-            spatial_radius,
-            scale,
-            grain_unit,
-            grain_zero,
-            grain_on,
-            &mut member_pos,
-        )
-    } else {
-        0
-    };
+        );
 
     if live {
         let group_word = finish_sliding_box_group::<S, C>(

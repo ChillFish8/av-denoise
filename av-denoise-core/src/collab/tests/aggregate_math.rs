@@ -101,6 +101,7 @@ fn tiled_map(width: u32, height: u32, weight: impl Fn(usize) -> i32) -> Vec<i32>
             map[(y * width + x) as usize] = weight(tile);
         }
     }
+
     map
 }
 

@@ -3,7 +3,6 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use av_denoise::FrameGrain;
 use av_denoise::avds::{
     AV1_CHROMA_TABLE_GROUPS,
     AV1_TABLE_GROUPS,
@@ -18,12 +17,30 @@ use av_denoise::avds::{
     MAX_STRENGTH,
     REPORT_GROUPS,
     StaticGrain,
-    av1_table,
+    av1_table_with_scorer,
     chroma_unavailable,
     read_avds_groups,
     report_rows,
 };
+use av_denoise::grain::{
+    CpuSeedScorer,
+    DEFAULT_APPLY_PASSES,
+    DEFAULT_TOLERANCE,
+    DEFAULT_WINDOW_FRAMES,
+    GpuSeedScorer,
+    MAX_APPLY_PASSES,
+    MAX_TOLERANCE,
+    MAX_WINDOW_FRAMES,
+    MIN_TOLERANCE,
+    MIN_WINDOW_FRAMES,
+    RefineOptions,
+    SeedScorer,
+};
+use av_denoise::tune::tuning_mode_from_env;
+use av_denoise::{FrameGrain, TuningMode, open_client};
+use clap::parser::ValueSource;
 
+use super::Args;
 use crate::pipeline::StagedFile;
 
 /// Builds grain outputs from a grain data file.
@@ -42,21 +59,16 @@ pub enum SynthesizeKind {
     /// included, because each entry's strength is fitted to the seed it carries. SVT-AV1 and
     /// grav1synth apply only its first entry. Its timestamps suit constant frame rate video.
     Av1Fgs(Av1FgsArgs),
+    /// Fit and apply AV1 film grain directly to an AV1 IVF bitstream with closed-loop refinement.
+    #[command(name = "av1-apply")]
+    Av1Apply(Av1ApplyArgs),
     /// Write the per-frame grain report as JSON lines.
     Report(ReportArgs),
 }
 
-/// The options of `synthesize av1-fgs`.
-#[derive(Debug, clap::Args)]
-pub struct Av1FgsArgs {
-    /// The grain data file written by `--export-avds`.
-    #[arg(long, value_name = "PATH")]
-    pub input: PathBuf,
-
-    /// Where to write the `filmgrn1` table.
-    #[arg(long, value_name = "PATH")]
-    pub output: PathBuf,
-
+/// Grain-fitting options shared between `synthesize av1-fgs` and `synthesize av1-apply`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct GrainFitArgs {
     /// Which planes get grain (comma-separated), `luma` or `luma,chroma`.
     ///
     /// Chroma grain needs 4:2:0 video with chroma measured. Otherwise a warning is logged and only
@@ -67,9 +79,9 @@ pub struct Av1FgsArgs {
     /// How much of the fine, fresh scan noise floor is left out of the grain's texture, between 0
     /// and 1.
     ///
-    /// The floor is the white, uncorrelated part of the measured grain. A higher value keeps more of
-    /// it out of the modelled texture. The grain keeps its measured strength. 0 leaves the texture
-    /// as measured.
+    /// The floor is the white, uncorrelated part of the measured grain. `0` (default) preserves
+    /// the measured texture faithfully. Values like `0.3` to `0.5` strip white scanner noise on
+    /// coarse film scans while keeping the measured strength.
     #[arg(
         long,
         value_name = "AMOUNT",
@@ -133,6 +145,124 @@ pub struct Av1FgsArgs {
     pub static_frames: Vec<RangeInclusive<u64>>,
 }
 
+/// The options of `synthesize av1-fgs`.
+#[derive(Debug, clap::Args)]
+pub struct Av1FgsArgs {
+    /// The grain data file written by `--export-avds`.
+    #[arg(long, value_name = "PATH")]
+    pub input: PathBuf,
+
+    /// Where to write the `filmgrn1` table.
+    #[arg(long, value_name = "PATH")]
+    pub output: PathBuf,
+
+    #[command(flatten)]
+    pub fit: GrainFitArgs,
+}
+
+/// The options of `synthesize av1-apply`.
+#[derive(Debug, clap::Args)]
+pub struct Av1ApplyArgs {
+    /// Input AV1 `.ivf` bitstream file.
+    #[arg(short, long, value_name = "PATH")]
+    pub input: PathBuf,
+
+    /// Source `.avds` grain data file written by `nl4d --export-avds`.
+    #[arg(long, value_name = "PATH")]
+    pub avds: PathBuf,
+
+    /// Output AV1 `.ivf` file with converged film grain synthesis parameters.
+    #[arg(short, long, value_name = "PATH")]
+    pub output: PathBuf,
+
+    /// Optional path to also export the converged `filmgrn1` grain table.
+    #[arg(long, value_name = "PATH")]
+    pub export_table: Option<PathBuf>,
+
+    /// Maximum closed-loop refinement passes (`0` applies safeguarded open-loop without GPU).
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_APPLY_PASSES,
+        value_parser = parse_passes
+    )]
+    pub passes: u32,
+
+    /// Representative frames sampled per unconverged scene/segment (`8` to `48`).
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = DEFAULT_WINDOW_FRAMES,
+        value_parser = parse_window_frames
+    )]
+    pub window_frames: u32,
+
+    /// Relative luma sigma convergence tolerance (`0.01` to `0.5`).
+    #[arg(
+        long,
+        value_name = "FRAC",
+        default_value_t = DEFAULT_TOLERANCE,
+        value_parser = parse_tolerance,
+        allow_negative_numbers = true
+    )]
+    pub tolerance: f64,
+
+    /// Optional directory for temporary pass IVFs (defaults to system temp directory).
+    #[arg(long, value_name = "PATH")]
+    pub temp_dir: Option<PathBuf>,
+
+    /// How many GPU measurement workers to run in parallel during closed-loop passes.
+    #[arg(short = 'W', long, value_parser = parse_workers)]
+    pub workers: Option<usize>,
+
+    /// Whether to tune kernels before closed-loop GPU measurement (`auto`, `cached`, or `off`).
+    #[arg(long, value_name = "MODE", default_value = "auto", value_parser = parse_tuning_mode)]
+    pub tune: TuningMode,
+
+    /// Runs only kernels whose output is bit identical to the untuned kernels.
+    #[arg(long)]
+    pub deterministic: bool,
+
+    /// Forces every worker onto one shared GPU device.
+    #[arg(long)]
+    pub shared_device: bool,
+
+    /// Skip the Pass-0 nl4d base scan of the input IVF. Assumes the encode is already grain-free
+    /// and runs Passes 1..=N with zero nl4d denoising.
+    #[arg(long)]
+    pub skip_base_scan: bool,
+
+    #[command(flatten)]
+    pub fit: GrainFitArgs,
+}
+
+/// Which global denoising flags were explicitly passed on the command line (ignoring env vars and
+/// defaults).
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct ExplicitGlobalFlags {
+    pub channel_mode: bool,
+    pub preset: bool,
+}
+
+impl ExplicitGlobalFlags {
+    /// Inspects `matches` to record whether `--channel-mode` or `--preset` came from CLI args.
+    pub fn from_matches(matches: &clap::ArgMatches) -> Self {
+        Self::from_sources(
+            matches.value_source("channel_mode"),
+            matches.value_source("preset"),
+        )
+    }
+
+    /// Classifies explicit CLI flags from their `clap` value sources, ignoring env vars and
+    /// defaults.
+    pub fn from_sources(channel_mode: Option<ValueSource>, preset: Option<ValueSource>) -> Self {
+        Self {
+            channel_mode: channel_mode == Some(ValueSource::CommandLine),
+            preset: preset == Some(ValueSource::CommandLine),
+        }
+    }
+}
+
 /// The options of `synthesize report`.
 #[derive(Debug, clap::Args)]
 pub struct ReportArgs {
@@ -155,9 +285,9 @@ pub enum GrainPlane {
     Chroma,
 }
 
-impl Av1FgsArgs {
+impl GrainFitArgs {
     /// The fit options the arguments ask for, refusing chroma without luma.
-    pub(super) fn fit_options(&self) -> Result<FitOptions, anyhow::Error> {
+    pub fn fit_options(&self) -> Result<FitOptions, anyhow::Error> {
         if !self.planes.contains(&GrainPlane::Luma) {
             anyhow::bail!("--planes needs luma, chroma grain follows the luma entries");
         }
@@ -186,15 +316,72 @@ impl Av1FgsArgs {
     }
 }
 
+impl Av1FgsArgs {
+    /// The fit options the arguments ask for, refusing chroma without luma.
+    pub(super) fn fit_options(&self) -> Result<FitOptions, anyhow::Error> {
+        self.fit.fit_options()
+    }
+}
+
+impl Av1ApplyArgs {
+    /// Closed-loop refinement options derived from these arguments.
+    pub fn refine_options(&self) -> RefineOptions {
+        RefineOptions {
+            max_passes: self.passes,
+            window_frames: self.window_frames,
+            tolerance: self.tolerance,
+        }
+    }
+
+    /// Tuning mode with `AV_DENOISE_TUNE` applied.
+    pub fn tuning_mode(&self) -> TuningMode {
+        tuning_mode_from_env(self.tune)
+    }
+}
+
 /// Runs `av-denoise synthesize`.
-pub fn run_synthesize(args: &SynthesizeArgs) -> Result<(), anyhow::Error> {
+pub fn run_synthesize(
+    args: &SynthesizeArgs,
+    globals: &Args,
+    explicit: ExplicitGlobalFlags,
+) -> Result<(), anyhow::Error> {
     match &args.kind {
-        SynthesizeKind::Av1Fgs(av1_fgs) => write_av1_table(av1_fgs),
+        SynthesizeKind::Av1Fgs(av1_fgs) => write_av1_table(av1_fgs, globals),
+        SynthesizeKind::Av1Apply(av1_apply) => {
+            warn_explicit_global_flags(explicit);
+            crate::pipeline::run_av1_apply(av1_apply, globals)
+        },
         SynthesizeKind::Report(report) => write_report(report),
     }
 }
 
-fn write_av1_table(args: &Av1FgsArgs) -> Result<(), anyhow::Error> {
+pub(super) fn warn_explicit_global_flags(explicit: ExplicitGlobalFlags) {
+    if explicit.channel_mode {
+        tracing::warn!("--channel-mode is ignored by synthesize av1-apply; use --planes instead");
+    }
+
+    if explicit.preset {
+        tracing::warn!(
+            "--preset is ignored by synthesize av1-apply; closed-loop measurement always runs nl4d base"
+        );
+    }
+}
+
+/// Builds the GPU seed scorer for `globals`, falling back to CPU FFT when no GPU is available.
+pub fn seed_scorer(globals: &Args) -> Box<dyn SeedScorer> {
+    match open_client(&globals.accelerators, &globals.device)
+        .map_err(anyhow::Error::from)
+        .and_then(|client| GpuSeedScorer::new(client).map_err(anyhow::Error::from))
+    {
+        Ok(gpu) => Box::new(gpu),
+        Err(error) => {
+            tracing::info!(%error, "GPU seed scoring unavailable; falling back to CPU FFT");
+            Box::new(CpuSeedScorer)
+        },
+    }
+}
+
+fn write_av1_table(args: &Av1FgsArgs, globals: &Args) -> Result<(), anyhow::Error> {
     let mut options = args.fit_options()?;
     let output = StagedFile::create(&args.output, "grain table")?;
     let groups: &[AvdsGroup] = if options.chroma {
@@ -212,7 +399,8 @@ fn write_av1_table(args: &Av1FgsArgs) -> Result<(), anyhow::Error> {
         }
     }
 
-    let table = av1_table(&meta, rows, &options)?;
+    let mut scorer = seed_scorer(globals);
+    let table = av1_table_with_scorer(&meta, rows, &options, scorer.as_mut())?;
     warn_on_empty_table(&table.text);
     log_runs(&table.runs);
 
@@ -220,7 +408,7 @@ fn write_av1_table(args: &Av1FgsArgs) -> Result<(), anyhow::Error> {
 }
 
 /// Logs one line for every run of frames.
-fn log_runs(runs: &[GrainRun]) {
+pub fn log_runs(runs: &[GrainRun]) {
     for run in runs {
         let first_frame = run.first_frame;
         let last_frame = run.last_frame;
@@ -324,4 +512,54 @@ fn parse_range(text: &str, kind: &str) -> Result<RangeInclusive<u64>, String> {
     }
 
     Ok(first..=last)
+}
+
+fn parse_passes(text: &str) -> Result<u32, String> {
+    let passes: u32 = text
+        .parse()
+        .map_err(|_| format!("{text} is not a whole number"))?;
+    if passes > MAX_APPLY_PASSES {
+        return Err(format!("{passes} is not between 0 and {MAX_APPLY_PASSES}"));
+    }
+
+    Ok(passes)
+}
+
+fn parse_window_frames(text: &str) -> Result<u32, String> {
+    let frames: u32 = text
+        .parse()
+        .map_err(|_| format!("{text} is not a whole number"))?;
+    if !(MIN_WINDOW_FRAMES..=MAX_WINDOW_FRAMES).contains(&frames) {
+        return Err(format!(
+            "{frames} is not between {MIN_WINDOW_FRAMES} and {MAX_WINDOW_FRAMES}"
+        ));
+    }
+
+    Ok(frames)
+}
+
+fn parse_tolerance(text: &str) -> Result<f64, String> {
+    let tol: f64 = text.parse().map_err(|_| format!("{text} is not a number"))?;
+    if !(MIN_TOLERANCE..=MAX_TOLERANCE).contains(&tol) {
+        return Err(format!(
+            "{tol} is not between {MIN_TOLERANCE} and {MAX_TOLERANCE}"
+        ));
+    }
+
+    Ok(tol)
+}
+
+fn parse_workers(text: &str) -> Result<usize, String> {
+    let workers: usize = text
+        .parse()
+        .map_err(|_| format!("{text} is not a whole number"))?;
+    if workers == 0 {
+        return Err("--workers must be at least 1".to_owned());
+    }
+
+    Ok(workers)
+}
+
+fn parse_tuning_mode(raw: &str) -> Result<TuningMode, String> {
+    raw.parse()
 }

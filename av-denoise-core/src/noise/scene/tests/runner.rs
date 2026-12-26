@@ -114,10 +114,15 @@ pub(super) fn rust_gpu_cell_readings_at(
     let words = HostRing::fill(stack, &layout, placement.centre_slot);
     let vectors = client.upload(&words.vectors).expect("upload the vectors");
     let offsets = client.upload(&words.offsets).expect("upload the offsets");
+    let confidence_words = layout.confidence_bytes() as usize / size_of::<f32>();
+    let confidence = client
+        .upload(&vec![1.0_f32; confidence_words])
+        .expect("upload the confidence");
     let stats = client.upload(&words.stats).expect("upload the stats");
     let ring = PassRing {
         vectors: &vectors,
         offsets: &offsets,
+        confidence: &confidence,
         stats: &stats,
         layout: &layout,
     };

@@ -108,7 +108,7 @@ impl CellHistory {
         Some(Arc::clone(&entry.readings))
     }
 
-    fn sampled_arc(&self, frame: u64) -> Option<Arc<[CellSample]>> {
+    pub(crate) fn sampled_arc(&self, frame: u64) -> Option<Arc<[CellSample]>> {
         let entry = self.frames.get(frame)?;
         Some(Arc::clone(&entry.sampled))
     }
@@ -135,6 +135,34 @@ impl CutHistory {
     /// Whether frames `later - 1` and `later` are known to be in the same scene.
     fn joins(&self, later: u64) -> bool {
         self.pairs.get(later) == Some(&false)
+    }
+
+    /// Returns the first frame in `first..=centre` reachable from `centre` without crossing a cut.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub(crate) fn first_frame_after_cut(&self, centre: u64, first: u64) -> u64 {
+        let mut scene_first = centre;
+        while scene_first > first {
+            if !self.joins(scene_first) {
+                break;
+            }
+            scene_first -= 1;
+        }
+
+        scene_first
+    }
+
+    /// Returns the last frame in `centre..=last` reachable from `centre` without crossing a cut.
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub(crate) fn last_frame_before_cut(&self, centre: u64, last: u64) -> u64 {
+        let mut scene_last = centre;
+        for frame in centre + 1..=last {
+            if !self.joins(frame) {
+                break;
+            }
+            scene_last = frame;
+        }
+
+        scene_last
     }
 }
 
@@ -214,14 +242,14 @@ pub(crate) fn cell_sample(reading: &[f32]) -> CellSample {
 
     let mut sample = CellSample {
         level: field(cell_fields::LEVEL),
-        gradient: field(cell_fields::GRADIENT),
-        detail: field(cell_fields::DETAIL),
+        spatial_mid: field(cell_fields::SPATIAL_MID),
+        spatial_fine: field(cell_fields::SPATIAL_FINE),
         motion: field(cell_fields::MOTION),
-        lag1: field(cell_fields::LAG1),
-        lag2: field(cell_fields::LAG2),
+        conf_mean: field(cell_fields::CONF_MEAN),
         luma: field(cell_fields::LUMA),
         luma_min: field(cell_fields::LUMA_MIN),
         luma_max: field(cell_fields::LUMA_MAX),
+        looks: field(cell_fields::LOOKS),
         saturation: 0.0,
         hue_cos: 0.0,
         hue_sin: 0.0,

@@ -41,6 +41,7 @@ fn xor_shuffle_butterfly_transposes_an_8x8_block() {
             } else {
                 lanes[partner][lo]
             };
+
             if odd_lane {
                 dst[lo] = received;
             } else {
@@ -62,6 +63,7 @@ fn xor_shuffle_butterfly_transposes_an_8x8_block() {
                 } else {
                     stage1[partner][lo]
                 };
+
                 if upper_pair {
                     dst[lo] = received;
                 } else {
@@ -83,6 +85,7 @@ fn xor_shuffle_butterfly_transposes_an_8x8_block() {
             } else {
                 stage2[partner][lo]
             };
+
             if upper_quad {
                 dst[lo] = received;
             } else {

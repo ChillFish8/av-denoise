@@ -2,6 +2,8 @@ mod frame;
 mod plane;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+mod chroma_flow;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod colour;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod colour_gains;

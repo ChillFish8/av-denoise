@@ -703,7 +703,7 @@ fn single_window_finish_matches_unfused_pilot_on_odd_sizes() {
 }
 
 /// Regression test for `nlmeans-hq --tune auto` rejecting `nlm_window/32x8_separable` on pair
-/// passes when motion confidence is negative (occluded blocks in `[-1, 1]`).
+/// passes when motion confidence is negative (occluded blocks in `-1..=1`).
 #[test]
 fn pair_window_separable_matches_baseline_with_signed_motion_confidence() {
     let gpu = test_gpu_client();

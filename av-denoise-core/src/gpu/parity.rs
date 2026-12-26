@@ -19,49 +19,6 @@ pub(crate) fn is_bit_exact(api: GpuApi) -> bool {
     }
 }
 
-/// Compares f32 words bit for bit on Vulkan and within [METAL_F32_TOLERANCE] on Metal.
-#[expect(dead_code, reason = "retained as a GPU comparison test helper")]
-pub(crate) fn assert_f32_parity(api: GpuApi, label: &str, expected: &[u32], got: &[u32]) {
-    if is_bit_exact(api) {
-        assert_bits_eq(label, expected, got);
-        return;
-    }
-
-    let expected: Vec<f32> = expected.iter().copied().map(f32::from_bits).collect();
-    let got: Vec<f32> = got.iter().copied().map(f32::from_bits).collect();
-    assert_within(label, &expected, &got, METAL_F32_TOLERANCE);
-}
-
-/// Compares words of packed `bits`-bit codes bit for bit on Vulkan and within
-/// [METAL_CODE_TOLERANCE] per code on Metal.
-#[expect(dead_code, reason = "retained as a GPU comparison test helper")]
-pub(crate) fn assert_code_parity(api: GpuApi, label: &str, expected: &[u32], got: &[u32], bits: u32) {
-    if is_bit_exact(api) {
-        assert_bits_eq(label, expected, got);
-        return;
-    }
-
-    let expected = unpack_codes(expected, bits);
-    let got = unpack_codes(got, bits);
-    assert_within(label, &expected, &got, METAL_CODE_TOLERANCE);
-}
-
-/// Every `bits`-bit code of `words`, lowest bits first, as f32.
-#[expect(dead_code, reason = "retained as a GPU comparison test helper")]
-fn unpack_codes(words: &[u32], bits: u32) -> Vec<f32> {
-    let mask = ((1_u64 << bits) - 1) as u32;
-    let mut codes = Vec::with_capacity(words.len() * (32 / bits) as usize);
-
-    for &word in words {
-        for shift in (0..32).step_by(bits as usize) {
-            let code = (word >> shift) & mask;
-            codes.push(code as f32);
-        }
-    }
-
-    codes
-}
-
 /// Panics unless `expected` and `got` hold the same words.
 ///
 /// The message names the first mismatch, both values there and how many words differ.

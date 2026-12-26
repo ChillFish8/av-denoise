@@ -1,11 +1,13 @@
 use super::MotionCtx;
-use super::pyramid::{level_dims, pyramid_level_offset, pyramid_slot_pixels};
+#[cfg(any(test, feature = "bench-api"))]
+use super::pyramid::pyramid_level_offset;
+use super::pyramid::{level_dims, pyramid_slot_pixels};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::{AFFINE_WORDS, check_frame_slot, spec_values};
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
+use crate::gpu::shader_index::{MC_BLOCK_MATCH_COARSE_DEEP, MC_BLOCK_MATCH_COARSE_REFIT};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::shader_index::{
-    MC_BLOCK_MATCH_COARSE_DEEP,
-    MC_BLOCK_MATCH_COARSE_REFIT,
     MC_BLOCK_MATCH_FINE_REFINE,
     MC_BLOCK_MATCH_FINE_SAD,
     MC_BLOCK_MATCH_FINE_SAD_MODEL,
@@ -20,18 +22,22 @@ pub const BLOCK_MATCH_THREADS: u32 = 32;
 pub const FINE_SAD_THREADS: u32 = 64;
 
 /// The minimum threads in one coarse block-match workgroup.
+#[cfg(any(test, feature = "bench-api"))]
 const MIN_COARSE_MATCH_THREADS: u32 = 64;
 
 /// How many horizontally adjacent candidate offsets one thread scores together.
+#[cfg(any(test, feature = "bench-api"))]
 const OFFSETS_PER_THREAD: u32 = 3;
 
 /// The most threads [coarse_match_threads] gives one cube.
+#[cfg(any(test, feature = "bench-api"))]
 const MAX_COARSE_MATCH_THREADS: u32 = 256;
 
 /// The threads a coarse block-match cube runs for a window `search_radius` either side.
 ///
 /// A wide window has many more work items than [MIN_COARSE_MATCH_THREADS] threads, so the count
 /// doubles until each thread has at most two. The chosen offset is the same for any thread count.
+#[cfg(any(test, feature = "bench-api"))]
 pub const fn coarse_match_threads(search_radius: u32) -> u32 {
     let window_side = 2 * search_radius + 1;
     let groups_per_row = window_side.div_ceil(OFFSETS_PER_THREAD);
@@ -46,6 +52,7 @@ pub const fn coarse_match_threads(search_radius: u32) -> u32 {
 }
 
 /// The smallest pyramid level the coarse pass searches, and how its blocks map onto the fine grid.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) struct CoarseLevel {
     /// The level's width in pixels.
     pub width: u32,
@@ -68,6 +75,7 @@ pub(crate) struct CoarseLevel {
 }
 
 /// The coarse level of a search over `frame_count` pyramid slots, or `None` with a single level.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn coarse_level(
     motion_ctx: &MotionCtx,
     width: u32,
@@ -114,11 +122,11 @@ const FINE_SAD_SLOTS: u32 = 4;
 const FINE_MODEL_SLOTS: u32 = 5;
 
 /// The binding slots of a coarse entry without predictions.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 const COARSE_PLAIN_SLOTS: u32 = 3;
 
 /// The binding slots of a coarse entry that reads predictions.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 const COARSE_MODEL_SLOTS: u32 = 4;
 
 /// The fine search one entry runs.
@@ -166,7 +174,7 @@ pub(crate) static FINE_VARIANTS: [FineVariant; 3] = [
 ];
 
 /// The coarse search one entry runs.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) struct CoarseVariant {
     /// The side of one coarse block in pixels.
     pub blksize: u32,
@@ -181,7 +189,7 @@ pub(crate) struct CoarseVariant {
 }
 
 /// Every coarse search production runs, the camera producer's deep match and its refit match.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) static COARSE_VARIANTS: [CoarseVariant; 2] = [
     CoarseVariant {
         blksize: 8,
@@ -210,7 +218,7 @@ const fn fine_slots(variant: &FineVariant) -> u32 {
     }
 }
 
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 const fn coarse_slots(variant: &CoarseVariant) -> u32 {
     if variant.model_candidate {
         COARSE_MODEL_SLOTS
@@ -245,7 +253,10 @@ const _: () = {
         );
         index += 1;
     }
+};
 
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
+const _: () = {
     let mut index = 0;
     while index < COARSE_VARIANTS.len() {
         let variant = &COARSE_VARIANTS[index];
@@ -375,7 +386,7 @@ impl FineGeometry {
 }
 
 /// The fine grid one coarse pass seeds.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SeedGrid {
     /// Fine blocks along x.
@@ -417,7 +428,7 @@ pub(crate) fn fine_variant(
 }
 
 /// The coarse entry that runs `level`'s blocks searched `search_radius` either side.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn coarse_variant(
     level: &CoarseLevel,
     search_radius: u32,
@@ -450,7 +461,7 @@ pub(crate) fn coarse_variant(
 /// each neighbour's `mv_field` slice. Both passes search around the camera model's prediction too
 /// when `targets` carries one, and keep their existing seed unless the prediction scores a lower
 /// SAD. A search production never runs is refused.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn run_block_search(
     client: &GpuClient,
     ctx: &MotionCtx,
@@ -519,7 +530,7 @@ pub(crate) struct FineSearch {
 }
 
 /// One coarse pass, its level and the fine grid it seeds.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) struct CoarseSearch {
     /// The smallest pyramid level, which the pass searches.
     pub level: CoarseLevel,
@@ -530,7 +541,7 @@ pub(crate) struct CoarseSearch {
 }
 
 /// Queues the coarse pass of `search` over every neighbour in `targets`.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn queue_coarse(
     client: &GpuClient,
     search: &CoarseSearch,
@@ -543,7 +554,7 @@ pub(crate) fn queue_coarse(
 }
 
 /// Queues `kernel` as the coarse pass of `search` over every neighbour in `targets`.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn queue_coarse_entry(
     client: &GpuClient,
     kernel: &'static KernelEntry,

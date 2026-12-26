@@ -325,6 +325,7 @@ impl VariantSite for WindowSite {
                     Some(binding) => (1_u32, binding.step, binding.blocks_x, binding.blocks_y),
                     None => (0_u32, 1_u32, 1_u32, 1_u32),
                 };
+
                 vec![
                     width,
                     height,

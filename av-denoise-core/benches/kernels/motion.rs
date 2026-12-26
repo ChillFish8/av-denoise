@@ -1,28 +1,15 @@
 use av_denoise_core::bench_api::io::{GpuClient, GpuError, WORD_BYTES};
 use av_denoise_core::bench_api::motion::{
     ChromaMapGrid,
-    MODEL_WORDS,
-    PRODUCER_STEP,
-    block_means,
     downscale,
     extract_luma,
     map_confidence_420,
     map_fields_420,
-    means_sad_words,
     pyramid_words,
-    run_box_rows,
-    run_high_pass_cols,
-    run_model_identity,
     warp,
 };
 
 use super::{CHANNELS, HEIGHT, WIDTH, make_synthetic_frame, measure_or_report};
-
-/// The slots of the benched model ring.
-const RING_DEPTH: u32 = 4;
-
-/// The model ring slot the identity row writes.
-const IDENTITY_SLOT: u32 = 1;
 
 const WARP_STEP: u32 = 8;
 const MAX_SHIFT: i32 = 6;
@@ -32,12 +19,6 @@ const MAP_FIELDS: u32 = 8;
 const CONF_STEP: u32 = 4;
 const CONF_BLKSIZE: u32 = 8;
 const CONF_NEIGHBOURS: u32 = 4;
-
-#[derive(Debug, Clone, Copy)]
-enum HighPassStage {
-    Rows,
-    Cols,
-}
 
 pub fn run_all(gpu: &GpuClient) {
     for &(channels, channel_name) in CHANNELS {
@@ -49,33 +30,17 @@ pub fn run_all(gpu: &GpuClient) {
     let launch = downscale_launch(gpu);
     measure_or_report("mc_downscale_1080p", gpu, launch);
 
-    let launch = high_pass_launch(gpu, HighPassStage::Rows);
-    measure_or_report("mc_box_rows_1080p", gpu, launch);
-
-    let launch = high_pass_launch(gpu, HighPassStage::Cols);
-    measure_or_report("mc_high_pass_cols_1080p", gpu, launch);
-
     for &(channels, channel_name) in CHANNELS {
         let name = format!("mc_warp_1080p_{channel_name}");
         let launch = warp_launch(gpu, channels);
         measure_or_report(&name, gpu, launch);
     }
 
-    let launch = block_means_launch(gpu);
-    measure_or_report("mc_block_means_1080p", gpu, launch);
-
-    let launch = identity_launch(gpu);
-    measure_or_report("mc_model_identity", gpu, launch);
-
     let launch = map_fields_launch(gpu);
     measure_or_report("mc_chroma_map_1080p_420_8_fields", gpu, launch);
 
     let launch = map_confidence_launch(gpu);
     measure_or_report("mc_chroma_confidence_map_1080p_420_4_fields", gpu, launch);
-}
-
-fn plane_words() -> usize {
-    (WIDTH * HEIGHT) as usize
 }
 
 fn warp_vectors() -> Vec<i32> {
@@ -112,27 +77,6 @@ fn downscale_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(),
     Ok(launch)
 }
 
-fn high_pass_launch(
-    gpu: &GpuClient,
-    stage: HighPassStage,
-) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let plane = make_synthetic_frame(WIDTH, HEIGHT, 1);
-    let luma = gpu.upload(&plane)?;
-    let rows = gpu.upload(&plane)?;
-    let plane_bytes = plane_words() as u64 * WORD_BYTES;
-    let level0 = gpu.alloc(plane_bytes)?;
-
-    let launch = move |gpu: &GpuClient| match stage {
-        HighPassStage::Rows => run_box_rows(gpu, &luma, &rows, WIDTH, HEIGHT),
-        HighPassStage::Cols => {
-            let level0 = level0.whole();
-            run_high_pass_cols(gpu, &luma, &rows, level0, WIDTH, HEIGHT)
-        },
-    };
-
-    Ok(launch)
-}
-
 fn warp_launch(
     gpu: &GpuClient,
     channels: u32,
@@ -145,26 +89,6 @@ fn warp_launch(
     let mv_field = gpu.upload(&vectors)?;
 
     let launch = move |gpu: &GpuClient| warp(gpu, &src, &dst, &mv_field, WIDTH, HEIGHT, channels, WARP_STEP);
-
-    Ok(launch)
-}
-
-fn block_means_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let plane = make_synthetic_frame(WIDTH, HEIGHT, 1);
-    let luma = gpu.upload(&plane)?;
-    let sad_words = means_sad_words(gpu, WIDTH, HEIGHT, PRODUCER_STEP) as u64;
-    let sad = gpu.alloc(sad_words * WORD_BYTES)?;
-
-    let launch = move |gpu: &GpuClient| block_means(gpu, &luma, &sad, WIDTH, HEIGHT, PRODUCER_STEP);
-
-    Ok(launch)
-}
-
-fn identity_launch(gpu: &GpuClient) -> Result<impl Fn(&GpuClient) -> Result<(), GpuError>, GpuError> {
-    let words = u64::from(RING_DEPTH * MODEL_WORDS);
-    let models = gpu.alloc(words * WORD_BYTES)?;
-
-    let launch = move |gpu: &GpuClient| run_model_identity(gpu, &models, IDENTITY_SLOT);
 
     Ok(launch)
 }

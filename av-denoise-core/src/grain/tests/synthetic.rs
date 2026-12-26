@@ -297,6 +297,7 @@ pub(super) fn chroma_chunk(cb: &GrainChunk, cr: &GrainChunk) -> GrainChunk {
             } else {
                 chunk.frame_sigma.extend_from_slice(&[0.0; CURVE_KNOTS]);
             }
+
             if let Some(slice) = cr_slice {
                 chunk.frame_sigma.extend_from_slice(&slice[1..]);
             } else {

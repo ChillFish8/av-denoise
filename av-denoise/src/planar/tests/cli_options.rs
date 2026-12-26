@@ -362,7 +362,7 @@ fn sigma_scale_overrides_set_each_plane_for_hq() {
 #[test]
 fn stabilize_reaches_both_nl4d_planes() {
     let shared = Nl4dOptions {
-        stabilize: Some(StabilizeStrength::High),
+        stabilize: Some(StabilizeStrength::HIGH),
         ..Nl4dOptions::default()
     };
     let plane_options = PlaneOptions {
@@ -372,6 +372,6 @@ fn stabilize_reaches_both_nl4d_planes() {
 
     let (luma, chroma) = nl4d_planes(&plane_options);
 
-    assert_eq!(luma.stabilize, Some(StabilizeStrength::High));
-    assert_eq!(chroma.stabilize, Some(StabilizeStrength::High));
+    assert_eq!(luma.stabilize, Some(StabilizeStrength::HIGH));
+    assert_eq!(chroma.stabilize, Some(StabilizeStrength::HIGH));
 }

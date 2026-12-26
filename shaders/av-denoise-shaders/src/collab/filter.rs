@@ -84,6 +84,75 @@ pub struct FilterConfig {
     pub pooled: u32,
 }
 
+/// Thresholds one channel plane of a collaborative stack, using pooled or plain thresholding.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a stack array, buffer, or threshold parameter"
+)]
+#[inline(always)]
+fn apply_plane_threshold<const CHANNELS: u32>(
+    stack: &mut [f32; 64],
+    base_sig2: f32,
+    dct_profile: &[f32],
+    noise: &[f32],
+    prof_sub: f32,
+    sub: u32,
+    k_use: u32,
+    channel_lambda: f32,
+    raise_weight: f32,
+    pooled: u32,
+    pool_ratio: f32,
+) -> f32 {
+    if pooled == 0 {
+        return plain_threshold::<CHANNELS>(
+            stack,
+            base_sig2,
+            dct_profile,
+            noise,
+            prof_sub,
+            sub,
+            k_use,
+            channel_lambda,
+            raise_weight,
+        );
+    }
+
+    let threshold = channel_lambda * pool_ratio;
+    if CHANNELS == 1 {
+        let mut band = [0.0_f32; 8];
+        unroll!(I in 0..8 => {
+            let band_index = DERIVED_SPECTRUM + I + sub;
+            let factor = read_unchecked(noise, band_index);
+            band[I as usize] = local_band_factor(factor, raise_weight);
+        });
+
+        return pooled_threshold_uniform::<true>(
+            stack,
+            base_sig2,
+            dct_profile,
+            &band,
+            prof_sub,
+            sub,
+            k_use,
+            threshold,
+            channel_lambda,
+        );
+    }
+
+    let unused_band = [0.0_f32; 8];
+    pooled_threshold_uniform::<false>(
+        stack,
+        base_sig2,
+        dct_profile,
+        &unused_band,
+        prof_sub,
+        sub,
+        k_use,
+        threshold,
+        channel_lambda,
+    )
+}
+
 /// Column `sub` of the patch at `(x, y)` in frame `slot`, every channel, row by row.
 #[inline(always)]
 pub fn load_reference_column<const CHANNELS: u32>(
@@ -360,54 +429,19 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
             second_lambda
         };
 
-        let retained_v = if config.pooled != 0 {
-            let threshold = channel_lambda * config.pool_ratio;
-            if CHANNELS == 1 {
-                let mut band = [0.0_f32; 8];
-                unroll!(I in 0..8 => {
-                    let band_index = DERIVED_SPECTRUM + I + info.sub;
-                    let factor = read_unchecked(buffers.noise, band_index);
-                    band[I as usize] = local_band_factor(factor, raise_weight);
-                });
-
-                pooled_threshold_uniform::<true>(
-                    &mut stack,
-                    base_sig2,
-                    buffers.dct_profile,
-                    &band,
-                    prof_sub,
-                    info.sub,
-                    info.k_use,
-                    threshold,
-                    channel_lambda,
-                )
-            } else {
-                let unused_band = [0.0_f32; 8];
-                pooled_threshold_uniform::<false>(
-                    &mut stack,
-                    base_sig2,
-                    buffers.dct_profile,
-                    &unused_band,
-                    prof_sub,
-                    info.sub,
-                    info.k_use,
-                    threshold,
-                    channel_lambda,
-                )
-            }
-        } else {
-            plain_threshold::<CHANNELS>(
-                &mut stack,
-                base_sig2,
-                buffers.dct_profile,
-                buffers.noise,
-                prof_sub,
-                info.sub,
-                info.k_use,
-                channel_lambda,
-                raise_weight,
-            )
-        };
+        let retained_v = apply_plane_threshold::<CHANNELS>(
+            &mut stack,
+            base_sig2,
+            buffers.dct_profile,
+            buffers.noise,
+            prof_sub,
+            info.sub,
+            info.k_use,
+            channel_lambda,
+            raise_weight,
+            config.pooled,
+            config.pool_ratio,
+        );
 
         let sum = plane_ssd_reduce8(retained_v);
         let weight = safe_reciprocal(sum, RECIPROCAL_FLOOR);

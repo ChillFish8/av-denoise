@@ -74,16 +74,13 @@ pub struct CollabSearchLaunch<'a> {
     pub spatial_radius: u32,
 }
 
-/// Picks the `collab_search` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
-pub(crate) fn search_kernel(
+fn search_entry_key(
     channels: u32,
-    spatial_radius: u32,
+    bucket: RadiusBucket,
     search: SearchType,
-    variant: SearchVariant,
-) -> Result<&'static KernelEntry, GpuError> {
-    let bucket = RadiusBucket::for_radius(spatial_radius)?;
-
-    let key = match variant.0.centre {
+    centre: Centre,
+) -> CollabEntryKey {
+    match centre {
         Centre::StripShared => CollabEntryKey {
             kind: CollabKind::SearchStrip,
             groups: SEARCH_GROUPS,
@@ -109,7 +106,7 @@ pub(crate) fn search_kernel(
             bucket: Some(bucket),
         },
         Centre::Global | Centre::Tiled | Centre::Sliding => {
-            let tiled = variant.0.centre == Centre::Tiled;
+            let tiled = centre == Centre::Tiled;
             let entry_bucket = if tiled | (channels == 1) {
                 Some(bucket)
             } else {
@@ -125,7 +122,18 @@ pub(crate) fn search_kernel(
                 bucket: entry_bucket,
             }
         },
-    };
+    }
+}
+
+/// Picks the `collab_search` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
+pub(crate) fn search_kernel(
+    channels: u32,
+    spatial_radius: u32,
+    search: SearchType,
+    variant: SearchVariant,
+) -> Result<&'static KernelEntry, GpuError> {
+    let bucket = RadiusBucket::for_radius(spatial_radius)?;
+    let key = search_entry_key(channels, bucket, search, variant.0.centre);
     collab_kernel_entry(key)
 }
 

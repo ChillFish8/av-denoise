@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use av_denoise::avds::{AvdsFrame, AvdsMeta, PlanesMeasured, read_avds};
+use av_denoise::grain::build_table_with_scorer;
 use av_denoise::{
     Algorithm,
     ChannelIntent,
@@ -16,19 +17,23 @@ use av_denoise::{
     PlaneOptions,
     SceneGrain,
     TuningMode,
-    build_table,
     frame_rows,
 };
+use clap::Parser;
 
 use super::{SharedBuffer, grainy_clip, multi_scene_clip, pattern, y4m_decoder, y4m_reader};
 use crate::cli::{
+    Args,
     Av1FgsArgs,
+    ExplicitGlobalFlags,
+    GrainFitArgs,
     GrainPlane,
     ReportArgs,
     SynthesizeArgs,
     SynthesizeKind,
     report_text,
     run_synthesize,
+    seed_scorer,
 };
 use crate::pipeline::convert::SourcePixel;
 use crate::pipeline::decode::FrameMsg;
@@ -183,12 +188,17 @@ fn chroma_grainy_clip(frames: u32) -> Vec<u8> {
     bytes
 }
 
+fn test_globals() -> Args {
+    Args::parse_from(["av-denoise", "list-devices"])
+}
+
 fn synthesize_report(input: PathBuf, output: PathBuf) {
     let report = ReportArgs { input, output };
     let kind = SynthesizeKind::Report(report);
     let args = SynthesizeArgs { kind };
 
-    run_synthesize(&args).expect("the report is synthesized");
+    run_synthesize(&args, &test_globals(), ExplicitGlobalFlags::default())
+        .expect("the report is synthesized");
 }
 
 #[test]
@@ -268,22 +278,27 @@ fn synthesize_av1_fgs_matches_the_measured_table() {
     let av1_fgs = Av1FgsArgs {
         input: path,
         output: synthesized_path.clone(),
-        planes: vec![GrainPlane::Luma],
-        fine_noise_floor: 0.0,
-        strength: 1.0,
-        bit_depth: None,
-        static_grain: false,
-        no_static: false,
-        static_scenes: Vec::new(),
-        static_frames: Vec::new(),
+        fit: GrainFitArgs {
+            planes: vec![GrainPlane::Luma],
+            fine_noise_floor: 0.0,
+            strength: 1.0,
+            bit_depth: None,
+            static_grain: false,
+            no_static: false,
+            static_scenes: Vec::new(),
+            static_frames: Vec::new(),
+        },
     };
     let kind = SynthesizeKind::Av1Fgs(av1_fgs);
     let args = SynthesizeArgs { kind };
-    run_synthesize(&args).expect("the table is synthesized");
+    let globals = test_globals();
+    run_synthesize(&args, &globals, ExplicitGlobalFlags::default()).expect("the table is synthesized");
 
     // The clip is 8-bit, and the synthesized table takes that rounding off.
     let options = FitOptions::default().with_bit_depth(8);
-    let expected_table = build_table(&measured, FRAME_RATE, &options).expect("the table builds");
+    let mut scorer = seed_scorer(&globals);
+    let expected_table =
+        build_table_with_scorer(&measured, FRAME_RATE, &options, scorer.as_mut()).expect("the table builds");
     let expected = expected_table.text;
     let synthesized = std::fs::read_to_string(&synthesized_path).expect("the synthesized table exists");
     let entries = expected.matches("\nE ").count();

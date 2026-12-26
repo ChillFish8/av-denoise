@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use av_gpu_client::tune::{
     DeviceIdentity,
     PipelineProfile,
+    PriorityTable,
     SearchMode,
     TuneLedger,
     TuneLock,
@@ -22,7 +23,7 @@ use av_gpu_client::tune::{
 };
 
 use self::keep::{keep_result, summarise};
-use self::pass::{PassInputs, run_pass};
+use self::pass::{PassInputs, PassSummary, run_pass};
 use super::engine_set::EngineSet;
 use super::frame::{TuningFrame, check_frames};
 use super::profile_key::spec_profile_keys;
@@ -285,27 +286,51 @@ pub(crate) fn tune_set(
     ledger.set_search_mode(SearchMode::Families);
     set.discard_grain();
 
-    let report = match pass {
-        Ok(summary) => {
-            let replayed = match request.mode {
-                SearchMode::Exhaustive => {
-                    let text = summarise(&identity, &ledger, &summary, table);
-                    Some(text)
-                },
-                SearchMode::Families => None,
-            };
+    let report = finalize_tune_pass(
+        pass,
+        &inputs,
+        &profile_keys,
+        &identity,
+        &ledger,
+        table,
+        request.mode,
+        started,
+    );
 
-            let mut report = keep_result(&inputs, &profile_keys, summary, started);
-            report.summary = replayed;
-            report
-        },
+    drop(lock);
+    report
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "converts a tuning pass outcome into a TuneReport with optional exhaustive summary"
+)]
+fn finalize_tune_pass(
+    pass: Result<PassSummary, anyhow::Error>,
+    inputs: &PassInputs<'_>,
+    profile_keys: &[String],
+    identity: &DeviceIdentity,
+    ledger: &TuneLedger,
+    table: &PriorityTable,
+    mode: SearchMode,
+    started: Instant,
+) -> TuneReport {
+    let summary = match pass {
+        Ok(summary) => summary,
         Err(error) => {
             ledger.flush_logs_at_info();
             let reason = format!("{error:#}");
-            TuneReport::skipped_since(reason, started)
+            return TuneReport::skipped_since(reason, started);
         },
     };
 
-    drop(lock);
+    let replayed = if mode == SearchMode::Exhaustive {
+        Some(summarise(identity, ledger, &summary, table))
+    } else {
+        None
+    };
+
+    let mut report = keep_result(inputs, profile_keys, summary, started);
+    report.summary = replayed;
     report
 }

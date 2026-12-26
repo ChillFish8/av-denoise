@@ -2,7 +2,7 @@ use anyhow::Context;
 
 use super::noise::measures_noise;
 use super::ring::{NoopRingHooks, RingHooks};
-use super::{FrameFront, FrontParams};
+use super::{FrameFront, FrontParams, MotionChroma};
 use crate::engine::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::engine::io::{IngestTarget, ingest};
@@ -169,6 +169,7 @@ impl FrameFront {
         &mut self,
         planes: &[GpuBuffer],
         format: SampleFormat,
+        chroma: Option<MotionChroma<'_>>,
         hooks: &mut impl RingHooks,
     ) -> Result<(), anyhow::Error> {
         let lookahead = self.lookahead();
@@ -197,7 +198,7 @@ impl FrameFront {
         };
 
         ingest(&self.client, planes, format, &self.placeholder, target)?;
-        self.feed_motion_pass(&input, offset)?;
+        self.feed_motion_pass(&input, offset, chroma)?;
 
         if let Some(scene) = self.scene.as_mut() {
             if frame == 0 {

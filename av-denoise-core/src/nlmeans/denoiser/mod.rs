@@ -8,7 +8,7 @@ use crate::engine::timing::{DeviceTimed, DeviceTimer};
 use crate::engine::{EngineTiming, SampleFormat};
 #[cfg(test)]
 use crate::front::RingView;
-use crate::front::{FrameFront, FrontParams};
+use crate::front::{FrameFront, FrontParams, MotionChroma};
 #[cfg(test)]
 use crate::gpu::MirroredBuffer;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
@@ -263,10 +263,21 @@ impl NlmDenoiser {
     }
 
     /// Takes in one pushed frame.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn push_planes(
         &mut self,
         planes: &[GpuBuffer],
         format: SampleFormat,
+    ) -> Result<(), anyhow::Error> {
+        self.push_planes_with_chroma(planes, format, None)
+    }
+
+    /// Takes in one pushed frame with optional native chroma for chroma-assisted motion.
+    pub(crate) fn push_planes_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        format: SampleFormat,
+        chroma: Option<MotionChroma<'_>>,
     ) -> Result<(), anyhow::Error> {
         let mut hooks = NlmRingHooks {
             params: &self.params,
@@ -277,7 +288,22 @@ impl NlmDenoiser {
             pyramid_reference: self.pyramid_reference.as_ref(),
         };
 
-        self.front.push_planes_with(planes, format, &mut hooks)
+        self.front
+            .push_planes_with_hooks_and_chroma(planes, format, chroma, &mut hooks)
+    }
+
+    pub(crate) fn set_chroma_assisted(&mut self, enabled: bool) {
+        self.front.set_chroma_assisted(enabled);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_has_chroma_for_test(&self) -> Option<bool> {
+        self.front.flow_has_chroma_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_cut_count_for_test(&self, client: &GpuClient) -> usize {
+        self.front.flow_cut_count_for_test(client)
     }
 
     /// Queues the denoise kernels for the current window without reading the result back.

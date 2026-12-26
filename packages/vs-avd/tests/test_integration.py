@@ -6,7 +6,14 @@ from typing import get_args
 import pytest
 import vapoursynth as vs
 from vsavd import Nl4d, Nlm, NlmHQ
-from vsavd._types import ChannelMode, Nl4dPreset, Preset
+from vsavd._types import (
+    ChannelMode,
+    Nl4dPreset,
+    Preset,
+    StabilizeStrengthLevel,
+    StabilizeStrengthName,
+    StabilizeStrengthNumericStr,
+)
 
 core = vs.core
 
@@ -149,6 +156,34 @@ def test_an_unknown_channel_mode_is_rejected():
     src = synthetic_clip()
     with pytest.raises(Exception):
         Nl4d(src, channel_mode="ludicrous").get_frame(0)
+
+
+@pytest.mark.gpu
+def test_every_stabilize_strength_literal_is_accepted():
+    src = synthetic_clip()
+    for value in (
+        *get_args(StabilizeStrengthName),
+        *get_args(StabilizeStrengthLevel),
+        *get_args(StabilizeStrengthNumericStr),
+    ):
+        Nl4d(src, stabilize_strength=value).get_frame(0)
+
+
+@pytest.mark.gpu
+def test_stabilize_strength_alias_matches_numeric_level_bit_identical():
+    src = synthetic_clip()
+    f_alias = Nl4d(src, stabilize_strength="medium", deterministic=True).get_frame(3)
+    f_num = Nl4d(src, stabilize_strength=6, deterministic=True).get_frame(3)
+    for plane in (0, 1, 2):
+        assert f_alias[plane].tolist() == f_num[plane].tolist()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("value", [0, 11, -1, "0", "11", "extreme"])
+def test_nl4d_rejects_invalid_stabilize_strength(value):
+    src = synthetic_clip()
+    with pytest.raises(vs.Error, match="stabilize_strength"):
+        Nl4d(src, stabilize_strength=value).get_frame(0)
 
 
 _TUNE_SCRIPT = """

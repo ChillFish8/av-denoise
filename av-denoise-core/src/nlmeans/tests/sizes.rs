@@ -9,7 +9,6 @@ use crate::motion::shared::SharedMotion;
 use crate::nlmeans::denoiser::front_params_from_nlm;
 use crate::nlmeans::*;
 use crate::options::*;
-use crate::testing::models::ModelFitter;
 
 // Odd dimensions leave ragged block grids and unaligned slots, so every padding rule is exercised.
 const WIDTH: u32 = 101;
@@ -19,10 +18,8 @@ const FOUR_TWO_ZERO: Subsampling = Subsampling {
     shift_y: 1,
 };
 /// The motion pass allocates these on its first frame, so they have no allocation to compare.
-const PASS_BUFFERS: [&str; 9] = [
+const PASS_BUFFERS: [&str; 7] = [
     "motion pass vectors",
-    "motion pass offsets",
-    "motion pass costs",
     "motion pass stats",
     "motion pass plane",
     "gathered motion field",
@@ -52,7 +49,7 @@ fn assert_sizes_match_allocations(params: NlmParams) {
 fn assert_front_sizes_match(client: &GpuClient, params: NlmParams, motion: Option<SharedMotion>) {
     let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
     let front_params = front_params_from_nlm(&params);
-    let sizes = front_buffer_sizes(client, &front_params, WIDTH, HEIGHT, reads_luma_motion);
+    let sizes = front_buffer_sizes(client, &front_params, WIDTH, HEIGHT, reads_luma_motion, false);
     let mut denoiser = NlmDenoiser::new(client, params, WIDTH, HEIGHT).expect("build denoiser");
     if let Some(motion) = motion {
         denoiser.set_shared_motion(motion).expect("set shared motion");
@@ -134,10 +131,8 @@ fn luma_motion_reader_sizes_match_the_allocations() {
         false,
     )
     .expect("build luma motion ring");
-    let fitter = ModelFitter::new(&client, WIDTH, HEIGHT);
     let shared = SharedMotion {
         luma_motion: Some(RingRole::Reader(ring)),
-        ..fitter.motion()
     };
 
     assert_front_sizes_match(&client, params, Some(shared));

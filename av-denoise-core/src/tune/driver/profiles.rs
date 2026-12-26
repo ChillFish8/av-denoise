@@ -500,6 +500,7 @@ pub(crate) fn time_profiles(
         } else {
             ProfilePhase::Unfinished
         };
+
         return ProfileRun { phase, winner: None };
     }
 

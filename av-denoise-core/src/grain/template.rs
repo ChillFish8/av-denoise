@@ -52,10 +52,16 @@ impl TemplatePlane {
         }
     }
 
-    fn template(self, coeffs: &[i32; AR_COEFFS], ar_shift: u32, seed: u16) -> Vec<i32> {
+    fn template(
+        self,
+        coeffs: &[i32; AR_COEFFS],
+        ar_shift: u32,
+        grain_scale_shift: u32,
+        seed: u16,
+    ) -> Vec<i32> {
         match self {
-            TemplatePlane::Luma => luma_template(coeffs, ar_shift, seed),
-            TemplatePlane::Chroma(plane) => chroma_template(coeffs, ar_shift, seed, plane),
+            TemplatePlane::Luma => luma_template(coeffs, ar_shift, grain_scale_shift, seed),
+            TemplatePlane::Chroma(plane) => chroma_template(coeffs, ar_shift, grain_scale_shift, seed, plane),
         }
     }
 }
@@ -103,8 +109,13 @@ fn round2(value: i32, shift: u32) -> i32 {
 }
 
 /// Builds the 73x82 luma grain template an 8-bit AV1 decoder makes for these weights and seed.
-pub(crate) fn luma_template(coeffs: &[i32; AR_COEFFS], ar_shift: u32, seed: u16) -> Vec<i32> {
-    filtered_template(coeffs, ar_shift, seed, LUMA_LAYOUT)
+pub(crate) fn luma_template(
+    coeffs: &[i32; AR_COEFFS],
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    seed: u16,
+) -> Vec<i32> {
+    filtered_template(coeffs, ar_shift, grain_scale_shift, seed, LUMA_LAYOUT)
 }
 
 /// Builds the 38x44 4:2:0 chroma grain template an 8-bit AV1 decoder makes for these weights.
@@ -113,27 +124,31 @@ pub(crate) fn luma_template(coeffs: &[i32; AR_COEFFS], ar_shift: u32, seed: u16)
 pub(crate) fn chroma_template(
     coeffs: &[i32; AR_COEFFS],
     ar_shift: u32,
+    grain_scale_shift: u32,
     seed: u16,
     plane: ChromaPlane,
 ) -> Vec<i32> {
     let plane_seed = seed ^ plane.seed_mask();
-    filtered_template(coeffs, ar_shift, plane_seed, CHROMA_LAYOUT)
+    filtered_template(coeffs, ar_shift, grain_scale_shift, plane_seed, CHROMA_LAYOUT)
 }
 
 /// Draws a template of rounded Gaussian samples and runs the AR filter over it in raster order.
 fn filtered_template(
     coeffs: &[i32; AR_COEFFS],
     ar_shift: u32,
+    grain_scale_shift: u32,
     seed: u16,
     layout: TemplateLayout,
 ) -> Vec<i32> {
+    debug_assert!(grain_scale_shift <= 3, "grain_scale_shift must be in 0..=3");
     let cols = layout.cols;
+    let gaussian_shift = 4 + grain_scale_shift;
     let mut random = Av1Random::new(seed);
     let mut grain = vec![0i32; layout.rows * cols];
     for sample in grain.iter_mut() {
         let index = random.next(11) as usize;
         let gaussian = GAUSSIAN_SEQUENCE[index] as i32;
-        *sample = round2(gaussian, 4);
+        *sample = round2(gaussian, gaussian_shift);
     }
 
     for y in 3..layout.rows {
@@ -154,9 +169,15 @@ fn filtered_template(
 }
 
 /// The grain std of the one template these weights and `seed` make on `plane`.
-pub(crate) fn seed_sigma(coeffs: &[i32; AR_COEFFS], ar_shift: u32, plane: TemplatePlane, seed: u16) -> f64 {
+pub(crate) fn seed_sigma(
+    coeffs: &[i32; AR_COEFFS],
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    plane: TemplatePlane,
+    seed: u16,
+) -> f64 {
     let layout = plane.layout();
-    let template = plane.template(coeffs, ar_shift, seed);
+    let template = plane.template(coeffs, ar_shift, grain_scale_shift, seed);
     let interior = interior_of(&template, layout);
 
     population_std(&interior)

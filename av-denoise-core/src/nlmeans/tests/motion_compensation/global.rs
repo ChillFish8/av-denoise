@@ -7,12 +7,10 @@ use crate::nlmeans::tests::helpers::make_client;
 use crate::nlmeans::*;
 use crate::options::*;
 use crate::testing::models::{
-    ModelFitter,
     NeighbourFit,
     PanFrame,
     PanShape,
     assert_follows,
-    assert_premise_misses,
     matched_flags,
     mean_over_blocks,
     pan_clip,
@@ -53,7 +51,7 @@ fn luma_shape(shift: (u32, u32)) -> PanShape {
     }
 }
 
-/// A luma front fed every frame of `frames`, seeded from luma camera models when `seeded`.
+/// A luma front fed every frame of `frames`.
 ///
 /// Returns the front after its last submit and every frame it put out, the flushed tail included
 /// when `flush`.
@@ -61,20 +59,13 @@ fn run_front(
     params: NlmParams,
     shape: PanShape,
     frames: &[PanFrame],
-    seeded: bool,
     flush: bool,
 ) -> (NlmDenoiser, Vec<Vec<f32>>) {
     let client = make_client();
-    let mut fitter = ModelFitter::new(&client, shape.width, shape.height);
     let mut denoiser = NlmDenoiser::new(&client, params, shape.width, shape.height).expect("build denoiser");
-    if seeded {
-        let motion = fitter.motion();
-        denoiser.set_shared_motion(motion).expect("set shared motion");
-    }
 
     let mut outputs = Vec::new();
     for frame in frames {
-        fitter.fit(&frame.luma);
         denoiser.push_frame(&frame.luma);
 
         let output = denoiser.denoise().expect("denoise failed");
@@ -150,13 +141,9 @@ fn nlmeans_matches_a_pan_beyond_reach() {
     let frames = pan_clip(shape, FRAMES, 11);
     let params = hq_params();
 
-    let (unseeded, _) = run_front(params.clone(), shape, &frames, false, false);
-    let unseeded_fits = neighbour_fits(&unseeded, shape.shift);
-    assert_premise_misses(&unseeded_fits, "nlmeans");
-
-    let (seeded, _) = run_front(params, shape, &frames, true, false);
-    let seeded_fits = neighbour_fits(&seeded, shape.shift);
-    assert_follows(&seeded_fits, "nlmeans");
+    let (denoiser, _) = run_front(params, shape, &frames, false);
+    let fits = neighbour_fits(&denoiser, shape.shift);
+    assert_follows(&fits, "nlmeans");
 }
 
 fn bits(frames: &[Vec<f32>]) -> Vec<Vec<u32>> {
@@ -167,17 +154,17 @@ fn bits(frames: &[Vec<f32>]) -> Vec<Vec<u32>> {
 }
 
 #[test]
-fn a_static_stream_is_bit_identical_to_unseeded() {
+fn a_static_stream_is_deterministic() {
     let shape = luma_shape((0, 0));
     let frames = pan_clip(shape, FRAMES, 12);
     let params = hq_params();
-    let (_, unseeded) = run_front(params.clone(), shape, &frames, false, true);
-    let (_, seeded) = run_front(params, shape, &frames, true, true);
+    let (_, first) = run_front(params.clone(), shape, &frames, true);
+    let (_, second) = run_front(params, shape, &frames, true);
 
-    assert_eq!(seeded.len(), FRAMES, "every frame comes out");
+    assert_eq!(first.len(), FRAMES, "every frame comes out");
     assert!(
-        bits(&seeded) == bits(&unseeded),
-        "a static stream must match the unseeded output bit for bit"
+        bits(&first) == bits(&second),
+        "a static stream must be bit-identical across runs"
     );
 }
 

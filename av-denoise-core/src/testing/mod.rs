@@ -21,6 +21,17 @@ pub(crate) const PROBE_SUBGROUP_SIZE: u32 = 64;
 /// Every accelerator name, in the order the default is picked from.
 const ACCELERATORS: &[&str] = &["vulkan", "metal"];
 
+/// Luma template standard deviation (in 8-bit units) for AV1 film grain parameters and `seed`.
+pub fn luma_seed_sigma(coeffs: &[i32; 24], ar_shift: u32, grain_scale_shift: u32, seed: u16) -> f64 {
+    crate::grain::template::seed_sigma(
+        coeffs,
+        ar_shift,
+        grain_scale_shift,
+        crate::grain::template::TemplatePlane::Luma,
+        seed,
+    )
+}
+
 /// Opens a GPU client on the device `AVD_TEST_DEVICE` names.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub fn test_gpu_client() -> GpuClient {

@@ -283,17 +283,18 @@ fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::Phy
             (physical, properties.device_type)
         })
         .collect();
-    let nth_of_type = |wanted: vk::PhysicalDeviceType, index: usize| {
-        typed
-            .iter()
-            .filter(|(_, device_type)| *device_type == wanted)
-            .nth(index)
-            .map(|(physical, _)| *physical)
-    };
+    select_matching_physical(&typed, selector)
+}
 
+fn select_matching_physical(
+    typed: &[(vk::PhysicalDevice, vk::PhysicalDeviceType)],
+    selector: Device,
+) -> Result<vk::PhysicalDevice, GpuError> {
     let found = match selector {
-        Device::Discrete { index } => nth_of_type(vk::PhysicalDeviceType::DISCRETE_GPU, index),
-        Device::Integrated { index } => nth_of_type(vk::PhysicalDeviceType::INTEGRATED_GPU, index),
+        Device::Discrete { index } => nth_device_of_type(typed, vk::PhysicalDeviceType::DISCRETE_GPU, index),
+        Device::Integrated { index } => {
+            nth_device_of_type(typed, vk::PhysicalDeviceType::INTEGRATED_GPU, index)
+        },
         Device::Default => {
             let preference = [
                 vk::PhysicalDeviceType::DISCRETE_GPU,
@@ -303,7 +304,7 @@ fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::Phy
             ];
             preference
                 .into_iter()
-                .find_map(|device_type| nth_of_type(device_type, 0))
+                .find_map(|device_type| nth_device_of_type(typed, device_type, 0))
         },
         Device::Virtual { .. } | Device::Cpu => {
             let message =
@@ -319,6 +320,18 @@ fn select_physical(instance: &ash::Instance, selector: Device) -> Result<vk::Phy
     };
 
     Ok(physical)
+}
+
+fn nth_device_of_type(
+    typed: &[(vk::PhysicalDevice, vk::PhysicalDeviceType)],
+    wanted: vk::PhysicalDeviceType,
+    index: usize,
+) -> Option<vk::PhysicalDevice> {
+    typed
+        .iter()
+        .filter(|(_, device_type)| *device_type == wanted)
+        .nth(index)
+        .map(|(physical, _)| *physical)
 }
 
 /// What a physical device reports about the features the shader modules need.
@@ -369,6 +382,7 @@ impl Support {
         if has_vulkan13 {
             properties2 = properties2.push_next(&mut vulkan13_properties);
         }
+
         if cooperative_matrix_ext {
             properties2 = properties2.push_next(&mut cooperative_matrix_properties);
         }
@@ -387,9 +401,11 @@ impl Support {
         if has_vulkan13 {
             features2 = features2.push_next(&mut vulkan13_features);
         }
+
         if shader_atomic_float_ext {
             features2 = features2.push_next(&mut atomic_float_features);
         }
+
         if cooperative_matrix_ext {
             features2 = features2.push_next(&mut cooperative_matrix_features);
         }
@@ -653,10 +669,12 @@ fn create_device(
         let memory_budget_name = ash::ext::memory_budget::NAME.as_ptr();
         extensions.push(memory_budget_name);
     }
+
     if needs_atomic_float {
         let atomic_float_name = ash::ext::shader_atomic_float::NAME.as_ptr();
         extensions.push(atomic_float_name);
     }
+
     if features.gpu.cooperative_matrix {
         let cooperative_matrix_name = ash::khr::cooperative_matrix::NAME.as_ptr();
         extensions.push(cooperative_matrix_name);
@@ -698,6 +716,7 @@ fn create_device(
     if needs_atomic_float {
         create_info = create_info.push_next(&mut atomic_float_features);
     }
+
     if features.gpu.cooperative_matrix {
         create_info = create_info.push_next(&mut cooperative_matrix_features);
     }

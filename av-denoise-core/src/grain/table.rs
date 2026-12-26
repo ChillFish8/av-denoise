@@ -3,7 +3,9 @@ use std::ops::RangeInclusive;
 
 use super::consts::{AR_COEFFS, CHROMA_PLANES};
 use super::modes::{GrainRun, StaticGrain, grain_runs};
-use super::segment::{FittedEntry, PlaneEntry, SceneGrain, fit_scenes};
+use super::repeat::{CpuSeedScorer, SeedScorer};
+use super::seeds::SeedSigmas;
+use super::segment::{FittedEntry, PlaneEntry, SceneGrain, fit_scenes_with_scorer};
 
 /// Grain table timestamps count 100 ns ticks.
 const TICKS_PER_SECOND: u128 = 10_000_000;
@@ -52,19 +54,31 @@ fn plane_coeffs(plane: &PlaneEntry) -> String {
     join_values(&values)
 }
 
-/// The Cb and Cr values `line` writes for each plane, or `zeroed` for both without chroma.
+/// Whether a chroma plane entry is an absent-plane sentinel (`2 0 0 255 0` with zero AR coeffs).
+fn is_absent_plane(plane: &PlaneEntry) -> bool {
+    plane.ar_coeffs == [0; AR_COEFFS] && plane.points.as_slice() == [(0, 0), (255, 0)]
+}
+
+/// The Cb and Cr values `line` writes for each plane, or `zeroed` for absent planes.
 fn chroma_values(
     chroma: Option<&[PlaneEntry; CHROMA_PLANES]>,
     line: fn(&PlaneEntry) -> String,
     zeroed: &str,
 ) -> [String; CHROMA_PLANES] {
     match chroma {
-        Some(planes) => planes.each_ref().map(line),
+        Some(planes) => planes.each_ref().map(|plane| {
+            if is_absent_plane(plane) {
+                zeroed.to_owned()
+            } else {
+                line(plane)
+            }
+        }),
         None => [zeroed.to_owned(), zeroed.to_owned()],
     }
 }
 
-pub(crate) fn format_table(entries: &[FittedEntry], frame_rate: (u64, u64)) -> String {
+/// Formats `entries` into a `filmgrn1` grain table string at `frame_rate` (`numerator / denominator` fps).
+pub fn format_table(entries: &[FittedEntry], frame_rate: (u64, u64)) -> String {
     let mut zeroed_values = vec![0i32; AR_COEFFS];
     zeroed_values.push(-128);
     let zeroed_coeffs = join_values(&zeroed_values);
@@ -89,11 +103,11 @@ pub(crate) fn format_table(entries: &[FittedEntry], frame_rate: (u64, u64)) -> S
         let [cb_coeffs, cr_coeffs] = chroma_values(chroma, plane_coeffs, &zeroed_coeffs);
 
         writeln!(text, "E {start} {end} 1 {seed} 1").expect("writing to a String");
-        // Lag 3, the AR and scaling shifts, and overlap on.
+        // Lag 3, the AR, grain scale, and scaling shifts, and overlap on.
         writeln!(
             text,
-            "\tp 3 {} 0 {} 0 1 128 192 256 128 192 256",
-            entry.ar_shift, entry.scaling_shift
+            "\tp 3 {} {} {} 0 1 128 192 256 128 192 256",
+            entry.ar_shift, entry.grain_scale_shift, entry.scaling_shift
         )
         .expect("writing to a String");
         writeln!(text, "\tsY {point_count}  {points}").expect("writing to a String");
@@ -107,8 +121,11 @@ pub(crate) fn format_table(entries: &[FittedEntry], frame_rate: (u64, u64)) -> S
     text
 }
 
-/// The recommended share of the fine, fresh scan noise moved out of a grain table's texture.
-pub const DEFAULT_FINE_NOISE: f64 = 0.5;
+/// The default share of the fine, fresh scan noise moved out of a grain table's texture.
+///
+/// `0.0` preserves the measured grain texture faithfully by default. Values such as `0.3` to `0.5`
+/// strip white scanner noise from coarse film scans while keeping the measured RMS strength.
+pub const DEFAULT_FINE_NOISE: f64 = 0.0;
 
 /// The strength that matches the source's grain.
 pub const DEFAULT_STRENGTH: f64 = 1.0;
@@ -123,8 +140,8 @@ pub struct FitOptions {
     /// The share of the fine, fresh scan noise moved out of the grain's texture, between 0 and 1.
     ///
     /// The grain keeps its measured strength and only the texture shifts towards the textured
-    /// grain. The default of 0 leaves the texture as measured. [DEFAULT_FINE_NOISE] is the
-    /// recommended share.
+    /// grain. [DEFAULT_FINE_NOISE] (`0.0`) preserves the measured texture faithfully. Values such
+    /// as `0.3` to `0.5` strip white scanner noise from coarse film scans.
     pub fine_noise: f64,
     /// Whether entries carry Cb and Cr grain as well as luma, off by default.
     ///
@@ -215,7 +232,7 @@ impl FitOptions {
     /// clamped to 0..=[MAX_STRENGTH], NaN read as [DEFAULT_STRENGTH].
     ///
     /// A bit depth outside 1..=16 reads as no rounding.
-    fn clamped(&self) -> Self {
+    pub(crate) fn clamped(&self) -> Self {
         let share = self.fine_noise;
         let fine_noise = if share.is_nan() {
             0.0
@@ -261,12 +278,23 @@ pub fn build_table(
     frame_rate: (u64, u64),
     options: &FitOptions,
 ) -> Result<GrainTable, anyhow::Error> {
+    build_table_with_scorer(scenes, frame_rate, options, &mut CpuSeedScorer)
+}
+
+/// Fits every scene into a `filmgrn1` table using `scorer` for 512x512 FFT seed vetting.
+pub fn build_table_with_scorer(
+    scenes: &[SceneGrain],
+    frame_rate: (u64, u64),
+    options: &FitOptions,
+    scorer: &mut dyn SeedScorer,
+) -> Result<GrainTable, anyhow::Error> {
     let mut sorted: Vec<&SceneGrain> = scenes.iter().collect();
     sorted.sort_by_key(|scene| scene.first_frame);
 
     let clamped = options.clamped();
     let runs = grain_runs(scenes, &clamped)?;
-    let entries = fit_scenes(&sorted, &clamped, &runs);
+    let mut sigmas = SeedSigmas::new();
+    let entries = fit_scenes_with_scorer(&sorted, &clamped, &runs, &mut sigmas, scorer)?;
     let text = format_table(&entries, frame_rate);
 
     Ok(GrainTable { text, runs })

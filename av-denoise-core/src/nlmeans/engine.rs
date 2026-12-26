@@ -2,7 +2,7 @@ use super::denoiser::{NlmDenoiser, NlmOutput, front_params_from_nlm};
 use crate::engine::io::{EgressSource, egress};
 use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, WindowSpan};
 use crate::error::Error;
-use crate::front::{check_u32_indexable, front_buffer_sizes, lookahead_depth_for};
+use crate::front::{MotionChroma, check_u32_indexable, front_buffer_sizes, lookahead_depth_for};
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::shared::SharedMotion;
 use crate::nlmeans::options::{NlmeansAlgorithm, resolve_params};
@@ -60,7 +60,7 @@ impl Nlmeans {
         geometry: PassGeometry,
     ) -> Result<Self, Error> {
         let kernels = EngineKernels::default();
-        Self::with_kernels(client, algorithm, geometry, kernels, None, false)
+        Self::with_kernels(client, algorithm, geometry, kernels, None, false, false)
     }
 
     /// Builds the engine with each launch site's candidate picked from `kernels`.
@@ -71,6 +71,7 @@ impl Nlmeans {
         kernels: EngineKernels,
         motion: Option<SharedMotion>,
         guides_only: bool,
+        chroma_assisted: bool,
     ) -> Result<Self, Error> {
         geometry.validate()?;
 
@@ -92,6 +93,7 @@ impl Nlmeans {
             geometry.width,
             geometry.height,
             reads_luma_motion,
+            chroma_assisted,
         );
         let indexable = check_u32_indexable(&sizes.buffers);
         indexable.map_err(Error::InvalidGeometry)?;
@@ -99,6 +101,7 @@ impl Nlmeans {
         let selector = KernelSelector::new(client, kernels);
         let mut front = NlmDenoiser::with_kernels(client, params, geometry.width, geometry.height, selector)?;
         front.set_full_range(geometry.full_range);
+        front.set_chroma_assisted(chroma_assisted);
 
         if let Some(motion) = motion {
             front.set_shared_motion(motion)?;
@@ -192,11 +195,21 @@ impl Nlmeans {
     }
 
     pub(crate) fn push(&mut self, planes: &[GpuBuffer]) -> Result<usize, Error> {
+        self.push_with_chroma(planes, None)
+    }
+
+    pub(crate) fn push_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<usize, Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
 
-        let pushed = self.front.push_planes(planes, self.geometry.input);
+        let pushed = self
+            .front
+            .push_planes_with_chroma(planes, self.geometry.input, chroma);
         self.guard(pushed)?;
         self.pushed = true;
 
@@ -209,6 +222,14 @@ impl Nlmeans {
     }
 
     pub(crate) fn context(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
+        self.context_with_chroma(planes, None)
+    }
+
+    pub(crate) fn context_with_chroma(
+        &mut self,
+        planes: &[GpuBuffer],
+        chroma: Option<MotionChroma<'_>>,
+    ) -> Result<(), Error> {
         self.check_usable()?;
         self.check_nothing_pending()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.input)?;
@@ -217,7 +238,9 @@ impl Nlmeans {
             return Err(Error::ContextAfterPush);
         }
 
-        let pushed = self.front.push_planes(planes, self.geometry.input);
+        let pushed = self
+            .front
+            .push_planes_with_chroma(planes, self.geometry.input, chroma);
         self.guard(pushed)
     }
 
@@ -314,6 +337,16 @@ impl Nlmeans {
     pub(crate) fn scene_limits_for_test(&self) -> Option<(f32, f32)> {
         let scene = self.front.scene()?;
         Some(scene.limits())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_has_chroma_for_test(&self) -> Option<bool> {
+        self.front.flow_has_chroma_for_test()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flow_cut_count_for_test(&self, client: &GpuClient) -> usize {
+        self.front.flow_cut_count_for_test(client)
     }
 
     pub(crate) fn measure_colour(&mut self, source: ColourSource) {

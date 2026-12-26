@@ -153,5 +153,6 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         pooled_threshold: options.pooled_threshold,
         grain_data: options.grain_data,
         stabilize: options.stabilize,
+        local_eb_map: false,
     })
 }

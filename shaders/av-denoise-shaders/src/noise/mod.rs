@@ -9,6 +9,8 @@ pub mod ring;
 #[cfg(feature = "core-noise")]
 pub mod sample;
 #[cfg(feature = "core-noise")]
+mod sample_finish;
+#[cfg(feature = "core-noise")]
 pub mod scene;
 #[cfg(any(feature = "core-noise", feature = "core-motion"))]
 pub mod select;

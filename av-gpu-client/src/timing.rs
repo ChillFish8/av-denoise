@@ -113,14 +113,17 @@ impl GpuClient {
     }
 }
 
+fn is_unwritten_stamp(stamp: u64) -> bool {
+    stamp == 0 || stamp == u64::MAX
+}
+
 /// The time from `start` to `end`, or `None` when the stamps cannot be trusted.
 ///
 /// A stamp of zero or `u64::MAX` was never written, as Metal writes `u64::MAX` for a sample it
 /// could not take. An end before its start is also rejected. Each tick lasts `period`
 /// nanoseconds.
 pub fn checked_elapsed(start: u64, end: u64, period: f32) -> Option<Duration> {
-    let unwritten = |stamp: u64| stamp == 0 || stamp == u64::MAX;
-    if unwritten(start) || unwritten(end) || end < start {
+    if is_unwritten_stamp(start) || is_unwritten_stamp(end) || end < start {
         return None;
     }
 

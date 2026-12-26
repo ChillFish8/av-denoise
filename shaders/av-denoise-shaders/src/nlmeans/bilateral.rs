@@ -227,6 +227,7 @@ fn nlm_bilateral<const CH: u32, const WORDS: usize>(
         thread_id: local_id.y * BLOCK_X + local_id.x,
         frame: params.frame,
     };
+
     if interior {
         fill_interior::<CH, WORDS>(input, tile, fill, width, height);
     } else {

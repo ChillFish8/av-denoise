@@ -52,6 +52,7 @@ fn split_half_frame(
             }
         }
     }
+
     frame
 }
 

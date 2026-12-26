@@ -1,32 +1,25 @@
 use std::path::PathBuf;
 
-use av_denoise::{Algorithm, ChannelIntent, DenoisingMode, Nl4dOptions, PlaneOptions, StabilizeStrength};
+use av_denoise::{
+    Algorithm,
+    ChannelIntent,
+    DenoisingMode,
+    Nl4dOptions,
+    PlaneOptions,
+    StabilizeStrength,
+    parse_stabilize_strength,
+};
 
 use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
 
-/// Post-denoising temporal stabilization strength preset.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, clap::ValueEnum)]
-#[value(rename_all = "lowercase")]
-pub enum CliStabilizeStrength {
-    Off,
-    VeryLow,
-    Low,
-    Medium,
-    High,
-    VeryHigh,
-}
+/// Parsed value of `--stabilize-strength` (`off`, `1..=10`, or a named preset alias).
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct CliStabilizeStrength(pub Option<StabilizeStrength>);
 
-impl CliStabilizeStrength {
-    fn into_strength(self) -> Option<StabilizeStrength> {
-        match self {
-            Self::Off => None,
-            Self::VeryLow => Some(StabilizeStrength::VeryLow),
-            Self::Low => Some(StabilizeStrength::Low),
-            Self::Medium => Some(StabilizeStrength::Medium),
-            Self::High => Some(StabilizeStrength::High),
-            Self::VeryHigh => Some(StabilizeStrength::VeryHigh),
-        }
-    }
+fn parse_cli_stabilize_strength(raw: &str) -> Result<CliStabilizeStrength, String> {
+    parse_stabilize_strength(raw)
+        .map(CliStabilizeStrength)
+        .map_err(|err| err.to_string())
 }
 
 /// Flags for the `nl4d` subcommand.
@@ -205,8 +198,16 @@ pub struct Nl4dArgs {
     #[arg(long, value_name = "PATH")]
     pub export_avds: Option<PathBuf>,
 
-    /// Post-denoising temporal stabilization strength across neighbouring frames. Defaults to `off`.
-    #[arg(long, alias = "stabilise-strength", value_enum)]
+    /// Post-denoising temporal stabilization strength across neighbouring frames.
+    ///
+    /// Accepts `off`, an integer from `1` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). Defaults to `off`.
+    #[arg(
+        long,
+        alias = "stabilise-strength",
+        value_name = "LEVEL",
+        value_parser = parse_cli_stabilize_strength,
+    )]
     pub stabilize_strength: Option<CliStabilizeStrength>,
 }
 
@@ -273,9 +274,7 @@ impl Nl4dArgs {
         let temporal_radius = self.temporal_radius(&defaults)?;
 
         let spatial_radius = self.spatial_radius.unwrap_or(defaults.spatial_radius);
-        let stabilize = self
-            .stabilize_strength
-            .and_then(CliStabilizeStrength::into_strength);
+        let stabilize = self.stabilize_strength.and_then(|value| value.0);
 
         let nl4d_options = Nl4dOptions {
             temporal_radius,
@@ -859,25 +858,49 @@ mod tests {
 
     #[test]
     fn stabilize_strength_off_maps_to_none() {
-        let (args, nl4d) = parse(&["--stabilize-strength", "off"]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let nl4d_options = expect_nl4d(&opts);
+        for flag in ["off", "OFF"] {
+            let (args, nl4d) = parse(&["--stabilize-strength", flag]);
+            let opts = nl4d.build_options(&args).expect("build_options should succeed");
+            let nl4d_options = expect_nl4d(&opts);
 
-        assert_eq!(nl4d.stabilize_strength, Some(CliStabilizeStrength::Off));
-        assert_eq!(nl4d_options.stabilize, None);
+            assert_eq!(
+                nl4d.stabilize_strength,
+                Some(CliStabilizeStrength(None)),
+                "flag={flag}"
+            );
+            assert_eq!(nl4d_options.stabilize, None, "flag={flag}");
+        }
     }
 
     #[test]
-    fn stabilize_strength_maps_all_presets() {
-        let cases = [
-            ("verylow", StabilizeStrength::VeryLow),
-            ("low", StabilizeStrength::Low),
-            ("medium", StabilizeStrength::Medium),
-            ("high", StabilizeStrength::High),
-            ("veryhigh", StabilizeStrength::VeryHigh),
+    fn stabilize_strength_maps_numeric_levels_and_aliases() {
+        for level in 1..=10_u8 {
+            let flag = level.to_string();
+            let (args, nl4d) = parse(&["--stabilize-strength", &flag]);
+            let opts = nl4d.build_options(&args).expect("build_options should succeed");
+            let nl4d_options = expect_nl4d(&opts);
+
+            assert_eq!(
+                nl4d_options.stabilize,
+                Some(StabilizeStrength::new(level).expect("valid level")),
+                "level={level}"
+            );
+        }
+
+        let aliases = [
+            ("verylow", StabilizeStrength::VERY_LOW),
+            ("VeryLow", StabilizeStrength::VERY_LOW),
+            ("low", StabilizeStrength::LOW),
+            ("LOW", StabilizeStrength::LOW),
+            ("medium", StabilizeStrength::MEDIUM),
+            ("Medium", StabilizeStrength::MEDIUM),
+            ("high", StabilizeStrength::HIGH),
+            ("HIGH", StabilizeStrength::HIGH),
+            ("veryhigh", StabilizeStrength::VERY_HIGH),
+            ("VeRyHiGh", StabilizeStrength::VERY_HIGH),
         ];
 
-        for (flag, expected) in cases {
+        for (flag, expected) in aliases {
             let (args, nl4d) = parse(&["--stabilize-strength", flag]);
             let opts = nl4d.build_options(&args).expect("build_options should succeed");
             let nl4d_options = expect_nl4d(&opts);
@@ -888,12 +911,51 @@ mod tests {
 
     #[test]
     fn stabilize_strength_accepts_british_alias() {
-        let (args, nl4d) = parse(&["--stabilise-strength", "medium"]);
-        let opts = nl4d.build_options(&args).expect("build_options should succeed");
-        let nl4d_options = expect_nl4d(&opts);
+        for flag in ["medium", "6"] {
+            let (args, nl4d) = parse(&["--stabilise-strength", flag]);
+            let opts = nl4d.build_options(&args).expect("build_options should succeed");
+            let nl4d_options = expect_nl4d(&opts);
 
-        assert_eq!(nl4d.stabilize_strength, Some(CliStabilizeStrength::Medium));
-        assert_eq!(nl4d_options.stabilize, Some(StabilizeStrength::Medium));
+            assert_eq!(
+                nl4d.stabilize_strength,
+                Some(CliStabilizeStrength(Some(StabilizeStrength::MEDIUM))),
+                "flag={flag}"
+            );
+            assert_eq!(
+                nl4d_options.stabilize,
+                Some(StabilizeStrength::MEDIUM),
+                "flag={flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn stabilize_strength_rejects_invalid_values() {
+        let invalid_invocations: &[&[&str]] = &[
+            &["--stabilize-strength", "0"],
+            &["--stabilize-strength", "11"],
+            &["--stabilize-strength", "99"],
+            &["--stabilize-strength=-1"],
+            &["--stabilize-strength", "-1"],
+            &["--stabilize-strength", "1.5"],
+            &["--stabilize-strength", "extreme"],
+            &["--stabilize-strength", ""],
+            &["--stabilize-strength", "--sigma", "3"],
+        ];
+
+        for argv in invalid_invocations {
+            let _ = parse_err(argv);
+        }
+
+        for bad in ["0", "11", "extreme"] {
+            let rendered = parse_err(&["--stabilize-strength", bad]).to_string();
+            assert!(
+                rendered.contains("stabilize_strength"),
+                "bad={bad} err={rendered}"
+            );
+            assert!(rendered.contains("off"), "bad={bad} err={rendered}");
+            assert!(rendered.contains("1..=10"), "bad={bad} err={rendered}");
+        }
     }
 
     #[test]

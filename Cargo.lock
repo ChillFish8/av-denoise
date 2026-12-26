@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "av-denoise"
-version = "0.7.0-alpha5"
+version = "0.7.0-alpha6"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -240,6 +240,7 @@ dependencies = [
  "av-decoders",
  "av-denoise-core",
  "av-scenechange",
+ "av1-fgs",
  "avtbx-bestsource",
  "bon",
  "bytesize",
@@ -265,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "av-denoise-core"
-version = "0.7.0-alpha5"
+version = "0.7.0-alpha6"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -288,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "av-denoise-vs"
-version = "0.7.0-alpha5"
+version = "0.7.0-alpha6"
 dependencies = [
  "anyhow",
  "av-denoise",
@@ -299,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "av-gpu-client"
-version = "0.7.0-alpha5"
+version = "0.7.0-alpha6"
 dependencies = [
  "anyhow",
  "ash",
@@ -344,6 +345,14 @@ dependencies = [
  "thiserror",
  "v_frame",
  "y4m",
+]
+
+[[package]]
+name = "av1-fgs"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]

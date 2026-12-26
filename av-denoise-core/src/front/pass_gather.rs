@@ -1,14 +1,15 @@
-use super::FrameFront;
 use super::pass::FramePass;
+use super::{FrameFront, MotionChroma};
 use crate::engine::io::copy as copy_words_into;
 use crate::engine::timing::timed;
 use crate::gpu::{GpuBuffer, GpuError, WORD_BYTES};
 use crate::motion::block_match::{MatchTargets, run_seeded_refine};
+use crate::motion::flow::guide::ChromaInput;
 use crate::motion::luma_ring::RingRole;
 use crate::motion::pass::grid::PassGrid;
 use crate::motion::pass::params::FINE;
 use crate::motion::pass::plane::run_frame_plane;
-use crate::motion::shared::{ModelRing, SharedMotion};
+use crate::motion::shared::SharedMotion;
 use crate::motion::{MotionCtx, pyramid_pixels_per_frame};
 
 /// How far a front that reads luma motion searches around each mapped luma vector.
@@ -31,16 +32,14 @@ impl FrameFront {
         self.frame_pass.as_ref().is_some_and(|pass| pass.reads_ring)
     }
 
-    /// Composes the motion pass's camera models from `models`.
-    fn set_pass_models(&mut self, models: ModelRing) {
-        if let Some(pass) = self.frame_pass.as_mut() {
-            pass.models = Some(models);
-        }
-    }
-
     /// Adds the stream frame `offset` values into `frames` to the motion pass and runs the centres
     /// it completes.
-    pub(super) fn feed_motion_pass(&mut self, frames: &GpuBuffer, offset: u32) -> anyhow::Result<()> {
+    pub(super) fn feed_motion_pass(
+        &mut self,
+        frames: &GpuBuffer,
+        offset: u32,
+        chroma: Option<MotionChroma<'_>>,
+    ) -> anyhow::Result<()> {
         let Some(pass) = self.frame_pass.as_mut() else {
             return Ok(());
         };
@@ -56,9 +55,19 @@ impl FrameFront {
 
         pass.real += 1;
 
+        let chroma_input = match (pass.chroma_assisted, chroma) {
+            (true, Some(motion_chroma)) => ChromaInput::Planes {
+                cb: motion_chroma.cb,
+                cr: motion_chroma.cr,
+                format: motion_chroma.format,
+                subsampling: motion_chroma.subsampling,
+            },
+            _ => ChromaInput::None,
+        };
+
         let copies = if first { pass.lead + 1 } else { 1 };
         for _ in 0..copies {
-            self.add_pass_frame(frames, offset)?;
+            self.add_pass_frame(frames, offset, chroma_input)?;
         }
 
         Ok(())
@@ -72,17 +81,29 @@ impl FrameFront {
             return Ok(());
         }
 
+        let chroma_assisted = self.frame_pass.as_ref().is_some_and(|pass| pass.chroma_assisted);
+        let chroma_input = if chroma_assisted {
+            ChromaInput::DuplicateLast
+        } else {
+            ChromaInput::None
+        };
+
         let channels = self.params.channels.count();
         let frame_len = self.width * self.height * channels;
         let offset = slot as u32 * frame_len;
         let input_buf = self.input_buf.clone();
 
-        self.add_pass_frame(&input_buf, offset)
+        self.add_pass_frame(&input_buf, offset, chroma_input)
     }
 
     /// Adds one frame, at `offset` values into `frames`, to the front's own motion pass and runs
     /// the centres it completes.
-    fn add_pass_frame(&mut self, frames: &GpuBuffer, offset: u32) -> anyhow::Result<()> {
+    fn add_pass_frame(
+        &mut self,
+        frames: &GpuBuffer,
+        offset: u32,
+        chroma: ChromaInput<'_>,
+    ) -> anyhow::Result<()> {
         let channels = self.params.channels.count();
         if !matches!(channels, 1 | 2) {
             anyhow::bail!("the motion pass reads frames of 1 or 2 channels, got {channels}");
@@ -101,48 +122,53 @@ impl FrameFront {
         run_frame_plane(&self.client, frames, &plane, offset, pixels, channels)?;
 
         let frame = pass.added;
-        pass.own_mut().pass.add_frame(&self.client, frame, &plane)?;
-        pass.added += 1;
-
-        while let Some(centre) = self.frame_pass().ready_centre() {
-            self.run_pass_centre(centre)?;
-        }
-
-        Ok(())
-    }
-
-    /// Runs the pass of every centre up to `last` that has not run, with the frames added so far.
-    pub(super) fn run_pass_through(&mut self, last: u64) -> Result<(), anyhow::Error> {
-        while let Some(centre) = self.frame_pass().pending_centre(last) {
-            self.run_pass_centre(centre)?;
-        }
-
-        Ok(())
-    }
-
-    /// Runs the motion pass of `centre` in its own device span.
-    fn run_pass_centre(&mut self, centre: u64) -> Result<(), anyhow::Error> {
         let client = self.client.clone();
-
         timed(&client, self, move |front| {
             let pass = front
                 .frame_pass
                 .as_mut()
-                .expect("only a front on the motion pass runs it");
-            pass.run_centre(&front.client, &front.kernels, centre)
+                .expect("only a front on the motion pass adds to it");
+            pass.own_mut()
+                .pass
+                .add_frame_with_chroma(&front.client, frame, &plane, chroma)?;
+            pass.added += 1;
+            Ok::<(), GpuError>(())
         })?;
 
+        self.record_ready_centres();
+
+        Ok(())
+    }
+
+    /// Records every newly ready centre into `LumaMotionRing` when acting as `Writer`.
+    pub(super) fn record_ready_centres(&mut self) {
+        while let Some(centre) = self.frame_pass().next_ready_to_record() {
+            self.record_centre_into_ring(centre);
+        }
+    }
+
+    /// Records every pending centre up to `last` into `LumaMotionRing` (on flush / release).
+    pub(super) fn record_centres_through(&mut self, last: u64) {
+        while let Some(centre) = self.frame_pass().next_pending_to_record(last) {
+            self.record_centre_into_ring(centre);
+        }
+    }
+
+    fn record_centre_into_ring(&mut self, centre: u64) {
         if let Some(RingRole::Writer(ring)) = self.luma_motion.as_ref() {
             let pass = self.frame_pass();
             if centre >= pass.lead && centre - pass.lead < pass.real {
                 let stream_frame = centre - pass.lead;
-                let (ring_buffers, centre_slot, held) = pass.held_lags(centre);
+                let held = pass.held_lags(centre);
+                let (flow_ring, pair_slots) = pass.scene_pair_slots(centre);
                 let vector_grid = PassGrid::for_level(self.width, self.height, &FINE);
-                ring.record_pass_frame(stream_frame, &ring_buffers, vector_grid, centre_slot, held);
+                ring.record_flow_frame(stream_frame, centre, flow_ring, pair_slots, vector_grid, held);
             }
         }
-
-        Ok(())
+        self.frame_pass
+            .as_mut()
+            .expect("only a front on the motion pass records centres")
+            .mark_recorded(centre);
     }
 
     pub(super) fn frame_pass(&self) -> &FramePass {
@@ -159,9 +185,6 @@ impl FrameFront {
 
         if motion.reads_luma_motion() {
             self.read_luma_pass()?;
-        } else {
-            let models = motion.ring.clone();
-            self.set_pass_models(models);
         }
 
         if let Some(RingRole::Reader(ring)) = motion.luma_motion.as_ref()
@@ -176,7 +199,7 @@ impl FrameFront {
         Ok(())
     }
 
-    /// Enables or disables gathering per-neighbour sub-pixel motion fields on this front.
+    /// Enables or disables gathering `2R`-neighbour sub-pixel motion fields on this front.
     pub(crate) fn set_subpixel_fields(&mut self, enabled: bool) -> Result<(), GpuError> {
         self.subpixel_fields = enabled;
         self.sync_subpixel_fields()
@@ -187,9 +210,14 @@ impl FrameFront {
             self.luma_motion.as_ref(),
             Some(RingRole::Writer(ring)) if ring.has_subpixel()
         );
-        let needs_own_subpixel = !self.reads_pass_fields() && (self.subpixel_fields || writer_needs_subpixel);
+        let reads_ring = self.reads_pass_fields();
+        let needs_own_subpixel = !reads_ring && (self.subpixel_fields || writer_needs_subpixel);
+        let is_writer = matches!(self.luma_motion.as_ref(), Some(RingRole::Writer(_)));
+        let needs_ic = needs_own_subpixel || self.scene.is_some() || is_writer;
+
         if let Some(pass) = self.frame_pass.as_mut() {
             pass.set_subpixel(&self.client, needs_own_subpixel)?;
+            pass.set_ic_subpixel(needs_ic);
         }
 
         Ok(())
@@ -281,8 +309,6 @@ impl FrameFront {
             .map(|slot| self.slot_pass_frames[slot as usize])
             .collect();
 
-        self.run_pass_through(centre)?;
-
         let client = self.client.clone();
         let pass = self
             .frame_pass
@@ -373,8 +399,9 @@ impl FrameFront {
     }
 
     pub(super) fn reset_motion_pass(&mut self) {
+        let client = self.client.clone();
         if let Some(pass) = self.frame_pass.as_mut() {
-            pass.reset();
+            pass.reset(&client);
         }
     }
 }

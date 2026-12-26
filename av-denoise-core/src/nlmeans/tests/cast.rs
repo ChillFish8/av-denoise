@@ -72,6 +72,7 @@ fn host_cast(cast: SlotCast, source: &[f32]) -> Vec<u16> {
             } else {
                 SENTINEL
             };
+
             half.to_bits()
         })
         .collect()

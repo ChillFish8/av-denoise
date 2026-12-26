@@ -10,6 +10,7 @@ use av_denoise::{
     Nl4dOptions,
     PlaneOptions,
     Planes,
+    StabilizeStrength,
     Subsampling,
     TuningMode,
 };
@@ -135,4 +136,137 @@ fn map_is_identical_after_a_seek() {
     assert!(seeked.y == streamed.y, "luma differs after a seek");
     assert!(seeked.u == streamed.u, "u differs after a seek");
     assert!(seeked.v == streamed.v, "v differs after a seek");
+}
+
+#[test]
+fn stabilised_seek_matches_streaming_bit_exact() {
+    let frame_layout = layout();
+    let frames = synthetic_clip(&frame_layout);
+    let options = PlaneOptions {
+        algorithm: Algorithm::Nl4d(Nl4dOptions {
+            stabilize: Some(StabilizeStrength::MEDIUM),
+            ..Nl4dOptions::default()
+        }),
+        ..nl4d_options()
+    };
+
+    let streaming = driver(&options, frame_layout);
+    for frame_index in 0..SEEK_FRAME {
+        request(&streaming, &frames, frame_index);
+    }
+    let streamed = request(&streaming, &frames, SEEK_FRAME);
+
+    let seeking = driver(&options, frame_layout);
+    let seeked = request(&seeking, &frames, SEEK_FRAME);
+
+    assert_eq!(
+        seeked.y, streamed.y,
+        "Y plane differed between seek and streaming"
+    );
+    assert_eq!(
+        seeked.u, streamed.u,
+        "U plane differed between seek and streaming"
+    );
+    assert_eq!(
+        seeked.v, streamed.v,
+        "V plane differed between seek and streaming"
+    );
+}
+
+#[test]
+fn stabilised_shuffled_driver_matches_streaming_bit_exact() {
+    let frame_layout = layout();
+    let frames = synthetic_clip(&frame_layout);
+    let order = [
+        25_usize, 0, 39, 12, 13, 14, 1, 38, 7, 30, 31, 3, 20, 21, 39, 19, 0, 26,
+    ];
+
+    for strength in [StabilizeStrength::MEDIUM, StabilizeStrength::HIGH] {
+        let options = PlaneOptions {
+            algorithm: Algorithm::Nl4d(Nl4dOptions {
+                stabilize: Some(strength),
+                ..Nl4dOptions::default()
+            }),
+            ..nl4d_options()
+        };
+
+        let linear = driver(&options, frame_layout);
+        let streamed: Vec<Planes> = (0..CLIP_FRAMES)
+            .map(|frame_index| request(&linear, &frames, frame_index))
+            .collect();
+
+        let shuffled = driver(&options, frame_layout);
+        for &frame_index in &order {
+            let got = request(&shuffled, &frames, frame_index);
+            assert_eq!(
+                got.y, streamed[frame_index].y,
+                "{strength:?}: Y diverged in shuffled StreamDriver at frame {frame_index}"
+            );
+            assert_eq!(
+                got.u, streamed[frame_index].u,
+                "{strength:?}: U diverged in shuffled StreamDriver at frame {frame_index}"
+            );
+            assert_eq!(
+                got.v, streamed[frame_index].v,
+                "{strength:?}: V diverged in shuffled StreamDriver at frame {frame_index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stabilised_seek_after_cut_is_bit_identical() {
+    let frame_layout = layout();
+    let (chroma_width, chroma_height) = frame_layout.chroma_dims();
+    let cut_frame = SEEK_FRAME - 3;
+
+    let mut frames = synthetic_clip(&frame_layout);
+    for (frame_index, planes) in frames.iter_mut().enumerate() {
+        if frame_index < cut_frame {
+            planes.y.fill(32);
+            planes.u.fill(110);
+            planes.v.fill(146);
+        } else {
+            let y_len = (frame_layout.width * frame_layout.height) as usize;
+            let c_len = (chroma_width * chroma_height) as usize;
+            for (idx, sample) in planes.y[..y_len].iter_mut().enumerate() {
+                let col = (idx as u32 % frame_layout.width) as u8;
+                let row = (idx as u32 / frame_layout.width) as u8;
+                *sample = 180_u8.saturating_add((col.wrapping_add(row)) % 40);
+            }
+
+            planes.u[..c_len].fill(140);
+            planes.v[..c_len].fill(115);
+        }
+    }
+
+    let options = PlaneOptions {
+        algorithm: Algorithm::Nl4d(Nl4dOptions {
+            stabilize: Some(StabilizeStrength::MEDIUM),
+            ..Nl4dOptions::default()
+        }),
+        ..nl4d_options()
+    };
+
+    let streaming = driver(&options, frame_layout);
+    for frame_index in 0..SEEK_FRAME {
+        request(&streaming, &frames, frame_index);
+    }
+    let streamed = request(&streaming, &frames, SEEK_FRAME);
+
+    let seeking = driver(&options, frame_layout);
+    let seeked = request(&seeking, &frames, SEEK_FRAME);
+
+    assert_eq!(
+        seeked.y, streamed.y,
+        "Y must be bit-identical after cut inside warmup window"
+    );
+    assert_eq!(
+        seeked.u, streamed.u,
+        "U must be bit-identical after cut inside warmup window"
+    );
+    assert_eq!(
+        seeked.v, streamed.v,
+        "V must be bit-identical after cut inside warmup window"
+    );
 }

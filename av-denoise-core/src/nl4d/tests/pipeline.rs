@@ -247,6 +247,7 @@ fn output_carries_its_own_frames_marker_no_other_frame_has() {
             } else {
                 &base
             };
+
             noisy_field_over(content, width, height, SIGMA, seed)
         })
         .collect();

@@ -200,6 +200,8 @@ const GLSL_FMA: u32 = 50;
 #[inline(always)]
 fn glsl_unary<const INSTRUCTION: u32>(value: f32) -> f32 {
     let mut result = 0.0_f32;
+    // SAFETY: `OpExtInst` on `GLSL.std.450` is a pure scalar `f32` operation reading and writing
+    // local stack pointers of matching type.
     unsafe {
         core::arch::asm!(
             "%glsl = OpExtInstImport \"GLSL.std.450\"",
@@ -211,6 +213,7 @@ fn glsl_unary<const INSTRUCTION: u32>(value: f32) -> f32 {
             instruction = const INSTRUCTION,
         );
     }
+
     result
 }
 
@@ -221,6 +224,8 @@ fn glsl_unary<const INSTRUCTION: u32>(value: f32) -> f32 {
 #[inline(always)]
 fn glsl_binary<const INSTRUCTION: u32>(a: f32, b: f32) -> f32 {
     let mut result = 0.0_f32;
+    // SAFETY: `OpExtInst` on `GLSL.std.450` is a pure scalar `f32` operation reading and writing
+    // local stack pointers of matching type.
     unsafe {
         core::arch::asm!(
             "%glsl = OpExtInstImport \"GLSL.std.450\"",
@@ -234,18 +239,21 @@ fn glsl_binary<const INSTRUCTION: u32>(a: f32, b: f32) -> f32 {
             instruction = const INSTRUCTION,
         );
     }
+
     result
 }
 
 /// Converts to `i32` by truncation. The caller guarantees the value is in range.
 #[inline(always)]
 pub(crate) fn to_i32_fast(value: f32) -> i32 {
+    // SAFETY: The caller guarantees `value` is finite and within `i32` bounds.
     unsafe { value.to_int_unchecked() }
 }
 
 /// Converts to `u32` by truncation. The caller guarantees the value is in range.
 #[inline(always)]
 pub(crate) fn to_u32_fast(value: f32) -> u32 {
+    // SAFETY: The caller guarantees `value` is finite and within `u32` bounds.
     unsafe { value.to_int_unchecked() }
 }
 
@@ -265,6 +273,8 @@ pub(crate) fn ffma(a: f32, b: f32, c: f32) -> f32 {
 #[inline(always)]
 pub(crate) fn fadd_unfused(a: f32, b: f32) -> f32 {
     let mut result = 0.0_f32;
+    // SAFETY: `OpFAdd` with `NoContraction` is a pure scalar `f32` operation reading and writing
+    // local stack pointers of matching type.
     unsafe {
         core::arch::asm!(
             "%a = OpLoad _ {a}",
@@ -277,6 +287,7 @@ pub(crate) fn fadd_unfused(a: f32, b: f32) -> f32 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -309,6 +320,8 @@ impl Half2 {
 #[inline(always)]
 pub(crate) fn half2_from_bits(bits: u32) -> Half2 {
     let mut result = Half2::ZERO;
+    // SAFETY: `OpBitcast` reinterprets a 32-bit `u32` into a 32-bit `v2half` (`Half2`) using valid
+    // local stack pointers.
     unsafe {
         core::arch::asm!(
             "%bits = OpLoad _ {bits}",
@@ -318,6 +331,7 @@ pub(crate) fn half2_from_bits(bits: u32) -> Half2 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -343,6 +357,8 @@ pub(crate) fn pack_f16x2(lo: f16, hi: f16) -> Half2 {
 #[inline(always)]
 pub(crate) fn sub_f16x2(a: Half2, b: Half2) -> Half2 {
     let mut result = Half2::ZERO;
+    // SAFETY: `OpFSub` on `Half2` (`v2half`) is a pure vector operation reading and writing local
+    // stack pointers of matching type.
     unsafe {
         core::arch::asm!(
             "%a = OpLoad _ {a}",
@@ -354,6 +370,7 @@ pub(crate) fn sub_f16x2(a: Half2, b: Half2) -> Half2 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -406,6 +423,8 @@ pub(crate) fn half2_to_f32x2(value: Half2) -> (f32, f32) {
 #[inline(always)]
 fn glsl_ternary<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> T {
     let mut result = T::default();
+    // SAFETY: `OpExtInst` on `GLSL.std.450` operates on matching float type `T` via valid local
+    // stack pointers and writes only to `result`.
     unsafe {
         core::arch::asm!(
             "%glsl = OpExtInstImport \"GLSL.std.450\"",
@@ -422,6 +441,7 @@ fn glsl_ternary<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> 
             instruction = const INSTRUCTION,
         );
     }
+
     result
 }
 
@@ -430,6 +450,8 @@ fn glsl_ternary<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> 
 #[inline(always)]
 fn glsl_ternary_int<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T) -> T {
     let mut result = T::default();
+    // SAFETY: `OpExtInst` on `GLSL.std.450` operates on matching integer type `T` via valid local
+    // stack pointers and writes only to `result`.
     unsafe {
         core::arch::asm!(
             "%glsl = OpExtInstImport \"GLSL.std.450\"",
@@ -445,6 +467,7 @@ fn glsl_ternary_int<T: Copy + Default, const INSTRUCTION: u32>(a: T, b: T, c: T)
             instruction = const INSTRUCTION,
         );
     }
+
     result
 }
 
@@ -483,6 +506,8 @@ pub(crate) fn uclamp(value: u32, low: u32, high: u32) -> u32 {
 #[inline(always)]
 pub(crate) fn udiv_unchecked(a: u32, b: u32) -> u32 {
     let mut result = 0_u32;
+    // SAFETY: The caller guarantees `b != 0`, and `OpUDiv` operates on valid local `u32` stack
+    // pointers.
     unsafe {
         core::arch::asm!(
             "%a = OpLoad _ {a}",
@@ -494,6 +519,7 @@ pub(crate) fn udiv_unchecked(a: u32, b: u32) -> u32 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -513,6 +539,8 @@ pub(crate) fn udiv_unchecked(a: u32, b: u32) -> u32 {
 #[inline(always)]
 pub(crate) fn urem_unchecked(a: u32, b: u32) -> u32 {
     let mut result = 0_u32;
+    // SAFETY: The caller guarantees `b != 0`, and `OpUMod` operates on valid local `u32` stack
+    // pointers.
     unsafe {
         core::arch::asm!(
             "%a = OpLoad _ {a}",
@@ -524,6 +552,7 @@ pub(crate) fn urem_unchecked(a: u32, b: u32) -> u32 {
             result = in(reg) &mut result,
         );
     }
+
     result
 }
 
@@ -539,12 +568,14 @@ pub(crate) fn urem_unchecked(a: u32, b: u32) -> u32 {
 /// Adds to `target` at device scope with relaxed ordering and returns the old value.
 #[inline(always)]
 pub(crate) fn atomic_add_relaxed_i32(target: &mut i32, value: i32) -> i32 {
+    // SAFETY: `target` is a valid, aligned storage-buffer element for device-scope atomic access.
     unsafe { atomic_i_add::<i32, { Scope::Device as u32 }, 0>(target, value) }
 }
 
 /// Adds to `target` at device scope with relaxed ordering and returns the old value.
 #[inline(always)]
 pub(crate) fn atomic_add_relaxed_u32(target: &mut u32, value: u32) -> u32 {
+    // SAFETY: `target` is a valid, aligned storage-buffer element for device-scope atomic access.
     unsafe { atomic_i_add::<u32, { Scope::Device as u32 }, 0>(target, value) }
 }
 
@@ -560,18 +591,21 @@ const WORKGROUP_ADD_SEMANTICS: u32 = Semantics::WORKGROUP_MEMORY.bits() | Semant
 /// Reads the shared `target` atomically at workgroup scope.
 #[inline(always)]
 pub(crate) fn workgroup_atomic_load_u32(target: &u32) -> u32 {
+    // SAFETY: `target` is a valid, aligned workgroup-memory element for workgroup-scope atomics.
     unsafe { atomic_load::<u32, { Scope::Workgroup as u32 }, WORKGROUP_LOAD_SEMANTICS>(target) }
 }
 
 /// Writes `value` to the shared `target` atomically at workgroup scope.
 #[inline(always)]
 pub(crate) fn workgroup_atomic_store_u32(target: &mut u32, value: u32) {
+    // SAFETY: `target` is a valid, aligned workgroup-memory element for workgroup-scope atomics.
     unsafe { atomic_store::<u32, { Scope::Workgroup as u32 }, WORKGROUP_STORE_SEMANTICS>(target, value) }
 }
 
 /// Adds `value` to the shared `target` atomically at workgroup scope and returns the old value.
 #[inline(always)]
 pub(crate) fn workgroup_atomic_add_u32(target: &mut u32, value: u32) -> u32 {
+    // SAFETY: `target` is a valid, aligned workgroup-memory element for workgroup-scope atomics.
     unsafe { atomic_i_add::<u32, { Scope::Workgroup as u32 }, WORKGROUP_ADD_SEMANTICS>(target, value) }
 }
 
@@ -599,6 +633,8 @@ macro_rules! plane_ops {
         /// Reads `value` from the given lane, which must be a constant across the subgroup.
         #[inline(always)]
         pub(crate) fn $broadcast(value: $ty, lane: u32) -> $ty {
+            // SAFETY: The caller guarantees `lane` is uniform across active subgroup invocations
+            // and within the active subgroup size.
             unsafe { subgroup_broadcast(value, lane) }
         }
     };
@@ -683,11 +719,38 @@ pub(crate) fn plane_ballot_count(mask: UVec4) -> u32 {
     subgroup_ballot_bit_count(mask)
 }
 
+/// Counts the set bits in `value`, as SPIR-V `OpBitCount`.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn bit_count(value: u32) -> u32 {
+    let mut result = 0_u32;
+    // SAFETY: `OpBitCount` is a pure scalar SPIR-V instruction on `u32` with valid stack pointers.
+    unsafe {
+        core::arch::asm!(
+            "%value = OpLoad _ {value}",
+            "%result = OpBitCount typeof*{result} %value",
+            "OpStore {result} %result",
+            value = in(reg) &value,
+            result = in(reg) &mut result,
+        );
+    }
+
+    result
+}
+
+/// Counts the set bits in `value`.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn bit_count(value: u32) -> u32 {
+    value.count_ones()
+}
+
 /// Reads `slice[index]` from a slice or an array without a bounds check.
 ///
 /// The caller guarantees `index` is in range.
 #[inline(always)]
 pub(crate) fn read_unchecked<T: Copy, S: IndexUnchecked<T> + ?Sized>(slice: &S, index: u32) -> T {
+    // SAFETY: The caller guarantees `index` is within `slice`'s bounds.
     unsafe { *slice.index_unchecked(index as usize) }
 }
 
@@ -696,6 +759,7 @@ pub(crate) fn read_unchecked<T: Copy, S: IndexUnchecked<T> + ?Sized>(slice: &S, 
 /// The caller guarantees `index` is in range.
 #[inline(always)]
 pub(crate) fn write_unchecked<T, S: IndexUnchecked<T> + ?Sized>(slice: &mut S, index: u32, value: T) {
+    // SAFETY: The caller guarantees `index` is within `slice`'s bounds and has exclusive access.
     unsafe {
         *slice.index_unchecked_mut(index as usize) = value;
     }

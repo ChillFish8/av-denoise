@@ -429,6 +429,7 @@ fn run_rust_gpu_two_pairs(
             },
             None => None,
         };
+
         let views = match (&conf_data, &conf_buffer) {
             (Some(data), Some((buffer, slot_words))) => {
                 let block_bytes = data.forward.len() as u64 * WORD_BYTES;

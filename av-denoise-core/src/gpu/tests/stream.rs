@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::gpu::GpuApi;
-use crate::gpu::parity::{FieldBound, assert_bits_eq, assert_field_parity, assert_fma_field_parity};
+use crate::gpu::parity::{assert_bits_eq, assert_field_parity};
 
 /// Where one push lands in a [FrameRing].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,9 +87,6 @@ pub(crate) trait StreamTwin {
 pub(crate) enum FieldKind {
     /// `f32` records of this many words, compared with [assert_field_parity].
     Floats(u32),
-    /// `f32` records of one word per bound, compared with [assert_fma_field_parity].
-    #[expect(dead_code, reason = "retained for bounded float stream comparisons")]
-    FmaFloats(&'static [FieldBound]),
     /// Integer words, compared bit for bit on every API.
     Bits,
 }
@@ -162,11 +159,6 @@ fn assert_push_parity(api: GpuApi, push: usize, expected: &[u32], got: &[u32], f
                 let expected_values = as_floats(expected_words);
                 let got_values = as_floats(got_words);
                 assert_field_parity(api, &label, &expected_values, &got_values, record);
-            },
-            FieldKind::FmaFloats(bounds) => {
-                let expected_values = as_floats(expected_words);
-                let got_values = as_floats(got_words);
-                assert_fma_field_parity(api, &label, &expected_values, &got_values, bounds);
             },
         }
 

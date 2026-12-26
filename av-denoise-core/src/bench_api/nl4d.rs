@@ -12,6 +12,8 @@ use crate::grain::kernels::{
 };
 use crate::grain::persistence::{PersistPlan, ProjectFrame, run_grain_project};
 pub use crate::grain::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
+use crate::nl4d::StabilizeStrength;
+use crate::nl4d::stabilise::kernels::{StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
 
 /// The plane a benched grain kernel runs on.
 #[derive(Debug, Clone, Copy)]
@@ -44,7 +46,7 @@ impl GrainBenchPlane {
 
 /// Tightly packed motion fields, one slice per neighbour.
 pub struct GrainBenchFields<'a> {
-    /// Every neighbour's vectors, two `i32` words per block.
+    /// Every neighbour's vectors, two `f32` words per block.
     pub mv_field: &'a GpuBuffer,
     /// Every neighbour's confidence, one word per block.
     pub confidence: &'a GpuBuffer,
@@ -54,7 +56,7 @@ pub struct GrainBenchFields<'a> {
 
 /// The saved vectors ring, one entry per ring frame.
 pub struct GrainBenchSaved<'a> {
-    /// Each entry's vectors, two `i32` words per block.
+    /// Each entry's vectors, two `f32` words per block.
     pub saved_mv: &'a GpuBuffer,
     /// Each entry's confidence, one word per block.
     pub saved_conf: &'a GpuBuffer,
@@ -121,6 +123,7 @@ pub fn measure(
     let table_plan = TablePlan {
         channel: u32::from(chroma),
         luma_band: !chroma,
+        sigma_hint: 0.0,
     };
     let table_buffers = TableBuffers {
         saved: SavedVectors {
@@ -165,6 +168,7 @@ pub fn project(
         lags: 0,
         luma_band: !chroma,
         record_offset: 0,
+        sigma_hint: 0.0,
     };
 
     run_grain_project(
@@ -175,5 +179,76 @@ pub fn project(
         patterns,
         history,
         history_slot,
+    )
+}
+
+/// The plane a benched FIR stabiliser kernel runs on.
+#[derive(Debug, Clone, Copy)]
+pub struct StabiliseBenchPlane {
+    /// The plane width in pixels.
+    pub width: u32,
+    /// The plane height in pixels.
+    pub height: u32,
+    /// Interleaved samples per pixel.
+    pub channels: u32,
+    /// Fine motion grid columns.
+    pub blocks_x: u32,
+    /// Fine motion grid rows.
+    pub blocks_y: u32,
+    /// Symmetric temporal radius (`neighbours = 2 * temporal_radius`, `ring_frames = 2 * temporal_radius + 1`).
+    pub temporal_radius: u32,
+}
+
+/// The buffers a benched FIR stabiliser kernel reads and writes.
+pub struct StabiliseBenchBuffers<'a> {
+    /// Denoised frame ring holding `2 * temporal_radius + 1` frames.
+    pub frames: &'a GpuBuffer,
+    /// Tightly packed sub-pixel motion fields (`2 * temporal_radius` neighbours).
+    pub subpixel_mv: &'a GpuBuffer,
+    /// Tightly packed forward-backward confidence planes (`2 * temporal_radius` neighbours).
+    pub confidence: &'a GpuBuffer,
+    /// Ring slot indices for each neighbour (`2 * temporal_radius` words).
+    pub neighbour_slots: &'a GpuBuffer,
+    /// Stabilised output plane.
+    pub output: &'a GpuBuffer,
+}
+
+/// Dispatches the single-pass symmetric multi-frame FIR temporal stabiliser kernel for benchmarking.
+pub fn stabilise_fir(
+    client: &GpuClient,
+    plane: &StabiliseBenchPlane,
+    strength: StabilizeStrength,
+    buffers: &StabiliseBenchBuffers<'_>,
+) -> Result<(), GpuError> {
+    let blocks = plane.blocks_x * plane.blocks_y;
+    let neighbours = 2 * plane.temporal_radius;
+    let ring_frames = 2 * plane.temporal_radius + 1;
+    let geom = StabiliseFirGeometry {
+        width: plane.width,
+        height: plane.height,
+        channels: plane.channels,
+        blocks_x: plane.blocks_x,
+        blocks_y: plane.blocks_y,
+        neighbours,
+        mv_stride: blocks * 2,
+        conf_stride: blocks,
+        ring_frames,
+    };
+    let preset = strength.preset();
+    let bindings = StabiliseFirBindings {
+        frames: buffers.frames.whole(),
+        subpixel_mv: buffers.subpixel_mv.whole(),
+        confidence: buffers.confidence.whole(),
+        neighbour_slots: buffers.neighbour_slots.whole(),
+        output: buffers.output.whole(),
+    };
+
+    launch_stabilise_fir(
+        client,
+        &geom,
+        preset,
+        6.0 / 255.0,
+        plane.temporal_radius,
+        bindings,
     )
 }

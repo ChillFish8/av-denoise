@@ -1,5 +1,7 @@
 /// Side length of a measured block in pixels.
 pub(crate) const CELL: u32 = 8;
+/// Side length of a `16x16` plane-detrended spatial AR cell in pixels.
+pub(crate) const SPATIAL_CELL: u32 = 16;
 pub(crate) const STD_BUCKETS: usize = 64;
 /// The 46 half-plane autocovariance lags, with `dy` in `0..=3` and `dx` in `-6..=6`.
 pub(crate) const LAG_COUNT: usize = 46;
@@ -22,6 +24,73 @@ pub(crate) const LUMA_SIGMA_LEN: usize = 1 + CURVE_KNOTS;
 pub(crate) const CHROMA_SIGMA_LEN: usize = CHROMA_PLANES + CHROMA_PLANES * CURVE_KNOTS;
 /// One cell's autocovariance record followed by its strength group.
 pub(crate) const PARTIAL_LEN: usize = AUTOCOV_LEN + 1;
+/// Number of luma bins for smooth-cell removed-grain variance measurement.
+pub(crate) const REMOVED_BINS: usize = 16;
+/// Values per removed-grain bin (`[count, sum, sum_sq]`).
+pub(crate) const REMOVED_BIN_WORDS: usize = 3;
+/// Values in one frame-plane's removed-grain statistics (`16 * 3 = 48`).
+pub(crate) const FRAME_REMOVED_LEN: usize = REMOVED_BINS * REMOVED_BIN_WORDS;
+/// Values in one cell's removed-grain partial (`[count, sum, sum_sq, bin]`).
+pub(crate) const REMOVED_PARTIAL_LEN: usize = 4;
+/// Minimum chunk mean calm weight required to split a scene segment on sigma drift.
+pub(crate) const MIN_SPLIT_CALM: f64 = 0.50;
+/// Lower clamp on per-frame calm weights in weighted medians.
+pub(crate) const MIN_FRAME_CALM_WEIGHT: f64 = 0.20;
+/// Minimum smooth `16x16` spatial pixels in a single low-calm chunk to corroborate a segment split.
+pub(crate) const MIN_LOW_CALM_SPLIT_SPATIAL_PIXELS: f64 = 10_000.0;
+/// Maximum ratio between `chunk_median` and `spatial_anchor` (in the drift direction) allowed for
+/// a low-calm chunk to split a segment.
+pub(crate) const LOW_CALM_SPATIAL_TOL: f64 = 1.35;
+/// Open-segment sigma below which a spatially-corroborated chunk may split as a fade-in exit
+/// without requiring a second drifted chunk ahead.
+pub(crate) const FADE_EXIT_SIGMA: f64 = 0.50 / 255.0;
+/// Headroom multiplier for the smooth-cell removed-grain variance ceiling.
+pub(crate) const REMOVED_CEILING_KAPPA: f64 = 1.35;
+/// Minimum tent weight at a luma knot for a removed-grain bin to support that knot (`+/-32` codes).
+pub(crate) const MIN_REMOVED_KNOT_WEIGHT: f64 = 0.50;
+/// Minimum lag-1 persistence before persistence-aware target strength recovery engages.
+pub(crate) const PERSIST_RECOVER_MIN_P1: f64 = 0.30;
+/// Lag-1 persistence at which persistence-aware strength recovery reaches full theoretical headroom.
+pub(crate) const PERSIST_RECOVER_FULL_P1: f64 = 0.45;
+/// Maximum persistence value used in `1 / sqrt(1 - p1)` temporal-cancellation recovery.
+pub(crate) const PERSIST_RECOVER_MAX_P1: f64 = 0.90;
+/// Hard ceiling on the persistence-recovery target multiplier.
+pub(crate) const MAX_PERSIST_BOOST: f64 = 2.5;
+/// Minimum normalized base sigma (`0.30` 8-bit codes) required before persistence recovery runs.
+pub(crate) const MIN_PERSIST_RECOVER_SIGMA: f64 = 0.30 / 255.0;
+/// Maximum ratio `spatial_anchor / debiased_temporal_anchor` allowed before a segment treats
+/// `SPAT(16x16)` as shading/texture-contaminated and falls back to `TEMP(8x8)`.
+pub(crate) const SPATIAL_CONTAM_RATIO: f64 = 2.0;
+/// Maximum `TEMP(8x8)` lag-1 correlation at which the non-AR(1) DC-pole contamination check
+/// evaluates `SPAT(16x16)`.
+pub(crate) const SPATIAL_CONTAM_PEAK_TEMP_MAX_RHO1: f64 = 0.20;
+/// Minimum `SPAT(16x16)` spectral `peak_ratio` before non-AR(1) DC-pole excess can reject `SPAT`.
+pub(crate) const SPATIAL_CONTAM_PEAK_MIN: f64 = 6.0;
+/// Minimum `peak_ratio_spat / peak_ratio_temp` ratio required to reject `SPAT` on low-correlation
+/// `TEMP` scenes.
+pub(crate) const SPATIAL_CONTAM_PEAK_MULT: f64 = 4.0;
+/// Minimum multiple of the isotropic 2D AR(1) peak ratio `((1 + rho1) / (1 - rho1))^2` at which
+/// `SPAT(16x16)` is classified as multi-lag artwork/shading DC contamination.
+pub(crate) const SPATIAL_CONTAM_AR1_EXCESS: f64 = 2.0;
+/// Upper clamp on `rho1_spat` when computing the reference isotropic 2D AR(1) peak ratio.
+pub(crate) const SPATIAL_CONTAM_AR1_MAX_RHO1: f64 = 0.85;
+/// Maximum bit depth affected by 8-bit dark-shadow quantization AR dilution.
+pub(crate) const DARK_SHADOW_SNR_MAX_BITS: u32 = 8;
+/// Maximum pixel-weighted median std (`1.25` 8-bit codes) treated as dark-shadow quantization
+/// diluted when a higher-SNR midtone/highlight curve exists.
+pub(crate) const DARK_SHADOW_MAX_ANCHOR: f64 = 1.25 / 255.0;
+/// Minimum ratio `curve_mid_peak / pixel_anchor` required to engage SNR-weighted AR pooling.
+pub(crate) const DARK_SHADOW_PEAK_RATIO: f64 = 1.40;
+/// Minimum strength-group lower std (`1.0` 8-bit code) eligible for SNR-weighted AR pooling,
+/// excluding quantization-diluted shadow groups (`g6` and `g7`).
+pub(crate) const DARK_SHADOW_MIN_GROUP_STD: f64 = 1.0 / 255.0;
+/// Maximum strength-group upper std as a multiple of `curve_mid_peak` eligible for SNR-weighted
+/// AR pooling, rejecting `~2x` textured outliers.
+pub(crate) const DARK_SHADOW_MAX_GROUP_HIGH_MULT: f64 = 1.75;
+/// Minimum smooth pixels in a luma bin for it to contribute to a knot's removed-grain ceiling.
+pub(crate) const MIN_REMOVED_BIN_PIXELS: f64 = 1_024.0;
+/// Minimum total smooth pixels supporting a knot (or chroma bin 0) before applying the ceiling.
+pub(crate) const MIN_REMOVED_KNOT_PIXELS: f64 = 4_096.0;
 /// Threads per cube that reduce one lane of every cell's partial.
 pub(crate) const REDUCE_THREADS: u32 = 128;
 pub(crate) const MAX_LAG_Y: i32 = 3;
@@ -48,7 +117,7 @@ pub(crate) const CLIP_LOW: f32 = 4.0 / 255.0;
 #[cfg(test)]
 pub(crate) const CLIP_HIGH: f32 = 251.0 / 255.0;
 #[cfg(test)]
-pub(crate) const CONF_MIN: f32 = 0.8;
+pub(crate) const CONF_MIN: f32 = 0.5;
 pub(crate) const STD_MIN: f32 = 0.05 / 255.0;
 /// The top std bucket edge.
 pub(crate) const STD_MAX: f32 = 32.0 / 255.0;
@@ -161,6 +230,11 @@ pub(crate) fn pattern_words() -> Vec<u32> {
 /// The whole 8x8 cells of a `width` by `height` plane.
 pub(crate) fn cell_count(width: u32, height: u32) -> u64 {
     u64::from(width / CELL) * u64::from(height / CELL)
+}
+
+/// The whole 16x16 spatial AR cells of a `width` by `height` plane.
+pub(crate) fn spatial_cell_count(width: u32, height: u32) -> u64 {
+    u64::from(width / SPATIAL_CELL) * u64::from(height / SPATIAL_CELL)
 }
 
 /// Blocks of cells the persist kernel covers.

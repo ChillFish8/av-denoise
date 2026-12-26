@@ -41,6 +41,8 @@ pub(crate) struct PersistPlan {
     pub luma_band: bool,
     /// Where the channel's sums start in a frame record.
     pub record_offset: u32,
+    /// Normalized frame sigma hint for this plane, or `0.0` when unmeasured/clean.
+    pub sigma_hint: f32,
 }
 
 /// One channel's persistence buffers.
@@ -127,7 +129,7 @@ pub(crate) fn run_grain_project(
         plan.channel,
         u32::from(plan.luma_band),
     ];
-    let push = [frame.frame_slot, history_slot];
+    let push = [frame.frame_slot, history_slot, plan.sigma_hint.to_bits()];
     let bindings = [
         frame.input.range(0, ring_bytes),
         frame.output.range(0, frame_bytes),

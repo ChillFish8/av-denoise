@@ -1,4 +1,6 @@
-#[cfg(feature = "vulkan")]
+#[cfg(feature = "metal")]
+use crate::gpu::msl_source;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::shader_index;
 use crate::gpu::{GpuError, prefix_spec_defines};
 #[cfg(feature = "vulkan")]
@@ -14,6 +16,17 @@ fn every_entry_decompresses_to_spirv() {
         let words = spirv_words(entry).unwrap();
 
         assert_eq!(words[0], SPIRV_MAGIC, "{}", entry.name);
+    }
+}
+
+#[cfg(feature = "metal")]
+#[test]
+fn every_entry_decompresses_to_msl() {
+    for entry in shader_index::ALL {
+        let spec = vec![1_u32; entry.spec_ids.len()];
+        let source = msl_source(entry, &spec).expect("decompress MSL entry");
+
+        assert!(source.contains(entry.msl_entry), "{}", entry.name);
     }
 }
 

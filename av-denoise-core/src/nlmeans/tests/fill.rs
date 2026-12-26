@@ -18,6 +18,7 @@ fn halo_slot_index_host(halo: u32, block_x: u32, block_y: u32, patch_radius: u32
         } else {
             side_column + block_x
         };
+
         return side_row * tile_width + column;
     }
 

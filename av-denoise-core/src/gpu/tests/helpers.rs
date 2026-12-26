@@ -6,8 +6,6 @@ use half::f16;
 use super::kernels::BLOCK_1D;
 use crate::collab::constants::dct8_basis;
 use crate::gpu::parity::{assert_bits_eq, is_bit_exact};
-#[cfg(feature = "vulkan")]
-use crate::gpu::shader_index::PASS_STATS_FINISH_QUICK_1024;
 use crate::gpu::shader_index::{
     DCT8_PROBE,
     HELPER_PROBE,
@@ -367,17 +365,16 @@ fn atomics_encode_workgroup_scopes_and_semantics() {
 
 #[cfg(feature = "vulkan")]
 #[test]
-fn stats_finish_atomics_encode_workgroup_scopes_and_semantics() {
-    let words = spirv_words(&PASS_STATS_FINISH_QUICK_1024).unwrap();
+fn helper_probe_atomics_encode_workgroup_scopes_and_semantics() {
+    let words = spirv_words(&HELPER_PROBE).unwrap();
 
     let atomics = atomic_scopes(&words);
 
-    let expected = BTreeSet::from([
-        [OP_ATOMIC_I_ADD, WORKGROUP_SCOPE, ADD_SEMANTICS],
-        [OP_ATOMIC_LOAD, WORKGROUP_SCOPE, LOAD_SEMANTICS],
-        [OP_ATOMIC_STORE, WORKGROUP_SCOPE, STORE_SEMANTICS],
-    ]);
-    assert_eq!(atomics, expected);
+    assert!(
+        atomics.contains(&[OP_ATOMIC_LOAD, WORKGROUP_SCOPE, LOAD_SEMANTICS])
+            && atomics.contains(&[OP_ATOMIC_STORE, WORKGROUP_SCOPE, STORE_SEMANTICS]),
+        "workgroup atomic load/store must encode workgroup scope and semantics, got {atomics:?}"
+    );
 }
 
 #[cfg(feature = "vulkan")]

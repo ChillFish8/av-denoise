@@ -9,29 +9,41 @@
 
 use std::path::PathBuf;
 
+use av_denoise_core::bench_api::flow_run::BenchFlowRun;
 use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
 use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
 use clap::Parser;
 
 /// Grain levels on the 8-bit scale.
-const GRAIN: [f32; 3] = [2.0, 6.0, 12.0];
+const GRAIN: [f32; 4] = [2.0, 6.0, 12.0, 20.0];
 
 struct NamedStill {
     name: String,
     still: Still,
 }
 
+enum ArmKind {
+    Denoiser(fn() -> Nl4dParams),
+    FlowPass,
+}
+
 struct Arm {
     name: &'static str,
-    params: fn() -> Nl4dParams,
+    kind: ArmKind,
 }
 
 fn arms() -> Vec<Arm> {
-    vec![Arm {
-        name: "baseline",
-        params: Nl4dParams::default,
-    }]
+    vec![
+        Arm {
+            name: "baseline",
+            kind: ArmKind::Denoiser(Nl4dParams::default),
+        },
+        Arm {
+            name: "flow_pass",
+            kind: ArmKind::FlowPass,
+        },
+    ]
 }
 
 fn parse_still(spec: &str) -> Result<NamedStill, String> {
@@ -85,26 +97,61 @@ fn print_kind(label: &str, kind: &KindScore) {
     );
 }
 
+fn score_arm_case(
+    client: &GpuClient,
+    arm: &Arm,
+    still: &NamedStill,
+    class: MotionClass,
+    grain: f32,
+) -> Score {
+    let sigma = grain / 255.0;
+    match arm.kind {
+        ArmKind::Denoiser(make_params) => {
+            let params = make_params();
+            let clip = synthesise(&still.still, class, params.temporal_radius, sigma, 7);
+            run_clip(client, params, &clip, sigma)
+        },
+        ArmKind::FlowPass => {
+            let radius = Nl4dParams::default().temporal_radius;
+            let clip = synthesise(&still.still, class, radius, sigma, 7);
+            let snapshot =
+                BenchFlowRun::snapshot_clip(client, clip.width, clip.height, clip.radius, &clip.frames, true)
+                    .expect("flow_pass snapshot failed");
+            score(&clip, &snapshot, 0)
+        },
+    }
+}
+
+fn print_case_score(still_name: &str, class: MotionClass, grain: f32, clip_score: &Score) {
+    let class_label = class.label();
+    println!("  {still_name:<10} {class_label:<9} grain {grain:>4.0}");
+    if clip_score.cut_hits > 0 || clip_score.cut_misses > 0 || clip_score.false_cuts > 0 {
+        println!(
+            "    cuts      hits {}  misses {}  false {}",
+            clip_score.cut_hits, clip_score.cut_misses, clip_score.false_cuts,
+        );
+    }
+    print_kind("plain", &clip_score.plain);
+    print_kind("boundary", &clip_score.boundary);
+    print_kind("occluded", &clip_score.occluded);
+}
+
+fn run_arm_still(client: &GpuClient, arm: &Arm, still: &NamedStill) {
+    for class in MotionClass::ALL {
+        for grain in GRAIN {
+            let clip_score = score_arm_case(client, arm, still, class, grain);
+            print_case_score(&still.name, class, grain, &clip_score);
+        }
+    }
+}
+
 fn run_all(client: &GpuClient, stills: &[NamedStill]) {
     for arm in arms() {
         println!();
         println!("=== arm: {} ===", arm.name);
 
         for still in stills {
-            for class in MotionClass::ALL {
-                for grain in GRAIN {
-                    let params = (arm.params)();
-                    let sigma = grain / 255.0;
-                    let clip = synthesise(&still.still, class, params.temporal_radius, sigma, 7);
-                    let clip_score = run_clip(client, params, &clip, sigma);
-                    let class_label = class.label();
-
-                    println!("  {:<10} {:<9} grain {grain:>4.0}", still.name, class_label);
-                    print_kind("plain", &clip_score.plain);
-                    print_kind("boundary", &clip_score.boundary);
-                    print_kind("occluded", &clip_score.occluded);
-                }
-            }
+            run_arm_still(client, &arm, still);
         }
     }
 }

@@ -101,7 +101,7 @@ fn run_gpu_nl4d(
         ..EngineKernels::default()
     };
     let mut engine =
-        Nl4d::with_kernels(client, options, geometry, kernels, motion, false).expect("build gpu nl4d");
+        Nl4d::with_kernels(client, options, geometry, kernels, motion, false, false).expect("build gpu nl4d");
     let mut outputs = Vec::new();
 
     for frame in context_frames {
@@ -178,7 +178,7 @@ fn rust_gpu_only_disable_f16_falls_back_to_f32() {
             profile,
             ..EngineKernels::default()
         };
-        let engine = Nl4d::with_kernels(&client, options, geometry, kernels, None, false)
+        let engine = Nl4d::with_kernels(&client, options, geometry, kernels, None, false, false)
             .expect("build gpu nl4d without f16");
         assert!(
             !engine.inner_for_test().uses_f16_search(),
@@ -234,6 +234,7 @@ fn rust_gpu_only_profiles_grain_and_guides() {
         EngineKernels::default(),
         None,
         true,
+        false,
     )
     .expect("build guides-only gpu nl4d");
     guides.sample_device_time(1);

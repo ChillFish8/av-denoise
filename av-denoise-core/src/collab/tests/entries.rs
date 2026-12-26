@@ -65,6 +65,7 @@ fn scheme_name(key: CollabEntryKey) -> String {
         CollabKind::Filter => "collab_filter",
         CollabKind::FilterLds => "collab_filter_lds",
     };
+
     let tiled = if key.tiled { "_tiled" } else { "" };
 
     let groups = match key.kind {

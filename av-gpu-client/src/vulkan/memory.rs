@@ -149,6 +149,7 @@ impl FitCheck {
             Some(reported) => (reported.budget, reported.usage),
             None => (self.heap_sizes[heap], self.tracked[heap]),
         };
+
         let capped = match self.budget_override {
             Some(cap) => limit.min(cap),
             None => limit,
@@ -374,9 +375,11 @@ mod tests {
             memory_heap_count: heaps.len() as u32,
             ..Default::default()
         };
+
         for (index, &(size, flags)) in heaps.iter().enumerate() {
             memory.memory_heaps[index] = vk::MemoryHeap { size, flags };
         }
+
         memory
     }
 

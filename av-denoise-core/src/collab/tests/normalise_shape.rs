@@ -179,6 +179,7 @@ impl ModuleIds {
         let Some(base) = self.chain_bases.get(pointer) else {
             return false;
         };
+
         self.workgroup_vars.contains(base)
     }
 
@@ -198,6 +199,7 @@ impl ModuleIds {
         let Some(inputs) = self.phi_inputs.get(&value) else {
             return false;
         };
+
         inputs.iter().any(|&input| self.is_fed_by(input, source))
     }
 }
