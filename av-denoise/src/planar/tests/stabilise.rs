@@ -663,3 +663,255 @@ fn stabilise_tracks_brightness_fade_without_lag() {
         );
     }
 }
+
+fn synthetic_grain_sample(col: u32, row: u32, frame_index: usize, seed: u32, sigma: f32) -> f32 {
+    let base_seed = seed.wrapping_add((frame_index as u32 + 1).wrapping_mul(131));
+    let u0 = hash_lattice(col as i32, row as i32, base_seed);
+    let u1 = hash_lattice(col as i32, row as i32, base_seed + 1);
+    let u2 = hash_lattice(col as i32, row as i32, base_seed + 2);
+    2.0 * (u0 + u1 + u2 - 1.5) * sigma
+}
+
+fn nl4d_measured_stabilise_options(
+    stabilize: Option<StabilizeStrength>,
+    intent: ChannelIntent,
+) -> PlaneOptions {
+    let nl4d = Nl4dOptions {
+        sigma: None,
+        stabilize,
+        ..Nl4dOptions::default()
+    };
+
+    PlaneOptions {
+        intent,
+        algorithm: Algorithm::Nl4d(nl4d),
+        deterministic: true,
+        ..test_plane_options(2)
+    }
+}
+
+#[test]
+fn stabilise_hardens_live_action_grain_monotonically_under_measured_sigma() {
+    let width = 160_u32;
+    let height = 128_u32;
+    let frame_count = 24_usize;
+    let step_x = 0.5_f32;
+    let step_y = 0.25_f32;
+    let layout = yuv420_layout(width, height);
+    let (chroma_width, chroma_height) = layout.chroma_dims();
+
+    let frames: Vec<Planes> = (0..frame_count)
+        .map(|frame_index| {
+            let shift_x = frame_index as f32 * step_x;
+            let shift_y = frame_index as f32 * step_y;
+            let swim = if frame_index.is_multiple_of(2) { 1.6 } else { -1.6 };
+            let mut y_plane = Vec::with_capacity((width * height) as usize);
+
+            for row in 0..height {
+                for col in 0..width {
+                    let world_x = col as f32 + shift_x;
+                    let world_y = row as f32 + shift_y;
+                    let clean = if col < width / 2 {
+                        let wave_x = (world_x * std::f32::consts::TAU / 48.0).sin();
+                        let wave_y = (world_y * std::f32::consts::TAU / 48.0).cos();
+                        120.0 + 35.0 * wave_x + 35.0 * wave_y
+                    } else {
+                        let line_x = (world_x.rem_euclid(8.0) - 4.0).abs();
+                        let line_y = (world_y.rem_euclid(8.0) - 4.0).abs();
+                        let strand = if line_x < 0.75 || line_y < 0.75 {
+                            175.0
+                        } else {
+                            65.0
+                        };
+                        strand + value_noise(world_x, world_y, 8.0, 702) * 35.0
+                    };
+                    let fine_grain = synthetic_grain_sample(col, row, frame_index, 701, 6.0);
+                    y_plane.push((clean + fine_grain + swim).clamp(16.0, 235.0).round() as u8);
+                }
+            }
+
+            let neutral_chroma = vec![128_u8; (chroma_width * chroma_height) as usize];
+            Planes {
+                y: y_plane,
+                u: neutral_chroma.clone(),
+                v: neutral_chroma,
+            }
+        })
+        .collect();
+
+    let levels = [
+        None,
+        Some(StabilizeStrength::VeryLow),
+        Some(StabilizeStrength::Low),
+        Some(StabilizeStrength::Medium),
+        Some(StabilizeStrength::High),
+        Some(StabilizeStrength::VeryHigh),
+    ];
+
+    let smooth_trajectory_variance = |clip: &[Planes]| -> f64 {
+        let start_frame = 6_usize;
+        let end_frame = 21_usize;
+        let span_frames = (end_frame - start_frame) as f64;
+        let mut total_var = 0.0_f64;
+        let mut count = 0_usize;
+
+        for base_y in 24..104_usize {
+            for base_x in 24..72_usize {
+                let mut sum = 0.0_f64;
+                let mut sum_sq = 0.0_f64;
+                for (offset, planes) in clip[start_frame..end_frame].iter().enumerate() {
+                    let frame_index = start_frame + offset;
+                    let sample_x = base_x as f32 - (frame_index - start_frame) as f32 * step_x;
+                    let sample_y = base_y as f32 - (frame_index - start_frame) as f32 * step_y;
+                    let sample =
+                        sample_bilinear(&planes.y, width as usize, height as usize, sample_x, sample_y);
+                    sum += sample;
+                    sum_sq += sample * sample;
+                }
+                let mean = sum / span_frames;
+                total_var += (sum_sq / span_frames - mean * mean).max(0.0);
+                count += 1;
+            }
+        }
+
+        total_var / count as f64
+    };
+
+    let right_half_sharpness = |plane: &[u8]| -> f64 {
+        let mut grad_sum = 0.0_f64;
+        let mut count = 0_usize;
+        for row in 24..104_usize {
+            for col in 88..136_usize {
+                let center = i32::from(plane[row * width as usize + col]);
+                let right = i32::from(plane[row * width as usize + col + 1]);
+                let down = i32::from(plane[(row + 1) * width as usize + col]);
+                grad_sum += f64::from((right - center).abs() + (down - center).abs());
+                count += 1;
+            }
+        }
+        grad_sum / count as f64
+    };
+
+    let mut variances = Vec::with_capacity(levels.len());
+    let mut baseline_sharpness = 0.0_f64;
+    let mut very_high_output = Vec::new();
+
+    for strength in levels {
+        let options = nl4d_measured_stabilise_options(strength, ChannelIntent::Luma);
+        let mut denoiser = PlanarDenoiser::create(&options, layout).expect("create denoiser");
+        let output = stream(&mut denoiser, &frames);
+        assert_eq!(output.len(), frame_count);
+
+        let var = smooth_trajectory_variance(&output);
+        variances.push((strength, var));
+
+        if strength.is_none() {
+            baseline_sharpness = right_half_sharpness(&output[12].y);
+        } else if strength == Some(StabilizeStrength::VeryHigh) {
+            let vh_sharpness = right_half_sharpness(&output[12].y);
+            assert!(
+                vh_sharpness >= baseline_sharpness * 0.92,
+                "VeryHigh moving edge sharpness ({vh_sharpness:.4}) < 92% of baseline ({baseline_sharpness:.4})"
+            );
+            very_high_output = output;
+        }
+    }
+
+    for pair in variances.windows(2) {
+        let (prev_strength, prev_var) = pair[0];
+        let (next_strength, next_var) = pair[1];
+        assert!(
+            prev_var > next_var,
+            "expected monotonic smooth-region temporal variance drop: {prev_strength:?} ({prev_var:.6}) > {next_strength:?} ({next_var:.6}), all={variances:?}"
+        );
+    }
+
+    let (_, base_var) = variances[0];
+    let (_, vh_var) = *variances.last().expect("variances non-empty");
+    assert!(
+        vh_var <= base_var * 0.70,
+        "expected >= 30% smooth-region temporal variance reduction at VeryHigh: vh={vh_var:.6}, base={base_var:.6}"
+    );
+
+    // Deterministic bit-exact repeatability at VeryHigh.
+    let repeat_options =
+        nl4d_measured_stabilise_options(Some(StabilizeStrength::VeryHigh), ChannelIntent::Luma);
+    let mut repeat_denoiser = PlanarDenoiser::create(&repeat_options, layout).expect("create repeat");
+    let repeat_output = stream(&mut repeat_denoiser, &frames);
+    for (idx, (first, second)) in very_high_output.iter().zip(repeat_output.iter()).enumerate() {
+        assert_eq!(first.y, second.y, "frame {idx}: VeryHigh Y diverged");
+    }
+}
+
+#[test]
+fn stabilise_measured_reseed_after_cut_matches_streaming_bit_exact() {
+    let width = 96_u32;
+    let height = 96_u32;
+    let layout = yuv420_layout(width, height);
+    let (chroma_width, chroma_height) = layout.chroma_dims();
+
+    for intent in [ChannelIntent::LumaChroma, ChannelIntent::Chroma] {
+        let options = nl4d_measured_stabilise_options(Some(StabilizeStrength::High), intent);
+        let mut denoiser = PlanarDenoiser::create(&options, layout).expect("create denoiser");
+        let span = denoiser.window_span();
+        let cut_frame = span.behind + 2;
+        let target_frame = cut_frame + 2;
+        let total_frames = target_frame + span.ahead + 1;
+
+        let frames: Vec<Planes> = (0..total_frames)
+            .map(|frame_index| {
+                let mut y_plane = Vec::with_capacity((width * height) as usize);
+                for row in 0..height {
+                    for col in 0..width {
+                        let value = if frame_index < cut_frame {
+                            45.0 + 25.0 * (col as f32 / width as f32)
+                        } else {
+                            let base = 165.0 + 30.0 * (row as f32 / height as f32);
+                            base + synthetic_grain_sample(col, row, frame_index, 801, 8.0)
+                        };
+                        y_plane.push(value.clamp(16.0, 235.0).round() as u8);
+                    }
+                }
+
+                let mut u_plane = Vec::with_capacity((chroma_width * chroma_height) as usize);
+                let mut v_plane = Vec::with_capacity((chroma_width * chroma_height) as usize);
+                for row in 0..chroma_height {
+                    for col in 0..chroma_width {
+                        let (u_val, v_val) = if frame_index < cut_frame {
+                            (115.0_f32, 115.0_f32)
+                        } else {
+                            let u_grain = synthetic_grain_sample(col, row, frame_index, 802, 5.0);
+                            let v_grain = synthetic_grain_sample(col, row, frame_index, 803, 5.0);
+                            (145.0 + u_grain, 145.0 + v_grain)
+                        };
+                        u_plane.push(u_val.clamp(16.0, 240.0).round() as u8);
+                        v_plane.push(v_val.clamp(16.0, 240.0).round() as u8);
+                    }
+                }
+
+                Planes {
+                    y: y_plane,
+                    u: u_plane,
+                    v: v_plane,
+                }
+            })
+            .collect();
+
+        let streamed = stream(&mut denoiser, &frames);
+        let window = &frames[(target_frame - span.behind)..=(target_frame + span.ahead)];
+        let reseeded = denoiser.reseed(window).expect("reseed after cut");
+
+        assert_eq!(
+            reseeded.y, streamed[target_frame].y,
+            "{intent:?}: Y diverged between reseed and streaming"
+        );
+        assert_eq!(
+            reseeded.u, streamed[target_frame].u,
+            "{intent:?}: U diverged between reseed and streaming"
+        );
+        assert_eq!(
+            reseeded.v, streamed[target_frame].v,
+            "{intent:?}: V diverged between reseed and streaming"
+        );
+    }
+}

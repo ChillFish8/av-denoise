@@ -530,3 +530,87 @@ fn guides_only_stabilise_lockstep_streaming_and_seek() {
 
     assert_eq!(guides_seek_ids, real_seek_ids);
 }
+
+#[test]
+fn stabilise_measured_sigma_cut_and_slot_isolation_reseed_parity() {
+    let client = make_client();
+    let radius = 2_u32;
+    let geom = geometry(ChannelMode::Luma);
+    let opts = Nl4dOptions {
+        sigma: None,
+        ..stabilised_options(radius, StabilizeStrength::High)
+    };
+    let plain_opts = Nl4dOptions {
+        sigma: None,
+        ..options(radius, false)
+    };
+
+    let mut sequential = Nl4d::new(&client, opts, geom).expect("build sequential");
+    let span = sequential.window_span();
+    let cut_frame = span.behind + 2;
+    let target = cut_frame + 2;
+    let start = target - span.behind;
+    let last = target + span.ahead;
+    let total_frames = last + 1;
+    let pixels = (WIDTH * HEIGHT) as usize;
+
+    let hash_u01 = |col: u32, row: u32, seed: u32| -> f32 {
+        let mut h = col.wrapping_mul(0x8DA6_B343) ^ row.wrapping_mul(0xD816_3841);
+        h ^= seed.wrapping_mul(0x9E37_79B9);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        h as f32 / u32::MAX as f32
+    };
+
+    let mut frames = Vec::with_capacity(total_frames);
+    for frame_idx in 0..total_frames {
+        let mut frame = vec![0.0_f32; pixels];
+        let seed_base = (frame_idx as u32 + 1).wrapping_mul(97);
+        for row in 0..HEIGHT {
+            for col in 0..WIDTH {
+                let idx = (row * WIDTH + col) as usize;
+                let value = if frame_idx < cut_frame {
+                    // Clean low-brightness scene (zero noise).
+                    0.18 + 0.03 * (col as f32 / WIDTH as f32)
+                } else {
+                    // Bright scene with deterministic zero-mean synthetic grain (sigma ~ 8/255).
+                    let base = 0.80 - 0.03 * (row as f32 / HEIGHT as f32);
+                    let u0 = hash_u01(col, row, seed_base);
+                    let u1 = hash_u01(col, row, seed_base + 1);
+                    let u2 = hash_u01(col, row, seed_base + 2);
+                    let grain = 2.0 * (u0 + u1 + u2 - 1.5) * (8.0 / 255.0);
+                    base + grain
+                };
+                frame[idx] = value.clamp(0.0, 1.0);
+            }
+        }
+        frames.push(frame);
+    }
+
+    let streamed = drive(&mut sequential, &client, &frames, 1);
+
+    let mut plain = Nl4d::new(&client, plain_opts, geom).expect("build plain");
+    let plain_streamed = drive(&mut plain, &client, &frames, 1);
+
+    assert_eq!(
+        streamed[cut_frame], plain_streamed[cut_frame],
+        "hard cut at frame {cut_frame} must reset IIR history bit-identically under measured mode"
+    );
+
+    let mut seeked = Nl4d::new(&client, opts, geom).expect("build seeked");
+    for frame in &frames[start..target] {
+        push_context_frame(&mut seeked, &client, frame, 1);
+    }
+
+    let mut seeked_outputs = Vec::new();
+    for frame in &frames[target..=last] {
+        push_and_emit(&mut seeked, &client, frame, 1, &mut seeked_outputs);
+    }
+
+    let target_output = seeked_outputs.last().expect("seek emits target");
+    assert_eq!(
+        target_output, &streamed[target],
+        "measured seek with clean-to-grainy cut inside warmup must match streaming bit-identically"
+    );
+}
