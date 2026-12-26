@@ -37,6 +37,7 @@ use crate::grain::segment::{
     segment_lag1_persistence,
     segment_luma_strength_with_p1,
     segment_scene,
+    solve_luma_weights_for_fresh,
     solve_luma_weights_with_source,
 };
 use crate::grain::table::FitOptions;
@@ -360,10 +361,10 @@ fn init_parts(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Ve
         for segment in segment_scene(scene) {
             let p1 = segment_lag1_persistence(&scene.chunks[segment.chunks.clone()], FRAME_RECORD_LEN, 0);
             let strength = segment_luma_strength_with_p1(&segment, p1, edges);
-            let luma_weights = solve_luma_weights_with_source(
+            let luma_weights = solve_luma_weights_for_fresh(
                 &segment.table,
                 &segment.spatial_table,
-                false,
+                p1,
                 edges,
                 options.fine_noise,
             );
@@ -720,12 +721,21 @@ fn build_frame_flat_pixels(scenes: &[&SceneGrain], parts: &[InitPart], edges: &[
     for scene in scenes {
         let mut frame = scene.first_frame;
         for chunk in &scene.chunks {
-            let (tables, _) = chunk.frame_tables.as_chunks::<FRAME_TABLE_LEN>();
+            let (spatial_tables, _) = chunk.frame_spatial_tables.as_chunks::<FRAME_TABLE_LEN>();
+            let (temporal_tables, _) = chunk.frame_tables.as_chunks::<FRAME_TABLE_LEN>();
+            let chunk_part = parts
+                .iter()
+                .find(|part| part.first_frame <= frame && part.last_frame >= frame);
+            let spatial_anchor = chunk_part.and_then(|part| anchor_std_of(&part.spatial_table, edges));
+            let use_spatial = spatial_tables.len() == chunk.frames as usize && spatial_anchor.is_some();
+            let (tables, median) = if use_spatial {
+                (spatial_tables, spatial_anchor)
+            } else {
+                let temporal_anchor = chunk_part.and_then(|part| anchor_std_of(&part.table, edges));
+                (temporal_tables, temporal_anchor)
+            };
+
             for frame_table in tables {
-                let median = parts
-                    .iter()
-                    .find(|part| part.first_frame <= frame && part.last_frame >= frame)
-                    .and_then(|p| anchor_std_of(&p.table, edges));
                 let mut px = 0.0f64;
                 let (records, _) = frame_table.as_chunks::<AUTOCOV_LEN>();
                 for (group, record) in records.iter().enumerate().take(STRENGTH_GROUPS) {

@@ -37,6 +37,8 @@ use super::consts::{
     LAG_COUNT,
     MIN_AR_PIXELS,
     MIN_SPLIT_CALM,
+    PERSIST_RECOVER_MAX_P1,
+    SPATIAL_CONTAM_RATIO,
     STRENGTH_GROUPS,
 };
 use super::fit::{bucket_edges, undo_mean_removal, undo_plane_removal_16};
@@ -244,6 +246,45 @@ fn drifted(open_sigmas: &[f64], open_weights: &[f64], chunk_sigmas: &[f64], chun
 
     let ratio = chunk_median / open_median;
     !(1.0 / DRIFT..=DRIFT).contains(&ratio)
+}
+
+/// Returns whether `spatial` should be preferred over `temporal` on a fresh segment.
+///
+/// Prefers `SPAT(16x16)` whenever it meets [MIN_AR_PIXELS] unless `TEMP(8x8)` also meets
+/// [MIN_AR_PIXELS] and `spatial`'s median std exceeds [SPATIAL_CONTAM_RATIO] times `temporal`'s
+/// persistence-debiased std (`temporal_anchor / sqrt(1 - p1)`).
+pub(crate) fn fresh_prefer_spatial(
+    temporal: &TableSums,
+    spatial: &TableSums,
+    lag1_persistence: Option<f64>,
+    edges: &[f32],
+) -> bool {
+    let Some(spatial_anchor) = anchor_std_of(spatial, edges) else {
+        return false;
+    };
+    let Some(temporal_anchor) = anchor_std_of(temporal, edges) else {
+        return true;
+    };
+
+    let p1 = lag1_persistence
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0)
+        .clamp(0.0, PERSIST_RECOVER_MAX_P1);
+    let debiased_temporal = temporal_anchor / (1.0 - p1).sqrt();
+
+    spatial_anchor <= SPATIAL_CONTAM_RATIO * debiased_temporal
+}
+
+/// Solves luma AR weights for a fresh segment, preferring `SPAT(16x16)` when uncontaminated.
+pub(crate) fn solve_luma_weights_for_fresh(
+    temporal: &TableSums,
+    spatial: &TableSums,
+    lag1_persistence: Option<f64>,
+    edges: &[f32],
+    fine_noise: f64,
+) -> Option<[f64; AR_COEFFS]> {
+    let prefer_spatial = fresh_prefer_spatial(temporal, spatial, lag1_persistence, edges);
+    solve_luma_weights_with_source(temporal, spatial, prefer_spatial, edges, fine_noise)
 }
 
 /// Solves luma AR weights from either `spatial` (`16x16` plane-detrended) or `temporal` (`8x8`
@@ -508,13 +549,14 @@ fn parts_of(scenes: &[&SceneGrain], options: &FitOptions, edges: &[f32]) -> Vec<
         for segment in segment_scene(scene) {
             let p1 = segment_lag1_persistence(&scene.chunks[segment.chunks.clone()], FRAME_RECORD_LEN, 0);
             let strength = segment_luma_strength_with_p1(&segment, p1, edges);
-            let texture = solve_texture_with_source(
+            let texture = solve_luma_weights_for_fresh(
                 &segment.table,
                 &segment.spatial_table,
-                false,
+                p1,
                 edges,
                 options.fine_noise,
-            );
+            )
+            .map(|table_weights| Texture { table_weights });
             let chroma = if options.chroma {
                 segment_chroma(scene, &segment, edges)
             } else {

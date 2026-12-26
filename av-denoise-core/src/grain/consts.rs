@@ -50,6 +50,9 @@ pub(crate) const PERSIST_RECOVER_MAX_P1: f64 = 0.90;
 pub(crate) const MAX_PERSIST_BOOST: f64 = 2.5;
 /// Minimum normalized base sigma (`0.30` 8-bit codes) required before persistence recovery runs.
 pub(crate) const MIN_PERSIST_RECOVER_SIGMA: f64 = 0.30 / 255.0;
+/// Maximum ratio `spatial_anchor / debiased_temporal_anchor` allowed before a fresh run treats
+/// `SPAT(16x16)` as shading/texture-contaminated and falls back to `TEMP(8x8)`.
+pub(crate) const SPATIAL_CONTAM_RATIO: f64 = 2.0;
 /// Minimum smooth pixels in a luma bin for it to contribute to a knot's removed-grain ceiling.
 pub(crate) const MIN_REMOVED_BIN_PIXELS: f64 = 1_024.0;
 /// Minimum total smooth pixels supporting a knot (or chroma bin 0) before applying the ceiling.

@@ -17,6 +17,7 @@ use super::segment::{
     PlaneEntry,
     apply_persistence_recovery,
     apply_removed_ceiling_chroma,
+    fresh_prefer_spatial,
     pooled_record,
     segment_lag1_persistence,
     slice_median,
@@ -134,7 +135,8 @@ fn plane_parts(
     }
 
     let p1 = segment_lag1_persistence(chunks, CHROMA_RECORD_LEN, plane_index * LAG_RECORD_LEN);
-    let texture = chroma_texture_with_source(&stats, &spatial_stats, false, edges);
+    let prefer_spatial = fresh_prefer_spatial(&stats, &spatial_stats, p1, edges);
+    let texture = chroma_texture_with_source(&stats, &spatial_stats, prefer_spatial, edges);
     let target = weighted_curve_median(&curves, &curve_weights, &sigmas, &sigma_weights).map(|curve| {
         let capped = apply_removed_ceiling_chroma(curve, &removed);
         let base_sigma =

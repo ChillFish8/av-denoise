@@ -1,22 +1,38 @@
-use super::synthetic::ar_field;
-use crate::grain::chunk::{RemovedSums, TableSums};
+use super::synthetic::{ar_field, autocov_of, record};
+use crate::grain::chunk::{GrainChunk, RemovedSums, TableSums};
 use crate::grain::consts::{
     AR_COEFFS,
     AR_OFFSETS,
+    AUTOCOV_LEN,
     BUCKETS_PER_GROUP,
+    CHROMA_PLANES,
+    CHROMA_RECORD_LEN,
+    CHROMA_SIGMA_LEN,
+    CHUNK_FRAMES,
     CURVE_KNOTS,
     CURVE_LUMA_KNOTS,
+    FRAME_REMOVED_LEN,
+    FRAME_TABLE_LEN,
     LAG_COUNT,
     LAGS,
+    LUMA_SIGMA_LEN,
+    REMOVED_BIN_WORDS,
     REMOVED_CEILING_KAPPA,
 };
 use crate::grain::fit::{bucket_edges, bucket_of, unbiased_spatial_autocov_16, unbiased_spatial_variance_16};
+use crate::grain::modes::StaticGrain;
+use crate::grain::refine::{ClosedLoopFitter, RefineOptions};
+use crate::grain::repeat::CpuSeedScorer;
 use crate::grain::segment::{
+    SceneGrain,
     Segment,
     apply_persistence_recovery,
     apply_removed_ceiling_luma,
+    fresh_prefer_spatial,
     segment_luma_strength_with_p1,
+    solve_luma_weights_for_fresh,
 };
+use crate::grain::table::{FitOptions, build_table_with_scorer, format_table};
 
 fn offset_lane(dy: i32, dx: i32) -> usize {
     AR_OFFSETS
@@ -379,5 +395,243 @@ fn persistence_recovery_handles_legacy_empty_removed_and_non_finite_p1() {
     assert!(
         boosted.iter().all(|v| v.is_finite() && *v > base),
         "legacy segment with empty removed must boost cleanly via base_sigma fallback: {boosted:?}"
+    );
+}
+
+fn table_sums_with_record(sigma: f64, rec: &[f64], target_pixels: f64, edges: &[f32]) -> TableSums {
+    let mut table = TableSums::zeroed();
+    let group = bucket_of(sigma as f32, edges) / BUCKETS_PER_GROUP;
+    let scale = target_pixels / rec[LAG_COUNT];
+    for (lag, &value) in rec.iter().enumerate().take(LAG_COUNT) {
+        table.autocov[group * LAG_COUNT + lag] = value * scale;
+    }
+    table.pixels[group] = target_pixels;
+    table
+}
+
+fn frame_table_with_record(sigma: f64, rec: &[f64], target_pixels: f64, edges: &[f32]) -> Vec<f32> {
+    let mut frame = vec![0.0_f32; FRAME_TABLE_LEN];
+    let group = bucket_of(sigma as f32, edges) / BUCKETS_PER_GROUP;
+    let scale = target_pixels / rec[LAG_COUNT];
+    let start = group * AUTOCOV_LEN;
+    for lag in 0..LAG_COUNT {
+        frame[start + lag] = (rec[lag] * scale) as f32;
+    }
+    frame[start + LAG_COUNT] = target_pixels as f32;
+    frame
+}
+
+#[test]
+fn fresh_run_prefers_spatial_ar_when_uncontaminated_and_falls_back_on_contamination() {
+    let edges = bucket_edges();
+    let white_field: Vec<f64> = ar_field(&[0.0; AR_COEFFS], 256, 256, 811)
+        .into_iter()
+        .map(|sample| sample * (2.0 / 255.0))
+        .collect();
+    let white_rec = autocov_of(&white_field, 256, 256);
+
+    let mut coarse = [0.0_f64; AR_COEFFS];
+    coarse[offset_lane(0, -1)] = 0.45;
+    coarse[offset_lane(-1, 0)] = 0.45;
+    coarse[offset_lane(-1, -1)] = -0.20;
+    let coarse_field: Vec<f64> = ar_field(&coarse, 256, 256, 812)
+        .into_iter()
+        .map(|sample| sample * (2.4 / 255.0))
+        .collect();
+    let coarse_rec = plane_detrended_record_16(&coarse_field, 256, 256);
+
+    // Uncontaminated fresh run: spatial_anchor (2.4c) <= 2.0 * temporal_anchor (2.0c).
+    let temporal = table_sums_with_record(2.0 / 255.0, &white_rec, 80_000.0, &edges);
+    let spatial = table_sums_with_record(2.4 / 255.0, &coarse_rec, 80_000.0, &edges);
+    assert!(
+        fresh_prefer_spatial(&temporal, &spatial, Some(0.05), &edges),
+        "uncontaminated fresh run must prefer SPAT(16x16)"
+    );
+    let solved = solve_luma_weights_for_fresh(&temporal, &spatial, Some(0.05), &edges, 0.0)
+        .expect("solve spatial weights");
+    assert!(
+        solved[offset_lane(0, -1)] > 0.30 && solved[offset_lane(-1, 0)] > 0.30,
+        "fresh run must recover coarse spatial weights, got h={} v={}",
+        solved[offset_lane(0, -1)],
+        solved[offset_lane(-1, 0)]
+    );
+
+    // High-persistence fresh run: spatial_anchor (4.0c) <= 2.0 * 1.5c / sqrt(1 - 0.80) = 6.71c.
+    let temporal_pers = table_sums_with_record(1.5 / 255.0, &white_rec, 80_000.0, &edges);
+    let spatial_pers = table_sums_with_record(4.0 / 255.0, &coarse_rec, 80_000.0, &edges);
+    assert!(
+        fresh_prefer_spatial(&temporal_pers, &spatial_pers, Some(0.80), &edges),
+        "high-persistence fresh run must keep SPAT(16x16) via persistence-debiased temporal anchor"
+    );
+
+    // Contaminated calm shading: spatial_anchor (4.5c) > 2.0 * 2.0c / sqrt(0.95) = 4.10c.
+    let spatial_contam = table_sums_with_record(4.5 / 255.0, &coarse_rec, 80_000.0, &edges);
+    assert!(
+        !fresh_prefer_spatial(&temporal, &spatial_contam, Some(0.05), &edges),
+        "contaminated spatial anchor must fall back to TEMP(8x8)"
+    );
+    let fallback = solve_luma_weights_for_fresh(&temporal, &spatial_contam, Some(0.05), &edges, 0.0)
+        .expect("solve temporal fallback");
+    assert!(
+        fallback[offset_lane(0, -1)].abs() < 0.15,
+        "contaminated fallback must recover near-white temporal weights, got {}",
+        fallback[offset_lane(0, -1)]
+    );
+
+    // Motion-starved temporal (0 px) with valid spatial.
+    assert!(
+        fresh_prefer_spatial(&TableSums::zeroed(), &spatial, Some(0.05), &edges),
+        "starved temporal must use spatial"
+    );
+
+    // Starved spatial (0 px) with valid temporal.
+    assert!(
+        !fresh_prefer_spatial(&temporal, &TableSums::zeroed(), Some(0.05), &edges),
+        "starved spatial must fall back to temporal"
+    );
+}
+
+#[test]
+fn open_loop_and_closed_loop_pass0_match_identically_on_fresh_spat16_persistent_scene() {
+    let edges = bucket_edges();
+    let frames = CHUNK_FRAMES as usize;
+
+    let white_field: Vec<f64> = ar_field(&[0.0; AR_COEFFS], 256, 256, 821)
+        .into_iter()
+        .map(|sample| sample * (1.5 / 255.0))
+        .collect();
+    let white_rec = autocov_of(&white_field, 256, 256);
+
+    let mut coarse = [0.0_f64; AR_COEFFS];
+    coarse[offset_lane(0, -1)] = 0.45;
+    coarse[offset_lane(-1, 0)] = 0.45;
+    coarse[offset_lane(-1, -1)] = -0.20;
+    let coarse_field: Vec<f64> = ar_field(&coarse, 256, 256, 822)
+        .into_iter()
+        .map(|sample| sample * (2.2 / 255.0))
+        .collect();
+    let coarse_rec = plane_detrended_record_16(&coarse_field, 256, 256);
+
+    let persist_luma = record(500.0, 0.60);
+    let persist_chroma = [500.0, 1.0, 0.60, 500.0, 1.0, 0.60];
+    let sigma_luma = 1.5 / 255.0;
+    let sigma_chroma = 1.2 / 255.0;
+
+    let mut luma_removed_frame = [0.0_f32; FRAME_REMOVED_LEN];
+    for bin in 4..12 {
+        let count = 4_000.0_f32;
+        luma_removed_frame[bin * REMOVED_BIN_WORDS] = count;
+        luma_removed_frame[bin * REMOVED_BIN_WORDS + 2] =
+            (count - 1.0) * (2.5 / 255.0_f32) * (2.5 / 255.0_f32);
+    }
+
+    let make_luma_chunk = |temp_px_per_frame: f64, spat_px_per_frame: f64| -> GrainChunk {
+        let temp_frame = frame_table_with_record(sigma_luma, &white_rec, temp_px_per_frame, &edges);
+        let spat_frame = frame_table_with_record(2.2 / 255.0, &coarse_rec, spat_px_per_frame, &edges);
+        let mut frame_sigma = Vec::with_capacity(frames * LUMA_SIGMA_LEN);
+        for _ in 0..frames {
+            frame_sigma.extend_from_slice(&[sigma_luma as f32; LUMA_SIGMA_LEN]);
+        }
+        GrainChunk {
+            frames: CHUNK_FRAMES,
+            frame_tables: temp_frame.repeat(frames),
+            frame_records: persist_luma.repeat(frames),
+            frame_sigma,
+            frame_calm: vec![0.9_f32; frames],
+            frame_removed: luma_removed_frame.repeat(frames),
+            frame_spatial_tables: spat_frame.repeat(frames),
+        }
+    };
+
+    let make_chroma_chunk = |px_per_frame: f64| -> GrainChunk {
+        let temp_plane = frame_table_with_record(sigma_chroma, &white_rec, px_per_frame, &edges);
+        let spat_plane = frame_table_with_record(1.8 / 255.0, &coarse_rec, px_per_frame, &edges);
+        let mut temp_frame = Vec::with_capacity(CHROMA_PLANES * FRAME_TABLE_LEN);
+        temp_frame.extend_from_slice(&temp_plane);
+        temp_frame.extend_from_slice(&temp_plane);
+        let mut spat_frame = Vec::with_capacity(CHROMA_PLANES * FRAME_TABLE_LEN);
+        spat_frame.extend_from_slice(&spat_plane);
+        spat_frame.extend_from_slice(&spat_plane);
+        let mut frame_sigma = Vec::with_capacity(frames * CHROMA_SIGMA_LEN);
+        for _ in 0..frames {
+            frame_sigma.extend_from_slice(&[sigma_chroma as f32; CHROMA_SIGMA_LEN]);
+        }
+        let mut frame_records = Vec::with_capacity(frames * CHROMA_RECORD_LEN);
+        for _ in 0..frames {
+            frame_records.extend_from_slice(&persist_chroma);
+        }
+        GrainChunk {
+            frames: CHUNK_FRAMES,
+            frame_tables: temp_frame.repeat(frames),
+            frame_records,
+            frame_sigma,
+            frame_calm: Vec::new(),
+            frame_removed: Vec::new(),
+            frame_spatial_tables: spat_frame.repeat(frames),
+        }
+    };
+
+    // Chunk 0 has higher temporal pixels, chunk 1 has starved temporal (0 px) and highest spatial
+    // pixels so spatial SNR window selection must pick chunk 1.
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![make_luma_chunk(5_000.0, 2_000.0), make_luma_chunk(0.0, 12_000.0)],
+        chroma_chunks: vec![make_chroma_chunk(4_000.0), make_chroma_chunk(4_000.0)],
+    };
+
+    let options = FitOptions {
+        static_grain: StaticGrain::Off,
+        chroma: true,
+        ..FitOptions::default()
+    };
+    let refine = RefineOptions {
+        window_frames: 16,
+        ..RefineOptions::default()
+    };
+
+    let mut scorer_open = CpuSeedScorer;
+    let open = build_table_with_scorer(std::slice::from_ref(&scene), (24, 1), &options, &mut scorer_open)
+        .expect("build open-loop table");
+
+    let mut scorer_closed = CpuSeedScorer;
+    let fitter = ClosedLoopFitter::new(
+        std::slice::from_ref(&scene),
+        &options,
+        &refine,
+        &mut scorer_closed,
+    )
+    .expect("init closed-loop fitter");
+    let closed_text = format_table(&fitter.current_entries(), (24, 1));
+
+    assert_eq!(
+        closed_text, open.text,
+        "Pass-0 closed-loop table must match open-loop table bit-for-bit on fresh SPAT(16x16) persistent scene"
+    );
+
+    let entries = fitter.current_entries();
+    let shift = entries[0].ar_shift;
+    let h_weight = entries[0].ar_coeffs[offset_lane(0, -1)] as f64 / (1_u32 << shift) as f64;
+    assert!(
+        h_weight > 0.25,
+        "expected coarse SPAT(16x16) luma AR weight > 0.25, got {h_weight:.4}"
+    );
+    assert!(
+        fitter.active_windows()[0].window_first >= 24,
+        "SNR window should select chunk 1 via frame_spatial_tables, got {:?}",
+        fitter.active_windows()[0]
+    );
+
+    // Fallback check: empty frame_spatial_tables must fall back cleanly to frame_tables (chunk 0).
+    let mut legacy_scene = scene;
+    for chunk in &mut legacy_scene.chunks {
+        chunk.frame_spatial_tables.clear();
+    }
+    let mut scorer_legacy = CpuSeedScorer;
+    let legacy_fitter = ClosedLoopFitter::new(&[legacy_scene], &options, &refine, &mut scorer_legacy)
+        .expect("init legacy fitter");
+    assert!(
+        legacy_fitter.active_windows()[0].window_first < 24,
+        "empty frame_spatial_tables must fall back to frame_tables (chunk 0), got {:?}",
+        legacy_fitter.active_windows()[0]
     );
 }
