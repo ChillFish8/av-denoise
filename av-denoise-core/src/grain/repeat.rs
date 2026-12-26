@@ -219,11 +219,19 @@ impl Fft512Plan {
     }
 }
 
-/// The template offsets an AV1 decoder picks for the blocks of one row of 32x32 blocks.
-pub(crate) fn block_offsets(seed: u16, row: u32, blocks: usize) -> Vec<(usize, usize)> {
-    let mut state = seed as u32;
+/// Initial 16-bit AV1 LFSR state for block row `row` (AV1 §7.18.3.5).
+pub(crate) fn row_seed(seed: u16, row: u32) -> u16 {
+    let row = row & 255;
+    let mut state = u32::from(seed);
     state ^= ((row * 37 + 178) & 255) << 8;
     state ^= (row * 173 + 105) & 255;
+
+    state as u16
+}
+
+/// The template offsets an AV1 decoder picks for the blocks of one row of 32x32 blocks.
+pub(crate) fn block_offsets(seed: u16, row: u32, blocks: usize) -> Vec<(usize, usize)> {
+    let mut state = u32::from(row_seed(seed, row));
 
     let mut offsets = Vec::with_capacity(blocks);
     for _ in 0..blocks {
