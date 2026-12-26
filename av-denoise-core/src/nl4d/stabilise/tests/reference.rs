@@ -6,15 +6,18 @@ const IIR_TILE: u32 = 16;
 const MV_DISCONTINUITY_THRESH: f32 = 0.5;
 const FRAC_FAST_PATH: f32 = 0.05;
 const FRAC_DAMP_HI: f32 = 0.25;
-const SIGMA_FLOOR: f32 = 1.0 / 255.0;
 const GAMMA_CLIP: f32 = 1.15;
-const SIGMA_TEX_LO: f32 = 2.0 / 255.0;
-const SIGMA_TEX_HI: f32 = 10.0 / 255.0;
-const CONF_FULL_WEIGHT: f32 = 0.95;
+const CENTER_SPIKE_SCALE: f32 = 0.40;
+const W_PIXEL_LO_RATIO: f32 = 0.5;
+const W_PIXEL_HI_RATIO: f32 = 1.5;
+const SIGMA_TEX_LO_MIN: f32 = 4.0 / 255.0;
+const SIGMA_TEX_TH_MULT: f32 = 1.25;
+const SIGMA_TEX_SPAN: f32 = 8.0 / 255.0;
+const CONF_FULL_WEIGHT: f32 = 0.78;
 const FADE_MIN_PIXELS: u32 = 16;
-const FADE_DEADZONE: f32 = 1.0 / 255.0;
-const FADE_MAX: f32 = 4.0 / 255.0;
-const FADE_DAMP_END: f32 = 8.0 / 255.0;
+const FADE_DEADZONE: f32 = 1.75 / 255.0;
+const FADE_MAX: f32 = 5.0 / 255.0;
+const FADE_DAMP_END: f32 = 9.0 / 255.0;
 
 fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
@@ -163,6 +166,95 @@ pub(super) fn cpu_sample_catmull_rom(
     bicubic.clamp(lo, hi).clamp(0.0, 1.0)
 }
 
+fn cpu_warp_history_pixel(
+    geom: &StabiliseIirGeometry,
+    history: &[f32],
+    backward_flow: &[f32],
+    confidence: &[f32],
+    fx: u32,
+    fy: u32,
+    is_repeat: bool,
+) -> ([f32; 2], f32, f32, bool) {
+    let (mv_x, mv_y, conf) = if is_repeat {
+        (0.0_f32, 0.0_f32, 1.0_f32)
+    } else {
+        let gx = ((fx as f32 - 1.5) * 0.25).clamp(0.0, (geom.blocks_x - 1) as f32);
+        let gy = ((fy as f32 - 1.5) * 0.25).clamp(0.0, (geom.blocks_y - 1) as f32);
+        let bx0 = gx.floor() as u32;
+        let by0 = gy.floor() as u32;
+        let bx1 = (bx0 + 1).min(geom.blocks_x - 1);
+        let by1 = (by0 + 1).min(geom.blocks_y - 1);
+        let wx = gx - bx0 as f32;
+        let wy = gy - by0 as f32;
+
+        let idx00 = (by0 * geom.blocks_x + bx0) as usize;
+        let idx10 = (by0 * geom.blocks_x + bx1) as usize;
+        let idx01 = (by1 * geom.blocks_x + bx0) as usize;
+        let idx11 = (by1 * geom.blocks_x + bx1) as usize;
+
+        let vx00 = backward_flow[idx00 * 2];
+        let vy00 = backward_flow[idx00 * 2 + 1];
+        let vx10 = backward_flow[idx10 * 2];
+        let vy10 = backward_flow[idx10 * 2 + 1];
+        let vx01 = backward_flow[idx01 * 2];
+        let vy01 = backward_flow[idx01 * 2 + 1];
+        let vx11 = backward_flow[idx11 * 2];
+        let vy11 = backward_flow[idx11 * 2 + 1];
+
+        let span_x = vx00.max(vx10).max(vx01.max(vx11)) - vx00.min(vx10).min(vx01.min(vx11));
+        let span_y = vy00.max(vy10).max(vy01.max(vy11)) - vy00.min(vy10).min(vy01.min(vy11));
+
+        if span_x > MV_DISCONTINUITY_THRESH || span_y > MV_DISCONTINUITY_THRESH {
+            let nbx = (fx >> 2).min(geom.blocks_x - 1);
+            let nby = (fy >> 2).min(geom.blocks_y - 1);
+            let nb_idx = (nby * geom.blocks_x + nbx) as usize;
+            (
+                backward_flow[nb_idx * 2],
+                backward_flow[nb_idx * 2 + 1],
+                confidence[nb_idx],
+            )
+        } else {
+            let top_x = (vx10 - vx00).mul_add(wx, vx00);
+            let bot_x = (vx11 - vx01).mul_add(wx, vx01);
+            let mv_x = (bot_x - top_x).mul_add(wy, top_x);
+            let top_y = (vy10 - vy00).mul_add(wx, vy00);
+            let bot_y = (vy11 - vy01).mul_add(wx, vy01);
+            let mv_y = (bot_y - top_y).mul_add(wy, top_y);
+            let c_min = confidence[idx00]
+                .min(confidence[idx10])
+                .min(confidence[idx01].min(confidence[idx11]));
+            (mv_x, mv_y, c_min)
+        }
+    };
+
+    let sx = fx as f32 + mv_x;
+    let sy = fy as f32 + mv_y;
+    let in_bounds_warp = sx >= -0.5
+        && sx <= (geom.width - 1) as f32 + 0.5
+        && sy >= -0.5
+        && sy <= (geom.height - 1) as f32 + 0.5;
+    let rx = sx.round();
+    let ry = sy.round();
+    let frac_x = (sx - rx).abs();
+    let frac_y = (sy - ry).abs();
+    let f_frac = frac_x.max(frac_y);
+
+    let channels_usize = geom.channels as usize;
+    let mut warped = [0.0_f32; 2];
+    for lane in 0..geom.channels {
+        let lane_usize = lane as usize;
+        warped[lane_usize] = if frac_x < FRAC_FAST_PATH && frac_y < FRAC_FAST_PATH {
+            let ix = rx.clamp(0.0, (geom.width - 1) as f32) as u32;
+            let iy = ry.clamp(0.0, (geom.height - 1) as f32) as u32;
+            history[(iy * geom.width + ix) as usize * channels_usize + lane_usize]
+        } else {
+            cpu_sample_catmull_rom(history, geom.width, geom.height, geom.channels, lane, sx, sy)
+        };
+    }
+
+    (warped, conf, f_frac, in_bounds_warp)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "CPU reference mirrors the shader inputs directly"
@@ -184,8 +276,27 @@ pub(super) fn cpu_stabilise_iir(
     }
 
     let th_mad = preset.resolve_th_mad(sigma_est);
-
     let is_repeat = (pair_flags & PAIR_FLAG_REPEAT) != 0;
+    let pixels = (geom.width * geom.height) as usize;
+    let mut warped_frame = vec![[0.0_f32; 2]; pixels];
+    let mut conf_frame = vec![0.0_f32; pixels];
+    let mut f_frac_frame = vec![0.0_f32; pixels];
+    let mut in_bounds_frame = vec![false; pixels];
+    let mut valid_frame = vec![false; pixels];
+
+    for py in 0..geom.height {
+        for px in 0..geom.width {
+            let idx = (py * geom.width + px) as usize;
+            let (warped, conf, f_frac, in_bounds) =
+                cpu_warp_history_pixel(geom, history, backward_flow, confidence, px, py, is_repeat);
+            warped_frame[idx] = warped;
+            conf_frame[idx] = conf;
+            f_frac_frame[idx] = f_frac;
+            in_bounds_frame[idx] = in_bounds;
+            valid_frame[idx] = in_bounds && conf > preset.conf_floor;
+        }
+    }
+
     let groups_x = geom.width.div_ceil(IIR_TILE);
     let groups_y = geom.height.div_ceil(IIR_TILE);
     let mut output = vec![0.0_f32; total_elems];
@@ -196,13 +307,6 @@ pub(super) fn cpu_stabilise_iir(
 
     for wg_y in 0..groups_y {
         for wg_x in 0..groups_x {
-            let mut h_raw_tile = [[0.0_f32; 2]; (IIR_TILE * IIR_TILE) as usize];
-            let mut mean_tile = [[0.0_f32; 2]; (IIR_TILE * IIR_TILE) as usize];
-            let mut sigma_tile = [[0.0_f32; 2]; (IIR_TILE * IIR_TILE) as usize];
-            let mut conf_tile = [0.0_f32; (IIR_TILE * IIR_TILE) as usize];
-            let mut f_frac_tile = [0.0_f32; (IIR_TILE * IIR_TILE) as usize];
-            let mut in_bounds_tile = [false; (IIR_TILE * IIR_TILE) as usize];
-
             let mut fade_diff_sum = [0.0_f32; 2];
             let mut fade_count = 0_u32;
 
@@ -214,124 +318,12 @@ pub(super) fn cpu_stabilise_iir(
                         continue;
                     }
 
-                    let tid = (ly * IIR_TILE + lx) as usize;
-                    let (mv_x, mv_y, conf) = if is_repeat {
-                        (0.0_f32, 0.0_f32, 1.0_f32)
-                    } else {
-                        let gx = ((px as f32 - 1.5) * 0.25).clamp(0.0, (geom.blocks_x - 1) as f32);
-                        let gy = ((py as f32 - 1.5) * 0.25).clamp(0.0, (geom.blocks_y - 1) as f32);
-                        let bx0 = gx.floor() as u32;
-                        let by0 = gy.floor() as u32;
-                        let bx1 = (bx0 + 1).min(geom.blocks_x - 1);
-                        let by1 = (by0 + 1).min(geom.blocks_y - 1);
-                        let wx = gx - bx0 as f32;
-                        let wy = gy - by0 as f32;
-
-                        let idx00 = (by0 * geom.blocks_x + bx0) as usize;
-                        let idx10 = (by0 * geom.blocks_x + bx1) as usize;
-                        let idx01 = (by1 * geom.blocks_x + bx0) as usize;
-                        let idx11 = (by1 * geom.blocks_x + bx1) as usize;
-
-                        let vx00 = backward_flow[idx00 * 2];
-                        let vy00 = backward_flow[idx00 * 2 + 1];
-                        let vx10 = backward_flow[idx10 * 2];
-                        let vy10 = backward_flow[idx10 * 2 + 1];
-                        let vx01 = backward_flow[idx01 * 2];
-                        let vy01 = backward_flow[idx01 * 2 + 1];
-                        let vx11 = backward_flow[idx11 * 2];
-                        let vy11 = backward_flow[idx11 * 2 + 1];
-
-                        let span_x = vx00.max(vx10).max(vx01.max(vx11)) - vx00.min(vx10).min(vx01.min(vx11));
-                        let span_y = vy00.max(vy10).max(vy01.max(vy11)) - vy00.min(vy10).min(vy01.min(vy11));
-
-                        if span_x > MV_DISCONTINUITY_THRESH || span_y > MV_DISCONTINUITY_THRESH {
-                            let nbx = (px >> 2).min(geom.blocks_x - 1);
-                            let nby = (py >> 2).min(geom.blocks_y - 1);
-                            let nb_idx = (nby * geom.blocks_x + nbx) as usize;
-                            (
-                                backward_flow[nb_idx * 2],
-                                backward_flow[nb_idx * 2 + 1],
-                                confidence[nb_idx],
-                            )
-                        } else {
-                            let top_x = (vx10 - vx00).mul_add(wx, vx00);
-                            let bot_x = (vx11 - vx01).mul_add(wx, vx01);
-                            let mv_x = (bot_x - top_x).mul_add(wy, top_x);
-                            let top_y = (vy10 - vy00).mul_add(wx, vy00);
-                            let bot_y = (vy11 - vy01).mul_add(wx, vy01);
-                            let mv_y = (bot_y - top_y).mul_add(wy, top_y);
-                            let c_min = confidence[idx00]
-                                .min(confidence[idx10])
-                                .min(confidence[idx01].min(confidence[idx11]));
-                            (mv_x, mv_y, c_min)
-                        }
-                    };
-
-                    let sx = px as f32 + mv_x;
-                    let sy = py as f32 + mv_y;
-                    let in_bounds_warp = sx >= -0.5
-                        && sx <= (geom.width - 1) as f32 + 0.5
-                        && sy >= -0.5
-                        && sy <= (geom.height - 1) as f32 + 0.5;
-                    let rx = sx.round();
-                    let ry = sy.round();
-                    let frac_x = (sx - rx).abs();
-                    let frac_y = (sy - ry).abs();
-                    let f_frac = frac_x.max(frac_y);
-
-                    conf_tile[tid] = conf;
-                    f_frac_tile[tid] = f_frac;
-                    in_bounds_tile[tid] = in_bounds_warp;
-
-                    for lane in 0..geom.channels {
-                        let lane_usize = lane as usize;
-                        let warped = if frac_x < FRAC_FAST_PATH && frac_y < FRAC_FAST_PATH {
-                            let ix = rx.clamp(0.0, (geom.width - 1) as f32) as u32;
-                            let iy = ry.clamp(0.0, (geom.height - 1) as f32) as u32;
-                            history[(iy * geom.width + ix) as usize * channels_usize + lane_usize]
-                        } else {
-                            cpu_sample_catmull_rom(
-                                history,
-                                geom.width,
-                                geom.height,
-                                geom.channels,
-                                lane,
-                                sx,
-                                sy,
-                            )
-                        };
-                        h_raw_tile[tid][lane_usize] = warped;
-
-                        let mut sum = 0.0_f32;
-                        for dy in -1..=1_i32 {
-                            let ny = (py as i32 + dy).clamp(0, height_i32 - 1) as u32;
-                            for dx in -1..=1_i32 {
-                                let nx = (px as i32 + dx).clamp(0, width_i32 - 1) as u32;
-                                sum +=
-                                    denoised[(ny * geom.width + nx) as usize * channels_usize + lane_usize];
-                            }
-                        }
-                        let mean = sum / 9.0;
-                        let mut var_sum = 0.0_f32;
-                        for dy in -1..=1_i32 {
-                            let ny = (py as i32 + dy).clamp(0, height_i32 - 1) as u32;
-                            for dx in -1..=1_i32 {
-                                let nx = (px as i32 + dx).clamp(0, width_i32 - 1) as u32;
-                                let diff = denoised
-                                    [(ny * geom.width + nx) as usize * channels_usize + lane_usize]
-                                    - mean;
-                                var_sum += diff * diff;
-                            }
-                        }
-                        mean_tile[tid][lane_usize] = mean;
-                        sigma_tile[tid][lane_usize] = (var_sum / 9.0).max(0.0).sqrt();
-                    }
-
-                    if in_bounds_warp && conf >= preset.conf_floor {
+                    let idx = (py * geom.width + px) as usize;
+                    if in_bounds_frame[idx] && conf_frame[idx] >= preset.conf_floor {
                         fade_count += 1;
-                        let center_idx = (py * geom.width + px) as usize * channels_usize;
+                        let center_idx = idx * channels_usize;
                         for lane in 0..channels_usize {
-                            fade_diff_sum[lane] += denoised[center_idx + lane] - h_raw_tile[tid][lane];
+                            fade_diff_sum[lane] += denoised[center_idx + lane] - warped_frame[idx][lane];
                         }
                     }
                 }
@@ -346,14 +338,18 @@ pub(super) fn cpu_stabilise_iir(
                     0.0
                 };
                 let abs_delta = delta_mu.abs();
-                if abs_delta < FADE_MAX {
-                    let excess = (abs_delta - FADE_DEADZONE).max(0.0);
-                    fade_shift[lane] = if delta_mu >= 0.0 { excess } else { -excess };
+                let capped_excess = (abs_delta - FADE_DEADZONE).clamp(0.0, FADE_MAX - FADE_DEADZONE);
+                fade_shift[lane] = if delta_mu >= 0.0 {
+                    capped_excess
                 } else {
-                    let w_fade_lane =
-                        ((FADE_DAMP_END - abs_delta) / (FADE_DAMP_END - FADE_MAX)).clamp(0.0, 1.0);
-                    w_fade = w_fade.min(w_fade_lane);
-                }
+                    -capped_excess
+                };
+                let w_fade_lane = if abs_delta <= FADE_MAX {
+                    1.0_f32
+                } else {
+                    ((FADE_DAMP_END - abs_delta) / (FADE_DAMP_END - FADE_MAX)).clamp(0.0, 1.0)
+                };
+                w_fade = w_fade.min(w_fade_lane);
             }
 
             for ly in 0..IIR_TILE {
@@ -364,40 +360,76 @@ pub(super) fn cpu_stabilise_iir(
                         continue;
                     }
 
-                    let tid = (ly * IIR_TILE + lx) as usize;
-                    let pixel_idx = (py * geom.width + px) as usize * channels_usize;
+                    let idx = (py * geom.width + px) as usize;
+                    let pixel_idx = idx * channels_usize;
                     let mut h_clamped = [0.0_f32; 2];
                     let mut d_eff = 0.0_f32;
                     let mut sigma_max = 0.0_f32;
 
                     for lane in 0..channels_usize {
                         let current = denoised[pixel_idx + lane];
-                        let h_shifted = (h_raw_tile[tid][lane] + fade_shift[lane]).clamp(0.0, 1.0);
-                        d_eff = d_eff.max((h_shifted - current).abs());
+                        let h_shifted = (warped_frame[idx][lane] + fade_shift[lane]).clamp(0.0, 1.0);
 
-                        let sigma_eff = sigma_tile[tid][lane].max(SIGMA_FLOOR);
-                        sigma_max = sigma_max.max(sigma_tile[tid][lane]);
-                        let lo = mean_tile[tid][lane] - GAMMA_CLIP * sigma_eff;
-                        let hi = mean_tile[tid][lane] + GAMMA_CLIP * sigma_eff;
-                        h_clamped[lane] = h_shifted.clamp(lo, hi);
+                        let mut sum = 0.0_f32;
+                        for dy in -1..=1_i32 {
+                            let ny = (py as i32 + dy).clamp(0, height_i32 - 1) as u32;
+                            for dx in -1..=1_i32 {
+                                let nx = (px as i32 + dx).clamp(0, width_i32 - 1) as u32;
+                                sum += denoised[(ny * geom.width + nx) as usize * channels_usize + lane];
+                            }
+                        }
+                        let mean = sum / 9.0;
+
+                        let mut var_sum = 0.0_f32;
+                        let mut mad_sum = 0.0_f32;
+                        let mut valid_cnt = 0_u32;
+                        for dy in -1..=1_i32 {
+                            let ny = (py as i32 + dy).clamp(0, height_i32 - 1) as u32;
+                            for dx in -1..=1_i32 {
+                                let nx = (px as i32 + dx).clamp(0, width_i32 - 1) as u32;
+                                let nb_idx = (ny * geom.width + nx) as usize;
+                                let c_nb = denoised[nb_idx * channels_usize + lane];
+                                let diff = c_nb - mean;
+                                var_sum += diff * diff;
+                                if valid_frame[nb_idx] {
+                                    let h_nb =
+                                        (warped_frame[nb_idx][lane] + fade_shift[lane]).clamp(0.0, 1.0);
+                                    mad_sum += (h_nb - c_nb).abs();
+                                    valid_cnt += 1;
+                                }
+                            }
+                        }
+                        let sigma = (var_sum / 9.0).max(0.0).sqrt();
+                        sigma_max = sigma_max.max(sigma);
+
+                        let half_width = (GAMMA_CLIP * sigma).max(th_mad);
+                        h_clamped[lane] = h_shifted.clamp(mean - half_width, mean + half_width);
+
+                        let center_diff = (h_shifted - current).abs();
+                        let mad_3x3 = if valid_cnt > 0 {
+                            mad_sum / valid_cnt as f32
+                        } else {
+                            center_diff
+                        };
+                        let d_lane = mad_3x3.max(CENTER_SPIKE_SCALE * center_diff);
+                        d_eff = d_eff.max(d_lane);
                     }
 
-                    let w_pixel = if d_eff < th_mad {
-                        let tau_sq = th_mad * th_mad;
-                        let diff_sq = d_eff * d_eff;
-                        (tau_sq - diff_sq) / (tau_sq + diff_sq).max(f32::MIN_POSITIVE)
-                    } else {
-                        0.0
-                    };
-                    let conf = conf_tile[tid];
-                    let w_conf = if in_bounds_tile[tid] && conf > preset.conf_floor {
+                    let th = th_mad.max(f32::MIN_POSITIVE);
+                    let w_pixel = 1.0 - smoothstep(W_PIXEL_LO_RATIO * th, W_PIXEL_HI_RATIO * th, d_eff);
+
+                    let conf = conf_frame[idx];
+                    let w_conf = if in_bounds_frame[idx] && conf > preset.conf_floor {
                         ((conf - preset.conf_floor) / (CONF_FULL_WEIGHT - preset.conf_floor).max(0.05))
                             .clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
-                    let frac_factor = smoothstep(FRAC_FAST_PATH, FRAC_DAMP_HI, f_frac_tile[tid]);
-                    let tex_factor = smoothstep(SIGMA_TEX_LO, SIGMA_TEX_HI, sigma_max);
+
+                    let sigma_tex_lo = SIGMA_TEX_LO_MIN.max(SIGMA_TEX_TH_MULT * th_mad);
+                    let sigma_tex_hi = sigma_tex_lo + SIGMA_TEX_SPAN;
+                    let frac_factor = smoothstep(FRAC_FAST_PATH, FRAC_DAMP_HI, f_frac_frame[idx]);
+                    let tex_factor = smoothstep(sigma_tex_lo, sigma_tex_hi, sigma_max);
                     let w_detail = 1.0 - (1.0 - preset.detail_min_weight) * frac_factor * tex_factor;
                     let alpha = preset.alpha_max * w_conf * w_pixel * w_detail * w_fade;
 

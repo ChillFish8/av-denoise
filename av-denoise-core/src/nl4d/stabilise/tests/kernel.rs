@@ -95,40 +95,42 @@ fn assert_iir_parity(width: u32, height: u32, channels: u32) {
         };
     }
 
-    let expected = cpu_stabilise_iir(
-        &geom,
-        preset,
-        0.0,
-        true,
-        &denoised,
-        &history,
-        &backward_flow,
-        &confidence,
-        0,
-    );
-    let actual = run_gpu_iir(
-        width,
-        height,
-        channels,
-        preset,
-        0.0,
-        true,
-        &denoised,
-        &history,
-        &backward_flow,
-        &confidence,
-        0,
-    );
+    for sigma_est in [0.0_f32, 6.0 / 255.0] {
+        let expected = cpu_stabilise_iir(
+            &geom,
+            preset,
+            sigma_est,
+            true,
+            &denoised,
+            &history,
+            &backward_flow,
+            &confidence,
+            0,
+        );
+        let actual = run_gpu_iir(
+            width,
+            height,
+            channels,
+            preset,
+            sigma_est,
+            true,
+            &denoised,
+            &history,
+            &backward_flow,
+            &confidence,
+            0,
+        );
 
-    let max_diff = expected
-        .iter()
-        .zip(actual.iter())
-        .map(|(expected_val, actual_val)| (expected_val - actual_val).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(
-        max_diff < 1e-5,
-        "{width}x{height} c={channels} IIR parity max_abs_diff={max_diff}"
-    );
+        let max_diff = expected
+            .iter()
+            .zip(actual.iter())
+            .map(|(expected_val, actual_val)| (expected_val - actual_val).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_diff < 1e-5,
+            "{width}x{height} c={channels} sigma={sigma_est} IIR parity max_abs_diff={max_diff}"
+        );
+    }
 }
 
 #[test]
@@ -634,7 +636,7 @@ fn fade_compensation_tracks_slow_ramp_and_damps_large_flash() {
         height,
         1,
         preset,
-        0.0,
+        6.0 / 255.0,
         true,
         &ramp_denoised,
         &history,
@@ -644,17 +646,17 @@ fn fade_compensation_tracks_slow_ramp_and_damps_large_flash() {
     );
     let ramp_lag = (ramp_denoised[0] - ramp_out[0]).abs();
     assert!(
-        ramp_lag <= 1.0 / 255.0 + 1e-6,
-        "slow fade lag ({ramp_lag}) must be capped <= FADE_DEADZONE (1/255)"
+        ramp_lag > 0.0 && ramp_lag <= 1.75 / 255.0 + 1e-6,
+        "slow fade lag ({ramp_lag}) must be positive and capped <= FADE_DEADZONE (1.75/255)"
     );
 
-    let flicker_denoised = vec![0.4_f32 + 0.8 / 255.0; (width * height) as usize];
+    let flicker_denoised = vec![0.4_f32 + 1.5 / 255.0; (width * height) as usize];
     let flicker_out = run_gpu_iir(
         width,
         height,
         1,
         preset,
-        0.0,
+        6.0 / 255.0,
         true,
         &flicker_denoised,
         &history,
@@ -664,8 +666,48 @@ fn fade_compensation_tracks_slow_ramp_and_damps_large_flash() {
     );
     let flicker_pull = flicker_denoised[0] - flicker_out[0];
     assert!(
-        flicker_pull > 0.4 * (0.8 / 255.0),
-        "small uniform flicker below FADE_DEADZONE should be stabilized, pull={flicker_pull}"
+        flicker_pull > 0.5 * (1.5 / 255.0),
+        "coarse tile flicker below FADE_DEADZONE should be stabilized, pull={flicker_pull}"
+    );
+
+    let near_lo_denoised = vec![0.4_f32 + 4.95 / 255.0; (width * height) as usize];
+    let near_hi_denoised = vec![0.4_f32 + 5.05 / 255.0; (width * height) as usize];
+    let near_lo_out = run_gpu_iir(
+        width,
+        height,
+        1,
+        preset,
+        6.0 / 255.0,
+        true,
+        &near_lo_denoised,
+        &history,
+        &zero_flow,
+        &high_conf,
+        0,
+    );
+    let near_hi_out = run_gpu_iir(
+        width,
+        height,
+        1,
+        preset,
+        6.0 / 255.0,
+        true,
+        &near_hi_denoised,
+        &history,
+        &zero_flow,
+        &high_conf,
+        0,
+    );
+    let lag_lo = (near_lo_denoised[0] - near_lo_out[0]).abs();
+    let lag_hi = (near_hi_denoised[0] - near_hi_out[0]).abs();
+    assert!(
+        (lag_hi - lag_lo).abs() < 0.1 / 255.0,
+        "C0 fade continuity broken across FADE_MAX: lag_495={lag_lo}, lag_505={lag_hi}"
+    );
+    let out_step = (near_hi_out[0] - near_lo_out[0]).abs();
+    assert!(
+        out_step < 0.15 / 255.0,
+        "output jumped across FADE_MAX (4.95 vs 5.05): out_step={out_step}"
     );
 
     let flash_denoised = vec![0.4_f32 + 10.0 / 255.0; (width * height) as usize];
@@ -674,7 +716,7 @@ fn fade_compensation_tracks_slow_ramp_and_damps_large_flash() {
         height,
         1,
         preset,
-        0.0,
+        6.0 / 255.0,
         true,
         &flash_denoised,
         &history,
