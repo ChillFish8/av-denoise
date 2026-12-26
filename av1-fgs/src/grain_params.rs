@@ -1,47 +1,79 @@
 use crate::bitstream::{BitReader, BitWriter};
 use crate::error::Av1FgsError;
-use crate::seq_header::SequenceHeader;
+use crate::seq_header::{SequenceHeader, SequenceInfo};
 
-const CHROMA_MULT: u32 = 128;
-const CHROMA_LUMA_MULT: u32 = 192;
-const CHROMA_OFFSET: u32 = 256;
+const MAX_Y_POINTS: usize = 14;
+const MAX_CHROMA_POINTS: usize = 10;
+const DUMMY_420_Y_POINTS: [(u8, u8); 2] = [(0, 0), (255, 0)];
 
-/// Chroma film grain parameters for 4:2:0/4:2:2/4:4:4 AV1 streams (lag-3 AR, 5 scaling knots).
+/// Chroma film grain parameters for non-monochrome AV1 streams (AV1 §5.9.30).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChromaGrainParams {
-    /// Cb `(luma_knot, scaling)` pairs (5 knots).
-    pub cb_points: [(u8, u8); 5],
-    /// Cr `(luma_knot, scaling)` pairs (5 knots).
-    pub cr_points: [(u8, u8); 5],
-    /// Quantized lag-3 Cb autoregressive coefficients (`-128..=127`).
-    pub cb_ar_coeffs: [i8; 24],
-    /// Quantized lag-3 Cr autoregressive coefficients (`-128..=127`).
-    pub cr_ar_coeffs: [i8; 24],
+    /// Whether chroma planes derive their scaling LUT from the luma scaling points.
+    pub chroma_scaling_from_luma: bool,
+    /// Cb `(chroma_knot, scaling)` pairs (`0..=10` knots, strictly ascending keys).
+    pub cb_points: Vec<(u8, u8)>,
+    /// Cr `(chroma_knot, scaling)` pairs (`0..=10` knots, strictly ascending keys).
+    pub cr_points: Vec<(u8, u8)>,
+    /// Quantized Cb autoregressive coefficients (`-128..=127`).
+    ///
+    /// Length is `num_pos_luma` (`2 * lag * (lag + 1)`) when `luma_points` is empty,
+    /// or `num_pos_luma + 1` (trailing luma cross-coefficient) when `luma_points` is non-empty.
+    pub cb_ar_coeffs: Vec<i8>,
+    /// Quantized Cr autoregressive coefficients (`-128..=127`), same length rule as `cb_ar_coeffs`.
+    pub cr_ar_coeffs: Vec<i8>,
+    /// Cb scaling input multiplier (`0..=255`).
+    pub cb_mult: u8,
+    /// Cb luma-to-chroma scaling multiplier (`0..=255`).
+    pub cb_luma_mult: u8,
+    /// Cb scaling input offset (`0..=511`).
+    pub cb_offset: u16,
+    /// Cr scaling input multiplier (`0..=255`).
+    pub cr_mult: u8,
+    /// Cr luma-to-chroma scaling multiplier (`0..=255`).
+    pub cr_luma_mult: u8,
+    /// Cr scaling input offset (`0..=511`).
+    pub cr_offset: u16,
 }
 
 impl ChromaGrainParams {
-    /// Returns `true` when both Cb and Cr scaling points are all zero.
+    /// Default AV1 chroma scaling multiplier.
+    pub const DEFAULT_MULT: u8 = 128;
+    /// Default AV1 luma-to-chroma scaling multiplier.
+    pub const DEFAULT_LUMA_MULT: u8 = 192;
+    /// Default AV1 chroma scaling input offset.
+    pub const DEFAULT_OFFSET: u16 = 256;
+
+    /// Returns `true` when chroma scaling is disabled or both Cb and Cr scaling points are all zero.
     pub fn is_zero(&self) -> bool {
-        self.cb_points.iter().all(|&(_, scaling)| scaling == 0)
-            && self.cr_points.iter().all(|&(_, scaling)| scaling == 0)
+        if self.chroma_scaling_from_luma {
+            return false;
+        }
+
+        points_all_zero(&self.cb_points) && points_all_zero(&self.cr_points)
     }
 }
 
-/// Complete AV1 `film_grain_params()` specification emitted for a single frame.
+/// Complete AV1 §5.9.30 `film_grain_params()` specification emitted for a single frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilmGrainParams {
     /// 16-bit PRNG seed for AV1 grain template synthesis.
     pub seed: u16,
+    /// AR coefficient lag (`0..=3`).
+    pub ar_coeff_lag: u8,
     /// AR coefficient right shift (`6..=9`, encoded as `ar_coeff_shift_minus_6`).
     pub ar_shift: u8,
     /// Scaling lookup right shift (`8..=11`, encoded as `grain_scaling_minus_8`).
     pub scaling_shift: u8,
     /// Initial Gaussian template shift (`0..=3`, AV1 §7.18.3.3).
     pub grain_scale_shift: u8,
-    /// Luma `(luma_knot, scaling)` pairs (5 knots).
-    pub luma_points: [(u8, u8); 5],
-    /// Quantized lag-3 luma autoregressive coefficients (`-128..=127`).
-    pub luma_ar_coeffs: [i8; 24],
+    /// Whether AV1 block overlap filtering is enabled (`overlap_flag`).
+    pub overlap_flag: bool,
+    /// Luma `(luma_knot, scaling)` pairs (`0..=14` knots, strictly ascending keys).
+    pub luma_points: Vec<(u8, u8)>,
+    /// Quantized luma autoregressive coefficients (`-128..=127`), length `2 * lag * (lag + 1)`
+    /// when `luma_points` is non-empty.
+    pub luma_ar_coeffs: Vec<i8>,
     /// Optional chroma grain parameters (`None` disables chroma synthesis).
     pub chroma: Option<ChromaGrainParams>,
 }
@@ -49,19 +81,53 @@ pub struct FilmGrainParams {
 impl FilmGrainParams {
     /// Returns `true` when all luma and chroma scaling points are zero.
     pub fn is_zero(&self) -> bool {
-        let luma_zero = self.luma_points.iter().all(|&(_, scaling)| scaling == 0);
-        let chroma_zero = self.chroma.as_ref().is_none_or(ChromaGrainParams::is_zero);
-        luma_zero && chroma_zero
+        self.is_zero_with_mono(false)
     }
 
-    fn is_zero_for_seq(&self, seq: &SequenceHeader) -> bool {
-        let luma_zero = self.luma_points.iter().all(|&(_, scaling)| scaling == 0);
-        if seq.mono_chrome {
-            return luma_zero;
-        }
-        let chroma_zero = self.chroma.as_ref().is_none_or(ChromaGrainParams::is_zero);
-        luma_zero && chroma_zero
+    /// Returns `true` when all planes active for `seq` have zero grain scaling.
+    pub fn is_zero_for_sequence(&self, seq: &SequenceInfo) -> bool {
+        self.is_zero_with_mono(seq.mono_chrome)
     }
+
+    pub(crate) fn is_zero_for_seq(&self, seq: &SequenceHeader) -> bool {
+        self.is_zero_with_mono(seq.mono_chrome)
+    }
+
+    fn is_zero_with_mono(&self, mono_chrome: bool) -> bool {
+        let luma_active = !points_all_zero(&self.luma_points);
+        if mono_chrome {
+            return !luma_active;
+        }
+
+        let cfl_requested = self
+            .chroma
+            .as_ref()
+            .is_some_and(|chroma| chroma.chroma_scaling_from_luma);
+        if cfl_requested {
+            return !luma_active;
+        }
+
+        let cb_active = self
+            .chroma
+            .as_ref()
+            .is_some_and(|chroma| !points_all_zero(&chroma.cb_points));
+        let cr_active = self
+            .chroma
+            .as_ref()
+            .is_some_and(|chroma| !points_all_zero(&chroma.cr_points));
+
+        !luma_active && !cb_active && !cr_active
+    }
+}
+
+/// Number of luma autoregressive coefficients for an AV1 `ar_coeff_lag` (`0..=3`).
+pub(crate) const fn num_pos_luma(ar_coeff_lag: u8) -> usize {
+    let lag = ar_coeff_lag as usize;
+    2 * lag * (lag + 1)
+}
+
+fn points_all_zero(points: &[(u8, u8)]) -> bool {
+    points.iter().all(|&(_, scaling)| scaling == 0)
 }
 
 /// Summary of an existing `film_grain_params()` block parsed from an AV1 frame header.
@@ -69,6 +135,9 @@ impl FilmGrainParams {
 pub(crate) struct ParsedGrainSummary {
     pub(crate) seed: u16,
     pub(crate) update_grain: bool,
+    pub(crate) ar_coeff_lag: u8,
+    pub(crate) chroma_scaling_from_luma: bool,
+    pub(crate) overlap_flag: bool,
     pub(crate) num_y_points: u8,
     pub(crate) num_cb_points: u8,
     pub(crate) num_cr_points: u8,
@@ -78,29 +147,46 @@ pub(crate) struct ParsedGrainSummary {
     pub(crate) cb_mult: Option<u8>,
     pub(crate) cb_luma_mult: Option<u8>,
     pub(crate) cb_offset: Option<u16>,
+    pub(crate) cr_mult: Option<u8>,
+    pub(crate) cr_luma_mult: Option<u8>,
+    pub(crate) cr_offset: Option<u16>,
     pub(crate) clip_to_restricted_range: bool,
+}
+
+/// Full decoded result of an AV1 §5.9.30 `film_grain_params()` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParsedFullGrain {
+    /// `apply_grain == 0`.
+    None,
+    /// `apply_grain == 1` with `update_grain == 0`, inheriting parameters from `ref_idx`.
+    Ref { seed: u16, ref_idx: usize },
+    /// `apply_grain == 1` with `update_grain == 1`.
+    Full(FilmGrainParams),
 }
 
 /// Parses and consumes an AV1 §5.9.30 `film_grain_params()` syntax structure.
 ///
 /// Returns `Ok(None)` when `apply_grain == 0`, or `Ok(Some(summary))` when `apply_grain == 1`.
 pub(crate) fn parse_film_grain_params(
-    r: &mut BitReader<'_>,
+    reader: &mut BitReader<'_>,
     seq: &SequenceHeader,
     is_inter: bool,
 ) -> Result<Option<ParsedGrainSummary>, Av1FgsError> {
-    let apply_grain = r.read_bool()?;
+    let apply_grain = reader.read_bool()?;
     if !apply_grain {
         return Ok(None);
     }
 
-    let seed = r.read_bits(16)? as u16;
-    let update_grain = if is_inter { r.read_bool()? } else { true };
+    let seed = reader.read_bits(16)? as u16;
+    let update_grain = if is_inter { reader.read_bool()? } else { true };
     if !update_grain {
-        let _film_grain_params_ref_idx = r.read_bits(3)?;
+        let _film_grain_params_ref_idx = reader.read_bits(3)?;
         return Ok(Some(ParsedGrainSummary {
             seed,
             update_grain: false,
+            ar_coeff_lag: 0,
+            chroma_scaling_from_luma: false,
+            overlap_flag: false,
             num_y_points: 0,
             num_cb_points: 0,
             num_cr_points: 0,
@@ -110,76 +196,90 @@ pub(crate) fn parse_film_grain_params(
             cb_mult: None,
             cb_luma_mult: None,
             cb_offset: None,
+            cr_mult: None,
+            cr_luma_mult: None,
+            cr_offset: None,
             clip_to_restricted_range: false,
         }));
     }
 
-    let num_y_points = r.read_bits(4)? as u8;
-    if num_y_points > 14 {
+    let num_y_points = reader.read_bits(4)? as u8;
+    if usize::from(num_y_points) > MAX_Y_POINTS {
         return Err(Av1FgsError::InvalidBitstream(format!(
-            "num_y_points {num_y_points} exceeds maximum 14"
+            "num_y_points {num_y_points} exceeds maximum {MAX_Y_POINTS}"
         )));
     }
 
     for _ in 0..num_y_points {
-        let _point_y_value = r.read_bits(8)?;
-        let _point_y_scaling = r.read_bits(8)?;
+        let _point_y_value = reader.read_bits(8)?;
+        let _point_y_scaling = reader.read_bits(8)?;
     }
 
-    let chroma_scaling_from_luma = if seq.mono_chrome { false } else { r.read_bool()? };
+    let chroma_scaling_from_luma = if seq.mono_chrome {
+        false
+    } else {
+        reader.read_bool()?
+    };
     let (num_cb_points, num_cr_points) =
-        skip_chroma_scaling_points(r, seq, chroma_scaling_from_luma, num_y_points)?;
+        skip_chroma_scaling_points(reader, seq, chroma_scaling_from_luma, num_y_points)?;
 
-    let grain_scaling_minus_8 = r.read_bits(2)? as u8;
-    let ar_coeff_lag = r.read_bits(2)?;
-    let num_pos_luma = 2 * ar_coeff_lag * (ar_coeff_lag + 1);
-    let num_pos_chroma = if num_y_points > 0 {
-        for _ in 0..num_pos_luma {
-            let _coeff = r.read_bits(8)?;
+    let grain_scaling_minus_8 = reader.read_bits(2)? as u8;
+    let ar_coeff_lag = reader.read_bits(2)? as u8;
+    let pos_luma = num_pos_luma(ar_coeff_lag);
+    let pos_chroma = if num_y_points > 0 {
+        for _ in 0..pos_luma {
+            let _coeff = reader.read_bits(8)?;
         }
 
-        num_pos_luma + 1
+        pos_luma + 1
     } else {
-        num_pos_luma
+        pos_luma
     };
 
     if chroma_scaling_from_luma || num_cb_points > 0 {
-        for _ in 0..num_pos_chroma {
-            let _coeff = r.read_bits(8)?;
+        for _ in 0..pos_chroma {
+            let _coeff = reader.read_bits(8)?;
         }
     }
 
     if chroma_scaling_from_luma || num_cr_points > 0 {
-        for _ in 0..num_pos_chroma {
-            let _coeff = r.read_bits(8)?;
+        for _ in 0..pos_chroma {
+            let _coeff = reader.read_bits(8)?;
         }
     }
 
-    let ar_coeff_shift_minus_6 = r.read_bits(2)? as u8;
-    let grain_scale_shift = r.read_bits(2)? as u8;
+    let ar_coeff_shift_minus_6 = reader.read_bits(2)? as u8;
+    let grain_scale_shift = reader.read_bits(2)? as u8;
 
     let (cb_mult, cb_luma_mult, cb_offset) = if num_cb_points > 0 {
         (
-            Some(r.read_bits(8)? as u8),
-            Some(r.read_bits(8)? as u8),
-            Some(r.read_bits(9)? as u16),
+            Some(reader.read_bits(8)? as u8),
+            Some(reader.read_bits(8)? as u8),
+            Some(reader.read_bits(9)? as u16),
         )
     } else {
         (None, None, None)
     };
 
-    if num_cr_points > 0 {
-        let _cr_mult = r.read_bits(8)?;
-        let _cr_luma_mult = r.read_bits(8)?;
-        let _cr_offset = r.read_bits(9)?;
-    }
+    let (cr_mult, cr_luma_mult, cr_offset) = if num_cr_points > 0 {
+        (
+            Some(reader.read_bits(8)? as u8),
+            Some(reader.read_bits(8)? as u8),
+            Some(reader.read_bits(9)? as u16),
+        )
+    } else {
+        (None, None, None)
+    };
 
-    let _overlap_flag = r.read_bool()?;
-    let clip_to_restricted_range = r.read_bool()?;
+    let overlap_flag = reader.read_bool()?;
+    let clip_to_restricted_range = reader.read_bool()?;
 
     Ok(Some(ParsedGrainSummary {
         seed,
         update_grain: true,
+        ar_coeff_lag,
+        chroma_scaling_from_luma,
+        overlap_flag,
         num_y_points,
         num_cb_points,
         num_cr_points,
@@ -189,15 +289,143 @@ pub(crate) fn parse_film_grain_params(
         cb_mult,
         cb_luma_mult,
         cb_offset,
+        cr_mult,
+        cr_luma_mult,
+        cr_offset,
         clip_to_restricted_range,
+    }))
+}
+
+/// Parses an AV1 §5.9.30 `film_grain_params()` block into full [FilmGrainParams].
+pub(crate) fn parse_film_grain_params_full(
+    reader: &mut BitReader<'_>,
+    seq: &SequenceHeader,
+    is_inter: bool,
+) -> Result<ParsedFullGrain, Av1FgsError> {
+    let apply_grain = reader.read_bool()?;
+    if !apply_grain {
+        return Ok(ParsedFullGrain::None);
+    }
+
+    let seed = reader.read_bits(16)? as u16;
+    let update_grain = if is_inter { reader.read_bool()? } else { true };
+    if !update_grain {
+        let ref_idx = reader.read_bits(3)? as usize;
+        return Ok(ParsedFullGrain::Ref { seed, ref_idx });
+    }
+
+    let luma_points = read_scaling_points(reader, MAX_Y_POINTS, "num_y_points")?;
+    let chroma_scaling_from_luma = if seq.mono_chrome {
+        false
+    } else {
+        reader.read_bool()?
+    };
+
+    let (cb_points, cr_points) = if seq.mono_chrome
+        || chroma_scaling_from_luma
+        || (seq.subsampling_x && seq.subsampling_y && luma_points.is_empty())
+    {
+        (Vec::new(), Vec::new())
+    } else {
+        let cb = read_scaling_points(reader, MAX_CHROMA_POINTS, "num_cb_points")?;
+        let cr = read_scaling_points(reader, MAX_CHROMA_POINTS, "num_cr_points")?;
+        (cb, cr)
+    };
+
+    let grain_scaling_minus_8 = reader.read_bits(2)? as u8;
+    let ar_coeff_lag = reader.read_bits(2)? as u8;
+    let pos_luma = num_pos_luma(ar_coeff_lag);
+    let pos_chroma = pos_luma + usize::from(!luma_points.is_empty());
+
+    let luma_ar_coeffs = if !luma_points.is_empty() {
+        read_ar_coeffs(reader, pos_luma)?
+    } else {
+        Vec::new()
+    };
+
+    let cb_ar_coeffs = if chroma_scaling_from_luma || !cb_points.is_empty() {
+        read_ar_coeffs(reader, pos_chroma)?
+    } else {
+        Vec::new()
+    };
+
+    let cr_ar_coeffs = if chroma_scaling_from_luma || !cr_points.is_empty() {
+        read_ar_coeffs(reader, pos_chroma)?
+    } else {
+        Vec::new()
+    };
+
+    let ar_coeff_shift_minus_6 = reader.read_bits(2)? as u8;
+    let grain_scale_shift = reader.read_bits(2)? as u8;
+
+    let (cb_mult, cb_luma_mult, cb_offset) = if !cb_points.is_empty() {
+        (
+            reader.read_bits(8)? as u8,
+            reader.read_bits(8)? as u8,
+            reader.read_bits(9)? as u16,
+        )
+    } else {
+        (
+            ChromaGrainParams::DEFAULT_MULT,
+            ChromaGrainParams::DEFAULT_LUMA_MULT,
+            ChromaGrainParams::DEFAULT_OFFSET,
+        )
+    };
+
+    let (cr_mult, cr_luma_mult, cr_offset) = if !cr_points.is_empty() {
+        (
+            reader.read_bits(8)? as u8,
+            reader.read_bits(8)? as u8,
+            reader.read_bits(9)? as u16,
+        )
+    } else {
+        (
+            ChromaGrainParams::DEFAULT_MULT,
+            ChromaGrainParams::DEFAULT_LUMA_MULT,
+            ChromaGrainParams::DEFAULT_OFFSET,
+        )
+    };
+
+    let overlap_flag = reader.read_bool()?;
+    let _clip_to_restricted_range = reader.read_bool()?;
+
+    let chroma =
+        if seq.mono_chrome || (!chroma_scaling_from_luma && cb_points.is_empty() && cr_points.is_empty()) {
+            None
+        } else {
+            Some(ChromaGrainParams {
+                chroma_scaling_from_luma,
+                cb_points,
+                cr_points,
+                cb_ar_coeffs,
+                cr_ar_coeffs,
+                cb_mult,
+                cb_luma_mult,
+                cb_offset,
+                cr_mult,
+                cr_luma_mult,
+                cr_offset,
+            })
+        };
+
+    Ok(ParsedFullGrain::Full(FilmGrainParams {
+        seed,
+        ar_coeff_lag,
+        ar_shift: ar_coeff_shift_minus_6 + 6,
+        scaling_shift: grain_scaling_minus_8 + 8,
+        grain_scale_shift,
+        overlap_flag,
+        luma_points,
+        luma_ar_coeffs,
+        chroma,
     }))
 }
 
 /// Serializes an AV1 §5.9.30 `film_grain_params()` syntax structure into `writer`.
 ///
 /// Emits `apply_grain = 0` when `params` is `None` or all enabled planes are zero. When active,
-/// always emits `update_grain = 1` (for inter frames) and `num_y_points = 5` (even if luma
-/// scalings are all zero on 4:2:0 streams with active chroma, per AV1 §5.9.30).
+/// always emits `update_grain = 1` (for inter frames) and automatically inserts a minimal 2-point
+/// zero luma curve on 4:2:0 streams when luma points are empty but chroma grain is active.
 pub(crate) fn write_film_grain_params(
     writer: &mut BitWriter,
     params: Option<&FilmGrainParams>,
@@ -215,35 +443,76 @@ pub(crate) fn write_film_grain_params(
         writer.write_bool(true); // update_grain = 1
     }
 
-    // Always emit 5 luma points when apply_grain == 1 so 4:2:0 chroma syntax is never omitted.
-    writer.write_bits(5, 4);
-    for &(val, scaling) in &grain.luma_points {
-        writer.write_bits(u32::from(val), 8);
-        writer.write_bits(u32::from(scaling), 8);
-    }
+    let cfl_requested = grain
+        .chroma
+        .as_ref()
+        .is_some_and(|chroma| chroma.chroma_scaling_from_luma);
+    let cb_active = !cfl_requested
+        && grain
+            .chroma
+            .as_ref()
+            .is_some_and(|chroma| !points_all_zero(&chroma.cb_points));
+    let cr_active = !cfl_requested
+        && grain
+            .chroma
+            .as_ref()
+            .is_some_and(|chroma| !points_all_zero(&chroma.cr_points));
 
-    let active_chroma = if seq.mono_chrome {
-        None
+    let cfl = !seq.mono_chrome && cfl_requested;
+    let write_cb = !seq.mono_chrome && cb_active;
+    let write_cr = !seq.mono_chrome && cr_active;
+
+    let need_420_dummy_y = !seq.mono_chrome
+        && seq.subsampling_x
+        && seq.subsampling_y
+        && !cfl
+        && (write_cb || write_cr)
+        && grain.luma_points.is_empty();
+
+    debug_assert!(
+        grain.luma_points.len() <= MAX_Y_POINTS,
+        "luma_points length {} exceeds maximum {MAX_Y_POINTS}",
+        grain.luma_points.len()
+    );
+    debug_assert!(
+        knots_strictly_ascending(&grain.luma_points),
+        "luma_points knots must be strictly ascending"
+    );
+
+    let emitted_y_points = if need_420_dummy_y {
+        &DUMMY_420_Y_POINTS[..]
     } else {
-        grain.chroma.as_ref().filter(|chroma| !chroma.is_zero())
+        &grain.luma_points[..grain.luma_points.len().min(MAX_Y_POINTS)]
     };
+    write_scaling_points(writer, emitted_y_points);
 
     if !seq.mono_chrome {
-        writer.write_bool(false); // chroma_scaling_from_luma = 0
-        if let Some(chroma) = active_chroma {
-            writer.write_bits(5, 4);
-            for &(val, scaling) in &chroma.cb_points {
-                writer.write_bits(u32::from(val), 8);
-                writer.write_bits(u32::from(scaling), 8);
-            }
-            writer.write_bits(5, 4);
-            for &(val, scaling) in &chroma.cr_points {
-                writer.write_bits(u32::from(val), 8);
-                writer.write_bits(u32::from(scaling), 8);
-            }
-        } else {
-            writer.write_bits(0, 4); // num_cb_points = 0
-            writer.write_bits(0, 4); // num_cr_points = 0
+        writer.write_bool(cfl);
+        let can_code_chroma_points =
+            !cfl && !(seq.subsampling_x && seq.subsampling_y && emitted_y_points.is_empty());
+        if can_code_chroma_points {
+            let cb_slice = match grain.chroma.as_ref() {
+                Some(chroma) if write_cb => {
+                    &chroma.cb_points[..chroma.cb_points.len().min(MAX_CHROMA_POINTS)]
+                },
+                _ => &[],
+            };
+            let cr_slice = match grain.chroma.as_ref() {
+                Some(chroma) if write_cr => {
+                    &chroma.cr_points[..chroma.cr_points.len().min(MAX_CHROMA_POINTS)]
+                },
+                _ => &[],
+            };
+            debug_assert!(
+                knots_strictly_ascending(cb_slice),
+                "cb_points knots must be strictly ascending"
+            );
+            debug_assert!(
+                knots_strictly_ascending(cr_slice),
+                "cr_points knots must be strictly ascending"
+            );
+            write_scaling_points(writer, cb_slice);
+            write_scaling_points(writer, cr_slice);
         }
     }
 
@@ -252,22 +521,41 @@ pub(crate) fn write_film_grain_params(
         "scaling_shift {} out of range 8..=11",
         grain.scaling_shift
     );
-    writer.write_bits(u32::from(grain.scaling_shift.clamp(8, 11) - 8), 2);
-    writer.write_bits(3, 2); // ar_coeff_lag = 3
+    debug_assert!(
+        grain.ar_coeff_lag <= 3,
+        "ar_coeff_lag {} out of range 0..=3",
+        grain.ar_coeff_lag
+    );
 
-    for &coeff in &grain.luma_ar_coeffs {
-        writer.write_bits(u32::from((i16::from(coeff) + 128) as u8), 8);
+    let lag = grain.ar_coeff_lag.min(3);
+    writer.write_bits(u32::from(grain.scaling_shift.clamp(8, 11) - 8), 2);
+    writer.write_bits(u32::from(lag), 2);
+
+    let pos_luma = num_pos_luma(lag);
+    if !emitted_y_points.is_empty() {
+        if need_420_dummy_y {
+            write_zero_ar_coeffs(writer, pos_luma);
+        } else {
+            debug_assert_eq!(
+                grain.luma_ar_coeffs.len(),
+                pos_luma,
+                "luma_ar_coeffs length must equal num_pos_luma({lag}) = {pos_luma}"
+            );
+            write_ar_coeffs(writer, &grain.luma_ar_coeffs, pos_luma, false);
+        }
     }
 
-    if let Some(chroma) = active_chroma {
-        for &coeff in &chroma.cb_ar_coeffs {
-            writer.write_bits(u32::from((i16::from(coeff) + 128) as u8), 8);
+    let pos_chroma = pos_luma + usize::from(!emitted_y_points.is_empty());
+    if !seq.mono_chrome
+        && let Some(chroma) = grain.chroma.as_ref()
+    {
+        if cfl || write_cb {
+            write_ar_coeffs(writer, &chroma.cb_ar_coeffs, pos_chroma, need_420_dummy_y);
         }
-        writer.write_bits(128, 8); // Cb luma cross-coeff = 0
-        for &coeff in &chroma.cr_ar_coeffs {
-            writer.write_bits(u32::from((i16::from(coeff) + 128) as u8), 8);
+
+        if cfl || write_cr {
+            write_ar_coeffs(writer, &chroma.cr_ar_coeffs, pos_chroma, need_420_dummy_y);
         }
-        writer.write_bits(128, 8); // Cr luma cross-coeff = 0
     }
 
     debug_assert!(
@@ -283,17 +571,100 @@ pub(crate) fn write_film_grain_params(
     writer.write_bits(u32::from(grain.ar_shift.clamp(6, 9) - 6), 2);
     writer.write_bits(u32::from(grain.grain_scale_shift.min(3)), 2);
 
-    if active_chroma.is_some() {
-        writer.write_bits(CHROMA_MULT, 8);
-        writer.write_bits(CHROMA_LUMA_MULT, 8);
-        writer.write_bits(CHROMA_OFFSET, 9);
-        writer.write_bits(CHROMA_MULT, 8);
-        writer.write_bits(CHROMA_LUMA_MULT, 8);
-        writer.write_bits(CHROMA_OFFSET, 9);
+    if !seq.mono_chrome
+        && let Some(chroma) = grain.chroma.as_ref()
+    {
+        write_chroma_scaling_params(writer, chroma, write_cb, write_cr);
     }
 
-    writer.write_bool(true); // overlap_flag = 1
-    writer.write_bool(!seq.color_range); // clip_to_restricted_range
+    writer.write_bool(grain.overlap_flag);
+    writer.write_bool(!seq.color_range);
+}
+
+fn write_scaling_points(writer: &mut BitWriter, points: &[(u8, u8)]) {
+    writer.write_bits(points.len() as u32, 4);
+    for &(val, scaling) in points {
+        writer.write_bits(u32::from(val), 8);
+        writer.write_bits(u32::from(scaling), 8);
+    }
+}
+
+fn write_zero_ar_coeffs(writer: &mut BitWriter, count: usize) {
+    for _ in 0..count {
+        writer.write_bits(128, 8);
+    }
+}
+
+fn write_ar_coeffs(writer: &mut BitWriter, coeffs: &[i8], count: usize, force_zero_last: bool) {
+    for i in 0..count {
+        let coeff = if force_zero_last && i + 1 == count {
+            0i8
+        } else {
+            coeffs.get(i).copied().unwrap_or(0)
+        };
+        writer.write_bits(u32::from((i16::from(coeff) + 128) as u8), 8);
+    }
+}
+
+fn write_chroma_scaling_params(
+    writer: &mut BitWriter,
+    chroma: &ChromaGrainParams,
+    write_cb: bool,
+    write_cr: bool,
+) {
+    if write_cb {
+        writer.write_bits(u32::from(chroma.cb_mult), 8);
+        writer.write_bits(u32::from(chroma.cb_luma_mult), 8);
+        writer.write_bits(u32::from(chroma.cb_offset.min(511)), 9);
+    }
+
+    if write_cr {
+        writer.write_bits(u32::from(chroma.cr_mult), 8);
+        writer.write_bits(u32::from(chroma.cr_luma_mult), 8);
+        writer.write_bits(u32::from(chroma.cr_offset.min(511)), 9);
+    }
+}
+
+fn knots_strictly_ascending(points: &[(u8, u8)]) -> bool {
+    points.windows(2).all(|pair| pair[1].0 > pair[0].0)
+}
+
+fn read_scaling_points(
+    reader: &mut BitReader<'_>,
+    max_points: usize,
+    field_name: &str,
+) -> Result<Vec<(u8, u8)>, Av1FgsError> {
+    let count = reader.read_bits(4)? as usize;
+    if count > max_points {
+        return Err(Av1FgsError::InvalidBitstream(format!(
+            "{field_name} {count} exceeds maximum {max_points}"
+        )));
+    }
+
+    let mut points: Vec<(u8, u8)> = Vec::with_capacity(count);
+    for i in 0..count {
+        let val = reader.read_bits(8)? as u8;
+        let scaling = reader.read_bits(8)? as u8;
+        if i > 0 && val <= points[i - 1].0 {
+            return Err(Av1FgsError::InvalidBitstream(format!(
+                "{field_name} knot {val} is not strictly greater than previous knot {}",
+                points[i - 1].0
+            )));
+        }
+        points.push((val, scaling));
+    }
+
+    Ok(points)
+}
+
+fn read_ar_coeffs(reader: &mut BitReader<'_>, count: usize) -> Result<Vec<i8>, Av1FgsError> {
+    let mut coeffs = Vec::with_capacity(count);
+    for _ in 0..count {
+        let raw = reader.read_bits(8)? as i16;
+        coeffs.push((raw - 128) as i8);
+    }
+
+    Ok(coeffs)
 }
 
 fn skip_chroma_scaling_points(
@@ -310,9 +681,9 @@ fn skip_chroma_scaling_points(
     }
 
     let num_cb = reader.read_bits(4)? as u8;
-    if num_cb > 10 {
+    if usize::from(num_cb) > MAX_CHROMA_POINTS {
         return Err(Av1FgsError::InvalidBitstream(format!(
-            "num_cb_points {num_cb} exceeds maximum 10"
+            "num_cb_points {num_cb} exceeds maximum {MAX_CHROMA_POINTS}"
         )));
     }
 
@@ -322,9 +693,9 @@ fn skip_chroma_scaling_points(
     }
 
     let num_cr = reader.read_bits(4)? as u8;
-    if num_cr > 10 {
+    if usize::from(num_cr) > MAX_CHROMA_POINTS {
         return Err(Av1FgsError::InvalidBitstream(format!(
-            "num_cr_points {num_cr} exceeds maximum 10"
+            "num_cr_points {num_cr} exceeds maximum {MAX_CHROMA_POINTS}"
         )));
     }
 

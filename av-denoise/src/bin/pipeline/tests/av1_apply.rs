@@ -398,11 +398,13 @@ fn direct_diff_matches_dav1d_injected_fgs_sigma_and_spectrum() {
     ar_coeffs[20] = 16;
     let params = FilmGrainParams {
         seed: 7391,
+        ar_coeff_lag: 3,
         ar_shift: 7,
         scaling_shift: 9,
         grain_scale_shift: 0,
-        luma_points: [(0, 40), (64, 50), (128, 60), (192, 50), (255, 40)],
-        luma_ar_coeffs: ar_coeffs,
+        overlap_flag: true,
+        luma_points: vec![(0, 40), (64, 50), (128, 60), (192, 50), (255, 40)],
+        luma_ar_coeffs: ar_coeffs.to_vec(),
         chroma: None,
     };
     let fgs_ivf = dir.path().join("fgs.ivf");
@@ -474,11 +476,13 @@ fn preexisting_fgs_is_stripped_before_diff_measurement() {
         &stale_ivf,
         FilmGrainParams {
             seed: 1234,
+            ar_coeff_lag: 3,
             ar_shift: 7,
             scaling_shift: 8,
             grain_scale_shift: 0,
-            luma_points: [(0, 120), (64, 120), (128, 120), (192, 120), (255, 120)],
-            luma_ar_coeffs: [0; 24],
+            overlap_flag: true,
+            luma_points: vec![(0, 120), (64, 120), (128, 120), (192, 120), (255, 120)],
+            luma_ar_coeffs: vec![0; 24],
             chroma: None,
         },
     );
@@ -615,11 +619,13 @@ fn empty_measurable_avds_skips_closed_loop_without_slicing_empty_base_ivf() {
         &fgs_ivf,
         FilmGrainParams {
             seed: 42,
+            ar_coeff_lag: 3,
             ar_shift: 7,
             scaling_shift: 9,
             grain_scale_shift: 0,
-            luma_points: [(0, 40), (64, 40), (128, 40), (192, 40), (255, 40)],
-            luma_ar_coeffs: [0; 24],
+            overlap_flag: true,
+            luma_points: vec![(0, 40), (64, 40), (128, 40), (192, 40), (255, 40)],
+            luma_ar_coeffs: vec![0; 24],
             chroma: None,
         },
     );

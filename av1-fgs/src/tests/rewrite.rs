@@ -6,7 +6,13 @@ use crate::frame_refs::{FrameLocation, RefSlots};
 use crate::grain_params::{FilmGrainParams, parse_film_grain_params};
 use crate::ivf::{IvfHeader, IvfReader, IvfWriter};
 use crate::obu::{ObuHeader, ObuType, parse_tu_obus, write_obu};
-use crate::rewrite::{FrameGrainMap, rewrite_ivf_io, scan_ivf_reader, slice_and_rewrite_ivf_io};
+use crate::rewrite::{
+    FrameGrainMap,
+    read_ivf_grain_params_reader,
+    rewrite_ivf_io,
+    scan_ivf_reader,
+    slice_and_rewrite_ivf_io,
+};
 use crate::seq_header::SequenceHeader;
 
 fn make_seq_payload(film_grain_present: bool) -> Vec<u8> {
@@ -176,11 +182,13 @@ fn build_ivf(header: IvfHeader, tus: &[Vec<u8>]) -> Vec<u8> {
 fn grain_with_seed(seed: u16) -> FilmGrainParams {
     FilmGrainParams {
         seed,
+        ar_coeff_lag: 3,
         ar_shift: 7,
         scaling_shift: 9,
         grain_scale_shift: 0,
-        luma_points: [(0, 10), (64, 15), (128, 20), (192, 15), (255, 10)],
-        luma_ar_coeffs: [0; 24],
+        overlap_flag: true,
+        luma_points: vec![(0, 10), (64, 15), (128, 20), (192, 15), (255, 10)],
+        luma_ar_coeffs: vec![0; 24],
         chroma: None,
     }
 }
@@ -618,4 +626,88 @@ fn slice_and_rewrite_covers_leading_invisible_keyframe_before_later_shown_keyfra
 
     let rescan = scan_ivf_reader(Cursor::new(cursor.into_inner())).expect("rescan sliced");
     assert_eq!(rescan.display_frame_count(), 1);
+}
+
+#[test]
+fn read_ivf_grain_params_resolves_update_grain_zero_and_show_existing_keyframe() {
+    use crate::grain_params::write_film_grain_params;
+
+    let seq_payload = make_seq_payload(true);
+    let seq = SequenceHeader::parse(&seq_payload).expect("seq");
+    let seq_obu = obu_bytes(ObuType::SequenceHeader, &seq_payload);
+    let td_obu = obu_bytes(ObuType::TemporalDelimiter, &[]);
+
+    let key_grain = grain_with_seed(1111);
+
+    // TU 0: invisible KEY frame (show_frame = 0, showable_frame = 1, refreshes slot 2) with key_grain.
+    let mut kw = BitWriter::new();
+    kw.write_bool(false); // show_existing_frame
+    kw.write_bits(0, 2); // KEY_FRAME
+    kw.write_bool(false); // show_frame = 0
+    kw.write_bool(true); // showable_frame = 1
+    kw.write_bool(false); // error_resilient_mode
+    kw.write_bool(false); // disable_cdf_update
+    kw.write_bool(false); // allow_screen_content_tools
+    kw.write_bool(false); // frame_size_override_flag
+    kw.write_bits(0, 7); // order_hint
+    kw.write_bits(1 << 2, 8); // refresh slot 2 only
+    kw.write_bool(false); // render_and_frame_size_different
+    kw.write_bool(false); // disable_frame_end_update_cdf
+    write_minimal_body(&mut kw, true);
+    write_film_grain_params(&mut kw, Some(&key_grain), &seq, false);
+    kw.write_byte_alignment();
+    let mut inv_key = kw.into_bytes();
+    inv_key.push(0xAA);
+
+    let mut tu0 = Vec::new();
+    tu0.extend_from_slice(&td_obu);
+    tu0.extend_from_slice(&seq_obu);
+    tu0.extend_from_slice(&obu_bytes(ObuType::Frame, &inv_key));
+
+    // TU 1: show_existing_frame pointing to slot 2 (keyframe refreshes ALL 8 slots, display 0).
+    let mut tu1 = td_obu.clone();
+    tu1.extend_from_slice(&obu_bytes(ObuType::FrameHeader, &make_show_existing_payload(2)));
+
+    // TU 2: INTER frame (display 1) using update_grain = 0 referencing slot 5 (populated by keyframe refresh_all_from!).
+    let mut iw = BitWriter::new();
+    iw.write_bool(false); // show_existing_frame
+    iw.write_bits(1, 2); // INTER_FRAME
+    iw.write_bool(true); // show_frame = 1
+    iw.write_bool(false); // error_resilient_mode
+    iw.write_bool(false); // disable_cdf_update
+    iw.write_bool(false); // allow_screen_content_tools
+    iw.write_bool(false); // frame_size_override_flag
+    iw.write_bits(1, 7); // order_hint
+    iw.write_bits(7, 3); // primary_ref_frame = NONE
+    iw.write_bits(1 << 0, 8); // refresh slot 0
+    iw.write_bool(false); // frame_refs_short_signaling
+    for _ in 0..7 {
+        iw.write_bits(0, 3);
+    }
+    iw.write_bool(false); // render_and_frame_size_different
+    iw.write_bool(false); // allow_high_precision_mv
+    iw.write_bool(true); // is_filter_switchable
+    iw.write_bool(false); // is_motion_mode_switchable
+    iw.write_bool(false); // disable_frame_end_update_cdf
+    write_minimal_body(&mut iw, false);
+    // film_grain_params: apply_grain=1, seed=2222, update_grain=0, ref_idx=5
+    iw.write_bool(true);
+    iw.write_bits(2222, 16);
+    iw.write_bool(false);
+    iw.write_bits(5, 3);
+    iw.write_byte_alignment();
+    let mut inter_ref = iw.into_bytes();
+    inter_ref.push(0xBB);
+
+    let mut tu2 = td_obu;
+    tu2.extend_from_slice(&obu_bytes(ObuType::Frame, &inter_ref));
+
+    let ivf = build_ivf(default_ivf_header(), &[tu0, tu1, tu2]);
+    let readback = read_ivf_grain_params_reader(Cursor::new(&ivf)).expect("read_ivf_grain_params");
+    assert_eq!(readback.len(), 2);
+    assert_eq!(readback[0], Some(key_grain.clone()));
+
+    let mut expected_inter = key_grain;
+    expected_inter.seed = 2222;
+    assert_eq!(readback[1], Some(expected_inter));
 }

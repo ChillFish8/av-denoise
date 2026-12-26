@@ -73,43 +73,50 @@ pub(crate) fn fitted_entry_to_av1_params(
     entry: &FittedEntry,
     zero_strength: bool,
 ) -> Option<FilmGrainParams> {
-    if zero_strength {
+    if zero_strength || entry.points.is_empty() || entry.points.len() > 14 {
         return None;
     }
 
-    let luma_points = points_to_array(&entry.points)?;
-    let luma_ar_coeffs = coeffs_to_i8(&entry.ar_coeffs);
+    let luma_points = entry.points.clone();
+    let luma_ar_coeffs = coeffs_to_i8(&entry.ar_coeffs).to_vec();
     let chroma = entry.chroma.as_ref().and_then(|[cb, cr]| {
-        let cb_points = points_to_array(&cb.points)?;
-        let cr_points = points_to_array(&cr.points)?;
+        if cb.points.len() > 10 || cr.points.len() > 10 {
+            return None;
+        }
+
+        let mut cb_ar_coeffs = coeffs_to_i8(&cb.ar_coeffs).to_vec();
+        cb_ar_coeffs.push(0);
+        let mut cr_ar_coeffs = coeffs_to_i8(&cr.ar_coeffs).to_vec();
+        cr_ar_coeffs.push(0);
+
         Some(ChromaGrainParams {
-            cb_points,
-            cr_points,
-            cb_ar_coeffs: coeffs_to_i8(&cb.ar_coeffs),
-            cr_ar_coeffs: coeffs_to_i8(&cr.ar_coeffs),
+            chroma_scaling_from_luma: false,
+            cb_points: cb.points.clone(),
+            cr_points: cr.points.clone(),
+            cb_ar_coeffs,
+            cr_ar_coeffs,
+            cb_mult: ChromaGrainParams::DEFAULT_MULT,
+            cb_luma_mult: ChromaGrainParams::DEFAULT_LUMA_MULT,
+            cb_offset: ChromaGrainParams::DEFAULT_OFFSET,
+            cr_mult: ChromaGrainParams::DEFAULT_MULT,
+            cr_luma_mult: ChromaGrainParams::DEFAULT_LUMA_MULT,
+            cr_offset: ChromaGrainParams::DEFAULT_OFFSET,
         })
     });
 
     let params = FilmGrainParams {
         seed: entry.seed,
+        ar_coeff_lag: 3,
         ar_shift: entry.ar_shift as u8,
         scaling_shift: entry.scaling_shift as u8,
         grain_scale_shift: entry.grain_scale_shift as u8,
+        overlap_flag: true,
         luma_points,
         luma_ar_coeffs,
         chroma,
     };
 
     if params.is_zero() { None } else { Some(params) }
-}
-
-fn points_to_array(points: &[(u8, u8)]) -> Option<[(u8, u8); 5]> {
-    if points.len() != 5 {
-        return None;
-    }
-    let mut out = [(0u8, 0u8); 5];
-    out.copy_from_slice(points);
-    Some(out)
 }
 
 fn coeffs_to_i8(coeffs: &[i32; 24]) -> [i8; 24] {

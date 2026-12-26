@@ -30,6 +30,19 @@ pub enum Av1FgsError {
     #[error("invalid av1 bitstream: {0}")]
     InvalidBitstream(String),
 
+    /// Syntax error or invalid value encountered while parsing a `filmgrn1` grain table.
+    #[error("invalid grain table at line {line}: {message}")]
+    InvalidGrainTable {
+        /// 1-based line number where the error occurred.
+        line: usize,
+        /// Human-readable description of the syntax or range error.
+        message: String,
+    },
+
+    /// Container timebase or frame rate is invalid for mapping grain table timestamps.
+    #[error("invalid timing: {0}")]
+    InvalidTiming(String),
+
     /// Underlying I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),

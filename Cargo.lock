@@ -273,6 +273,7 @@ dependencies = [
  "arrow-schema",
  "ash",
  "av-gpu-client",
+ "av1-fgs",
  "bytemuck",
  "clap",
  "half",

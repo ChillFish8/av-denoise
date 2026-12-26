@@ -504,16 +504,25 @@ fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
     // Inject non-zero luma + chroma FGS with grain_scale_shift = 1.
     let active_params = FilmGrainParams {
         seed: 7391,
+        ar_coeff_lag: 3,
         ar_shift: 8,
         scaling_shift: 8,
         grain_scale_shift: 1,
-        luma_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
-        luma_ar_coeffs: [0; 24],
+        overlap_flag: true,
+        luma_points: vec![(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+        luma_ar_coeffs: vec![0; 24],
         chroma: Some(ChromaGrainParams {
-            cb_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
-            cr_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
-            cb_ar_coeffs: [0; 24],
-            cr_ar_coeffs: [0; 24],
+            chroma_scaling_from_luma: false,
+            cb_points: vec![(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+            cr_points: vec![(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+            cb_ar_coeffs: vec![0; 25],
+            cr_ar_coeffs: vec![0; 25],
+            cb_mult: ChromaGrainParams::DEFAULT_MULT,
+            cb_luma_mult: ChromaGrainParams::DEFAULT_LUMA_MULT,
+            cb_offset: ChromaGrainParams::DEFAULT_OFFSET,
+            cr_mult: ChromaGrainParams::DEFAULT_MULT,
+            cr_luma_mult: ChromaGrainParams::DEFAULT_LUMA_MULT,
+            cr_offset: ChromaGrainParams::DEFAULT_OFFSET,
         }),
     };
     let active_map = FrameGrainMap::from_vec(vec![Some(active_params); 16]);
@@ -543,16 +552,25 @@ fn dav1d_renders_av1_fgs_injected_grain_and_strip_restores_bit_exact_pixels() {
     // 4:2:0 zero-luma + active-chroma must keep num_y_points = 5 and render chroma only.
     let chroma_only_params = FilmGrainParams {
         seed: 7391,
+        ar_coeff_lag: 3,
         ar_shift: 8,
         scaling_shift: 8,
         grain_scale_shift: 1,
-        luma_points: [(0, 0), (64, 0), (128, 0), (192, 0), (255, 0)],
-        luma_ar_coeffs: [0; 24],
+        overlap_flag: true,
+        luma_points: vec![(0, 0), (64, 0), (128, 0), (192, 0), (255, 0)],
+        luma_ar_coeffs: vec![0; 24],
         chroma: Some(ChromaGrainParams {
-            cb_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
-            cr_points: [(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
-            cb_ar_coeffs: [0; 24],
-            cr_ar_coeffs: [0; 24],
+            chroma_scaling_from_luma: false,
+            cb_points: vec![(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+            cr_points: vec![(0, 128), (64, 128), (128, 128), (192, 128), (255, 128)],
+            cb_ar_coeffs: vec![0; 25],
+            cr_ar_coeffs: vec![0; 25],
+            cb_mult: ChromaGrainParams::DEFAULT_MULT,
+            cb_luma_mult: ChromaGrainParams::DEFAULT_LUMA_MULT,
+            cb_offset: ChromaGrainParams::DEFAULT_OFFSET,
+            cr_mult: ChromaGrainParams::DEFAULT_MULT,
+            cr_luma_mult: ChromaGrainParams::DEFAULT_LUMA_MULT,
+            cr_offset: ChromaGrainParams::DEFAULT_OFFSET,
         }),
     };
     let chroma_only_map = FrameGrainMap::from_vec(vec![Some(chroma_only_params); 16]);
