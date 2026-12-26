@@ -67,7 +67,7 @@ pub struct Layout {
 pub struct CompiledEntry {
     /// The function name, used for file and const names.
     pub name: String,
-    /// Top-level module group derived via [group_of].
+    /// Dictionary group derived via [group_of].
     pub group: String,
     /// The SPIR-V entry point name, which is the function's full module path.
     pub entry: String,
@@ -218,13 +218,57 @@ pub(crate) fn validate_group_name(group: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Derives the top-level module group from a fully qualified SPIR-V entry path.
+/// Derives the dictionary group from a fully qualified SPIR-V entry path.
 pub fn group_of(entry: &str) -> anyhow::Result<String> {
-    let Some((group, _)) = entry.split_once("::") else {
+    let Some((top, rest)) = entry.split_once("::") else {
         bail!("entry point `{entry}` has no top-level module prefix");
     };
+
+    validate_group_name(top)?;
+
+    let sub = rest.split_once("::");
+    let group = match (top, sub) {
+        ("motion", Some(("flow", _))) => "motion_flow",
+        ("nlmeans", Some(("bilateral" | "separable" | "cast" | "zero", _))) => "nlmeans_prefilter",
+        ("nlmeans", Some(("window", after_window))) => nlmeans_window_group(after_window),
+        ("nlmeans", _) => "nlmeans_core",
+        ("collab", Some(("fused", _))) => "collab_fused",
+        (
+            "collab",
+            Some((
+                "split_search" | "sliding_box_wide" | "search" | "sliding" | "sliding_box"
+                | "sliding_box_tiled" | "batched",
+                _,
+            )),
+        ) => "collab_search",
+        ("collab", Some(("probe", _))) => "collab_probe",
+        ("collab", _) => "collab_filter",
+        _ => top,
+    };
+
     validate_group_name(group)?;
+
     Ok(group.to_string())
+}
+
+/// Splits `nlmeans::window::{single,pair}` entries by mode and channel count so each group stays
+/// near 50 entries (~100 files).
+fn nlmeans_window_group(after_window: &str) -> &'static str {
+    let Some((kind, tail)) = after_window.split_once("::") else {
+        return "nlmeans_window";
+    };
+
+    let leaf = tail.rsplit("::").next().unwrap_or(tail);
+
+    match kind {
+        "single" if leaf.contains("_c1_") => "nlmeans_window_single_c1",
+        "single" if leaf.contains("_c2_") => "nlmeans_window_single_c2",
+        "single" => "nlmeans_window_single",
+        "pair" if leaf.contains("_c1_") => "nlmeans_window_pair_c1",
+        "pair" if leaf.contains("_c2_") => "nlmeans_window_pair_c2",
+        "pair" => "nlmeans_window_pair",
+        _ => "nlmeans_window",
+    }
 }
 
 /// Drops the f16 capabilities and extension from a module that declares no 16-bit float type.

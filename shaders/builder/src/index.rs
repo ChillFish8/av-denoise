@@ -10,7 +10,7 @@ use crate::spirv::Layout;
 pub struct EntryInfo {
     /// The function name, used for file and const names.
     pub name: String,
-    /// Top-level module group used for per-group directory and dictionary names.
+    /// Dictionary group used for per-group directory and dictionary names.
     pub group: String,
     /// The SPIR-V entry point name.
     pub entry: String,

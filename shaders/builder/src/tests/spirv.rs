@@ -233,3 +233,141 @@ fn group_of_rejects_invalid_group_identifiers_and_path_segments() {
         group_of(invalid).expect_err(&format!("must reject `{invalid}`"));
     }
 }
+
+#[test]
+fn group_of_splits_motion_flow_from_other_motion_submodules() {
+    for entry in [
+        "motion::flow::guide::flow_census",
+        "motion::flow::compose::flow_compose_lags",
+        "motion::flow::subpixel::flow_subpixel",
+    ] {
+        assert_eq!(group_of(entry).expect(entry), "motion_flow", "{entry}");
+    }
+
+    for entry in [
+        "motion::block_match::mc_block_match_fine_refine",
+        "motion::block_match_coarse::mc_block_match_coarse_deep",
+        "motion::block_match_fine::mc_block_match_fine",
+        "motion::chroma_map::mc_chroma_map_420",
+        "motion::compensate::mc_compensate",
+        "motion::pass::search::pass_quick_search_w32",
+        "motion::pyramid::mc_pyramid_down",
+        "motion::other::custom_kernel",
+        "motion::two_segment_kernel",
+    ] {
+        assert_eq!(group_of(entry).expect(entry), "motion", "{entry}");
+    }
+}
+
+#[test]
+fn group_of_splits_nlmeans_into_prefilter_core_and_window_buckets() {
+    for entry in [
+        "nlmeans::bilateral::nlm_bilateral_c1_r13",
+        "nlmeans::separable::nlm_hsum_p12",
+        "nlmeans::cast::nlm_cast_f16",
+        "nlmeans::zero::nlm_zero_accumulators",
+    ] {
+        assert_eq!(group_of(entry).expect(entry), "nlmeans_prefilter", "{entry}");
+    }
+
+    for entry in [
+        "nlmeans::distance::nlm_distance_c1",
+        "nlmeans::pixel::nlm_accumulate_c1_32x16",
+        "nlmeans::other::custom_kernel",
+        "nlmeans::two_segment_kernel",
+    ] {
+        assert_eq!(group_of(entry).expect(entry), "nlmeans_core", "{entry}");
+    }
+
+    let window_cases = [
+        (
+            "nlmeans::window::single::nlm_window_single_c1_b32x16_p4r6",
+            "nlmeans_window_single_c1",
+        ),
+        (
+            "nlmeans::window::single::nlm_window_single_c2_b32x16_p4r6",
+            "nlmeans_window_single_c2",
+        ),
+        (
+            "nlmeans::window::single::nested::nlm_window_single_c1_b32x16_p4r6",
+            "nlmeans_window_single_c1",
+        ),
+        (
+            "nlmeans::window::single::helper_c1_mod::custom_kernel",
+            "nlmeans_window_single",
+        ),
+        ("nlmeans::window::single::custom_kernel", "nlmeans_window_single"),
+        (
+            "nlmeans::window::pair::nlm_window_pair_c1_b32x16_p4r6",
+            "nlmeans_window_pair_c1",
+        ),
+        (
+            "nlmeans::window::pair::nlm_window_pair_c2_b32x16_p4r6",
+            "nlmeans_window_pair_c2",
+        ),
+        (
+            "nlmeans::window::pair::helper_c2_mod::custom_kernel",
+            "nlmeans_window_pair",
+        ),
+        ("nlmeans::window::pair::custom_kernel", "nlmeans_window_pair"),
+        (
+            "nlmeans::window::triple::nlm_window_triple_c1_b32x16",
+            "nlmeans_window",
+        ),
+        ("nlmeans::window::two_segment_kernel", "nlmeans_window"),
+    ];
+    for (entry, expected) in window_cases {
+        assert_eq!(group_of(entry).expect(entry), expected, "{entry}");
+    }
+}
+
+#[test]
+fn group_of_splits_collab_into_fused_search_probe_and_filter() {
+    assert_eq!(
+        group_of("collab::fused::collab_fused_g16_c1_f16_r16").expect("collab fused"),
+        "collab_fused"
+    );
+
+    for entry in [
+        "collab::split_search::collab_search_box_c1_f16",
+        "collab::sliding_box_wide::collab_search_box_wide_c1_f16_r9",
+        "collab::search::future_search",
+        "collab::sliding::future_sliding",
+        "collab::sliding_box::future_sliding_box",
+        "collab::sliding_box_tiled::future_sliding_box_tiled",
+        "collab::batched::future_batched",
+    ] {
+        assert_eq!(group_of(entry).expect(entry), "collab_search", "{entry}");
+    }
+
+    assert_eq!(
+        group_of("collab::probe::collab_cell_map_probe").expect("collab probe"),
+        "collab_probe"
+    );
+
+    for entry in [
+        "collab::split_filter::collab_filter_g16_c1",
+        "collab::aggregate::collab_normalise",
+        "collab::aggregate::collab_scatter_probe",
+        "collab::filter::future_filter",
+        "collab::pooled::future_pooled",
+        "collab::cell_map::future_cell_map",
+        "collab::other::custom_kernel",
+        "collab::two_segment_kernel",
+    ] {
+        assert_eq!(group_of(entry).expect(entry), "collab_filter", "{entry}");
+    }
+}
+
+#[test]
+fn group_of_keeps_unchanged_top_level_groups() {
+    for (entry, expected) in [
+        ("engine::io::copy_words", "engine"),
+        ("grain::measure::grain_measure", "grain"),
+        ("nl4d::stabilise::nl4d_stabilise", "nl4d"),
+        ("noise::stats::nlm_noise_partial", "noise"),
+        ("tests::probe::dct8_probe", "tests"),
+    ] {
+        assert_eq!(group_of(entry).expect(entry), expected, "{entry}");
+    }
+}
