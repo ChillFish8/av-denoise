@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 
 import pytest
+import vsavd
 from vsavd import Nl4d, Nlm, NlmHQ
 
 
@@ -155,3 +156,41 @@ def test_tune_and_deterministic_are_typed_parameters():
         parameters = inspect.signature(fn).parameters
         assert "tune" in parameters, fn.__name__
         assert "deterministic" in parameters, fn.__name__
+
+
+def test_nl4d_declares_stabilize_strength_as_keyword_only():
+    parameter = inspect.signature(Nl4d).parameters["stabilize_strength"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is None
+    assert "StabilizeStrength" in vsavd.__all__
+
+
+def test_nl4d_omits_unset_stabilize_strength(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip")
+    Nl4d("clip", stabilize_strength=None)
+    assert fake.calls == [("clip", {}), ("clip", {})]
+
+
+@pytest.mark.parametrize("value", ["off", "medium", "6", "veryhigh"])
+def test_nl4d_forwards_str_stabilize_strength_verbatim(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", stabilize_strength=value)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {"stabilize_strength": value}
+
+
+@pytest.mark.parametrize("value", [*range(1, 11), 0, 11, -1])
+def test_nl4d_forwards_int_stabilize_strength_as_str(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", stabilize_strength=value)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {"stabilize_strength": str(value)}
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_nl4d_rejects_bool_stabilize_strength(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    with pytest.raises(TypeError, match="bool"):
+        Nl4d("clip", stabilize_strength=value)
+    assert fake.calls == []

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from . import _plugin
-from ._types import Accelerators, ChannelMode, Nl4dPreset, Preset, Tune
+from ._types import Accelerators, ChannelMode, Nl4dPreset, Preset, StabilizeStrength, Tune
 
 if TYPE_CHECKING:
     # vapoursynth ships a vapoursynth.pyi stub but no py.typed marker, so mypy
@@ -11,7 +11,16 @@ if TYPE_CHECKING:
     # covers both that and the case where the package is absent entirely.
     import vapoursynth as vs
 
-__all__ = ["Nlm", "NlmHQ", "Nl4d", "Preset", "Nl4dPreset", "ChannelMode", "Tune"]
+__all__ = [
+    "Nlm",
+    "NlmHQ",
+    "Nl4d",
+    "Preset",
+    "Nl4dPreset",
+    "ChannelMode",
+    "Tune",
+    "StabilizeStrength",
+]
 
 
 def _nlmeans_filter() -> "vs.Function":
@@ -204,6 +213,7 @@ def Nl4d(
     spatial_radius: int | None = None,
     frame_spectrum: bool | None = None,
     pooled_threshold: bool | None = None,
+    stabilize_strength: StabilizeStrength | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
     deterministic: bool | None = None,
@@ -238,6 +248,9 @@ def Nl4d(
             to frame. On by default, `False` turns it off.
         pooled_threshold: Whether to judge each frequency together with its neighbours, which
             keeps faint texture. On by default, `False` turns it off.
+        stabilize_strength: Post-denoising temporal stabilization strength. Accepts `"off"`,
+            an integer in `1..=10` (or its string form `"1"`..`"10"`), or a named alias
+            (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to `"off"`.
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -258,6 +271,14 @@ def Nl4d(
     if accelerators is not None:
         accelerators_string = ",".join(accelerators)
 
+    stabilize_strength_value: str | None = None
+    if stabilize_strength is not None:
+        if isinstance(stabilize_strength, bool):
+            raise TypeError("stabilize_strength must be a string or integer, not bool")
+        stabilize_strength_value = (
+            str(stabilize_strength) if isinstance(stabilize_strength, int) else stabilize_strength
+        )
+
     return _forward(
         _nl4d_filter(),
         clip,
@@ -274,6 +295,7 @@ def Nl4d(
         spatial_radius=spatial_radius,
         frame_spectrum=frame_spectrum,
         pooled_threshold=pooled_threshold,
+        stabilize_strength=stabilize_strength_value,
         accelerators=accelerators_string,
         tune=tune,
         deterministic=deterministic,
