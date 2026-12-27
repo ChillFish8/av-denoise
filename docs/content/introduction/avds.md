@@ -55,7 +55,7 @@ av-denoise synthesize av1-fgs --input grain.avds --output grain.tbl
 av-denoise synthesize av1-apply -i encoded.ivf --avds grain.avds -o grained.ivf
 
 # Export per-frame grain statistics as JSON Lines
-av-denoise synthesize report --input grain.avds
+av-denoise synthesize report --input grain.avds --output report.jsonl
 ```
 
 For full walkthroughs and tuning options, see the [**AV1 Film Grain Synthesis guide**](/guides/av1-fgs-avds) and the

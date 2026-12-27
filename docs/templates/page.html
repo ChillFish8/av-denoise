@@ -1,0 +1,6 @@
+{% extends "tanuki/templates/page.html" %}
+
+{% block head %}
+{{ super() }}
+<link rel="stylesheet" href="{{ get_url(path='custom.css') | safe }}">
+{% endblock %}
