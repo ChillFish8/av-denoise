@@ -14,6 +14,7 @@ use av_denoise_core::{
     EngineSpec,
     GpuClient,
     GrainChunks,
+    IndexedGrainChunks,
     WindowSpan,
 };
 
@@ -592,6 +593,25 @@ impl PlanarDenoiser {
         let chunks = host.drain_grain_chunks()?;
 
         Ok(chunks)
+    }
+
+    /// Reads back each plane group's grain chunks tagged with their first stream frame, in frame
+    /// order.
+    pub fn drain_indexed_grain_chunks(&mut self) -> Result<IndexedGrainChunks, anyhow::Error> {
+        let Some(host) = self.host.as_mut() else {
+            return Ok(IndexedGrainChunks::default());
+        };
+
+        let chunks = host.drain_indexed_grain_chunks()?;
+
+        Ok(chunks)
+    }
+
+    /// Drops any pending GPU grain chunks without reading them back.
+    pub fn discard_grain_chunks(&mut self) {
+        if let Some(host) = self.host.as_mut() {
+            host.discard_grain_chunks();
+        }
     }
 
     /// Drains the frames in flight and the temporal tail.

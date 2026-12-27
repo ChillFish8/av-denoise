@@ -15,7 +15,7 @@ use crate::engine::{
 use crate::error::Error;
 use crate::front::{FrontParams, MotionChroma, lookahead_frames, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::grain::GrainChunk;
+use crate::grain::{GrainChunk, IndexedGrainChunk};
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
@@ -123,6 +123,20 @@ impl FramePass {
         match self {
             FramePass::Nlmeans(_) => Ok(Vec::new()),
             FramePass::Nl4d(engine) => engine.drain_grain_chunks(),
+        }
+    }
+
+    pub(super) fn drain_indexed_grain_chunks(&mut self) -> Result<Vec<IndexedGrainChunk>, Error> {
+        match self {
+            FramePass::Nlmeans(_) => Ok(Vec::new()),
+            FramePass::Nl4d(engine) => engine.drain_indexed_grain_chunks(),
+        }
+    }
+
+    pub(super) fn discard_grain_chunks(&mut self) {
+        match self {
+            FramePass::Nlmeans(_) => {},
+            FramePass::Nl4d(engine) => engine.discard_grain_chunks(),
         }
     }
 

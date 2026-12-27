@@ -24,7 +24,7 @@ pub use self::spec::EngineSpec;
 pub(crate) use self::spec::PassSpec;
 use crate::error::Error;
 use crate::gpu::GpuBuffer;
-use crate::grain::GrainChunks;
+use crate::grain::{GrainChunks, IndexedGrainChunks};
 
 /// Largest 1D grid a dispatch may ask for, set by the WebGPU and Vulkan limits.
 pub(crate) const MAX_GRID_1D: u32 = 65535;
@@ -128,6 +128,13 @@ pub trait Engine: Send {
 
     /// Reads back the film grain each plane group measured since the last call, in frame order.
     fn drain_grain_chunks(&mut self) -> Result<GrainChunks, Error>;
+
+    /// Reads back each plane group's film grain chunks tagged with their first stream frame, in
+    /// frame order.
+    fn drain_indexed_grain_chunks(&mut self) -> Result<IndexedGrainChunks, Error>;
+
+    /// Drops any pending GPU grain chunks without reading them back.
+    fn discard_grain_chunks(&mut self);
 
     /// Device time each pass has spent so far.
     ///

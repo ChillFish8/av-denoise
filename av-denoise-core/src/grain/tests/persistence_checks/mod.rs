@@ -401,20 +401,26 @@ fn upload(client: &GpuClient, values: &[f32]) -> GpuBuffer {
     client.upload(values).expect("upload")
 }
 
-fn measure_frame(client: &GpuClient, export: &mut GrainExport, source: &[f32], denoised: &[f32]) {
+fn measure_frame(
+    client: &GpuClient,
+    export: &mut GrainExport,
+    source: &[f32],
+    denoised: &[f32],
+    stream_frame: u32,
+) {
     let input = upload(client, source);
     let output = upload(client, denoised);
     let outputs = [output.clone(), output];
 
     export
-        .measure(client, &input, &outputs, 0, None, 0)
+        .measure(client, &input, &outputs, 0, None, 0, stream_frame)
         .expect("measure");
 }
 
 /// Measures one stream, each frame against its own denoised output.
 fn measure_stream(client: &GpuClient, export: &mut GrainExport, frames: &[Vec<f32>], outputs: &[Vec<f32>]) {
-    for (source, denoised) in frames.iter().zip(outputs) {
-        measure_frame(client, export, source, denoised);
+    for (index, (source, denoised)) in frames.iter().zip(outputs).enumerate() {
+        measure_frame(client, export, source, denoised, index as u32);
     }
 }
 

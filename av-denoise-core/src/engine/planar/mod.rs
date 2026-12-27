@@ -23,7 +23,7 @@ use super::{
 use crate::error::Error;
 use crate::front::MotionChroma;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::grain::GrainChunks;
+use crate::grain::{GrainChunks, IndexedGrainChunks};
 use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::shared::SharedMotion;
 use crate::noise::colour::ColourGrid;
@@ -547,6 +547,34 @@ impl PlanarEngine {
         Ok(drained)
     }
 
+    pub(crate) fn drain_indexed_grain_chunks(&mut self) -> Result<IndexedGrainChunks, Error> {
+        self.check_usable()?;
+
+        let mut drained = IndexedGrainChunks::default();
+
+        let luma = self.luma.as_mut();
+        if let Some(luma) = luma.filter(|pass| !pass.guides_only()) {
+            drained.luma = luma.drain_indexed_grain_chunks()?;
+        }
+
+        if let Some(chroma) = self.chroma.as_mut() {
+            drained.chroma = chroma.drain_indexed_grain_chunks()?;
+        }
+
+        Ok(drained)
+    }
+
+    pub(crate) fn discard_grain_chunks(&mut self) {
+        let luma = self.luma.as_mut();
+        if let Some(luma) = luma.filter(|pass| !pass.guides_only()) {
+            luma.discard_grain_chunks();
+        }
+
+        if let Some(chroma) = self.chroma.as_mut() {
+            chroma.discard_grain_chunks();
+        }
+    }
+
     pub(crate) fn timing(&mut self) -> PassTimings {
         let cleans_luma = self.cleans_luma();
         let luma = self.luma.as_mut().map(|pass| pass.timing());
@@ -617,6 +645,14 @@ impl Engine for PlanarEngine {
 
     fn drain_grain_chunks(&mut self) -> Result<GrainChunks, Error> {
         PlanarEngine::drain_grain_chunks(self)
+    }
+
+    fn drain_indexed_grain_chunks(&mut self) -> Result<IndexedGrainChunks, Error> {
+        PlanarEngine::drain_indexed_grain_chunks(self)
+    }
+
+    fn discard_grain_chunks(&mut self) {
+        PlanarEngine::discard_grain_chunks(self)
     }
 
     fn timing(&mut self) -> PassTimings {

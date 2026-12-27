@@ -155,7 +155,15 @@ fn export_frames(
             .save_vectors(&client, &fields, slot, next_neighbour)
             .expect("save vectors");
         export
-            .measure(&client, &input, &outputs, slot, next_slot, output_slot)
+            .measure(
+                &client,
+                &input,
+                &outputs,
+                slot,
+                next_slot,
+                output_slot,
+                index as u32,
+            )
             .expect("measure");
     }
 
