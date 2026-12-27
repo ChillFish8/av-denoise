@@ -13,6 +13,9 @@ const SIGMA_TEX_HI: f32 = 9.5 / 255.0;
 const CONF_HARD_OCCLUSION: f32 = -0.99;
 const FLAT_SIGMA_LO: f32 = 1.5 / 255.0;
 const FLAT_SIGMA_HI: f32 = 3.5 / 255.0;
+const FLAT_MV_LO: f32 = 2.0;
+const FLAT_MV_HI: f32 = 4.0;
+const _: () = assert!(FLAT_MV_LO > 0.0 && FLAT_MV_LO < FLAT_MV_HI);
 const VALID_NONE: u8 = 0;
 const VALID_DRIFT: u8 = 1;
 const VALID_HIGH: u8 = 2;
@@ -21,12 +24,14 @@ const FADE_DEADZONE: f32 = 1.75 / 255.0;
 const FADE_MAX: f32 = 5.0 / 255.0;
 const FADE_DAMP_END: f32 = 9.0 / 255.0;
 
-fn classify_validity(in_bounds_warp: bool, conf: f32, conf_floor: f32) -> u8 {
+fn classify_validity(in_bounds_warp: bool, conf: f32, conf_floor: f32, mv_mag: f32) -> u8 {
     if in_bounds_warp && conf > CONF_HARD_OCCLUSION {
         if conf > conf_floor {
             VALID_HIGH
-        } else {
+        } else if mv_mag < FLAT_MV_HI {
             VALID_DRIFT
+        } else {
+            VALID_NONE
         }
     } else {
         VALID_NONE
@@ -187,7 +192,7 @@ fn warp_neighbour_pixel(
     conf_slice: &[f32],
     fx: u32,
     fy: u32,
-) -> ([f32; 2], f32, f32, bool) {
+) -> ([f32; 2], f32, f32, f32, bool) {
     let gx = ((fx as f32 - 1.5) * 0.25).clamp(0.0, (geom.blocks_x - 1) as f32);
     let gy = ((fy as f32 - 1.5) * 0.25).clamp(0.0, (geom.blocks_y - 1) as f32);
     let bx0 = gx.floor() as u32;
@@ -213,6 +218,7 @@ fn warp_neighbour_pixel(
         wy,
     );
 
+    let mv_mag = mv_x.mul_add(mv_x, mv_y * mv_y).sqrt();
     let sx = fx as f32 + mv_x;
     let sy = fy as f32 + mv_y;
     let in_bounds_warp = sx >= -0.5
@@ -238,7 +244,7 @@ fn warp_neighbour_pixel(
         };
     }
 
-    (warped, conf, f_frac, in_bounds_warp)
+    (warped, conf, f_frac, mv_mag, in_bounds_warp)
 }
 
 #[expect(
@@ -333,19 +339,21 @@ pub(super) fn cpu_stabilise_fir(
         let mut warped_frame = vec![[0.0_f32; 2]; pixels];
         let mut conf_frame = vec![0.0_f32; pixels];
         let mut f_frac_frame = vec![0.0_f32; pixels];
+        let mut mv_mag_frame = vec![0.0_f32; pixels];
         let mut in_bounds_frame = vec![false; pixels];
         let mut valid_frame = vec![VALID_NONE; pixels];
 
         for py in 0..geom.height {
             for px in 0..geom.width {
                 let idx = (py * geom.width + px) as usize;
-                let (warped, conf, f_frac, in_bounds) =
+                let (warped, conf, f_frac, mv_mag, in_bounds) =
                     warp_neighbour_pixel(geom, nb_plane, mv_slice, conf_slice, px, py);
                 warped_frame[idx] = warped;
                 conf_frame[idx] = conf;
                 f_frac_frame[idx] = f_frac;
+                mv_mag_frame[idx] = mv_mag;
                 in_bounds_frame[idx] = in_bounds;
-                valid_frame[idx] = classify_validity(in_bounds, conf, resolved.conf_floor);
+                valid_frame[idx] = classify_validity(in_bounds, conf, resolved.conf_floor, mv_mag);
             }
         }
 
@@ -456,7 +464,8 @@ pub(super) fn cpu_stabilise_fir(
                         };
 
                         let w_conf = if in_bounds_frame[idx] && conf > CONF_HARD_OCCLUSION {
-                            w_conf_base.max(flat_w_frame[idx])
+                            let flat_mv_w = 1.0 - smoothstep(FLAT_MV_LO, FLAT_MV_HI, mv_mag_frame[idx]);
+                            w_conf_base.max(flat_w_frame[idx] * flat_mv_w)
                         } else {
                             0.0
                         };

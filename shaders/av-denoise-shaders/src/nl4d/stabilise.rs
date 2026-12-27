@@ -73,10 +73,20 @@ const FLAT_SIGMA_LO: f32 = 1.5 / 255.0;
 /// Upper 3x3 local standard deviation bound where flat-surface confidence rescue reaches zero.
 const FLAT_SIGMA_HI: f32 = 3.5 / 255.0;
 
-/// `nb_valid_tile` tag for out-of-bounds warps, cuts, or hard occlusions (`conf <= -0.99`).
+/// Lower plane-pixel MV magnitude bound for full flat-surface confidence rescue.
+const FLAT_MV_LO: f32 = 2.0;
+
+/// Upper plane-pixel MV magnitude bound where flat-surface confidence rescue reaches zero.
+const FLAT_MV_HI: f32 = 4.0;
+
+const _: () = assert!(FLAT_MV_LO > 0.0 && FLAT_MV_LO < FLAT_MV_HI);
+
+/// `nb_valid_tile` tag for out-of-bounds warps, cuts, hard occlusions (`conf <= -0.99`),
+/// or rejected large-MV outliers (`conf <= conf_floor` and `mv_mag >= FLAT_MV_HI`).
 const VALID_NONE: u32 = 0;
 
-/// `nb_valid_tile` tag for in-bounds FB-drift pixels (`-0.99 < conf <= conf_floor`).
+/// `nb_valid_tile` tag for in-bounds small-MV FB-drift pixels
+/// (`-0.99 < conf <= conf_floor` and `mv_mag < FLAT_MV_HI`).
 const VALID_DRIFT: u32 = 1;
 
 /// `nb_valid_tile` tag for in-bounds high-confidence pixels (`conf > conf_floor`).
@@ -287,12 +297,14 @@ fn sample_catmull_rom_plane(
 }
 
 #[inline(always)]
-fn classify_validity(in_bounds_warp: bool, conf: f32, conf_floor: f32) -> u32 {
+fn classify_validity(in_bounds_warp: bool, conf: f32, conf_floor: f32, mv_mag: f32) -> u32 {
     if in_bounds_warp & (conf > CONF_HARD_OCCLUSION) {
         if conf > conf_floor {
             VALID_HIGH
-        } else {
+        } else if mv_mag < FLAT_MV_HI {
             VALID_DRIFT
+        } else {
+            VALID_NONE
         }
     } else {
         VALID_NONE
@@ -370,7 +382,7 @@ fn warp_neighbour_pixel(
     channels: u32,
     blocks_x: u32,
     blocks_y: u32,
-) -> (f32, f32, f32, f32, bool) {
+) -> (f32, f32, f32, f32, f32, bool) {
     let max_bx = (blocks_x - 1) as f32;
     let max_by = (blocks_y - 1) as f32;
     let gx = clamp_fast((fx as f32 - 1.5) * 0.25, 0.0, max_bx);
@@ -430,6 +442,7 @@ fn warp_neighbour_pixel(
         span_y,
     );
 
+    let mv_mag = fsqrt(ffma(mv_x, mv_x, mv_y * mv_y));
     let sx = fx as f32 + mv_x;
     let sy = fy as f32 + mv_y;
     let in_bounds_warp =
@@ -475,7 +488,7 @@ fn warp_neighbour_pixel(
         0.0
     };
 
-    (nb_lane0, nb_lane1, conf, f_frac, in_bounds_warp)
+    (nb_lane0, nb_lane1, conf, f_frac, mv_mag, in_bounds_warp)
 }
 
 /// Resolves per-pixel motion vector and confidence via nearest block on discontinuities or bilinear blend.
@@ -709,7 +722,7 @@ pub fn nl4d_stabilise_fir(
             let mv_base = nb_k * mv_stride;
             let conf_base = nb_k * conf_stride;
 
-            let (nb_lane0, nb_lane1, conf, f_frac, in_bounds_warp) = warp_neighbour_pixel(
+            let (nb_lane0, nb_lane1, conf, f_frac, mv_mag, in_bounds_warp) = warp_neighbour_pixel(
                 frames,
                 plane_base,
                 subpixel_mv,
@@ -728,14 +741,14 @@ pub fn nl4d_stabilise_fir(
             if channels > 1 {
                 write_unchecked(nb_raw_tile, center_tile * 2 + 1, nb_lane1);
             }
-            let center_valid = classify_validity(in_bounds_warp, conf, params.conf_floor);
+            let center_valid = classify_validity(in_bounds_warp, conf, params.conf_floor, mv_mag);
             write_unchecked(nb_valid_tile, center_tile, center_valid);
 
             if tid < FIR_HALO_TEXELS {
                 let (tx, ty) = halo_tile_coords_20(tid);
                 let hx = sclamp(wg_origin_x + tx as i32, 0, width as i32 - 1) as u32;
                 let hy = sclamp(wg_origin_y + ty as i32, 0, height as i32 - 1) as u32;
-                let (halo_l0, halo_l1, halo_conf, _, halo_in_bounds) = warp_neighbour_pixel(
+                let (halo_l0, halo_l1, halo_conf, _, halo_mv_mag, halo_in_bounds) = warp_neighbour_pixel(
                     frames,
                     plane_base,
                     subpixel_mv,
@@ -755,7 +768,7 @@ pub fn nl4d_stabilise_fir(
                 if channels > 1 {
                     write_unchecked(nb_raw_tile, halo_tile * 2 + 1, halo_l1);
                 }
-                let halo_valid = classify_validity(halo_in_bounds, halo_conf, params.conf_floor);
+                let halo_valid = classify_validity(halo_in_bounds, halo_conf, params.conf_floor, halo_mv_mag);
                 write_unchecked(nb_valid_tile, halo_tile, halo_valid);
             }
             sync_cube();
@@ -874,7 +887,8 @@ pub fn nl4d_stabilise_fir(
                 };
 
                 let w_conf = if in_bounds_warp & (conf > CONF_HARD_OCCLUSION) {
-                    fmax(w_conf_base, flat_w)
+                    let flat_mv_w = 1.0 - smoothstep(FLAT_MV_LO, FLAT_MV_HI, mv_mag);
+                    fmax(w_conf_base, flat_w * flat_mv_w)
                 } else {
                     0.0
                 };
