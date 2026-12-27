@@ -22,9 +22,13 @@ const TUNE_GLOBAL_FLAGS: &[&str] = &["clear", "force", "report", "show"];
 
 const NL4D_VISIBLE_FLAGS: &[&str] = &[
     "chroma-lambda-ht-scale",
+    "chroma-stabilize-smoothing",
+    "chroma-stabilize-strength",
     "export-avds",
     "lambda-ht-scale",
     "luma-lambda-ht-scale",
+    "luma-stabilize-smoothing",
+    "luma-stabilize-strength",
     "stabilize-smoothing",
     "stabilize-strength",
 ];

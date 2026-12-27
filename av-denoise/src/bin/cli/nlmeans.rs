@@ -278,6 +278,10 @@ impl NlmeansArgs {
             chroma_sigma_scale: None,
             luma_lambda_ht_scale: None,
             chroma_lambda_ht_scale: None,
+            luma_stabilize: None,
+            chroma_stabilize: None,
+            luma_stabilize_smoothing: None,
+            chroma_stabilize_smoothing: None,
             tuning: self.common.tuning_mode(),
             deterministic: self.common.deterministic,
         };

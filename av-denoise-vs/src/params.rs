@@ -424,6 +424,10 @@ pub fn plane_options_from(
         chroma_sigma_scale: raw.chroma_sigma_scale.map(|value| value as f32),
         luma_lambda_ht_scale: raw.luma_lambda_ht_scale.map(|value| value as f32),
         chroma_lambda_ht_scale: raw.chroma_lambda_ht_scale.map(|value| value as f32),
+        luma_stabilize: None,
+        chroma_stabilize: None,
+        luma_stabilize_smoothing: None,
+        chroma_stabilize_smoothing: None,
         tuning,
         deterministic,
     })

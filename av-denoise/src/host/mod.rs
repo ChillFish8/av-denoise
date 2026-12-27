@@ -25,6 +25,7 @@ use av_denoise_core::{
 
 pub use self::depth::{Depth, UnsupportedDepthError};
 use self::io::PlaneIo;
+pub(crate) use self::options::validate_stabilize_fields;
 pub use self::options::{Algorithm, ChannelIntent, DenoiserOptions};
 pub(crate) use self::pending::Pending;
 pub use self::timing::{PlanarTiming, PlaneTiming};
@@ -194,6 +195,8 @@ impl HostDenoiser {
             );
             return Err(DenoiserError::Other(error));
         }
+
+        options.validate_stabilize()?;
 
         let spec = options.engine_spec(width, height);
         let built = build_engine(

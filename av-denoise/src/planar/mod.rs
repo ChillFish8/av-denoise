@@ -15,6 +15,8 @@ use av_denoise_core::{
     GpuClient,
     GrainChunks,
     IndexedGrainChunks,
+    StabilizeSmoothing,
+    StabilizeStrength,
     WindowSpan,
 };
 
@@ -184,6 +186,20 @@ pub struct PlaneOptions {
     pub luma_lambda_ht_scale: Option<f32>,
     /// Chroma override for nl4d's `lambda_ht_scale`, which wins over `algorithm`'s value.
     pub chroma_lambda_ht_scale: Option<f32>,
+    /// Luma override for nl4d's `stabilize`.
+    ///
+    /// `None` inherits `nl4d.stabilize`, `Some(None)` forces luma stabilization off, and
+    /// `Some(Some(strength))` sets luma stabilization to `strength`.
+    pub luma_stabilize: Option<Option<StabilizeStrength>>,
+    /// Chroma override for nl4d's `stabilize`.
+    ///
+    /// `None` inherits `nl4d.stabilize`, `Some(None)` forces chroma stabilization off, and
+    /// `Some(Some(strength))` sets chroma stabilization to `strength`.
+    pub chroma_stabilize: Option<Option<StabilizeStrength>>,
+    /// Luma override for nl4d's `stabilize_smoothing`, replacing `nl4d.stabilize_smoothing` when set.
+    pub luma_stabilize_smoothing: Option<StabilizeSmoothing>,
+    /// Chroma override for nl4d's `stabilize_smoothing`, replacing `nl4d.stabilize_smoothing` when set.
+    pub chroma_stabilize_smoothing: Option<StabilizeSmoothing>,
     /// Whether the planes run tuned kernels.
     ///
     /// With [TuningMode::Auto], [PlanarDenoiser::tune] runs a tuning pass and rebuilds them from its
@@ -194,6 +210,18 @@ pub struct PlaneOptions {
 }
 
 impl PlaneOptions {
+    /// Validates shared and per-plane stabilization settings for active plane groups.
+    pub fn validate_stabilize(&self) -> Result<(), av_denoise_core::Error> {
+        crate::host::validate_stabilize_fields(
+            self.algorithm,
+            self.intent,
+            self.luma_stabilize,
+            self.chroma_stabilize,
+            self.luma_stabilize_smoothing,
+            self.chroma_stabilize_smoothing,
+        )
+    }
+
     /// The most frames a [PlanarDenoiser] built from these options holds before it emits one.
     pub fn max_held_frames(&self, layout: FrameLayout) -> usize {
         let spec = plane_spec(self, layout);
@@ -219,6 +247,10 @@ impl PlaneOptions {
             .maybe_chroma_sigma_scale(self.chroma_sigma_scale)
             .maybe_luma_lambda_ht_scale(self.luma_lambda_ht_scale)
             .maybe_chroma_lambda_ht_scale(self.chroma_lambda_ht_scale)
+            .maybe_luma_stabilize(self.luma_stabilize)
+            .maybe_chroma_stabilize(self.chroma_stabilize)
+            .maybe_luma_stabilize_smoothing(self.luma_stabilize_smoothing)
+            .maybe_chroma_stabilize_smoothing(self.chroma_stabilize_smoothing)
             .depth(layout.depth)
             .chroma_siting(layout.chroma_siting)
             .full_range(layout.full_range)

@@ -3,6 +3,7 @@ use av_denoise_core::{
     ChromaSiting,
     DenoisingMode,
     EngineSpec,
+    Error as CoreError,
     Geometry,
     HqParams,
     Nl4dOptions,
@@ -10,6 +11,9 @@ use av_denoise_core::{
     NlmeansAlgorithm,
     NlmeansHqOptions,
     NlmeansOptions,
+    StabilizeSmoothing,
+    StabilizeStrength,
+    validate_stabilize_options,
 };
 
 use super::Depth;
@@ -93,6 +97,20 @@ pub struct DenoiserOptions {
     pub luma_lambda_ht_scale: Option<f32>,
     /// Chroma override for nl4d's `lambda_ht_scale`, which wins over the algorithm's value.
     pub chroma_lambda_ht_scale: Option<f32>,
+    /// Luma override for nl4d's `stabilize`.
+    ///
+    /// `None` inherits `nl4d.stabilize`, `Some(None)` forces luma stabilization off, and
+    /// `Some(Some(strength))` sets luma stabilization to `strength`.
+    pub luma_stabilize: Option<Option<StabilizeStrength>>,
+    /// Chroma override for nl4d's `stabilize`.
+    ///
+    /// `None` inherits `nl4d.stabilize`, `Some(None)` forces chroma stabilization off, and
+    /// `Some(Some(strength))` sets chroma stabilization to `strength`.
+    pub chroma_stabilize: Option<Option<StabilizeStrength>>,
+    /// Luma override for nl4d's `stabilize_smoothing`, replacing `nl4d.stabilize_smoothing` when set.
+    pub luma_stabilize_smoothing: Option<StabilizeSmoothing>,
+    /// Chroma override for nl4d's `stabilize_smoothing`, replacing `nl4d.stabilize_smoothing` when set.
+    pub chroma_stabilize_smoothing: Option<StabilizeSmoothing>,
     /// The bit depth of the wire bytes going in and coming out.
     #[builder(default = Depth::Eight)]
     pub depth: Depth,
@@ -113,6 +131,18 @@ pub struct DenoiserOptions {
 }
 
 impl DenoiserOptions {
+    /// Validates shared and per-plane stabilization settings for active plane groups.
+    pub fn validate_stabilize(&self) -> Result<(), CoreError> {
+        validate_stabilize_fields(
+            self.algorithm,
+            self.intent,
+            self.luma_stabilize,
+            self.chroma_stabilize,
+            self.luma_stabilize_smoothing,
+            self.chroma_stabilize_smoothing,
+        )
+    }
+
     /// The temporal radius `mode` asks for.
     pub(crate) fn temporal_radius(&self) -> u32 {
         match self.mode {
@@ -209,24 +239,114 @@ impl DenoiserOptions {
         NlmeansAlgorithm::Hq(options)
     }
 
-    /// `nl4d` with this run's temporal radius and the `lambda_ht` and scale overrides of `group`.
+    /// `nl4d` with this run's temporal radius and the `lambda_ht`, scale, and stabilize overrides
+    /// of `group`.
     ///
     /// An unset `lambda_ht` stays `None`, so the engine resolves it to the plane's own default.
-    /// Grain data and stabilisation settings reach both plane groups.
+    /// Grain data reaches both plane groups.
     fn plane_nl4d(&self, nl4d: Nl4dOptions, group: PlaneGroup) -> Nl4dOptions {
         let plane_lambda_ht = Self::per_plane(group, self.luma_lambda_ht, self.chroma_lambda_ht);
         let plane_sigma_scale = Self::per_plane(group, self.luma_sigma_scale, self.chroma_sigma_scale);
         let plane_lambda_ht_scale =
             Self::per_plane(group, self.luma_lambda_ht_scale, self.chroma_lambda_ht_scale);
+        let plane_stabilize_override = Self::per_plane(group, self.luma_stabilize, self.chroma_stabilize);
+        let plane_smoothing_override = Self::per_plane(
+            group,
+            self.luma_stabilize_smoothing,
+            self.chroma_stabilize_smoothing,
+        );
+        let (stabilize, stabilize_smoothing) = resolve_plane_stabilize(
+            nl4d.stabilize,
+            nl4d.stabilize_smoothing,
+            plane_stabilize_override,
+            plane_smoothing_override,
+        );
 
         Nl4dOptions {
             temporal_radius: self.temporal_radius(),
             lambda_ht: plane_lambda_ht.or(nl4d.lambda_ht),
             sigma_scale: plane_sigma_scale.unwrap_or(nl4d.sigma_scale),
             lambda_ht_scale: plane_lambda_ht_scale.unwrap_or(nl4d.lambda_ht_scale),
+            stabilize,
+            stabilize_smoothing,
             ..nl4d
         }
     }
+}
+
+/// Resolves one plane group's effective `(stabilize, stabilize_smoothing)` from shared settings and
+/// optional per-plane overrides.
+fn resolve_plane_stabilize(
+    shared_stabilize: Option<StabilizeStrength>,
+    shared_smoothing: StabilizeSmoothing,
+    plane_stabilize_override: Option<Option<StabilizeStrength>>,
+    plane_smoothing_override: Option<StabilizeSmoothing>,
+) -> (Option<StabilizeStrength>, StabilizeSmoothing) {
+    let stabilize = plane_stabilize_override.unwrap_or(shared_stabilize);
+    let smoothing = match (plane_smoothing_override, stabilize) {
+        (Some(explicit), _) => explicit,
+        (None, Some(_)) => shared_smoothing,
+        (None, None) => StabilizeSmoothing::OFF,
+    };
+
+    (stabilize, smoothing)
+}
+
+/// Validates shared and per-plane stabilization fields for active plane groups.
+pub(crate) fn validate_stabilize_fields(
+    algorithm: Algorithm,
+    intent: ChannelIntent,
+    luma_stabilize: Option<Option<StabilizeStrength>>,
+    chroma_stabilize: Option<Option<StabilizeStrength>>,
+    luma_stabilize_smoothing: Option<StabilizeSmoothing>,
+    chroma_stabilize_smoothing: Option<StabilizeSmoothing>,
+) -> Result<(), CoreError> {
+    let Algorithm::Nl4d(nl4d) = algorithm else {
+        return Ok(());
+    };
+
+    let mut any_active_stabilised = false;
+    let active_planes = [
+        (
+            intent.cleans_luma(),
+            "luma",
+            luma_stabilize,
+            luma_stabilize_smoothing,
+        ),
+        (
+            intent.cleans_chroma(),
+            "chroma",
+            chroma_stabilize,
+            chroma_stabilize_smoothing,
+        ),
+    ];
+
+    for (active, plane, plane_stabilize, plane_smoothing) in active_planes {
+        if !active {
+            continue;
+        }
+
+        let (eff_stabilize, eff_smoothing) = resolve_plane_stabilize(
+            nl4d.stabilize,
+            nl4d.stabilize_smoothing,
+            plane_stabilize,
+            plane_smoothing,
+        );
+
+        if eff_stabilize.is_some() {
+            any_active_stabilised = true;
+        } else if eff_smoothing.is_enabled() {
+            let message =
+                format!("{plane}_stabilize_smoothing requires {plane} stabilize_strength to be enabled");
+            return Err(CoreError::InvalidOptions(message));
+        }
+    }
+
+    if nl4d.stabilize_smoothing.is_enabled() && !any_active_stabilised {
+        validate_stabilize_options(None, nl4d.stabilize_smoothing)?;
+    }
+
+    Ok(())
 }
 
 /// Replaces `nlm`'s strength with the per-plane override, when there is one.

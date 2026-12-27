@@ -1,5 +1,7 @@
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_stabilize;
 
 use std::path::PathBuf;
 
@@ -13,7 +15,6 @@ use av_denoise::{
     StabilizeStrength,
     parse_stabilize_smoothing,
     parse_stabilize_strength,
-    validate_stabilize_options,
 };
 
 use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
@@ -233,6 +234,56 @@ pub struct Nl4dArgs {
         value_parser = parse_cli_stabilize_smoothing,
     )]
     pub stabilize_smoothing: Option<StabilizeSmoothing>,
+
+    /// `--stabilize-strength` override for the luma plane only.
+    ///
+    /// Accepts `off`, an integer from `1` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). Falls back to
+    /// `--stabilize-strength` when not set. Ignored when luma is not being denoised.
+    #[arg(
+        long,
+        alias = "luma-stabilise-strength",
+        value_name = "LEVEL",
+        value_parser = parse_cli_stabilize_strength,
+    )]
+    pub luma_stabilize_strength: Option<CliStabilizeStrength>,
+
+    /// `--stabilize-strength` override for the colour planes only.
+    ///
+    /// Accepts `off`, an integer from `1` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). Falls back to
+    /// `--stabilize-strength` when not set. Ignored when chroma is not being denoised.
+    #[arg(
+        long,
+        alias = "chroma-stabilise-strength",
+        value_name = "LEVEL",
+        value_parser = parse_cli_stabilize_strength,
+    )]
+    pub chroma_stabilize_strength: Option<CliStabilizeStrength>,
+
+    /// `--stabilize-smoothing` override (`0..=10`) for the luma plane only.
+    ///
+    /// Replaces `--stabilize-smoothing` for luma when set. Requires luma stabilization to be
+    /// enabled when set to `1..=10`. Ignored when luma is not being denoised.
+    #[arg(
+        long,
+        alias = "luma-stabilise-smoothing",
+        value_name = "LEVEL",
+        value_parser = parse_cli_stabilize_smoothing,
+    )]
+    pub luma_stabilize_smoothing: Option<StabilizeSmoothing>,
+
+    /// `--stabilize-smoothing` override (`0..=10`) for the colour planes only.
+    ///
+    /// Replaces `--stabilize-smoothing` for chroma when set. Requires chroma stabilization to be
+    /// enabled when set to `1..=10`. Ignored when chroma is not being denoised.
+    #[arg(
+        long,
+        alias = "chroma-stabilise-smoothing",
+        value_name = "LEVEL",
+        value_parser = parse_cli_stabilize_smoothing,
+    )]
+    pub chroma_stabilize_smoothing: Option<StabilizeSmoothing>,
 }
 
 impl Nl4dArgs {
@@ -300,7 +351,6 @@ impl Nl4dArgs {
         let spatial_radius = self.spatial_radius.unwrap_or(defaults.spatial_radius);
         let stabilize = self.stabilize_strength.and_then(|value| value.0);
         let stabilize_smoothing = self.stabilize_smoothing.unwrap_or(defaults.stabilize_smoothing);
-        validate_stabilize_options(stabilize, stabilize_smoothing)?;
 
         let nl4d_options = Nl4dOptions {
             temporal_radius,
@@ -338,9 +388,15 @@ impl Nl4dArgs {
             chroma_sigma_scale: self.chroma_sigma_scale,
             luma_lambda_ht_scale: self.luma_lambda_ht_scale,
             chroma_lambda_ht_scale: self.chroma_lambda_ht_scale,
+            luma_stabilize: self.luma_stabilize_strength.map(|value| value.0),
+            chroma_stabilize: self.chroma_stabilize_strength.map(|value| value.0),
+            luma_stabilize_smoothing: self.luma_stabilize_smoothing,
+            chroma_stabilize_smoothing: self.chroma_stabilize_smoothing,
             tuning: self.common.tuning_mode(),
             deterministic: self.common.deterministic,
         };
+
+        planes.validate_stabilize()?;
 
         Ok(RunOptions {
             planes,
@@ -358,11 +414,27 @@ impl Nl4dArgs {
             ("--chroma-lambda-ht", self.chroma_lambda_ht.is_some()),
             ("--chroma-lambda-ht-scale", self.chroma_lambda_ht_scale.is_some()),
             ("--chroma-sigma-scale", self.chroma_sigma_scale.is_some()),
+            (
+                "--chroma-stabilize-strength",
+                self.chroma_stabilize_strength.is_some(),
+            ),
+            (
+                "--chroma-stabilize-smoothing",
+                self.chroma_stabilize_smoothing.is_some(),
+            ),
         ];
         let luma_flags = [
             ("--luma-lambda-ht", self.luma_lambda_ht.is_some()),
             ("--luma-lambda-ht-scale", self.luma_lambda_ht_scale.is_some()),
             ("--luma-sigma-scale", self.luma_sigma_scale.is_some()),
+            (
+                "--luma-stabilize-strength",
+                self.luma_stabilize_strength.is_some(),
+            ),
+            (
+                "--luma-stabilize-smoothing",
+                self.luma_stabilize_smoothing.is_some(),
+            ),
         ];
 
         let (dead_flags, plane) = match intent {
