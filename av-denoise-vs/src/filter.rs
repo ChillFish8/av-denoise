@@ -1,17 +1,22 @@
+use std::path::PathBuf;
+
 use anyhow::{Error, Result, anyhow, bail};
 use av_denoise::tune::tuning_mode_from_env;
-use av_denoise::{FrameLayout, Planes};
+use av_denoise::{ChromaSiting, FrameLayout, Planes};
 use vapoursynth::core::CoreRef;
 use vapoursynth::plugins::{Filter, FrameContext};
 use vapoursynth::prelude::{API, FrameRef, FrameRefMut, Node, Property};
 use vapoursynth::video_info::{Resolution, VideoInfo};
 
+use crate::avds::AvdsConfig;
 use crate::driver::{ClipShape, StreamDriver};
 use crate::frames::{pack_plane, unpack_plane_into};
 use crate::params::{
     AlgorithmKind,
     RawFormat,
     RawParams,
+    avds_meta_from_clip,
+    chroma_siting_from_prop,
     full_range_from_props,
     layout_from_format,
     plane_options_from,
@@ -62,10 +67,24 @@ impl<'core> Denoise<'core> {
         };
 
         let mut layout = layout_from_format(raw_format, width, height)?;
-        layout.full_range = first_frame_is_full_range(&source)?;
+        let (full_range, chroma_siting) = first_frame_props(&source)?;
+        layout.full_range = full_range;
+        layout.chroma_siting = chroma_siting;
 
         let mut plane_options = plane_options_from(raw, algorithm_kind)?;
         plane_options.tuning = tuning_mode_from_env(plane_options.tuning);
+
+        let avds_config = raw
+            .avds
+            .as_ref()
+            .map(|path| -> Result<AvdsConfig, Error> {
+                let meta = avds_meta_from_clip(layout, plane_options.intent, info.framerate)?;
+                Ok(AvdsConfig {
+                    path: PathBuf::from(path),
+                    meta,
+                })
+            })
+            .transpose()?;
 
         let core_info = core.info();
         let shape = ClipShape {
@@ -73,7 +92,7 @@ impl<'core> Denoise<'core> {
             frames: info.num_frames,
             threads: core_info.num_threads,
         };
-        let driver = StreamDriver::new(&plane_options, shape)?;
+        let driver = StreamDriver::new_with_avds(&plane_options, shape, avds_config)?;
 
         Ok(Self {
             source,
@@ -119,16 +138,20 @@ impl<'core> Denoise<'core> {
     }
 }
 
-/// Whether the first frame of `source` is tagged as full range.
-fn first_frame_is_full_range(source: &Node) -> Result<bool, Error> {
+/// Reads colour range and chroma siting from the first frame of `source`.
+fn first_frame_props(source: &Node) -> Result<(bool, ChromaSiting), Error> {
     let frame = source
         .get_frame(0)
-        .map_err(|error| anyhow!("couldn't read the range of source frame 0: {error}"))?;
+        .map_err(|error| anyhow!("couldn't read properties of source frame 0: {error}"))?;
     let props = frame.props();
     let range = props.get_int("_Range").ok();
     let color_range = props.get_int("_ColorRange").ok();
+    let chroma_location = props.get_int("_ChromaLocation").ok();
 
-    Ok(full_range_from_props(range, color_range))
+    let full_range = full_range_from_props(range, color_range);
+    let chroma_siting = chroma_siting_from_prop(chroma_location);
+
+    Ok((full_range, chroma_siting))
 }
 
 /// Packs one source frame's three planes into a [Planes], dropping each plane's row padding.

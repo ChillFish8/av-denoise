@@ -294,6 +294,7 @@ version = "0.7.0-alpha6"
 dependencies = [
  "anyhow",
  "av-denoise",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "vapoursynth",

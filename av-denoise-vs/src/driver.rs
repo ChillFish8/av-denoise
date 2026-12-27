@@ -13,8 +13,12 @@ use av_denoise::{
     push_needs_retry,
 };
 
+use crate::avds::{AvdsCollector, AvdsConfig};
 use crate::frames::clipped_window_range;
 use crate::stream::{OutputBuffer, Outstanding, Plan, Step, StreamGeometry, StreamPlanner, lookback_for};
+
+/// How many emitted frames to accumulate before draining GPU grain chunks to disk.
+const AVDS_DRAIN_INTERVAL: usize = 96;
 
 /// The running pipeline, the planner tracking it, and the outputs no request has taken yet.
 struct State {
@@ -23,6 +27,10 @@ struct State {
     buffer: OutputBuffer<Planes>,
     /// Set when this configuration has no stored tuning result, so the first request tunes.
     tuning_pending: bool,
+    avds: Option<AvdsCollector>,
+    stream_origin: Option<usize>,
+    stream_valid_from: usize,
+    emitted_since_drain: usize,
 }
 
 /// The shape of the clip a [StreamDriver] renders.
@@ -49,6 +57,20 @@ pub struct StreamDriver {
 impl StreamDriver {
     /// Builds the denoiser `options` describe for a clip of `shape`.
     pub fn new(options: &PlaneOptions, shape: ClipShape) -> Result<Self, Error> {
+        Self::new_with_avds(options, shape, None)
+    }
+
+    /// Builds the denoiser `options` describe for a clip of `shape`, optionally exporting grain
+    /// measurements to `avds`.
+    pub fn new_with_avds(
+        options: &PlaneOptions,
+        shape: ClipShape,
+        avds: Option<AvdsConfig>,
+    ) -> Result<Self, Error> {
+        let avds = avds
+            .map(|config| AvdsCollector::new(&config.path, &config.meta, shape.frames))
+            .transpose()?;
+
         let settled_tuning = options.tuning.after_tuning();
         let settled_options = PlaneOptions {
             tuning: settled_tuning,
@@ -82,6 +104,10 @@ impl StreamDriver {
             planner,
             buffer: OutputBuffer::new(),
             tuning_pending,
+            avds,
+            stream_origin: None,
+            stream_valid_from: 0,
+            emitted_since_drain: 0,
         };
 
         Ok(Self {
@@ -115,7 +141,7 @@ impl StreamDriver {
 
         let result = self.render_locked(&mut state, n, &fetch);
         if result.is_err() {
-            state.planner.kill();
+            handle_render_error(&mut state);
         }
 
         result
@@ -130,6 +156,8 @@ impl StreamDriver {
         if state.tuning_pending {
             let tuned = self.tune_on(state, n, fetch);
             state.planner.kill();
+            state.stream_origin = None;
+            state.emitted_since_drain = 0;
             tuned?;
         }
 
@@ -159,6 +187,8 @@ impl StreamDriver {
 
         let capacity = self.geometry.buffer_capacity();
         state.buffer.evict_to(capacity);
+
+        finish_served_frame(state, n)?;
 
         Ok(denoised)
     }
@@ -213,6 +243,11 @@ impl StreamDriver {
         start: usize,
         fetch: &impl Fn(usize) -> Result<Planes, Error>,
     ) -> Result<(), Error> {
+        if state.stream_origin.is_some() {
+            drain_or_discard_avds(state)?;
+            state.stream_origin = None;
+        }
+
         let span = self.geometry.span;
         let last_frame = self.geometry.last_frame;
 
@@ -228,6 +263,9 @@ impl StreamDriver {
             let denoised = state.denoiser.reseed(&window)?;
             state.buffer.insert(start, denoised);
             state.planner.reseeded(start);
+            state.stream_origin = Some(first_index);
+            state.stream_valid_from = start;
+            state.emitted_since_drain += 1;
             return Ok(());
         }
 
@@ -244,6 +282,16 @@ impl StreamDriver {
         }
 
         state.planner.reseeded(start);
+        state.stream_origin = Some(first_index);
+        state.stream_valid_from = if at_clip_start { 0 } else { start };
+
+        if at_clip_end {
+            drain_or_discard_avds(state)?;
+            state.stream_origin = None;
+        } else {
+            state.emitted_since_drain += 1;
+        }
+
         Ok(())
     }
 
@@ -316,6 +364,7 @@ fn receive_output(state: &mut State, index: usize) -> Result<(), Error> {
     let received = state.denoiser.recv()?;
     let denoised = received.ok_or_else(|| anyhow!("the stream yielded nothing for output {index}"))?;
     state.buffer.insert(index, denoised);
+    state.emitted_since_drain += 1;
     Ok(())
 }
 
@@ -337,5 +386,76 @@ fn flush_into_buffer(state: &mut State) -> Result<(), Error> {
         state.buffer.insert(index, denoised);
     }
 
+    drain_or_discard_avds(state)?;
+    state.stream_origin = None;
+
     Ok(())
+}
+
+fn drain_or_discard_avds(state: &mut State) -> Result<(), Error> {
+    let Some(avds) = state.avds.as_mut() else {
+        state.emitted_since_drain = 0;
+        return Ok(());
+    };
+
+    if avds.is_active() {
+        if let Some(origin) = state.stream_origin {
+            let chunks = state.denoiser.drain_indexed_grain_chunks()?;
+            avds.record_chunks(origin, state.stream_valid_from, chunks)?;
+        } else {
+            state.denoiser.discard_grain_chunks();
+        }
+    } else {
+        state.denoiser.discard_grain_chunks();
+    }
+
+    state.emitted_since_drain = 0;
+    Ok(())
+}
+
+fn finish_served_frame(state: &mut State, frame: usize) -> Result<(), Error> {
+    let Some(avds) = state.avds.as_mut() else {
+        return Ok(());
+    };
+
+    avds.mark_served(frame);
+
+    if avds.is_active() {
+        let need_final_drain = avds.all_served() && !avds.all_measured();
+        let need_periodic_drain =
+            state.stream_origin.is_some() && state.emitted_since_drain >= AVDS_DRAIN_INTERVAL;
+
+        if need_final_drain || need_periodic_drain {
+            drain_or_discard_avds(state)?;
+        }
+
+        let avds = state.avds.as_mut().expect("avds collector present");
+        if avds.is_ready_to_finalize() {
+            avds.finalize()?;
+        } else if avds.all_served() {
+            avds.abort();
+            bail!("avds export could not complete because grain measurements were lost for served frames");
+        }
+    } else if state.emitted_since_drain >= AVDS_DRAIN_INTERVAL {
+        drain_or_discard_avds(state)?;
+    }
+
+    Ok(())
+}
+
+fn handle_render_error(state: &mut State) {
+    let active_avds = state.avds.as_ref().is_some_and(AvdsCollector::is_active);
+    if active_avds && state.stream_origin.is_some() {
+        if let Err(error) = drain_or_discard_avds(state) {
+            tracing::warn!(%error, "unable to rescue grain chunks after render error");
+            state.denoiser.discard_grain_chunks();
+            state.buffer.clear();
+        }
+    } else {
+        state.denoiser.discard_grain_chunks();
+    }
+
+    state.planner.kill();
+    state.stream_origin = None;
+    state.emitted_since_drain = 0;
 }

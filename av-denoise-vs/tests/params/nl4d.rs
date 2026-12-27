@@ -1,5 +1,26 @@
-use av_denoise::{DenoisingMode, Nl4dOptions, Preset, StabilizeStrength, nlmeans_temporal_radius_for};
-use av_denoise_vs::params::{AlgorithmKind, RawParams, plane_options_from};
+use av_denoise::avds::PlanesMeasured;
+use av_denoise::{
+    ChannelIntent,
+    ChromaLayout,
+    ChromaSiting,
+    DenoisingMode,
+    Depth,
+    FrameLayout,
+    Nl4dOptions,
+    Preset,
+    StabilizeStrength,
+    Subsampling,
+    nlmeans_temporal_radius_for,
+};
+use av_denoise_vs::params::{
+    AlgorithmKind,
+    RawParams,
+    avds_meta_from_clip,
+    chroma_siting_from_prop,
+    plane_options_from,
+};
+use vapoursynth::prelude::Property;
+use vapoursynth::video_info::Framerate;
 
 #[test]
 fn nl4d_resolves_the_library_defaults() {
@@ -422,4 +443,170 @@ fn stabilize_strength_is_rejected_for_nlmeans_and_nlmeans_hq() {
             );
         }
     }
+}
+
+// --- avds ---
+
+#[test]
+fn avds_enables_grain_data_on_nl4d_and_unset_leaves_it_false() {
+    let unset = RawParams::default();
+    let opts_unset = plane_options_from(&unset, AlgorithmKind::Nl4d).unwrap();
+    match opts_unset.algorithm {
+        av_denoise::Algorithm::Nl4d(nl4d) => assert!(!nl4d.grain_data),
+        other => panic!("expected Nl4d, got {other:?}"),
+    }
+
+    let set = RawParams {
+        avds: Some("out.avds".to_string()),
+        ..RawParams::default()
+    };
+    let opts_set = plane_options_from(&set, AlgorithmKind::Nl4d).unwrap();
+    match opts_set.algorithm {
+        av_denoise::Algorithm::Nl4d(nl4d) => assert!(nl4d.grain_data),
+        other => panic!("expected Nl4d, got {other:?}"),
+    }
+}
+
+#[test]
+fn avds_is_rejected_for_nlmeans_and_nlmeans_hq() {
+    let raw = RawParams {
+        avds: Some("out.avds".to_string()),
+        ..RawParams::default()
+    };
+
+    for kind in [AlgorithmKind::Nlmeans, AlgorithmKind::NlmeansHq] {
+        let err = plane_options_from(&raw, kind).unwrap_err().to_string();
+        assert!(
+            err.contains("avds"),
+            "{kind:?}: error should name avds, got {err}"
+        );
+    }
+}
+
+#[test]
+fn avds_is_rejected_with_chroma_channel_mode_and_accepted_with_luma_and_lumachroma() {
+    let chroma = RawParams {
+        avds: Some("out.avds".to_string()),
+        channel_mode: Some("chroma".to_string()),
+        ..RawParams::default()
+    };
+    let err = plane_options_from(&chroma, AlgorithmKind::Nl4d)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("chroma"), "got {err}");
+
+    for mode in ["luma", "lumachroma"] {
+        let raw = RawParams {
+            avds: Some("out.avds".to_string()),
+            channel_mode: Some(mode.to_string()),
+            sigma: Some(0.02),
+            stabilize_strength: Some("medium".to_string()),
+            ..RawParams::default()
+        };
+        let opts = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap();
+        match opts.algorithm {
+            av_denoise::Algorithm::Nl4d(nl4d) => {
+                assert!(nl4d.grain_data, "mode={mode}");
+                assert_eq!(nl4d.sigma, Some(0.02), "mode={mode}");
+                assert_eq!(nl4d.stabilize, Some(StabilizeStrength::MEDIUM), "mode={mode}");
+            },
+            other => panic!("expected Nl4d, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn chroma_siting_from_prop_maps_vapoursynth_codes() {
+    assert_eq!(chroma_siting_from_prop(Some(0)), ChromaSiting::Left);
+    assert_eq!(chroma_siting_from_prop(Some(1)), ChromaSiting::Center);
+    assert_eq!(chroma_siting_from_prop(Some(2)), ChromaSiting::TopLeft);
+    for code in [Some(3), Some(4), Some(5), Some(-1), None] {
+        assert_eq!(
+            chroma_siting_from_prop(code),
+            ChromaSiting::Unknown,
+            "code={code:?}"
+        );
+    }
+}
+
+#[test]
+fn avds_meta_from_clip_populates_fields_and_rejects_vfr() {
+    let base_layout = FrameLayout {
+        width: 1920,
+        height: 1080,
+        subsampling: Subsampling::Yuv420,
+        depth: Depth::Ten,
+        chroma_siting: ChromaSiting::Left,
+        full_range: false,
+    };
+    let fps = Property::Constant(Framerate {
+        numerator: 24000,
+        denominator: 1001,
+    });
+
+    let meta = avds_meta_from_clip(base_layout, ChannelIntent::LumaChroma, fps).unwrap();
+    assert_eq!(
+        meta.writer,
+        format!("av-denoise-vs {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(meta.frame_rate, (24000, 1001));
+    assert_eq!(meta.width, 1920);
+    assert_eq!(meta.height, 1080);
+    assert_eq!(meta.bit_depth, Some(10));
+    assert_eq!(meta.subsampling, ChromaLayout::Yuv420);
+    assert_eq!(meta.chroma_siting, ChromaSiting::Left);
+    assert_eq!(meta.frames, 0);
+    assert_eq!(meta.planes_measured, PlanesMeasured::LumaChroma);
+
+    let float_layout = FrameLayout {
+        depth: Depth::Float,
+        subsampling: Subsampling::Yuv444,
+        ..base_layout
+    };
+    let luma_meta = avds_meta_from_clip(float_layout, ChannelIntent::Luma, fps).unwrap();
+    assert_eq!(luma_meta.bit_depth, None);
+    assert_eq!(luma_meta.subsampling, ChromaLayout::Yuv444);
+    assert_eq!(luma_meta.planes_measured, PlanesMeasured::Luma);
+
+    for (depth, expected) in [
+        (Depth::Eight, Some(8)),
+        (Depth::Ten, Some(10)),
+        (Depth::Twelve, Some(12)),
+        (Depth::Sixteen, Some(16)),
+        (Depth::Float, None),
+    ] {
+        let layout = FrameLayout { depth, ..base_layout };
+        let got = avds_meta_from_clip(layout, ChannelIntent::Luma, fps).unwrap();
+        assert_eq!(got.bit_depth, expected, "depth={depth:?}");
+    }
+
+    let vfr_err = avds_meta_from_clip(base_layout, ChannelIntent::LumaChroma, Property::Variable)
+        .unwrap_err()
+        .to_string();
+    assert!(vfr_err.contains("constant frame rate"), "got {vfr_err}");
+
+    for bad_fps in [
+        Framerate {
+            numerator: 0,
+            denominator: 1,
+        },
+        Framerate {
+            numerator: 24,
+            denominator: 0,
+        },
+    ] {
+        let err = avds_meta_from_clip(
+            base_layout,
+            ChannelIntent::LumaChroma,
+            Property::Constant(bad_fps),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("constant frame rate"), "got {err}");
+    }
+
+    let chroma_err = avds_meta_from_clip(base_layout, ChannelIntent::Chroma, fps)
+        .unwrap_err()
+        .to_string();
+    assert!(chroma_err.contains("chroma"), "got {chroma_err}");
 }

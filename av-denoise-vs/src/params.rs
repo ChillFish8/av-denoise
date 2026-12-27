@@ -1,4 +1,5 @@
 use av_denoise::accelerate::{Accelerator, get_default_accelerators};
+use av_denoise::avds::{AvdsMeta, PlanesMeasured};
 use av_denoise::{
     Algorithm,
     ChannelIntent,
@@ -23,6 +24,8 @@ use av_denoise::{
     parse_stabilize_strength,
 };
 use vapoursynth::format::{ColorFamily, SampleType};
+use vapoursynth::prelude::Property;
+use vapoursynth::video_info::Framerate;
 
 /// The format fields [layout_from_format] reads.
 ///
@@ -103,6 +106,62 @@ pub fn full_range_from_props(range: Option<i64>, color_range: Option<i64>) -> bo
     }
 }
 
+/// Maps VapourSynth's 0-based `_ChromaLocation` frame property to [ChromaSiting].
+///
+/// VapourSynth uses `0 = left`, `1 = center`, `2 = top_left` (`VSChromaLocation`), unlike FFmpeg's
+/// 1-based `AVChromaLocation`.
+pub fn chroma_siting_from_prop(chroma_location: Option<i64>) -> ChromaSiting {
+    match chroma_location {
+        Some(0) => ChromaSiting::Left,
+        Some(1) => ChromaSiting::Center,
+        Some(2) => ChromaSiting::TopLeft,
+        _ => ChromaSiting::Unknown,
+    }
+}
+
+/// Builds [AvdsMeta] from a clip's layout, channel intent, and VapourSynth framerate.
+pub fn avds_meta_from_clip(
+    layout: FrameLayout,
+    intent: ChannelIntent,
+    framerate: Property<Framerate>,
+) -> Result<AvdsMeta, anyhow::Error> {
+    let frame_rate = match framerate {
+        Property::Constant(fps) if fps.numerator > 0 && fps.denominator > 0 => {
+            (fps.numerator, fps.denominator)
+        },
+        _ => {
+            anyhow::bail!(
+                "avds export requires a constant frame rate clip; set a constant fps with AssumeFPS first"
+            );
+        },
+    };
+
+    let planes_measured = match intent {
+        ChannelIntent::Luma => PlanesMeasured::Luma,
+        ChannelIntent::LumaChroma => PlanesMeasured::LumaChroma,
+        ChannelIntent::Chroma => {
+            anyhow::bail!("avds measures luma grain, so it cannot be used with channel_mode=\"chroma\"");
+        },
+    };
+
+    let bit_depth = match layout.depth {
+        Depth::Float => None,
+        depth => Some(depth.bits() as u32),
+    };
+
+    Ok(AvdsMeta {
+        writer: format!("av-denoise-vs {}", env!("CARGO_PKG_VERSION")),
+        frame_rate,
+        width: layout.width,
+        height: layout.height,
+        bit_depth,
+        subsampling: layout.subsampling.chroma_layout(),
+        chroma_siting: layout.chroma_siting,
+        frames: 0,
+        planes_measured,
+    })
+}
+
 /// Which denoising algorithm a filter function runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlgorithmKind {
@@ -155,6 +214,7 @@ pub struct RawParams {
     pub luma_lambda_ht_scale: Option<f64>,
     pub chroma_lambda_ht_scale: Option<f64>,
     pub stabilize_strength: Option<String>,
+    pub avds: Option<String>,
 }
 
 fn nonnegative(value: i64, field: &str) -> Result<u32, anyhow::Error> {
@@ -205,6 +265,7 @@ fn reject_mismatched_params(raw: &RawParams, algorithm_kind: AlgorithmKind) -> R
         ("frame_spectrum", raw.frame_spectrum.is_some()),
         ("pooled_threshold", raw.pooled_threshold.is_some()),
         ("stabilize_strength", raw.stabilize_strength.is_some()),
+        ("avds", raw.avds.is_some()),
     ];
 
     match algorithm_kind {
@@ -289,6 +350,10 @@ pub fn plane_options_from(
 
     reject_mismatched_params(raw, algorithm_kind)?;
     reject_unused_plane_params(raw, intent)?;
+
+    if raw.avds.is_some() && intent == ChannelIntent::Chroma {
+        anyhow::bail!("avds measures luma grain, so it cannot be used with channel_mode=\"chroma\"");
+    }
 
     let device = match &raw.device {
         None => Device::default(),
@@ -452,6 +517,7 @@ fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
             None => Nl4dOptions::default().pooled_threshold,
         },
         stabilize,
+        grain_data: raw.avds.is_some(),
         ..Nl4dOptions::default()
     };
 
