@@ -82,6 +82,7 @@ noticeable amount of loss. You should always start with the default before looki
 
 {% <collapse title="Lambda HT Scale"> %}
 _Defaults to `1.0`_<br/>
+_Supports values between `0.1` and `10.0`._<br/>
 _Supports independent luma/chroma adjustment._
 
 This adjusts the Hard Threshold (HT) scaling, it acts as a multiplier on the calibrated absolute value, raising the
@@ -129,10 +130,10 @@ clip = vsavd.Nl4d(
 
 {% <collapse title="Stabilize Strength"> %}
 _Defaults to `off`_<br/>
-_Supports values `0` to `10` or named values `off`, `verylow`, `low`, `medium`, `high`, `veryhigh`_<br/>
+_Supports `off`, integers `1` to `10`, or named aliases `verylow` (`2`), `low` (`4`), `medium` (`6`), `high` (`8`), `veryhigh` (`10`)._<br/>
 _Supports independent luma/chroma adjustment._
 
-When set to a value other than `off` or `0`, this applies a post-denoise step that slows down the rate of change
+When set to a value other than `off`, this applies a post-denoise step that slows down the rate of change
 of any leftover grain in the output and "stabilizes" it. The higher the strength the more aggressive that stabilization is. 
 
 Enabling and raising the strength can be useful if you intend to later encode the denoised source as it will
@@ -175,11 +176,11 @@ clip = vsavd.Nl4d(
 
 {% <collapse title="Stabilize Smoothing"> %}
 _Defaults to `off`_<br/>
-_Supports values `0` to `10` or named values `off`, `verylow`, `low`, `medium`, `high`, `veryhigh`_<br/>
-_Supports independent luma/chroma adjustment._
+_Supports `off`, integers `0` to `10`, or named aliases `verylow` (`2`), `low` (`4`), `medium` (`6`), `high` (`8`), `veryhigh` (`10`)._<br/>
+_Supports independent luma/chroma adjustment. Requires stabilization strength to be enabled on that plane._
 
 When set to a value other than `off` or `0` along with the [stabilize strength parameter](#stabilize-strength)
-also set to something other than `off` or `0`. This parameter adjusts how much smoothing the stabilization system
+also set to something other than `off`. This parameter adjusts how much smoothing the stabilization system
 is allowed to do to the image in order to clean up residual noise.
 
 This is very useful for live action video where heavier film grain typically has a left over residual amount of grain
@@ -285,7 +286,8 @@ defaults first, then adjust the preset, noise scale, or temporal window if neede
 
 {% <collapse title="Preset" id="nlmeans-hq-preset"> %}
 _Defaults to `base`_<br/>
-_Supports `veryfast`, `fast`, `base`, `slow`, `veryslow`._
+_Supports `veryfast`, `fast`, `base`, `slow`, `veryslow`._<br/>
+_Environment variable: `AVD_PRESET`_
 
 Sets the speed vs. quality tradeoff by choosing both the temporal radius and spatial search radius together. Explicit
 `--temporal-radius` or `--search-radius` flags override whatever the preset selects.
@@ -315,7 +317,8 @@ clip = vsavd.NlmHQ(clip, preset="slow")
 
 {% <collapse title="Sigma Scale"> %}
 _Defaults to `1.0`_<br/>
-_Supports independent luma/chroma adjustment._
+_Supports values greater than `0`._<br/>
+_Supports independent luma/chroma adjustment. Ignored when `sigma` is pinned._
 
 This acts as a multiplier on the automatically measured per-scene noise level. Because the noise estimate drives both
 the patch weighting and the patch-distance noise floor, adjusting `sigma-scale` is the primary way to control how
@@ -497,7 +500,8 @@ usually adjust its preset, strength, and temporal radius to match your source.
 
 {% <collapse title="Preset" id="nlmeans-preset"> %}
 _Defaults to `base`_<br/>
-_Supports `veryfast`, `fast`, `base`, `slow`, `veryslow`._
+_Supports `veryfast`, `fast`, `base`, `slow`, `veryslow`._<br/>
+_Environment variable: `AVD_PRESET`_
 
 Sets the speed vs. quality tradeoff by choosing both the temporal radius and spatial search radius together. Explicit
 `--temporal-radius` or `--search-radius` flags override whatever the preset selects.
