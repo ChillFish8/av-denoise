@@ -341,12 +341,12 @@ jobs:
           set -euo pipefail
           echo "version=$(cargo-xwin --version | tr ' ' '-')" >> "${GITHUB_OUTPUT}"
 
-      - name: Cache Windows SDK and MSVC CRT
-        uses: actions/cache@v4
+      - name: Restore Windows SDK and MSVC CRT
+        id: xwin-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/cargo-xwin
           key: xwin-linux-x86_64-${{ steps.xwin-version.outputs.version }}
-          save-always: true
 
       # The VS plugin has a `#[cfg(windows)]` block that the Linux clippy job
       # never compiles. `cargo check` needs no linker, so this catches a broken
@@ -355,6 +355,13 @@ jobs:
         env:
           XWIN_CACHE_DIR: ${{ runner.temp }}/cargo-xwin
         run: cargo xwin check -p av-denoise-vs --no-default-features --features vulkan --target x86_64-pc-windows-msvc
+
+      - name: Save Windows SDK and MSVC CRT
+        if: steps.xwin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/cargo-xwin
+          key: xwin-linux-x86_64-${{ steps.xwin-version.outputs.version }}
 
   python:
     name: ruff and mypy
