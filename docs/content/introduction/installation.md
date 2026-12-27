@@ -12,34 +12,8 @@ We build statically linked binaries which can be downloaded here from the [GitHu
 - [Download latest Linux build](https://github.com/ChillFish8/av-denoise/releases/latest/download/av-denoise-linux-x86.tar.gz)
 - [Download latest macOS build (Apple Silicon Only)](https://github.com/ChillFish8/av-denoise/releases/latest/download/av-denoise-macos-aarch64.tar.gz)
 
-## Installing the VapourSynth Plugin
 
-Pre-built wheels are available for Linux, macOS, and Windows on PyPI (`vulkan` on Linux/Windows, `metal` on macOS). 
-Installing `vsavd` bundles the compiled plugin inside the wheel, so nothing else needs to be built or loaded.
-
-{% <tabs > %}
-<!-- tab: UV -->
-```shell
-uv add vsavd
-```
-
-<!-- tab: Pip -->
-```shell
-pip install vsavd
-```
-
-<!-- tab: Pipenv -->
-```shell
-pipenv install vsavd
-```
-
-<!-- tab: Poetry -->
-```shell
-poetry add vsavd
-```
-{% </tabs> %}
-
-## Building the CLI from source (dynamically linked)
+{% <collapse title="Building the CLI from source (dynamically linked)"> %}
 
 Building from source is not recommended unless you're working on the code itself, this guide shows you
 how to build a release binary which dynamically links bestsource and the ffmpeg libraries.
@@ -105,3 +79,37 @@ cd av-denoise/
 cargo build --release --no-default-features --features metal,binary
 ```
 {% </tabs> %}
+
+{% </collapse> %}
+
+## Installing the VapourSynth Plugin
+
+Pre-built wheels are available for Linux, macOS, and Windows on PyPI (`vulkan` on Linux/Windows, `metal` on macOS). 
+Installing `vsavd` bundles the compiled plugin inside the wheel, so nothing else needs to be built or loaded.
+
+{% <tabs > %}
+<!-- tab: UV -->
+```shell
+uv add vsavd
+```
+
+<!-- tab: Pip -->
+```shell
+pip install vsavd
+```
+
+<!-- tab: Pipenv -->
+```shell
+pipenv install vsavd
+```
+
+<!-- tab: Poetry -->
+```shell
+poetry add vsavd
+```
+{% </tabs> %}
+
+## Post install
+
+Once you've downloaded the binary or installed `vsavd` have a look at the [**Getting Started**](getting-started) page for
+how to start using av-denoise!
