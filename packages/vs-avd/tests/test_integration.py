@@ -8,7 +8,7 @@ import pytest
 import vapoursynth as vs
 from vsavd import Nl4d, Nlm, NlmHQ
 from vsavd._types import (
-    ChannelMode,
+    ChannelModeName,
     Nl4dPreset,
     Preset,
     StabilizeStrengthLevel,
@@ -127,16 +127,16 @@ def test_nl4d_rejects_presets_other_than_base():
 
 @pytest.mark.gpu
 def test_every_channel_mode_literal_is_accepted():
-    """_types.ChannelMode duplicates strings the plugin owns. Prove they agree."""
+    """_types.ChannelModeName duplicates strings the plugin owns. Prove they agree."""
     src = synthetic_clip()
-    for mode in get_args(ChannelMode):
+    for mode in get_args(ChannelModeName):
         Nl4d(src, channel_mode=mode).get_frame(0)
 
 
 @pytest.mark.gpu
-def test_a_444_source_accepts_lumachroma():
+def test_a_444_source_accepts_luma_chroma():
     src = synthetic_clip(fmt=vs.YUV444P8)
-    Nl4d(src, channel_mode="lumachroma").get_frame(0)
+    Nl4d(src, channel_mode="luma,chroma").get_frame(0)
 
 
 @pytest.mark.gpu

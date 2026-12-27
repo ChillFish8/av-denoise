@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal
 
 Preset = Literal["veryfast", "fast", "base", "slow", "veryslow"]
 Nl4dPreset = Literal["base"]
-ChannelMode = Literal["luma", "chroma", "lumachroma"]
+ChannelPlane = Literal["luma", "chroma"]
+ChannelModeName = Literal["luma", "chroma", "luma,chroma"]
+ChannelMode = ChannelModeName | Sequence[ChannelPlane]
 Tune = Literal["auto", "cached", "off"]
 Accelerators = Literal["vulkan", "metal"]
 StabilizeStrengthName = Literal["off", "verylow", "low", "medium", "high", "veryhigh"]

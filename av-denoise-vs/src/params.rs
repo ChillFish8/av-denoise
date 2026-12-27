@@ -226,9 +226,9 @@ fn parse_channel_mode(raw: &str) -> Result<ChannelIntent, anyhow::Error> {
     let intent = match raw.to_ascii_lowercase().as_str() {
         "luma" => ChannelIntent::Luma,
         "chroma" => ChannelIntent::Chroma,
-        "lumachroma" => ChannelIntent::LumaChroma,
+        "luma,chroma" | "chroma,luma" => ChannelIntent::LumaChroma,
         other => {
-            anyhow::bail!("unknown channel_mode '{other}', expected one of luma, chroma, lumachroma");
+            anyhow::bail!("unknown channel_mode '{other}', expected one of 'luma', 'chroma', 'luma,chroma'");
         },
     };
 
@@ -460,7 +460,7 @@ fn build_nlmeans_algorithm(
     if intent == ChannelIntent::Chroma && pilot && guides_motion && per_plane_strength {
         tracing::warn!(
             "prefilter nlm with channel_mode chroma searches luma motion on a pilot at the \
-             chroma strength, so chroma differs from a lumachroma run with per-plane strengths"
+             chroma strength, so chroma differs from a luma,chroma run with per-plane strengths"
         );
     }
 

@@ -260,3 +260,36 @@ def test_nl4d_rejects_invalid_avds_types(fake, monkeypatch, value):
     with pytest.raises(TypeError):
         Nl4d("clip", avds=value)
     assert fake.calls == []
+
+
+def test_channel_mode_omitted_when_none(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip")
+    Nl4d("clip", channel_mode=None)
+    assert fake.calls == [("clip", {}), ("clip", {})]
+
+
+@pytest.mark.parametrize("value", ["luma", "chroma", "luma,chroma", "chroma,luma"])
+def test_channel_mode_forwards_str_verbatim(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", channel_mode=value)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {"channel_mode": value}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (["luma", "chroma"], "luma,chroma"),
+        (["luma"], "luma"),
+        (("chroma", "luma"), "chroma,luma"),
+    ],
+)
+def test_channel_mode_joins_sequence(fake, monkeypatch, value, expected):
+    monkeypatch.setattr("vsavd._nlmeans_filter", lambda: fake)
+    monkeypatch.setattr("vsavd._nlmeans_hq_filter", lambda: fake)
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nlm("clip", channel_mode=value)
+    NlmHQ("clip", channel_mode=value)
+    Nl4d("clip", channel_mode=value)
+    assert [kwargs for _, kwargs in fake.calls] == [{"channel_mode": expected}] * 3
