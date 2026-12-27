@@ -1,4 +1,4 @@
-use super::{AccumClear, CompletedRegion, Nl4dDenoiser};
+use super::{AccumClear, CompletedRegion, Nl4dDenoiser, StabiliseStage};
 use crate::engine::timing::{DeviceTimed, timed};
 use crate::gpu::GpuBuffer;
 
@@ -12,25 +12,28 @@ pub(super) struct StabilisedTail {
 
 impl Nl4dDenoiser {
     /// Normalises a completed region (measuring grain on the unstabilised output) and pushes it
-    /// into the FIR stabiliser ring, or records its stream frame for `guides_only` lockstep.
+    /// into the active temporal stage, or records its stream frame for `guides_only` lockstep.
     pub(crate) fn ingest_stabilised_region(&mut self, region: CompletedRegion) -> Result<(), anyhow::Error> {
         let stream_frame = self.front.slot_frame(region.slot);
-        if self.guides_only {
-            let delay = self
-                .guides_stabilise_delay
-                .as_mut()
-                .expect("guides_only with stabilise allocates guides_stabilise_delay");
+        if let Some(StabiliseStage::GuidesDelay(delay)) = self.stabilise_stage.as_mut() {
             delay.push_back(stream_frame);
             return Ok(());
         }
 
         let frame = self.read_region(region)?;
         let client = self.front.client().clone();
-        let stabiliser = self
-            .stabiliser
-            .as_mut()
-            .expect("stabilisation enabled on real pass allocates stabiliser");
-        stabiliser.push_denoised(&client, stream_frame, &frame)?;
+
+        match self.stabilise_stage.as_mut() {
+            Some(StabiliseStage::Fir(stabiliser)) => {
+                stabiliser.push_denoised(&client, stream_frame, &frame)?;
+            },
+            Some(StabiliseStage::Delay(delay)) => {
+                delay.push(&client, stream_frame, &frame)?;
+            },
+            Some(StabiliseStage::GuidesDelay(_)) | None => {
+                unreachable!("stabilised latency allocates Fir or Delay on real passes")
+            },
+        }
 
         Ok(())
     }
@@ -42,13 +45,15 @@ impl Nl4dDenoiser {
             return Ok(());
         };
 
-        if self.stabiliser.is_some() {
+        if matches!(self.stabilise_stage, Some(StabiliseStage::Fir(_))) {
             let stream_frame = self.front.slot_frame(region.slot);
             let client = self.front.client().clone();
             let (buffer, _) = timed(&client, self, move |denoiser| {
                 denoiser.normalise_region(region.slot)
             })?;
-            let stabiliser = self.stabiliser.as_mut().expect("stabiliser present");
+            let Some(StabiliseStage::Fir(stabiliser)) = self.stabilise_stage.as_mut() else {
+                unreachable!("FIR stabiliser checked above");
+            };
             stabiliser.push_priming_denoised(&client, stream_frame, &buffer)?;
         }
 
@@ -57,45 +62,51 @@ impl Nl4dDenoiser {
 
     /// Whether the oldest queued stabilised frame has all future neighbours resident.
     pub(crate) fn can_emit_stabilised(&self) -> bool {
-        if let Some(stabiliser) = self.stabiliser.as_ref() {
-            stabiliser.can_emit()
-        } else if let Some(delay) = self.guides_stabilise_delay.as_ref() {
-            delay.len() > self.temporal_radius as usize
-        } else {
-            false
+        match self.stabilise_stage.as_ref() {
+            Some(StabiliseStage::Fir(stabiliser)) => stabiliser.can_emit(),
+            Some(StabiliseStage::Delay(delay)) => delay.can_emit(),
+            Some(StabiliseStage::GuidesDelay(delay)) => delay.len() > self.temporal_radius as usize,
+            None => false,
         }
     }
 
-    /// Number of denoised frames currently queued in the stabiliser ring or guides delay queue.
+    /// Number of denoised frames currently queued in the stabiliser ring or delay queue.
     pub(crate) fn stabiliser_pending_len(&self) -> usize {
-        if let Some(stabiliser) = self.stabiliser.as_ref() {
-            stabiliser.pending_len()
-        } else if let Some(delay) = self.guides_stabilise_delay.as_ref() {
-            delay.len()
-        } else {
-            0
+        match self.stabilise_stage.as_ref() {
+            Some(StabiliseStage::Fir(stabiliser)) => stabiliser.pending_len(),
+            Some(StabiliseStage::Delay(delay)) => delay.pending_len(),
+            Some(StabiliseStage::GuidesDelay(delay)) => delay.len(),
+            None => 0,
         }
     }
 
     /// Emits the oldest queued stabilised frame (`None` buffer for `guides_only`).
     pub(crate) fn emit_stabilised_next(&mut self) -> Result<Option<(u32, Option<GpuBuffer>)>, anyhow::Error> {
-        if self.guides_only {
-            let next = self
-                .guides_stabilise_delay
-                .as_mut()
-                .and_then(|delay| delay.pop_front())
-                .map(|frame_id| (frame_id, None));
-            return Ok(next);
+        match self.stabilise_stage.as_mut() {
+            Some(StabiliseStage::GuidesDelay(delay)) => {
+                let next = delay.pop_front().map(|frame_id| (frame_id, None));
+                Ok(next)
+            },
+            Some(StabiliseStage::Delay(delay)) => {
+                let next = delay
+                    .pop_next()
+                    .map(|(frame_id, buffer)| (frame_id, Some(buffer)));
+                Ok(next)
+            },
+            Some(StabiliseStage::Fir(_)) => {
+                let client = self.front.client().clone();
+                let emit_client = client.clone();
+                let emitted = timed(&client, self, move |denoiser| {
+                    let Some(StabiliseStage::Fir(stabiliser)) = denoiser.stabilise_stage.as_mut() else {
+                        unreachable!("FIR stabiliser checked above");
+                    };
+                    stabiliser.stabilise_next(&emit_client)
+                })?;
+
+                Ok(emitted.map(|(frame_id, buffer)| (frame_id, Some(buffer))))
+            },
+            None => Ok(None),
         }
-
-        let client = self.front.client().clone();
-        let emit_client = client.clone();
-        let emitted = timed(&client, self, move |denoiser| {
-            let stabiliser = denoiser.stabiliser.as_mut().expect("stabiliser present");
-            stabiliser.stabilise_next(&emit_client)
-        })?;
-
-        Ok(emitted.map(|(frame_id, buffer)| (frame_id, Some(buffer))))
     }
 
     /// Lazily initializes the incremental tail state once the front's lookahead is empty.

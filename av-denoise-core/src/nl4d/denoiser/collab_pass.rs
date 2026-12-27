@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{AccumClear, Nl4dDenoiser, accumulator_lens};
+use super::{AccumClear, Nl4dDenoiser, StabiliseStage, accumulator_lens};
 use crate::collab::aggregate::CollabAccumulators;
 use crate::collab::geometry::{ref_count, refs_along};
 use crate::collab::{CollabClientExt, grid_frames};
@@ -61,7 +61,7 @@ impl Nl4dDenoiser {
 
         let centre_frame = self.front.slot_frame(centre_slot);
         let sigma_est = self.pass_stabilise_sigma();
-        if let Some(stabiliser) = self.stabiliser.as_mut() {
+        if let Some(StabiliseStage::Fir(stabiliser)) = self.stabilise_stage.as_mut() {
             let neighbour_frames: Vec<u32> = view
                 .neighbour_slots
                 .iter()

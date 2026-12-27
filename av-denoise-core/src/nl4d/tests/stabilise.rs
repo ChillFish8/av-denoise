@@ -493,10 +493,28 @@ fn guides_only_stabilise_lockstep_streaming_and_seek() {
     let opts = stabilised_options(radius, StabilizeStrength::MEDIUM);
     let geom = geometry(ChannelMode::Luma);
 
-    let mut real = Nl4d::with_kernels(&client, opts, geom, EngineKernels::default(), None, false, false)
-        .expect("build real");
-    let mut guides = Nl4d::with_kernels(&client, opts, geom, EngineKernels::default(), None, true, false)
-        .expect("build guides_only");
+    let mut real = Nl4d::with_kernels(
+        &client,
+        opts,
+        geom,
+        EngineKernels::default(),
+        None,
+        false,
+        false,
+        false,
+    )
+    .expect("build real");
+    let mut guides = Nl4d::with_kernels(
+        &client,
+        opts,
+        geom,
+        EngineKernels::default(),
+        None,
+        true,
+        false,
+        false,
+    )
+    .expect("build guides_only");
 
     assert_eq!(guides.window_span(), real.window_span());
     assert_eq!(guides.max_held_frames(), real.max_held_frames());

@@ -2,7 +2,7 @@ use super::planar::PlanarEngine;
 use super::{ChromaLayout, EdgePadding, Engine, Geometry, PassGeometry, WindowSpan};
 use crate::error::Error;
 use crate::gpu::GpuClient;
-use crate::nl4d::{Nl4d, Nl4dOptions};
+use crate::nl4d::{Nl4d, Nl4dOptions, validate_stabilize_options};
 use crate::nlmeans::{Nlmeans, NlmeansAlgorithm, resolve_params};
 use crate::options::ChannelMode;
 use crate::tune::EngineKernels;
@@ -49,6 +49,14 @@ impl PassSpec {
                 }
             },
             PassSpec::Nl4d { options, geometry } => Nl4d::window_span_for(options, geometry.channels),
+        }
+    }
+
+    /// The base window span without post-denoising temporal stabilisation latency.
+    pub(crate) fn base_window_span(&self) -> WindowSpan {
+        match self {
+            PassSpec::Nlmeans { .. } => self.window_span(),
+            PassSpec::Nl4d { options, geometry } => Nl4d::base_window_span_for(options, geometry.channels),
         }
     }
 
@@ -190,24 +198,26 @@ impl EngineSpec {
         matches!(self, EngineSpec::Nl4d { .. })
     }
 
-    /// The first pass the spec runs, luma before chroma.
-    fn first_pass(&self) -> Option<PassSpec> {
-        let (luma, chroma) = self.passes();
-        luma.or(chroma)
-    }
-
     /// The most frames the engine this describes holds before it emits one.
     ///
     /// It is 0 for a spec that cleans nothing.
     pub fn max_held_frames(&self) -> usize {
-        let pass = self.first_pass();
-        pass.map_or(0, |pass| pass.max_held_frames())
+        self.pass_specs()
+            .into_iter()
+            .map(|pass| pass.max_held_frames())
+            .max()
+            .unwrap_or(0)
     }
 
     /// The frames before and after a target frame the engine this describes reads.
     pub fn window_span(&self) -> WindowSpan {
-        if let Some(pass) = self.first_pass() {
-            return pass.window_span();
+        let widest = self
+            .pass_specs()
+            .into_iter()
+            .map(|pass| pass.window_span())
+            .max_by_key(WindowSpan::frame_count);
+        if let Some(span) = widest {
+            return span;
         }
 
         let edges = match self {
@@ -259,11 +269,17 @@ impl EngineSpec {
             return Err(Error::InvalidGeometry(message));
         }
 
+        for pass in self.pass_specs() {
+            if let PassSpec::Nl4d { options, .. } = pass {
+                validate_stabilize_options(options.stabilize, options.stabilize_smoothing)?;
+            }
+        }
+
         let (_, chroma) = self.passes();
         let luma = self.luma_motion_pass();
         if let (Some(luma), Some(chroma)) = (luma, chroma) {
-            let luma_span = luma.window_span();
-            let chroma_span = chroma.window_span();
+            let luma_span = luma.base_window_span();
+            let chroma_span = chroma.base_window_span();
             if luma_span != chroma_span {
                 let message =
                     format!("the luma pass reads {luma_span:?} but the chroma pass reads {chroma_span:?}");

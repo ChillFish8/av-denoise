@@ -24,6 +24,11 @@ impl SharedMotion {
         matches!(self.luma_motion, Some(RingRole::Reader(_)))
     }
 
+    /// Whether the pass writes subpixel luma motion for a chroma pass that reads it.
+    pub(crate) fn writes_subpixel_motion(&self) -> bool {
+        matches!(&self.luma_motion, Some(RingRole::Writer(ring)) if ring.has_subpixel())
+    }
+
     /// Empties every shared luma motion slot.
     #[cfg(test)]
     pub(crate) fn clear_luma_motion(&self) {

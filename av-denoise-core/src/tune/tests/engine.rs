@@ -194,7 +194,7 @@ pub(crate) fn nl4d_outputs_with(
 ) -> Vec<Vec<f32>> {
     let client = test_gpu_client();
     let geometry = f32_geometry(width, height, channels);
-    let mut engine = Nl4d::with_kernels(&client, options, geometry, kernels, None, false, false)
+    let mut engine = Nl4d::with_kernels(&client, options, geometry, kernels, None, false, false, false)
         .expect("the engine builds");
 
     run_gpu_nl4d(&client, &mut engine, width, height, frames).expect("the frames denoise")

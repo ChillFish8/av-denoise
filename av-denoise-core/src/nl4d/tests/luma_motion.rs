@@ -8,7 +8,7 @@ use crate::motion::luma_ring::LumaMotionRing;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::pass_reach;
 use crate::motion::shared::SharedMotion;
-use crate::nl4d::denoiser::buffer_sizes;
+use crate::nl4d::denoiser::{BufferSizeFlags, buffer_sizes};
 use crate::nl4d::{MotionSnapshot, Nl4dDenoiser, Nl4dParams};
 use crate::options::ChannelMode;
 use crate::testing::models::{matched_flags, mean_over_blocks, stays_inside};
@@ -137,20 +137,103 @@ fn a_chroma_front_reading_luma_motion_runs_no_pass() {
     assert!(!chroma.front_for_test().runs_own_pass_for_test());
 }
 
+fn counts_buffer(sizes: &[(&str, Option<u64>)], name: &str) -> bool {
+    sizes.iter().any(|(entry, _)| *entry == name)
+}
+
 #[test]
 fn a_chroma_reader_counts_no_pass_buffers() {
     let client = make_client();
     let params = chroma_params();
-    let reader = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, true, false);
-    let writer = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, false, false);
-    let counts = |sizes: &[(&str, Option<u64>)], name: &str| sizes.iter().any(|(entry, _)| *entry == name);
+    let reader_flags = BufferSizeFlags {
+        reads_luma_motion: true,
+        ..BufferSizeFlags::default()
+    };
+    let reader = buffer_sizes(&client, &params, CHROMA_WIDTH, CHROMA_HEIGHT, reader_flags);
+    let writer = buffer_sizes(
+        &client,
+        &params,
+        CHROMA_WIDTH,
+        CHROMA_HEIGHT,
+        BufferSizeFlags::default(),
+    );
 
     for name in ["motion pass vectors", "motion pass stats", "gathered confidence"] {
-        assert!(counts(&writer, name), "a writer counts {name}");
-        assert!(!counts(&reader, name), "a reader counts {name}");
+        assert!(counts_buffer(&writer, name), "a writer counts {name}");
+        assert!(!counts_buffer(&reader, name), "a reader counts {name}");
     }
 
-    assert!(counts(&reader, "gathered motion field"));
+    assert!(counts_buffer(&reader, "gathered motion field"));
+}
+
+#[test]
+fn buffer_sizes_tracks_writer_subpixel_and_lockstep_delay_ring() {
+    let client = make_client();
+    let params = Nl4dParams::default();
+
+    let writer_subpixel = buffer_sizes(
+        &client,
+        &params,
+        WIDTH,
+        HEIGHT,
+        BufferSizeFlags {
+            writes_subpixel_motion: true,
+            ..BufferSizeFlags::default()
+        },
+    );
+    assert!(
+        counts_buffer(&writer_subpixel, "gathered subpixel motion field"),
+        "writer with subpixel ring must count gathered subpixel motion field"
+    );
+    assert!(
+        !counts_buffer(&writer_subpixel, "stabiliser denoised ring"),
+        "unstabilised pass must not count stabiliser denoised ring"
+    );
+
+    let lockstep_delay = buffer_sizes(
+        &client,
+        &params,
+        WIDTH,
+        HEIGHT,
+        BufferSizeFlags {
+            lockstep_stabilise: true,
+            ..BufferSizeFlags::default()
+        },
+    );
+    assert!(
+        counts_buffer(&lockstep_delay, "stabiliser delay slot"),
+        "unstabilised real pass in lockstep must count stabiliser delay slot"
+    );
+    for forbidden in [
+        "stabiliser denoised ring",
+        "stabiliser saved vectors",
+        "stabiliser saved confidence",
+    ] {
+        assert!(
+            !counts_buffer(&lockstep_delay, forbidden),
+            "delay pass must not count {forbidden}"
+        );
+    }
+
+    let guides_delay = buffer_sizes(
+        &client,
+        &params,
+        WIDTH,
+        HEIGHT,
+        BufferSizeFlags {
+            guides_only: true,
+            lockstep_stabilise: true,
+            ..BufferSizeFlags::default()
+        },
+    );
+    assert!(
+        !counts_buffer(&guides_delay, "stabiliser delay slot"),
+        "guides_only pass must not count stabiliser delay slot"
+    );
+    assert!(
+        !counts_buffer(&guides_delay, "stabiliser denoised ring"),
+        "guides_only pass must not count stabiliser denoised ring"
+    );
 }
 
 /// A 4:2:0 chroma pan of [FRAMES] frames, half the luma pan, with texture in both channels.

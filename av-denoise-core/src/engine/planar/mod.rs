@@ -83,6 +83,12 @@ impl PlanarEngine {
         let guide = guide_pass_for(spec);
         let guides_only = guide.is_some();
         let chroma_assisted = luma_motion_ring.is_some() && geometry.chroma != ChromaLayout::Gray;
+        let lockstep_stabilise = matches!(
+            spec,
+            EngineSpec::Nl4d { luma, chroma, .. }
+                if luma.is_some_and(|opts| opts.stabilize.is_some())
+                    || chroma.is_some_and(|opts| opts.stabilize.is_some())
+        );
         let luma_pass = luma
             .or(guide)
             .map(|pass| {
@@ -94,13 +100,22 @@ impl PlanarEngine {
                     luma_motion,
                     guides_only,
                     chroma_assisted,
+                    lockstep_stabilise,
                 )
             })
             .transpose()?;
         let chroma_pass = chroma
             .map(|pass| {
                 let pass_kernels = kernels(&pass);
-                build_pass(client, &pass, pass_kernels, chroma_motion, false, false)
+                build_pass(
+                    client,
+                    &pass,
+                    pass_kernels,
+                    chroma_motion,
+                    false,
+                    false,
+                    lockstep_stabilise,
+                )
             })
             .transpose()?;
 

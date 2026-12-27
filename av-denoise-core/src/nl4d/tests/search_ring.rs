@@ -162,7 +162,7 @@ fn the_f32_search_profile_never_enables_the_f16_ring() {
     };
     let selector = crate::tune::KernelSelector::new(&client, kernels);
 
-    let denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false)
+    let denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false, false)
         .expect("construction failed");
     let has_search_ring = denoiser.front_for_test().search_ring().is_some();
 
@@ -190,7 +190,7 @@ fn slow_f16_devices_build_the_f32_search() {
     };
     let selector = crate::tune::KernelSelector::new(&client, kernels);
 
-    let denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false)
+    let denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false, false)
         .expect("construction failed");
     let has_search_ring = denoiser.front_for_test().search_ring().is_some();
 
@@ -207,7 +207,7 @@ fn nl4d_construction_fails_below_eight_lanes() {
     let selector =
         crate::tune::KernelSelector::with_limits(&client, crate::tune::EngineKernels::default(), limits);
 
-    let built = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false);
+    let built = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, selector, false, false);
     let error = built.err().expect("4-lane planes cannot run nl4d");
     let message = error.to_string();
 

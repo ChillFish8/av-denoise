@@ -3,7 +3,14 @@ use crate::engine::align::StorageAlign;
 use crate::front::check_u32_indexable;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nl4d::stabilise::kernels::StabiliseFirGeometry;
-use crate::nl4d::stabilise::{Stabiliser, StabilizeSmoothing, StabilizeStrength, stabilise_buffer_sizes};
+use crate::nl4d::stabilise::{
+    DenoisedDelayRing,
+    Stabiliser,
+    StabilizeSmoothing,
+    StabilizeStrength,
+    delay_ring_buffer_sizes,
+    stabilise_buffer_sizes,
+};
 use crate::testing::test_gpu_client;
 
 #[test]
@@ -457,4 +464,93 @@ fn stabiliser_state_forwards_nonzero_smoothing_to_fir_kernel() {
         out_off[probe],
         centre[probe]
     );
+}
+
+#[test]
+fn delay_ring_buffer_sizes_counts_single_frame_slot_and_handles_overflow() {
+    let sizes = delay_ring_buffer_sizes(1920, 1080, 2);
+    assert_eq!(sizes.len(), 1);
+    assert_eq!(sizes[0].0, "stabiliser delay slot");
+    assert_eq!(sizes[0].1, Some(1920_u64 * 1080 * 2));
+
+    let overflow = delay_ring_buffer_sizes(u32::MAX, u32::MAX, 2);
+    assert_eq!(overflow[0].0, "stabiliser delay slot");
+    assert_eq!(overflow[0].1, None);
+    assert!(
+        check_u32_indexable(&overflow).is_err(),
+        "overflowing element count must fail u32 indexability"
+    );
+}
+
+#[test]
+fn denoised_delay_ring_holds_r_plus_1_frames_in_fifo_order_and_resets() {
+    let client = test_gpu_client();
+    let width = 16_u32;
+    let height = 12_u32;
+    let channels = 2_u32;
+    let radius = 2_u32;
+    let frame_elems = (width * height * channels) as usize;
+
+    let mut ring =
+        DenoisedDelayRing::new(&client, width, height, channels, radius).expect("build delay ring");
+
+    let host_frames: Vec<Vec<f32>> = (0..10_usize)
+        .map(|index| {
+            (0..frame_elems)
+                .map(|elem| (index as f32) * 0.05 + (elem % 7) as f32 * 0.01)
+                .collect()
+        })
+        .collect();
+
+    let mut emitted = Vec::new();
+    for (index, frame) in host_frames.iter().enumerate() {
+        let gpu_frame = client.upload(frame).expect("upload frame");
+        ring.push(&client, index as u32, &gpu_frame)
+            .expect("push into delay ring");
+
+        if index < radius as usize {
+            assert!(
+                !ring.can_emit(),
+                "frame {index} must not emit before R + 1 frames are queued"
+            );
+            assert_eq!(ring.pending_len(), index + 1);
+        } else {
+            assert!(ring.can_emit(), "frame {index} must enable emission at R + 1");
+            let (frame_id, out_gpu) = ring.pop_next().expect("pop oldest frame");
+            let out: Vec<f32> = client.read(&out_gpu).expect("read popped frame");
+            emitted.push((frame_id, out));
+            assert_eq!(ring.pending_len(), radius as usize);
+        }
+    }
+
+    while let Some((frame_id, out_gpu)) = ring.pop_next() {
+        let out: Vec<f32> = client.read(&out_gpu).expect("read tail frame");
+        emitted.push((frame_id, out));
+    }
+
+    assert_eq!(emitted.len(), host_frames.len());
+    for (index, (frame_id, actual)) in emitted.iter().enumerate() {
+        assert_eq!(*frame_id, index as u32, "FIFO order at frame {index}");
+        assert_eq!(actual, &host_frames[index], "bit-exact pixels at frame {index}");
+    }
+
+    // Push partial frames, reset, and verify the ring is cleanly reusable.
+    for (index, frame) in host_frames.iter().take(2).enumerate() {
+        let gpu_frame = client.upload(frame).expect("upload pre-reset");
+        ring.push(&client, index as u32, &gpu_frame)
+            .expect("push pre-reset");
+    }
+    assert_eq!(ring.pending_len(), 2);
+
+    ring.reset();
+    assert_eq!(ring.pending_len(), 0);
+    assert!(!ring.can_emit());
+    assert!(ring.pop_next().is_none());
+
+    let gpu_frame = client.upload(&host_frames[3]).expect("upload post-reset");
+    ring.push(&client, 0, &gpu_frame).expect("push post-reset");
+    let (frame_id, out_gpu) = ring.pop_next().expect("pop post-reset");
+    let out: Vec<f32> = client.read(&out_gpu).expect("read post-reset");
+    assert_eq!(frame_id, 0);
+    assert_eq!(out, host_frames[3]);
 }
