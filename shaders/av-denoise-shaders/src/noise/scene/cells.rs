@@ -476,7 +476,7 @@ pub fn scene_cell_readings(
     let temporal_mean = frame_total / frame_count;
 
     // Unfiltered spatial MAD over per-pixel temporal standard deviations.
-    let mad_level = spatial_mad_variance(scratch.rows, unit, pixel_level, looks);
+    let mad_level = spatial_mad_variance(scratch.rows, unit, plane_dim, plane_lane, pixel_level, looks);
 
     // Multi-scale 8x8 orthonormal DCT on the centre frame cell.
     let centre_pixel = aligned[CENTRE as usize];
@@ -583,58 +583,49 @@ fn shifted_sample(
     let weight = periodic_sinc(distance, frame.tile_size);
     write_unchecked(scratch.rows, TAPS_BASE + unit, weight);
 
-    let ge_one = u32::from(unit >= SHIFT_TILE);
-    let ge_two = u32::from(unit >= 2 * SHIFT_TILE);
-    let mut tile_row = ge_one + ge_two;
-    let mut tile_column = unit - tile_row * SHIFT_TILE;
-    let mut pixel = unit;
-    let first_source = tile_source(place, tile_column, tile_row, frame);
-    let mut value = read_unchecked(plane, first_source);
-    loop {
-        write_unchecked(scratch.tile, pixel, value * CODE_SCALE);
-        pixel += CELL_UNITS;
-
-        if pixel >= TILE_PIXELS {
-            break;
-        }
-
-        tile_row += 2;
-        tile_column += 14;
-        if tile_column >= SHIFT_TILE {
-            tile_column -= SHIFT_TILE;
-            tile_row += 1;
-        }
-
-        let source = tile_source(place, tile_column, tile_row, frame);
-        value = read_unchecked(plane, source);
-    }
-
-    sync_cube();
-
-    let mut index = unit;
-    loop {
-        let row = index >> 3;
-        let column = index & (CELL_SIZE - 1);
-        let row_start = row * SHIFT_TILE;
-        let mut total = 0.0_f32;
-
-        unroll!(SOURCE in 0..25 => {
-            let weight = read_unchecked(scratch.rows, TAPS_BASE + column + SHIFT_TILE - 1 - SOURCE);
-            let value = read_unchecked(scratch.tile, row_start + SOURCE);
-            total = ffma(value, weight, total);
+    // Each half of the workgroup stages a contiguous row. Clamp x once
+    // and advance the two rows independently down the tile.
+    let tile_x = unit & (SHIFT_TAPS - 1);
+    if tile_x < SHIFT_TILE {
+        let sample_x = clamp_to(place.tile_x + tile_x as i32, frame.width);
+        let col = sample_x * frame.channel_stride + frame.channel_offset;
+        let stride = frame.width * frame.channel_stride;
+        let first_row = unit / SHIFT_TAPS;
+        unroll!(PAIR in 0..13 => {
+            let row = first_row + PAIR * 2;
+            if row < SHIFT_TILE {
+                let sample_y = clamp_to(place.tile_y + row as i32, frame.height);
+                let value = read_unchecked(plane, sample_y * stride + col);
+                write_unchecked(scratch.tile, row * SHIFT_TILE + tile_x, value * CODE_SCALE);
+            }
         });
-
-        write_unchecked(scratch.rows, index, total);
-        index += CELL_UNITS;
-
-        if index >= ROW_PIXELS {
-            break;
-        }
     }
 
     sync_cube();
 
+    // Each lane filters three rows with one set of horizontal taps. The
+    // first eight lanes also cover the 25th row of the odd-sized shift tile.
+    let first = (unit >> 3) * SHIFT_TILE;
     let column = unit & (CELL_SIZE - 1);
+    let mut sums = [0.0_f32; 4];
+    unroll!(SOURCE in 0..25 => {
+        let weight = read_unchecked(scratch.rows, TAPS_BASE + column + SHIFT_TILE - 1 - SOURCE);
+        unroll!(ROW in 0..4 => {
+            if ROW < 3 || unit < CELL_SIZE {
+                let index = first + ROW * CELL_SIZE * SHIFT_TILE + SOURCE;
+                let value = read_unchecked(scratch.tile, index);
+                sums[ROW as usize] = ffma(value, weight, sums[ROW as usize]);
+            }
+        });
+    });
+    unroll!(ROW in 0..4 => {
+        if ROW < 3 || unit < CELL_SIZE {
+            write_unchecked(scratch.rows, unit + ROW * CELL_UNITS, sums[ROW as usize]);
+        }
+    });
+
+    sync_cube();
+
     let row = unit >> 3;
     let mut total = 0.0_f32;
 
@@ -645,20 +636,13 @@ fn shifted_sample(
         total = ffma(value, weight, total);
     });
 
+    // Every thread has read the tile and taps before the next member overwrites them.
     sync_cube();
 
     total
 }
 
-#[inline(always)]
-fn tile_source(place: MemberPlace, tile_column: u32, tile_row: u32, frame: ShiftFrame) -> u32 {
-    let sample_x = clamp_to(place.tile_x + tile_column as i32, frame.width);
-    let sample_y = clamp_to(place.tile_y + tile_row as i32, frame.height);
-    let pixel_index = sample_y * frame.width + sample_x;
-
-    pixel_index * frame.channel_stride + frame.channel_offset
-}
-
+/// A frame and its distance from the centre in frames.
 #[derive(Copy, Clone)]
 struct Nearest {
     frame: u32,

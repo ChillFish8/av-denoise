@@ -11393,7 +11393,7 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3ec11140a29b2bb1,
+    source_hash: 0x401d4f8be7a94b9b,
 };
 
 pub(crate) const SCENE_MAP_EB_APPLY: KernelEntry = KernelEntry {
