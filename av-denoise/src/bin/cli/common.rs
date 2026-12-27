@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::ops::Deref;
+
 use av_denoise::TuningMode;
 use av_denoise::tune::tuning_mode_from_env;
 use avtbx_bestsource::IndexCache;
@@ -136,4 +139,61 @@ fn parse_frame_budget(raw: &str) -> Result<u64, String> {
                  byte count"
             )
         })
+}
+
+/// Wraps a flattened [clap::Args] struct so every argument it registers is hidden from `--help`.
+#[derive(Debug, Clone)]
+pub struct HiddenArgs<T>(pub T);
+
+impl<T> Deref for HiddenArgs<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T: clap::FromArgMatches> clap::FromArgMatches for HiddenArgs<T> {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        T::from_arg_matches(matches).map(Self)
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        T::from_arg_matches_mut(matches).map(Self)
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        self.0.update_from_arg_matches(matches)
+    }
+
+    fn update_from_arg_matches_mut(&mut self, matches: &mut clap::ArgMatches) -> Result<(), clap::Error> {
+        self.0.update_from_arg_matches_mut(matches)
+    }
+}
+
+impl<T: clap::Args> clap::Args for HiddenArgs<T> {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        hide_added_args(cmd, T::augment_args)
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        hide_added_args(cmd, T::augment_args_for_update)
+    }
+
+    fn group_id() -> Option<clap::Id> {
+        T::group_id()
+    }
+}
+
+fn hide_added_args(cmd: clap::Command, augment: fn(clap::Command) -> clap::Command) -> clap::Command {
+    let existing: HashSet<clap::Id> = cmd.get_arguments().map(|arg| arg.get_id().clone()).collect();
+    let cmd = augment(cmd);
+
+    cmd.mut_args(|arg| {
+        if existing.contains(arg.get_id()) {
+            arg
+        } else {
+            arg.hide(true)
+        }
+    })
 }
