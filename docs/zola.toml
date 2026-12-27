@@ -1,3 +1,4 @@
+title = "av-denoise"
 base_url = "https://av-denoise.chillfish8.com"
 compile_sass = true
 build_search_index = true
@@ -9,4 +10,38 @@ theme = "goyo"
 theme = "catppuccin-mocha"
 
 [extra]
-# Put all your custom variables here
+nav = [
+    { name = "Documentation", url = "/introduction", type = "url", icon = "book" },
+    { name = "GitHub", url = "https://github.com/ChillFish8/av-denoise", type = "url", icon = "github" },
+]
+
+[extra.logo]
+text = "av-denoise"
+
+[extra.theme]
+colorset = "dark"
+brightness = "normal"
+disable_toggle = false
+default_theme_dark = "goyo-dark"
+default_theme_light = "goyo-light"
+
+[extra.sidebar]
+expand_depth = 1
+disable_root_hide = true
+
+[extra.font]
+
+[extra.lang]
+
+[extra.twitter]
+
+[extra.favicon]
+favicon_96x96 = "data:,"
+favicon_svg = "data:,"
+favicon_ico = "data:,"
+apple_touch_icon = "data:,"
+site_webmanifest = ""
+
+[extra.share]
+
+[extra.comments]
