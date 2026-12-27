@@ -1008,3 +1008,58 @@ fn first_frame_after_pair_cut_does_not_bleed_previous_scene_calm_baseline() {
         "first frame after PAIR_CUT must not be clamped to Scene A's calm baseline (~2.7), got {scene_b_sigma}"
     );
 }
+
+#[test]
+fn lookahead_planes_are_shared_only_while_the_ring_can_retain_them() {
+    let gpu = test_gpu_client();
+    let mut scene = SceneReading::new(&gpu, test_shape()).expect("scene");
+    let words = WIDTH * HEIGHT;
+    let depth = 2 * REACH + 2;
+    let ring = |frames: u32| gpu.alloc(u64::from(frames * words) * WORD_BYTES).expect("ring");
+    let short = ring(depth - 1);
+    scene.store_plane(&gpu, &short, 0, 0).expect("copy short ring");
+    let copied = scene.plane(0).expect("stored plane");
+    assert_ne!(copied.buffer.id(), short.id());
+    assert_eq!(copied.offset, 0);
+
+    // Use different periods for the source and scene rings. Frame 0 is
+    // evicted by the scene before the source advances back to byte zero.
+    let full = ring(depth + 1);
+    for frame in 0..=depth + 1 {
+        let offset = frame % (depth + 1) * words;
+        scene
+            .store_plane(&gpu, &full, offset, u64::from(frame))
+            .expect("retain plane");
+        let view = scene.plane(u64::from(frame)).expect("retained plane");
+        assert_eq!(view.buffer.id(), full.id());
+        assert_eq!(view.offset, u64::from(offset) * WORD_BYTES);
+        assert_eq!(view.bytes, u64::from(words) * WORD_BYTES);
+        if frame >= depth {
+            assert!(scene.plane(u64::from(frame - depth)).is_none());
+        }
+    }
+    let next = u64::from(depth + 2);
+    scene
+        .store_plane(&gpu, &full, 0, next)
+        .expect("copy displaced plane");
+    assert_ne!(scene.plane(next).unwrap().buffer.id(), full.id());
+
+    let odd = SceneShape {
+        width: WIDTH - 1,
+        height: HEIGHT - 1,
+        ..test_shape()
+    };
+    let mut scene = SceneReading::new(&gpu, odd).expect("odd scene");
+    let words = odd.width * odd.height;
+    let odd_ring = gpu
+        .alloc(u64::from(words * depth) * WORD_BYTES)
+        .expect("odd ring");
+    let aligned = (u64::from(words) * WORD_BYTES).is_multiple_of(gpu.properties().storage_offset_alignment);
+    for frame in 0..2 {
+        scene
+            .store_plane(&gpu, &odd_ring, words * frame, u64::from(frame))
+            .expect("odd plane");
+        let view = scene.plane(u64::from(frame)).unwrap();
+        assert_eq!(view.buffer.id() == odd_ring.id(), aligned);
+    }
+}

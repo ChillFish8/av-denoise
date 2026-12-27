@@ -67,9 +67,11 @@ pub(crate) struct SceneShape {
 
 /// One frame's plane buffer, kept for the stacks that read it.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Default)]
 struct PlaneSlot {
     frame: Option<u64>,
-    plane: GpuBuffer,
+    plane: Option<GpuBuffer>,
+    offset: u64,
 }
 
 /// One frame's per-channel cell readings and the stats of the pair ending at it.
@@ -160,6 +162,8 @@ pub(crate) struct SceneReading {
     pending_reads: VecDeque<PendingFrameRead>,
     /// The highest frame index whose cell readings have been recorded on the host.
     highest_recorded: Option<u64>,
+    /// Known final frame once the look-ahead starts draining.
+    stream_end: Option<u64>,
     /// The persistent worker that runs prefetched fits.
     prefetch_worker: Option<PrefetchWorker>,
     /// The fit of the next centre, started on the prefetch worker.
@@ -183,19 +187,13 @@ impl SceneReading {
         );
 
         let channels = shape.channels as usize;
-        let pixels = u64::from(shape.width) * u64::from(shape.height);
-        let plane_bytes = (pixels * u64::from(shape.channels) * WORD_BYTES).max(WORD_BYTES);
         let readings_len = cell_readings_len(shape.width, shape.height) as u64;
         let readings_bytes = (readings_len * WORD_BYTES).max(WORD_BYTES);
         let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
 
         // The stacks at a stream's start reach `2 * reach` frames ahead of the centre.
         let plane_count = 2 * shape.reach + 2;
-        let mut planes = Vec::with_capacity(plane_count as usize);
-        for _ in 0..plane_count {
-            let plane = client.alloc(plane_bytes)?;
-            planes.push(PlaneSlot { frame: None, plane });
-        }
+        let planes = (0..plane_count).map(|_| PlaneSlot::default()).collect();
 
         let slot_count = shape.delay + 1;
         let mut slots = Vec::with_capacity(slot_count as usize);
@@ -247,6 +245,7 @@ impl SceneReading {
             trace: None,
             pending_reads: VecDeque::new(),
             highest_recorded: None,
+            stream_end: None,
             prefetch_worker: None,
             prefetched: None,
             fitted: None,
@@ -319,6 +318,11 @@ impl SceneReading {
         self.fitted.map(|fitted| fitted.persist_sigmas)
     }
 
+    /// All remaining windows stop at this frame, even when shorter than the usual radius.
+    pub(crate) fn finish_input(&mut self, last: u64) {
+        self.stream_end = Some(last);
+    }
+
     /// Forgets every frame, so frame indices may name new pictures.
     pub(crate) fn reset(&mut self) {
         for plane in &mut self.planes {
@@ -332,6 +336,7 @@ impl SceneReading {
         self.join_prefetched();
         self.pending_reads.clear();
         self.highest_recorded = None;
+        self.stream_end = None;
         self.fitted = None;
         self.cells = channel_histories(self.shape, self.history_frames);
         self.cuts = CutHistory::new(self.history_frames);
@@ -346,7 +351,18 @@ impl SceneReading {
         }
     }
 
-    /// Copies stream frame `frame`'s interleaved plane from `source` at element `offset`.
+    fn reading_slot(&self, frame: u64) -> usize {
+        (frame % self.slots.len() as u64) as usize
+    }
+
+    fn plane_bytes(&self) -> u64 {
+        let pixels = u64::from(self.shape.width) * u64::from(self.shape.height);
+        (pixels * u64::from(self.shape.channels) * WORD_BYTES).max(WORD_BYTES)
+    }
+
+    /// Retains frame `frame` of a cyclic look-ahead buffer, starting at `offset` words.
+    /// The source slot must stay live through the last stack that can use it.
+    /// Copy a plane when the ring wraps too early or the binding would be unaligned.
     pub(crate) fn store_plane(
         &mut self,
         client: &GpuClient,
@@ -354,29 +370,36 @@ impl SceneReading {
         offset: u32,
         frame: u64,
     ) -> Result<(), GpuError> {
-        let pixels = u64::from(self.shape.width) * u64::from(self.shape.height);
-        let plane_bytes = pixels * u64::from(self.shape.channels) * WORD_BYTES;
-        let src_byte_offset = u64::from(offset) * WORD_BYTES;
-        let index = (frame % self.planes.len() as u64) as usize;
-        let slot = &mut self.planes[index];
-        let source_range = source.range(src_byte_offset, plane_bytes);
-        let target_range = slot.plane.range(0, plane_bytes);
-        client.copy_range(source_range, target_range)?;
-
+        let bytes = self.plane_bytes();
+        let start = u64::from(offset) * WORD_BYTES;
+        let depth = self.planes.len() as u64;
+        let slot = &mut self.planes[(frame % depth) as usize];
+        let alignment = client.properties().storage_offset_alignment;
+        let frames = source.bytes() / bytes;
+        // Check the entire stride so an odd-sized ring never alternates between
+        // borrowed and allocated storage as a slot wraps.
+        if frames >= depth && bytes.is_multiple_of(alignment) && start == (frame % frames) * bytes {
+            slot.plane = Some(source.clone());
+            slot.offset = start;
+        } else {
+            if slot.plane.as_ref().is_none_or(|buffer| buffer.bytes() != bytes) {
+                slot.plane = Some(client.alloc(bytes)?);
+            }
+            let target = slot.plane.as_ref().expect("the slot has its own plane");
+            client.copy_range(source.range(start, bytes), target.whole())?;
+            slot.offset = 0;
+        }
         slot.frame = Some(frame);
-
         Ok(())
     }
 
-    fn plane(&self, frame: u64) -> Option<&GpuBuffer> {
+    pub(super) fn plane(&self, frame: u64) -> Option<BufferRange<'_>> {
         let index = (frame % self.planes.len() as u64) as usize;
         let slot = &self.planes[index];
-
-        (slot.frame == Some(frame)).then_some(&slot.plane)
-    }
-
-    fn reading_slot(&self, frame: u64) -> usize {
-        (frame % self.slots.len() as u64) as usize
+        if slot.frame != Some(frame) {
+            return None;
+        }
+        Some(slot.plane.as_ref()?.range(slot.offset, self.plane_bytes()))
     }
 
     /// Reads the cells of stream frame `frame` and queues an async readback of its summary.
@@ -420,8 +443,7 @@ impl SceneReading {
 
         let centre = self
             .plane(frame)
-            .with_context(|| format!("the plane of stream frame {frame} is not kept"))?
-            .clone();
+            .with_context(|| format!("the plane of stream frame {frame} is not kept"))?;
 
         let kept: Vec<i32> = held
             .iter()
@@ -432,18 +454,13 @@ impl SceneReading {
             })
             .collect();
         let lags = stack_lags(&kept);
-        let planes: Vec<GpuBuffer> = lags
-            .iter()
-            .map(|lag| {
-                let member = (frame as i64 + i64::from(*lag)) as u64;
-                let plane = self.plane(member).expect("a kept lag's plane is held");
-                plane.clone()
-            })
-            .collect();
         let members: Vec<StackMember<'_>> = lags
-            .iter()
-            .zip(&planes)
-            .map(|(lag, plane)| StackMember { lag: *lag, plane })
+            .into_iter()
+            .map(|lag| {
+                let member = (frame as i64 + i64::from(lag)) as u64;
+                let plane = self.plane(member).expect("a kept lag's plane is held");
+                StackMember { lag, plane }
+            })
             .collect();
 
         let index = self.reading_slot(frame);
@@ -454,7 +471,7 @@ impl SceneReading {
         };
         let stack = CellStack {
             frame: frame_geometry,
-            centre: &centre,
+            centre,
             members: &members,
         };
         let channels = self.shape.channels;

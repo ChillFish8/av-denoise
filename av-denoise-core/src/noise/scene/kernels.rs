@@ -80,7 +80,7 @@ pub(crate) struct StackMember<'a> {
     /// The frame's lag from the centre.
     pub lag: i32,
     /// The frame's luma plane.
-    pub plane: &'a GpuBuffer,
+    pub plane: BufferRange<'a>,
 }
 
 /// The frames of one centre's cell stacks, each plane holding values between 0 and 1.
@@ -88,7 +88,7 @@ pub(crate) struct CellStack<'a> {
     /// The size of every frame of the stack.
     pub frame: FrameGeometry,
     /// The centre frame's luma plane.
-    pub centre: &'a GpuBuffer,
+    pub centre: BufferRange<'a>,
     /// At most four members, each at a lag the pass ring holds for the centre.
     pub members: &'a [StackMember<'a>],
 }
@@ -228,13 +228,25 @@ pub(crate) fn run_scene_cells_sampled(
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
     let plane_bytes = plane_pixels * u64::from(sampling.channel_stride) * WORD_BYTES;
+    fn plane_view(range: BufferRange<'_>, plane_bytes: u64) -> Result<BufferRange<'_>, GpuError> {
+        if range.bytes < plane_bytes {
+            return Err(GpuError::LaunchMismatch {
+                name: "scene_cell_readings",
+                what: "plane bytes",
+                expected: plane_bytes as usize,
+                got: range.bytes as usize,
+            });
+        }
+        Ok(range.buffer.range(range.offset, plane_bytes))
+    }
+    let centre = plane_view(stack.centre, plane_bytes)?;
     let dummy = client.dummy_buffer().whole();
     let member_planes: Vec<BufferRange> = (0..STACK_MEMBERS as usize)
         .map(|index| match members.get(index) {
-            Some(member) => member.plane.range(0, plane_bytes),
-            None => dummy,
+            Some(member) => plane_view(member.plane, plane_bytes),
+            None => Ok(dummy),
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
     let vector_bytes = layout.vector_bytes();
     let conf_bytes = layout.confidence_bytes();
@@ -242,7 +254,7 @@ pub(crate) fn run_scene_cells_sampled(
     let out_words = cell_readings_len(frame.width, frame.height) as u64;
     let out_bytes = out_words * WORD_BYTES;
     let bindings = [
-        stack.centre.range(0, plane_bytes),
+        centre,
         member_planes[0],
         member_planes[1],
         member_planes[2],

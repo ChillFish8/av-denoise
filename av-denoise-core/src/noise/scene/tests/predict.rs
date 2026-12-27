@@ -349,6 +349,32 @@ fn a_prefetched_fit_matches_a_fit_on_the_spot() {
 }
 
 #[test]
+fn draining_prefetches_short_windows_until_the_last_frame_only() {
+    let client = test_gpu_client();
+    let mut streamed = scene_reading(&client);
+    let last = 4;
+    record_frames(&client, &mut streamed, 0..=last);
+    streamed.finish_input(last);
+
+    for centre in 0..=last {
+        let sigmas = streamed.fit_centre(&client, centre, last).expect("tail fit");
+        let mut spot = scene_reading(&client);
+        record_frames(&client, &mut spot, 0..=last);
+        let expected = spot.fit_centre(&client, centre, last).expect("spot fit");
+        assert_eq!(sigmas, expected);
+        assert_eq!(read_scene_map(&client, &streamed), read_scene_map(&client, &spot));
+        let pending = streamed.prefetched_for_test().map(|(next, end, _)| (next, end));
+        assert_eq!(pending, (centre < last).then_some((centre + 1, last)));
+        assert_eq!(streamed.prefetch_hits_for_test(), centre);
+    }
+
+    streamed.reset();
+    record_frames(&client, &mut streamed, 0..=last);
+    streamed.fit_centre(&client, 0, last).expect("new stream");
+    assert!(streamed.prefetched_for_test().is_none());
+}
+
+#[test]
 fn a_centre_fitted_again_over_its_window_fits_once_and_keeps_the_prefetch() {
     let client = test_gpu_client();
     let newest = SEEK_NEWEST + 2;
@@ -546,7 +572,7 @@ fn run_gpu_sampled_readings(
         .zip(&member_buffers)
         .map(|(member, plane)| StackMember {
             lag: member.lag,
-            plane,
+            plane: plane.whole(),
         })
         .collect();
 
@@ -555,7 +581,7 @@ fn run_gpu_sampled_readings(
             width: stack.width,
             height: stack.height,
         },
-        centre: &centre,
+        centre: centre.whole(),
         members: &members,
     };
     let cell_sampling = CellSampling {

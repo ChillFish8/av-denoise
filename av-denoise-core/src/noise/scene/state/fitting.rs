@@ -301,15 +301,15 @@ impl SceneReading {
         }
     }
 
-    /// Starts fitting the window of `centre` on a worker thread, when every frame of its full
-    /// window up to `newest` is already queued.
+    /// Starts fitting the next window once its readings are available. Only a known
+    /// end of input can shorten the window.
     ///
     /// The fit then runs while the device works through the next push. A fit of the same window
     /// already running is kept.
     fn prefetch(&mut self, centre: u64, newest: u64) -> Result<(), anyhow::Error> {
         let radius = u64::from(NOISE_WINDOW_RADIUS);
-        let last = centre + radius;
-        if last > newest {
+        let last = (centre + radius).min(self.stream_end.unwrap_or(u64::MAX));
+        if centre > last || last > newest {
             return Ok(());
         }
 

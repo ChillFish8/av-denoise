@@ -332,12 +332,12 @@ impl LaunchRig {
             .iter()
             .map(|lag| StackMember {
                 lag: *lag,
-                plane: &self.plane,
+                plane: self.plane.whole(),
             })
             .collect();
         let stack = CellStack {
             frame,
-            centre: &self.plane,
+            centre: self.plane.whole(),
             members: &members,
         };
         let ring = self.ring();
@@ -457,11 +457,11 @@ fn scene_cell_readings_excludes_low_conf_fb_members_and_keeps_high_grain_confide
     let members = [
         StackMember {
             lag: -1,
-            plane: &bad_buf,
+            plane: bad_buf.whole(),
         },
         StackMember {
             lag: 1,
-            plane: &good_buf,
+            plane: good_buf.whole(),
         },
     ];
     let stack = CellStack {
@@ -469,7 +469,7 @@ fn scene_cell_readings_excludes_low_conf_fb_members_and_keeps_high_grain_confide
             width: side,
             height: side,
         },
-        centre: &centre_buf,
+        centre: centre_buf.whole(),
         members: &members,
     };
     run_scene_cells(&gpu, &ring, 0, &stack, &out).expect("run scene cells");

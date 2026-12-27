@@ -139,7 +139,7 @@ pub(super) fn rust_gpu_cell_readings_at(
         .zip(&planes)
         .map(|(member, plane)| StackMember {
             lag: member.lag,
-            plane,
+            plane: plane.whole(),
         })
         .collect();
 
@@ -148,7 +148,7 @@ pub(super) fn rust_gpu_cell_readings_at(
             width: stack.width,
             height: stack.height,
         },
-        centre: &centre,
+        centre: centre.whole(),
         members: &members,
     };
     let out_len = cell_readings_len(stack.width, stack.height);

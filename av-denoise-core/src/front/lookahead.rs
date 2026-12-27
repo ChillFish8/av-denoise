@@ -246,6 +246,9 @@ impl FrameFront {
 
         let newest = lookahead.pushed - 1;
         self.read_pass_frames_through(newest)?;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.finish_input(u64::from(newest));
+        }
         self.release_oldest(hooks)?;
 
         Ok(true)
