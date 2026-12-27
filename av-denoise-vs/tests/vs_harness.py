@@ -10,6 +10,7 @@ is why these live outside `cargo nextest`.
 
 import argparse
 import collections
+import json
 import os
 import pathlib
 import subprocess
@@ -594,6 +595,58 @@ def the_plugin_matches_the_cli_with_automatic_sigma():
         for n, plane, a, b in _parity_frame_diffs(cli, plugin):
             diff = _max_abs_diff(a, b)
             assert diff == 0, f"frame {n} plane {plane} differs by {diff}"
+
+
+def _synthesize_report_frames(avds_path, report_path):
+    """Runs `av-denoise synthesize report` on `avds_path` and returns parsed frame indices."""
+    env = dict(os.environ, AV_DENOISE_CACHE="off")
+    command = [
+        "cargo", "run", "--release",
+        "-p", "av-denoise", "--features", "binary", "--",
+        "synthesize", "report",
+        "--input", str(avds_path),
+        "--output", str(report_path),
+    ]  # fmt: skip
+    subprocess.run(command, env=env, check=True)
+    lines = report_path.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line)["frame"] for line in lines]
+
+
+@test
+def nl4d_avds_export_matches_cli_linear_and_parallel():
+    source_filter = _parity_source_filter()
+    src = source_filter(str(PARITY_CLIP))
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = pathlib.Path(tmp_dir)
+        cli_avds = tmp / "cli.avds"
+        linear_avds = tmp / "linear.avds"
+        parallel_avds = tmp / "parallel.avds"
+
+        with tempfile.NamedTemporaryFile(suffix=".y4m") as out:
+            _render_cli_to(out, ["--export-avds", str(cli_avds)])
+
+        _render_linear(core.avd.NL4D(src, avds=str(linear_avds)))
+
+        previous_threads = core.num_threads
+        core.num_threads = PARALLEL_THREADS
+        try:
+            _render_in_parallel_bursts(core.avd.NL4D(src, avds=str(parallel_avds)))
+        finally:
+            core.num_threads = previous_threads
+
+        assert list(tmp.glob("*.tmp")) == [], "stray temporary files remained after export"
+
+        expected_frames = list(range(src.num_frames))
+        for label, avds_path in [
+            ("cli", cli_avds),
+            ("linear", linear_avds),
+            ("parallel", parallel_avds),
+        ]:
+            assert avds_path.exists(), f"{label} avds file was not written"
+            report_path = tmp / f"{label}.jsonl"
+            frames = _synthesize_report_frames(avds_path, report_path)
+            assert frames == expected_frames, f"{label}: got frames {frames}"
 
 
 def main():

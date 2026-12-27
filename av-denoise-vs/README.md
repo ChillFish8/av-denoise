@@ -85,6 +85,7 @@ clean.set_output()
 | `spatial_radius`  | int             | `--spatial-radius`      | yes, the speed dial    |
 | `lambda_ht`       | float           | `--lambda-ht`           | situational, see below |
 | `frame_spectrum`  | bool            | `--no-frame-spectrum`   | situational, see below |
+| `avds`            | str or PathLike | `--export-avds`         | optional, see below    |
 | `channel_mode`    | string          | channel-mode flags      | situational            |
 | `device`          | string          | `--device`              | situational            |
 | `accelerators`    | list of strings | `-A`, `--accelerators`  | situational            |
@@ -105,6 +106,13 @@ and `frame_spectrum=False` turns it off.
 
 `sigma_scale` keeps the per-scene noise measurement and nudges it, which is almost
 always what you actually want.
+
+`avds` writes per-frame grain measurements to an `.avds` Parquet file compatible with
+`av-denoise synthesize`. Measurements stream into a temporary file in the destination
+directory and are atomically persisted to the target path only once every frame of the
+clip has been rendered and served; aborting or dropping the clip early cleans up the
+temporary file without touching the destination. Exporting requires a constant-fps clip
+and luma denoising (`channel_mode="luma"` or `"lumachroma"`).
 
 ## [NlmHQ (NLMeans-HQ)](https://github.com/ChillFish8/av-denoise/blob/HEAD/docs/CHOOSING_AN_ALGORITHM.md#nlmeans-hq-nlmeans-high-quality)
 

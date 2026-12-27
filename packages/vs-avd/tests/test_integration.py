@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import random
 from typing import get_args
 
@@ -225,3 +226,54 @@ def test_auto_tuning_runs_in_the_first_frame_request(tmp_path):
     assert "rendered" in result.stdout
     stored = list(tmp_path.glob("**/tune/*.json"))
     assert stored, f"no tuning result was stored under {tmp_path}: {result.stderr}"
+
+
+@pytest.mark.gpu
+def test_nl4d_avds_complete_render_writes_parquet(tmp_path):
+    src = synthetic_clip(length=8)
+    target = tmp_path / "out.avds"
+    out = Nl4d(src, avds=target)
+    for n in range(out.num_frames):
+        out.get_frame(n)
+
+    assert target.exists()
+    data = target.read_bytes()
+    assert data.startswith(b"PAR1")
+    assert data.endswith(b"PAR1")
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.gpu
+def test_nl4d_avds_incomplete_render_leaves_no_files(tmp_path):
+    src = synthetic_clip(length=8)
+    target = tmp_path / "incomplete.avds"
+    out = Nl4d(src, avds=target)
+    out.get_frame(0)
+    del out
+    gc.collect()
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.gpu
+def test_nl4d_avds_rejects_invalid_configs(tmp_path):
+    src = synthetic_clip(length=8)
+
+    with pytest.raises(vs.Error):
+        Nl4d(src, avds=tmp_path / "missing" / "out.avds")
+
+    with pytest.raises(vs.Error, match="chroma"):
+        Nl4d(src, channel_mode="chroma", avds=tmp_path / "chroma.avds")
+
+    clip_24fps = core.std.BlankClip(width=64, height=48, length=4, format=vs.YUV420P8, fpsnum=24, fpsden=1)
+    clip_30fps = core.std.BlankClip(width=64, height=48, length=4, format=vs.YUV420P8, fpsnum=30, fpsden=1)
+    vfr_clip = core.std.Splice([clip_24fps, clip_30fps], mismatch=True)
+    assert vfr_clip.fps_num == 0 and vfr_clip.fps_den == 0
+    with pytest.raises(vs.Error, match="constant frame rate"):
+        Nl4d(vfr_clip, avds=tmp_path / "vfr.avds")
+
+    with pytest.raises(vs.Error):
+        Nlm(src, avds=str(tmp_path / "nlm.avds"))
+
+    with pytest.raises(vs.Error):
+        NlmHQ(src, avds=str(tmp_path / "nlmhq.avds"))
