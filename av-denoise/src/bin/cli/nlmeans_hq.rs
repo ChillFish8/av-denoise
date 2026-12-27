@@ -1,6 +1,7 @@
 use av_denoise::{ChannelIntent, HqParams, NlmeansHqOptions, PlaneOptions, PrefilterMode};
 
-use super::nlmeans::{NlmeansCommonArgs, run_options, warn_on_dead_per_plane_flags};
+use super::common::HiddenArgs;
+use super::nlmeans::{NlmeansSharedArgs, NlmeansTuningArgs, run_options, warn_on_dead_per_plane_flags};
 use super::{Args, CommonArgs, RunOptions, resolve_channel_intent};
 
 #[derive(Debug, Clone, clap::Args)]
@@ -9,7 +10,10 @@ pub struct NlmeansHqArgs {
     pub common: CommonArgs,
 
     #[command(flatten)]
-    pub shared: NlmeansCommonArgs,
+    pub shared: NlmeansSharedArgs,
+
+    #[command(flatten)]
+    pub tuning: HiddenArgs<NlmeansTuningArgs>,
 
     /// How noisy the source is. Leave it unset for almost all uses.
     ///
@@ -23,17 +27,12 @@ pub struct NlmeansHqArgs {
     ///
     /// Always expressed on an 8-bit scale from 0 to 255, no matter the
     /// source's actual bit depth.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub sigma: Option<f32>,
-
-    /// Treat `--strength` as an absolute value instead of a
-    /// multiplier on the measured noise level.
-    #[arg(long)]
-    pub no_auto_strength: bool,
 
     /// Keep the expected-noise floor inside patch distances instead
     /// of subtracting it.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub no_noise_floor: bool,
 
     /// Disable per-block temporal confidence weighting.
@@ -45,7 +44,7 @@ pub struct NlmeansHqArgs {
     /// weights uniformly no matter how well a neighbour matches.
     ///
     /// Only takes effect with `--temporal-radius` above 0.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub no_temporal_confidence: bool,
 
     /// Nudges the automatically measured noise level up or down.
@@ -113,11 +112,11 @@ impl NlmeansHqArgs {
         }
 
         let params = HqParams {
-            auto_strength: !self.no_auto_strength,
             noise_floor: !self.no_noise_floor,
             sigma_override: self.sigma.map(|sigma| sigma / 255.0),
             temporal_confidence: !self.no_temporal_confidence,
             sigma_scale: self.sigma_scale.unwrap_or(1.0),
+            ..HqParams::default()
         };
 
         Ok(params)
@@ -125,11 +124,11 @@ impl NlmeansHqArgs {
 
     /// Builds the run options from these flags and the global flags.
     pub fn build_options(&self, globals: &Args) -> Result<RunOptions, anyhow::Error> {
-        let resolved = self.shared.resolve_preset(globals.preset);
+        let resolved = self.tuning.resolve_preset(globals.preset);
         let mode = resolved.denoising_mode();
         let prefilter = self.shared.prefilter_mode()?;
         let intent = resolve_channel_intent(&globals.channel_mode)?;
-        let nlm = self.shared.nlm_options(resolved, mode, prefilter);
+        let nlm = self.shared.nlm_options(&self.tuning, resolved, mode, prefilter);
         let hq = self.resolve_hq_params()?;
 
         // HQ follows motion across any temporal window, which the luma motion pass guides.
@@ -264,15 +263,71 @@ mod tests {
 
     #[test]
     fn the_off_switches_clear_their_params() {
-        let params = hq_params(&[
-            "--no-auto-strength",
+        let params = hq_params(&["--no-noise-floor", "--no-temporal-confidence"]);
+
+        assert!(params.auto_strength);
+        assert!(!params.noise_floor);
+        assert!(!params.temporal_confidence);
+    }
+
+    #[test]
+    fn no_auto_strength_flag_is_gone() {
+        for argv in [
+            &["av-denoise", "nlmeans-hq", "-i", "-", "--no-auto-strength"][..],
+            &[
+                "av-denoise",
+                "tune",
+                "nlmeans-hq",
+                "-i",
+                "-",
+                "--no-auto-strength",
+            ][..],
+        ] {
+            let error = Args::try_parse_from(argv).expect_err("--no-auto-strength must not parse");
+
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn hidden_tuning_flags_still_parse_and_flow_into_options() {
+        let (args, hq) = parse(&[
+            "--temporal-radius",
+            "4",
+            "--search-radius",
+            "3",
+            "--patch-radius",
+            "2",
+            "--self-weight",
+            "0.5",
+            "--sigma",
+            "5",
             "--no-noise-floor",
             "--no-temporal-confidence",
         ]);
+        let options = hq.build_options(&args).expect("build_options should succeed");
+        let av_denoise::Algorithm::NlmeansHq(hq_options) = options.planes.algorithm else {
+            panic!("expected NlmeansHq");
+        };
 
-        assert!(!params.auto_strength);
-        assert!(!params.noise_floor);
-        assert!(!params.temporal_confidence);
+        assert_eq!(
+            options.planes.mode,
+            av_denoise::DenoisingMode::Temporal { radius: 4 }
+        );
+        assert_eq!(hq_options.nlm.tuning.search_radius, Some(3));
+        assert_eq!(hq_options.nlm.tuning.patch_radius, Some(2));
+        assert_eq!(hq_options.nlm.tuning.self_weight, Some(0.5));
+        assert!(
+            matches!(
+                hq_options.hq.sigma_override,
+                Some(sigma) if (sigma - 5.0 / 255.0).abs() < f32::EPSILON
+            ),
+            "expected sigma_override Some(5/255), got {:?}",
+            hq_options.hq.sigma_override
+        );
+        assert!(hq_options.hq.auto_strength);
+        assert!(!hq_options.hq.noise_floor);
+        assert!(!hq_options.hq.temporal_confidence);
     }
 
     #[test]
@@ -323,7 +378,7 @@ mod tests {
 
         for (name, temporal_radius, search_radius) in rows {
             let (args, hq) = parse(&["--preset", name]);
-            let resolved = hq.shared.resolve_preset(args.preset);
+            let resolved = hq.tuning.resolve_preset(args.preset);
 
             assert_eq!(resolved.temporal_radius, temporal_radius, "{name}");
             assert_eq!(resolved.search_radius, search_radius, "{name}");
@@ -333,7 +388,7 @@ mod tests {
             let Command::Nlmeans(nlm) = &args.command else {
                 unreachable!("the argv names nlmeans");
             };
-            let resolved = nlm.shared.resolve_preset(args.preset);
+            let resolved = nlm.tuning.resolve_preset(args.preset);
 
             assert_eq!(resolved.temporal_radius, temporal_radius, "{name}");
             assert_eq!(resolved.search_radius, search_radius, "{name}");

@@ -179,8 +179,8 @@ makes things worse.
 - **Raising `--strength` to fight leftover grain.** Grain that survives means the noise level read
   low, and extra strength scrubs detail before it removes grain. Fix the level
   (`--sigma-scale`) instead.
-- **`--no-noise-floor`, `--no-auto-strength`, `--no-temporal-confidence`** switch off
-  measured machinery. They are comparison and debugging switches, not quality options.
+- **`--no-noise-floor`, `--no-temporal-confidence`** switch off measured machinery. They are
+  comparison and debugging switches, not quality options.
 - **`--prefilter`** (the NLMeans pilot and bilateral modes) changes what patch matching sees, and
   under NLMeans-HQ's calibrated automatic handling both modes measured neutral at best on
   default settings. They exist for experimentation and for library users supplying their own

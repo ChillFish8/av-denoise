@@ -60,7 +60,8 @@ for when you need something NL4D does not carry. Plain NLMeans is there
 for when throughput matters more than the result.
 
 The tables below cover the flags worth reaching for. Each subcommand's
-`--help` carries every flag with the full explanation.
+`--help` lists the everyday flags; the additional and expert flags documented
+below remain accepted on the command line.
 
 ### Global options
 
@@ -174,7 +175,6 @@ What `--preset` fills in:
 | `--patch-radius <N>`          | Half-width of a compared patch, which covers `(2N+1)^2` pixels.                                                                                                           | `4`             |
 | `--self-weight <f>`           | How much weight the centre pixel gets in the average. `0` is pure NLMeans.                                                                                                | `1.0`           |
 | `--sigma <f>`                 | Pins the noise level in 8-bit units, turning the per-scene measurement off entirely. `--sigma-scale` keeps the measurement and nudges it, which is almost always what you want. | measured        |
-| `--no-auto-strength`          | Reads `--strength` as an absolute value instead of a multiplier on the measured noise.                                                                                    | off             |
 | `--no-noise-floor`            | Keeps the expected noise floor inside patch distances instead of subtracting it.                                                                                          | off             |
 | `--no-temporal-confidence`    | Weights every neighbour equally, however badly it matches.                                                                                                                | off             |
 

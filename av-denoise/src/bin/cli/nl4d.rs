@@ -40,7 +40,7 @@ pub struct Nl4dArgs {
     /// blending across cuts.
     ///
     /// Defaults to `2`.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub temporal_radius: Option<u32>,
 
     /// Half-width of the spatial candidate window searched in the
@@ -51,7 +51,7 @@ pub struct Nl4dArgs {
     /// matches but cost quadratically more. Between `1` and `16`.
     ///
     /// Defaults to `9`.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub spatial_radius: Option<u32>,
 
     /// How aggressively small transform coefficients are zeroed out.
@@ -61,7 +61,7 @@ pub struct Nl4dArgs {
     ///
     /// Setting this applies one value to both planes, unless
     /// `--luma-lambda-ht` or `--chroma-lambda-ht` overrides it.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub lambda_ht: Option<f32>,
 
     /// `--lambda-ht` override for the brightness plane only.
@@ -70,7 +70,7 @@ pub struct Nl4dArgs {
     /// when not set.
     ///
     /// Ignored when luma is not being denoised.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub luma_lambda_ht: Option<f32>,
 
     /// `--lambda-ht` override for the colour planes only.
@@ -79,7 +79,7 @@ pub struct Nl4dArgs {
     /// when not set.
     ///
     /// Ignored when chroma is not being denoised.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub chroma_lambda_ht: Option<f32>,
 
     /// Multiplies the `--lambda-ht` in effect for each plane.
@@ -125,7 +125,7 @@ pub struct Nl4dArgs {
     ///
     /// Always expressed on an 8-bit scale from 0 to 255, no matter the
     /// source's actual bit depth.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub sigma: Option<f32>,
 
     /// Nudges the automatically measured noise level up or down.
@@ -135,7 +135,7 @@ pub struct Nl4dArgs {
     /// it when detail is getting scrubbed.
     ///
     /// Has no effect when `--sigma` pins the noise level.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub sigma_scale: Option<f32>,
 
     /// `--sigma-scale` override for the luma plane only.
@@ -145,7 +145,7 @@ pub struct Nl4dArgs {
     ///
     /// Ignored when luma is not being denoised, or when `--sigma` pins
     /// the noise level.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub luma_sigma_scale: Option<f32>,
 
     /// `--sigma-scale` override for the colour planes only.
@@ -155,7 +155,7 @@ pub struct Nl4dArgs {
     ///
     /// Ignored when chroma is not being denoised, or when `--sigma` pins
     /// the noise level.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub chroma_sigma_scale: Option<f32>,
 
     /// The confidence floor below which a whole neighbour block is
@@ -165,7 +165,7 @@ pub struct Nl4dArgs {
     /// 0.05. A block below the floor is never scored, and a volume
     /// left short of frames by the skip makes its group filter from
     /// the centre frame alone.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub c_min: Option<f32>,
 
     /// Tapers each filtered patch toward its edges as it is blended
@@ -176,18 +176,18 @@ pub struct Nl4dArgs {
     /// threshold decision, and a taper blends those decisions instead of
     /// letting each one reach its patch boundary at full strength.
     /// Larger tapers harder. `0` blends every patch uniformly.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub kaiser_beta: Option<f32>,
 
     /// Turns off the frame spectrum, which raises the luma threshold per frequency band on frames
     /// whose grain is stronger than their neighbours'. It evens out grain that pulses from frame
     /// to frame.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub no_frame_spectrum: bool,
 
     /// Turns off the pooled threshold, which judges each frequency together with its neighbours
     /// so faint texture survives.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub no_pooled_threshold: bool,
 
     /// Writes every grain measurement of the run to a grain data file.
@@ -529,11 +529,7 @@ mod tests {
             "--chroma-strength",
             "--self-weight",
         ];
-        let switches = [
-            "--no-auto-strength",
-            "--no-noise-floor",
-            "--no-temporal-confidence",
-        ];
+        let switches = ["--no-noise-floor", "--no-temporal-confidence"];
 
         for flag in valued {
             let error = parse_err(&[flag, "1"]);

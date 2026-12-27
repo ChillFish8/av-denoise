@@ -12,9 +12,9 @@ use av_denoise::{
 
 use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
 
-/// The flags `nlmeans` and `nlmeans-hq` both take.
+/// The everyday flags `nlmeans` and `nlmeans-hq` both display.
 #[derive(Debug, Clone, clap::Args)]
-pub struct NlmeansCommonArgs {
+pub struct NlmeansSharedArgs {
     /// Reference image used when comparing patches.
     ///
     /// Omitted (the default) means no prefilter.
@@ -44,6 +44,43 @@ pub struct NlmeansCommonArgs {
     #[arg(long)]
     pub prefilter: Option<String>,
 
+    /// Cleaning strength. Higher numbers smooth more.
+    ///
+    /// Must be a finite number greater than 0.
+    ///
+    /// `nlmeans` reads it as an absolute value and defaults to 1.2.
+    /// `nlmeans-hq` reads it as a multiplier on the measured noise
+    /// level. Its default is calibrated automatically, adapting to the
+    /// temporal radius and to which plane (luma or chroma) is being
+    /// denoised.
+    ///
+    /// This value applies to both planes unless `--luma-strength`
+    /// or `--chroma-strength` is set.
+    #[arg(long)]
+    pub strength: Option<f32>,
+
+    /// Strength override for the brightness plane only.
+    ///
+    /// Falls back to `--strength` (or the library default) when not
+    /// set.
+    ///
+    /// Ignored when luma is not being denoised.
+    #[arg(long)]
+    pub luma_strength: Option<f32>,
+
+    /// Strength override for the colour planes only.
+    ///
+    /// Falls back to `--strength` (or the library default) when not
+    /// set.
+    ///
+    /// Ignored when chroma is not being denoised.
+    #[arg(long)]
+    pub chroma_strength: Option<f32>,
+}
+
+/// The patch-search and window tuning flags shared by `nlmeans` and `nlmeans-hq`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct NlmeansTuningArgs {
     /// How many neighbouring frames to look at on each side when
     /// cleaning a frame.
     ///
@@ -80,39 +117,6 @@ pub struct NlmeansCommonArgs {
     #[arg(long)]
     pub patch_radius: Option<u32>,
 
-    /// Cleaning strength. Higher numbers smooth more.
-    ///
-    /// Must be a finite number greater than 0.
-    ///
-    /// `nlmeans` reads it as an absolute value and defaults to 1.2.
-    /// `nlmeans-hq` reads it as a multiplier on the measured noise
-    /// level. Its default is calibrated automatically, adapting to the
-    /// temporal radius and to which plane (luma or chroma) is being
-    /// denoised.
-    ///
-    /// This value applies to both planes unless `--luma-strength`
-    /// or `--chroma-strength` is set.
-    #[arg(long)]
-    pub strength: Option<f32>,
-
-    /// Strength override for the brightness plane only.
-    ///
-    /// Falls back to `--strength` (or the library default) when not
-    /// set.
-    ///
-    /// Ignored when luma is not being denoised.
-    #[arg(long)]
-    pub luma_strength: Option<f32>,
-
-    /// Strength override for the colour planes only.
-    ///
-    /// Falls back to `--strength` (or the library default) when not
-    /// set.
-    ///
-    /// Ignored when chroma is not being denoised.
-    #[arg(long)]
-    pub chroma_strength: Option<f32>,
-
     /// How much weight to give the centre pixel itself when
     /// averaging.
     ///
@@ -145,7 +149,7 @@ impl ResolvedPreset {
     }
 }
 
-impl NlmeansCommonArgs {
+impl NlmeansTuningArgs {
     /// Fills the unset dial-driven flags in from `preset`.
     pub fn resolve_preset(&self, preset: Preset) -> ResolvedPreset {
         ResolvedPreset {
@@ -157,7 +161,9 @@ impl NlmeansCommonArgs {
                 .unwrap_or_else(|| nlmeans_search_radius_for(preset)),
         }
     }
+}
 
+impl NlmeansSharedArgs {
     /// Parses `--prefilter`, which is no prefilter when unset.
     pub fn prefilter_mode(&self) -> Result<PrefilterMode, anyhow::Error> {
         let mode = self
@@ -176,15 +182,16 @@ impl NlmeansCommonArgs {
     /// library tuning.
     pub fn nlm_options(
         &self,
+        tuning: &NlmeansTuningArgs,
         resolved: ResolvedPreset,
         mode: DenoisingMode,
         prefilter: PrefilterMode,
     ) -> NlmeansOptions {
         let tuning = NlmTuning {
             search_radius: Some(resolved.search_radius),
-            patch_radius: self.patch_radius,
+            patch_radius: tuning.patch_radius,
             strength: self.strength,
-            self_weight: self.self_weight,
+            self_weight: tuning.self_weight,
         };
 
         NlmeansOptions {
@@ -237,17 +244,20 @@ pub struct NlmeansArgs {
     pub common: CommonArgs,
 
     #[command(flatten)]
-    pub shared: NlmeansCommonArgs,
+    pub shared: NlmeansSharedArgs,
+
+    #[command(flatten)]
+    pub tuning: NlmeansTuningArgs,
 }
 
 impl NlmeansArgs {
     /// Builds the run options from these flags and the global flags.
     pub fn build_options(&self, globals: &Args) -> Result<RunOptions, anyhow::Error> {
-        let resolved = self.shared.resolve_preset(globals.preset);
+        let resolved = self.tuning.resolve_preset(globals.preset);
         let mode = resolved.denoising_mode();
         let prefilter = self.shared.prefilter_mode()?;
         let intent = resolve_channel_intent(&globals.channel_mode)?;
-        let nlm = self.shared.nlm_options(resolved, mode, prefilter);
+        let nlm = self.shared.nlm_options(&self.tuning, resolved, mode, prefilter);
 
         let luma_flags = [("--luma-strength", self.shared.luma_strength.is_some())];
         let chroma_flags = [("--chroma-strength", self.shared.chroma_strength.is_some())];
@@ -314,7 +324,7 @@ mod tests {
 
     fn resolve(extra: &[&str]) -> ResolvedPreset {
         let (args, nlm) = parse(extra);
-        nlm.shared.resolve_preset(args.preset)
+        nlm.tuning.resolve_preset(args.preset)
     }
 
     #[test]
