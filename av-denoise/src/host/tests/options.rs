@@ -7,6 +7,8 @@ use av_denoise_core::{
     NlmeansHqOptions,
     NlmeansOptions,
     SampleFormat,
+    StabilizeSmoothing,
+    StabilizeStrength,
 };
 
 use crate::host::{Algorithm, ChannelIntent, DenoiserOptions, Depth};
@@ -205,4 +207,299 @@ fn grain_data_reaches_both_plane_groups() {
 
     assert!(luma.grain_data);
     assert!(chroma.grain_data);
+}
+
+fn strength(level: u8) -> StabilizeStrength {
+    StabilizeStrength::from_level(level).expect("valid strength")
+}
+
+fn smooth(level: u8) -> StabilizeSmoothing {
+    StabilizeSmoothing::new(level).expect("valid smoothing")
+}
+
+#[test]
+fn per_plane_stabilize_resolution_and_validation_truth_table() {
+    type ExpectedPlane = (Option<StabilizeStrength>, StabilizeSmoothing);
+    struct Case {
+        name: &'static str,
+        intent: ChannelIntent,
+        shared_s: Option<StabilizeStrength>,
+        shared_m: StabilizeSmoothing,
+        luma_s: Option<Option<StabilizeStrength>>,
+        luma_m: Option<StabilizeSmoothing>,
+        chroma_s: Option<Option<StabilizeStrength>>,
+        chroma_m: Option<StabilizeSmoothing>,
+        expected: Result<(Option<ExpectedPlane>, Option<ExpectedPlane>), &'static str>,
+    }
+
+    let cases = [
+        Case {
+            name: "all unset",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: None,
+            shared_m: smooth(0),
+            luma_s: None,
+            luma_m: None,
+            chroma_s: None,
+            chroma_m: None,
+            expected: Ok((Some((None, smooth(0))), Some((None, smooth(0))))),
+        },
+        Case {
+            name: "shared strength and smoothing inherited by both",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(5),
+            luma_s: None,
+            luma_m: None,
+            chroma_s: None,
+            chroma_m: None,
+            expected: Ok((
+                Some((Some(strength(8)), smooth(5))),
+                Some((Some(strength(8)), smooth(5))),
+            )),
+        },
+        Case {
+            name: "luma only strength and smoothing",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: None,
+            shared_m: smooth(0),
+            luma_s: Some(Some(strength(8))),
+            luma_m: Some(smooth(4)),
+            chroma_s: None,
+            chroma_m: None,
+            expected: Ok((Some((Some(strength(8)), smooth(4))), Some((None, smooth(0))))),
+        },
+        Case {
+            name: "chroma only strength and smoothing",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: None,
+            shared_m: smooth(0),
+            luma_s: None,
+            luma_m: None,
+            chroma_s: Some(Some(strength(8))),
+            chroma_m: Some(smooth(6)),
+            expected: Ok((Some((None, smooth(0))), Some((Some(strength(8)), smooth(6))))),
+        },
+        Case {
+            name: "shared strength+smoothing with luma explicit off suppresses inherited smoothing",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(5),
+            luma_s: Some(None),
+            luma_m: None,
+            chroma_s: None,
+            chroma_m: None,
+            expected: Ok((Some((None, smooth(0))), Some((Some(strength(8)), smooth(5))))),
+        },
+        Case {
+            name: "shared strength+smoothing with chroma explicit off suppresses inherited smoothing",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(5),
+            luma_s: None,
+            luma_m: None,
+            chroma_s: Some(None),
+            chroma_m: None,
+            expected: Ok((Some((Some(strength(8)), smooth(5))), Some((None, smooth(0))))),
+        },
+        Case {
+            name: "shared strength+smoothing with luma off and explicit smoothing 0",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(5),
+            luma_s: Some(None),
+            luma_m: Some(smooth(0)),
+            chroma_s: None,
+            chroma_m: None,
+            expected: Ok((Some((None, smooth(0))), Some((Some(strength(8)), smooth(5))))),
+        },
+        Case {
+            name: "luma off with explicit luma smoothing > 0 rejected",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(0),
+            luma_s: Some(None),
+            luma_m: Some(smooth(3)),
+            chroma_s: None,
+            chroma_m: None,
+            expected: Err("luma_stabilize_smoothing requires luma stabilize_strength to be enabled"),
+        },
+        Case {
+            name: "chroma smoothing > 0 with no chroma strength rejected",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: None,
+            shared_m: smooth(0),
+            luma_s: None,
+            luma_m: None,
+            chroma_s: None,
+            chroma_m: Some(smooth(5)),
+            expected: Err("chroma_stabilize_smoothing requires chroma stabilize_strength to be enabled"),
+        },
+        Case {
+            name: "shared smoothing > 0 with both planes forced off rejected",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(5),
+            luma_s: Some(None),
+            luma_m: None,
+            chroma_s: Some(None),
+            chroma_m: None,
+            expected: Err("stabilize_smoothing requires stabilize_strength to be enabled"),
+        },
+        Case {
+            name: "shared smoothing inherited by only active stabilized plane",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: None,
+            shared_m: smooth(5),
+            luma_s: Some(Some(strength(8))),
+            luma_m: None,
+            chroma_s: None,
+            chroma_m: None,
+            expected: Ok((Some((Some(strength(8)), smooth(5))), Some((None, smooth(0))))),
+        },
+        Case {
+            name: "shared strength with chroma-only smoothing override",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(0),
+            luma_s: None,
+            luma_m: None,
+            chroma_s: None,
+            chroma_m: Some(smooth(5)),
+            expected: Ok((
+                Some((Some(strength(8)), smooth(0))),
+                Some((Some(strength(8)), smooth(5))),
+            )),
+        },
+        Case {
+            name: "independent overrides on both planes beat shared baseline",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: Some(strength(6)),
+            shared_m: smooth(3),
+            luma_s: Some(Some(strength(2))),
+            luma_m: Some(smooth(0)),
+            chroma_s: Some(Some(strength(10))),
+            chroma_m: Some(smooth(8)),
+            expected: Ok((
+                Some((Some(strength(2)), smooth(0))),
+                Some((Some(strength(10)), smooth(8))),
+            )),
+        },
+        Case {
+            name: "explicit per-plane smoothing 0 with no strength is no-op",
+            intent: ChannelIntent::LumaChroma,
+            shared_s: None,
+            shared_m: smooth(0),
+            luma_s: None,
+            luma_m: Some(smooth(0)),
+            chroma_s: None,
+            chroma_m: Some(smooth(0)),
+            expected: Ok((Some((None, smooth(0))), Some((None, smooth(0))))),
+        },
+        Case {
+            name: "luma intent with shared smoothing and luma forced off rejected",
+            intent: ChannelIntent::Luma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(5),
+            luma_s: Some(None),
+            luma_m: None,
+            chroma_s: None,
+            chroma_m: None,
+            expected: Err("stabilize_smoothing requires stabilize_strength to be enabled"),
+        },
+        Case {
+            name: "luma intent ignores inactive chroma overrides",
+            intent: ChannelIntent::Luma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(0),
+            luma_s: None,
+            luma_m: None,
+            chroma_s: Some(Some(strength(4))),
+            chroma_m: Some(smooth(5)),
+            expected: Ok((Some((Some(strength(8)), smooth(0))), None)),
+        },
+        Case {
+            name: "chroma intent ignores inactive luma overrides",
+            intent: ChannelIntent::Chroma,
+            shared_s: Some(strength(8)),
+            shared_m: smooth(0),
+            luma_s: Some(Some(strength(4))),
+            luma_m: Some(smooth(5)),
+            chroma_s: None,
+            chroma_m: None,
+            expected: Ok((None, Some((Some(strength(8)), smooth(0))))),
+        },
+    ];
+
+    for case in cases {
+        let nl4d = Nl4dOptions {
+            stabilize: case.shared_s,
+            stabilize_smoothing: case.shared_m,
+            ..Nl4dOptions::default()
+        };
+        let options = DenoiserOptions::builder()
+            .intent(case.intent)
+            .chroma(ChromaLayout::Yuv420)
+            .mode(DenoisingMode::Temporal { radius: 2 })
+            .algorithm(Algorithm::Nl4d(nl4d))
+            .maybe_luma_stabilize(case.luma_s)
+            .maybe_chroma_stabilize(case.chroma_s)
+            .maybe_luma_stabilize_smoothing(case.luma_m)
+            .maybe_chroma_stabilize_smoothing(case.chroma_m)
+            .build();
+
+        match case.expected {
+            Ok((exp_luma, exp_chroma)) => {
+                options
+                    .validate_stabilize()
+                    .unwrap_or_else(|err| panic!("case '{}' should validate, got {err}", case.name));
+                let EngineSpec::Nl4d { luma, chroma, .. } = spec_for(&options) else {
+                    panic!("expected nl4d spec");
+                };
+                assert_eq!(
+                    luma.map(|opts| (opts.stabilize, opts.stabilize_smoothing)),
+                    exp_luma,
+                    "case '{}' luma",
+                    case.name
+                );
+                assert_eq!(
+                    chroma.map(|opts| (opts.stabilize, opts.stabilize_smoothing)),
+                    exp_chroma,
+                    "case '{}' chroma",
+                    case.name
+                );
+            },
+            Err(expected_fragment) => {
+                let err = options
+                    .validate_stabilize()
+                    .expect_err(&format!("case '{}' must fail validation", case.name));
+                let message = err.to_string();
+                assert!(
+                    message.contains(expected_fragment),
+                    "case '{}' expected '{expected_fragment}', got '{message}'",
+                    case.name
+                );
+                assert!(
+                    !message.contains("invalid options, invalid"),
+                    "case '{}' must not duplicate 'invalid': {message}",
+                    case.name
+                );
+            },
+        }
+    }
+
+    // Verify bon::Builder `.luma_stabilize(None)` sets Some(None) (explicit off).
+    let forced_off = DenoiserOptions::builder()
+        .intent(ChannelIntent::LumaChroma)
+        .chroma(ChromaLayout::Yuv420)
+        .mode(DenoisingMode::Temporal { radius: 2 })
+        .algorithm(Algorithm::Nl4d(Nl4dOptions {
+            stabilize: Some(strength(8)),
+            stabilize_smoothing: smooth(5),
+            ..Nl4dOptions::default()
+        }))
+        .luma_stabilize(None)
+        .build();
+    assert_eq!(forced_off.luma_stabilize, Some(None));
+    assert!(forced_off.validate_stabilize().is_ok());
 }

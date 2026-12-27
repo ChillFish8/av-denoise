@@ -1,6 +1,6 @@
-use av_denoise_core::StabilizeStrength;
 use av_denoise_core::bench_api::io::{GpuClient, GpuError};
 use av_denoise_core::bench_api::nl4d::{StabiliseBenchBuffers, StabiliseBenchPlane, stabilise_fir};
+use av_denoise_core::{StabilizeSmoothing, StabilizeStrength};
 
 use super::{make_synthetic_frame, measure_or_report};
 
@@ -55,7 +55,13 @@ fn bench_case(name: &str, gpu: &GpuClient, width: u32, height: u32, channels: u3
                 neighbour_slots: &neighbour_slots,
                 output: &output,
             };
-            stabilise_fir(client, &plane, StabilizeStrength::MEDIUM, &buffers)
+            stabilise_fir(
+                client,
+                &plane,
+                StabilizeStrength::MEDIUM,
+                StabilizeSmoothing::OFF,
+                &buffers,
+            )
         })
     };
 

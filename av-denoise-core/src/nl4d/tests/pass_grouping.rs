@@ -53,8 +53,8 @@ fn last_grouping(frames: &[Plane]) -> Grouping {
         ..crate::tune::EngineKernels::default()
     };
     let kernels = crate::tune::KernelSelector::new(&client, engine_kernels);
-    let mut denoiser =
-        Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, kernels, false).expect("valid params");
+    let mut denoiser = Nl4dDenoiser::with_kernels(&client, params, WIDTH, HEIGHT, kernels, false, false)
+        .expect("valid params");
 
     for frame in frames {
         denoiser.push_frame(&frame.samples);

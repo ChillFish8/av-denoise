@@ -10,6 +10,7 @@ use tracing::{Event, Level, Metadata, Subscriber};
 use super::*;
 use crate::engine::PlaneSource;
 use crate::engine::planar::{GRAY_WARNING, stream_warning};
+use crate::nl4d::{StabilizeSmoothing, StabilizeStrength};
 
 #[test]
 fn timing_lists_each_pass_the_engine_runs() {
@@ -105,7 +106,7 @@ fn a_chroma_plane_below_the_patch_size_is_rejected() {
     let (_, chroma_pass) = spec.passes();
     let chroma_pass = chroma_pass.expect("the spec cleans chroma");
     let kernels = EngineKernels::default();
-    let pass_result = build_pass(&client, &chroma_pass, kernels, None, false, false);
+    let pass_result = build_pass(&client, &chroma_pass, kernels, None, false, false, false);
     let Err(Error::InvalidGeometry(expected)) = pass_result else {
         panic!("the chroma pass engine accepted a 7 sample wide plane");
     };
@@ -324,4 +325,236 @@ fn a_gray_engine_warns_once_per_stream() {
         engine.push(&planes).expect("push");
         assert_eq!(count.load(Ordering::SeqCst), 4, "a stream each side of the reset");
     });
+}
+
+fn nl4d_with_stabilize(
+    temporal_radius: u32,
+    sigma: Option<f32>,
+    stabilize: Option<StabilizeStrength>,
+    stabilize_smoothing: StabilizeSmoothing,
+) -> Nl4dOptions {
+    Nl4dOptions {
+        temporal_radius,
+        sigma,
+        stabilize,
+        stabilize_smoothing,
+        ..Nl4dOptions::default()
+    }
+}
+
+#[test]
+fn nl4d_spec_accepts_asymmetric_and_mixed_stabilize_settings() {
+    let geometry = geometry(ChromaLayout::Yuv420);
+    let smooth_six = StabilizeSmoothing::new(6).expect("level 6");
+
+    for sigma in [None, Some(3.0 / 255.0)] {
+        let unstabilised = EngineSpec::Nl4d {
+            luma: Some(nl4d_with_stabilize(2, sigma, None, StabilizeSmoothing::OFF)),
+            chroma: Some(nl4d_with_stabilize(2, sigma, None, StabilizeSmoothing::OFF)),
+            geometry,
+        };
+        let both = EngineSpec::Nl4d {
+            luma: Some(nl4d_with_stabilize(
+                2,
+                sigma,
+                Some(StabilizeStrength::HIGH),
+                StabilizeSmoothing::OFF,
+            )),
+            chroma: Some(nl4d_with_stabilize(
+                2,
+                sigma,
+                Some(StabilizeStrength::HIGH),
+                StabilizeSmoothing::OFF,
+            )),
+            geometry,
+        };
+        let luma_only_stab = EngineSpec::Nl4d {
+            luma: Some(nl4d_with_stabilize(
+                2,
+                sigma,
+                Some(StabilizeStrength::HIGH),
+                StabilizeSmoothing::OFF,
+            )),
+            chroma: Some(nl4d_with_stabilize(2, sigma, None, StabilizeSmoothing::OFF)),
+            geometry,
+        };
+        let chroma_only_stab = EngineSpec::Nl4d {
+            luma: Some(nl4d_with_stabilize(2, sigma, None, StabilizeSmoothing::OFF)),
+            chroma: Some(nl4d_with_stabilize(
+                2,
+                sigma,
+                Some(StabilizeStrength::HIGH),
+                StabilizeSmoothing::OFF,
+            )),
+            geometry,
+        };
+        let mixed = EngineSpec::Nl4d {
+            luma: Some(nl4d_with_stabilize(
+                2,
+                sigma,
+                Some(StabilizeStrength::VERY_LOW),
+                StabilizeSmoothing::OFF,
+            )),
+            chroma: Some(nl4d_with_stabilize(
+                2,
+                sigma,
+                Some(StabilizeStrength::HIGH),
+                smooth_six,
+            )),
+            geometry,
+        };
+
+        assert!(unstabilised.validate().is_ok(), "unstabilised sigma={sigma:?}");
+        assert!(both.validate().is_ok(), "both sigma={sigma:?}");
+
+        let expected_span = both.window_span();
+        let expected_held = both.max_held_frames();
+        assert_eq!(
+            expected_held,
+            unstabilised.max_held_frames() + 2,
+            "stabilised spec adds +R latency"
+        );
+
+        for (label, spec) in [
+            ("luma_only_stab", luma_only_stab),
+            ("chroma_only_stab", chroma_only_stab),
+            ("mixed", mixed),
+        ] {
+            assert!(spec.validate().is_ok(), "{label} sigma={sigma:?} must validate");
+            assert_eq!(
+                spec.window_span(),
+                expected_span,
+                "{label} sigma={sigma:?} window_span"
+            );
+            assert_eq!(
+                spec.max_held_frames(),
+                expected_held,
+                "{label} sigma={sigma:?} max_held_frames"
+            );
+        }
+    }
+}
+
+#[test]
+fn nl4d_spec_still_rejects_mismatched_radius_lookahead_and_dead_smoothing() {
+    let geometry = geometry(ChromaLayout::Yuv420);
+    let smooth_five = StabilizeSmoothing::new(5).expect("level 5");
+
+    let mismatched_radius = EngineSpec::Nl4d {
+        luma: Some(nl4d_with_stabilize(1, None, None, StabilizeSmoothing::OFF)),
+        chroma: Some(nl4d_with_stabilize(2, None, None, StabilizeSmoothing::OFF)),
+        geometry,
+    };
+    assert!(
+        matches!(mismatched_radius.validate(), Err(Error::InvalidOptions(_))),
+        "mismatched temporal_radius must fail"
+    );
+
+    let mismatched_lookahead = EngineSpec::Nl4d {
+        luma: Some(nl4d_with_stabilize(
+            2,
+            Some(3.0 / 255.0),
+            None,
+            StabilizeSmoothing::OFF,
+        )),
+        chroma: Some(nl4d_with_stabilize(2, None, None, StabilizeSmoothing::OFF)),
+        geometry,
+    };
+    assert!(
+        matches!(mismatched_lookahead.validate(), Err(Error::InvalidOptions(_))),
+        "mismatched pinned vs measured sigma must fail"
+    );
+
+    let dead_luma_smoothing = EngineSpec::Nl4d {
+        luma: Some(nl4d_with_stabilize(2, None, None, smooth_five)),
+        chroma: Some(nl4d_with_stabilize(
+            2,
+            None,
+            Some(StabilizeStrength::HIGH),
+            StabilizeSmoothing::OFF,
+        )),
+        geometry,
+    };
+    assert!(
+        matches!(dead_luma_smoothing.validate(), Err(Error::InvalidOptions(_))),
+        "dead smoothing on luma pass must fail"
+    );
+
+    let dead_chroma_smoothing = EngineSpec::Nl4d {
+        luma: Some(nl4d_with_stabilize(
+            2,
+            None,
+            Some(StabilizeStrength::HIGH),
+            StabilizeSmoothing::OFF,
+        )),
+        chroma: Some(nl4d_with_stabilize(2, None, None, smooth_five)),
+        geometry,
+    };
+    assert!(
+        matches!(dead_chroma_smoothing.validate(), Err(Error::InvalidOptions(_))),
+        "dead smoothing on chroma pass must fail"
+    );
+}
+
+#[test]
+fn asymmetric_stabilize_allocates_chroma_subpixel_ring_only_when_chroma_needs_it() {
+    let client = client();
+    let geometry = geometry(ChromaLayout::Yuv420);
+
+    let luma_stab_only = EngineSpec::Nl4d {
+        luma: Some(nl4d_with_stabilize(
+            2,
+            None,
+            Some(StabilizeStrength::HIGH),
+            StabilizeSmoothing::OFF,
+        )),
+        chroma: Some(nl4d_with_stabilize(2, None, None, StabilizeSmoothing::OFF)),
+        geometry,
+    };
+    let ring = build_luma_motion_ring(&client, &luma_stab_only)
+        .expect("build ring")
+        .expect("luma motion ring");
+    assert!(
+        !ring.has_subpixel(),
+        "luma=Some, chroma=None without grain_data must not allocate chroma subpixel ring"
+    );
+
+    let chroma_stab_only = EngineSpec::Nl4d {
+        luma: Some(nl4d_with_stabilize(2, None, None, StabilizeSmoothing::OFF)),
+        chroma: Some(nl4d_with_stabilize(
+            2,
+            None,
+            Some(StabilizeStrength::HIGH),
+            StabilizeSmoothing::OFF,
+        )),
+        geometry,
+    };
+    let ring = build_luma_motion_ring(&client, &chroma_stab_only)
+        .expect("build ring")
+        .expect("luma motion ring");
+    assert!(
+        ring.has_subpixel(),
+        "luma=None, chroma=Some must allocate chroma subpixel ring"
+    );
+
+    let luma_stab_chroma_grain = EngineSpec::Nl4d {
+        luma: Some(nl4d_with_stabilize(
+            2,
+            None,
+            Some(StabilizeStrength::HIGH),
+            StabilizeSmoothing::OFF,
+        )),
+        chroma: Some(Nl4dOptions {
+            grain_data: true,
+            ..nl4d_with_stabilize(2, None, None, StabilizeSmoothing::OFF)
+        }),
+        geometry,
+    };
+    let ring = build_luma_motion_ring(&client, &luma_stab_chroma_grain)
+        .expect("build ring")
+        .expect("luma motion ring");
+    assert!(
+        ring.has_subpixel(),
+        "luma=Some, chroma=None with chroma.grain_data must allocate chroma subpixel ring"
+    );
 }

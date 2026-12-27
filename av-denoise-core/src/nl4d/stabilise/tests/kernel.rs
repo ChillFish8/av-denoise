@@ -2,13 +2,13 @@ use super::reference::{cpu_stabilise_fir, run_fir_gpu, synthetic_fir_ring};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuError, WORD_BYTES};
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::nl4d::stabilise::StabilizeStrength;
 use crate::nl4d::stabilise::kernels::{
     MAX_NEIGHBOURS,
     StabiliseFirBindings,
     StabiliseFirGeometry,
     launch_stabilise_fir,
 };
+use crate::nl4d::stabilise::{StabilizeSmoothing, StabilizeStrength};
 use crate::testing::test_gpu_client;
 
 fn build_mixed_fields(
@@ -93,6 +93,7 @@ fn gpu_matches_cpu_reference_on_odd_dims_and_partial_edge_tiles() {
             let expected = cpu_stabilise_fir(
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma_est,
                 2,
                 &frames,
@@ -104,6 +105,7 @@ fn gpu_matches_cpu_reference_on_odd_dims_and_partial_edge_tiles() {
                 &client,
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma_est,
                 2,
                 &frames,
@@ -176,6 +178,7 @@ fn gpu_matches_cpu_reference_across_radii_r1_r2_r4_r8_and_mixed_slots() {
             let expected = cpu_stabilise_fir(
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma_est,
                 centre_slot,
                 &frames,
@@ -187,6 +190,7 @@ fn gpu_matches_cpu_reference_across_radii_r1_r2_r4_r8_and_mixed_slots() {
                 &client,
                 &geom,
                 preset,
+                StabilizeSmoothing::OFF,
                 sigma_est,
                 centre_slot,
                 &frames,
@@ -247,6 +251,7 @@ fn all_inactive_neighbour_slots_passthrough_bit_exact() {
             &client,
             &geom,
             preset,
+            StabilizeSmoothing::OFF,
             sigma_est,
             centre_slot,
             &frames,
@@ -314,6 +319,7 @@ fn integer_fast_path_and_catmull_rom_subpixel_match_cpu() {
         &client,
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &fast_frames,
@@ -359,6 +365,7 @@ fn integer_fast_path_and_catmull_rom_subpixel_match_cpu() {
     let expected = cpu_stabilise_fir(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &step_frames,
@@ -370,6 +377,7 @@ fn integer_fast_path_and_catmull_rom_subpixel_match_cpu() {
         &client,
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &step_frames,
@@ -441,6 +449,7 @@ fn ring_slot_boundary_isolation_never_bleeds_adjacent_slots() {
     let expected = cpu_stabilise_fir(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &frames,
@@ -452,6 +461,7 @@ fn ring_slot_boundary_isolation_never_bleeds_adjacent_slots() {
         &client,
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         2,
         &frames,
@@ -525,6 +535,7 @@ fn launch_stabilise_fir_validates_geometry_and_handles_zero_neighbours_passthrou
             &client,
             &bad_geom,
             preset,
+            StabilizeSmoothing::OFF,
             sigma_est,
             0,
             StabiliseFirBindings {
@@ -574,6 +585,7 @@ fn launch_stabilise_fir_validates_geometry_and_handles_zero_neighbours_passthrou
             &client,
             &bad_geom,
             preset,
+            StabilizeSmoothing::OFF,
             sigma_est,
             0,
             StabiliseFirBindings {
@@ -596,6 +608,7 @@ fn launch_stabilise_fir_validates_geometry_and_handles_zero_neighbours_passthrou
         &client,
         &valid_geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         ring_frames,
         StabiliseFirBindings {
@@ -614,6 +627,7 @@ fn launch_stabilise_fir_validates_geometry_and_handles_zero_neighbours_passthrou
         &client,
         &valid_geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         StabiliseFirBindings {
@@ -637,6 +651,7 @@ fn launch_stabilise_fir_validates_geometry_and_handles_zero_neighbours_passthrou
         &client,
         &zero_nb_geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         StabiliseFirBindings {

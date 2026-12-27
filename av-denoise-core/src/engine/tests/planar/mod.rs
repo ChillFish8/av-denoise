@@ -1,4 +1,5 @@
 mod reseed;
+mod stabilise;
 mod validation;
 
 use crate::engine::planar::{
@@ -189,7 +190,7 @@ fn seeded_pass(client: &GpuClient, spec: &EngineSpec, luma: bool, clip: &[Planes
     let pass = pass.expect("the spec has this pass");
 
     let kernels = EngineKernels::default();
-    let mut pass = build_pass(client, &pass, kernels, None, false, false).expect("build pass");
+    let mut pass = build_pass(client, &pass, kernels, None, false, false, false).expect("build pass");
 
     let colour = build_colour_blocks(client, spec).expect("colour blocks");
     if let Some(blocks) = colour.as_ref() {

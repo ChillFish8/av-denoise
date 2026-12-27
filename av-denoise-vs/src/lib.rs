@@ -151,6 +151,11 @@ fn raw_params(
     luma_lambda_ht_scale: Option<f64>,
     chroma_lambda_ht_scale: Option<f64>,
     stabilize_strength: Option<&[u8]>,
+    stabilize_smoothing: Option<&[u8]>,
+    luma_stabilize_strength: Option<&[u8]>,
+    chroma_stabilize_strength: Option<&[u8]>,
+    luma_stabilize_smoothing: Option<&[u8]>,
+    chroma_stabilize_smoothing: Option<&[u8]>,
     avds: Option<&[u8]>,
 ) -> Result<RawParams, Error> {
     Ok(RawParams {
@@ -181,6 +186,11 @@ fn raw_params(
         luma_lambda_ht_scale,
         chroma_lambda_ht_scale,
         stabilize_strength: opt_string(stabilize_strength, "stabilize_strength")?,
+        stabilize_smoothing: opt_string(stabilize_smoothing, "stabilize_smoothing")?,
+        luma_stabilize_strength: opt_string(luma_stabilize_strength, "luma_stabilize_strength")?,
+        chroma_stabilize_strength: opt_string(chroma_stabilize_strength, "chroma_stabilize_strength")?,
+        luma_stabilize_smoothing: opt_string(luma_stabilize_smoothing, "luma_stabilize_smoothing")?,
+        chroma_stabilize_smoothing: opt_string(chroma_stabilize_smoothing, "chroma_stabilize_smoothing")?,
         avds: opt_string(avds, "avds")?,
     })
 }
@@ -233,6 +243,11 @@ make_filter_function! {
             None,
             tune,
             deterministic,
+            None,
+            None,
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -309,6 +324,11 @@ make_filter_function! {
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
+            None,
         )?;
         let filter = Denoise::create(api, core, clip, AlgorithmKind::NlmeansHq, &raw)?;
         let boxed: Box<dyn Filter<'core> + 'core> = Box::new(filter);
@@ -355,6 +375,11 @@ make_filter_function! {
         luma_lambda_ht_scale: Option<f64>,
         chroma_lambda_ht_scale: Option<f64>,
         stabilize_strength: Option<&[u8]>,
+        stabilize_smoothing: Option<&[u8]>,
+        luma_stabilize_strength: Option<&[u8]>,
+        chroma_stabilize_strength: Option<&[u8]>,
+        luma_stabilize_smoothing: Option<&[u8]>,
+        chroma_stabilize_smoothing: Option<&[u8]>,
         avds: Option<&[u8]>,
     ) -> Result<Option<Box<dyn Filter<'core> + 'core>>, Error> {
         let raw = raw_params(
@@ -385,6 +410,11 @@ make_filter_function! {
             luma_lambda_ht_scale,
             chroma_lambda_ht_scale,
             stabilize_strength,
+            stabilize_smoothing,
+            luma_stabilize_strength,
+            chroma_stabilize_strength,
+            luma_stabilize_smoothing,
+            chroma_stabilize_smoothing,
             avds,
         )?;
         let filter = Denoise::create(api, core, clip, AlgorithmKind::Nl4d, &raw)?;

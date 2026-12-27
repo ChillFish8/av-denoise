@@ -109,7 +109,14 @@ pub use self::grain::{
     measure_diff_frame,
     measure_temporal_lag1_corr,
 };
-pub use self::nl4d::{Nl4dOptions, StabilizeStrength, parse_stabilize_strength};
+pub use self::nl4d::{
+    Nl4dOptions,
+    StabilizeSmoothing,
+    StabilizeStrength,
+    parse_stabilize_smoothing,
+    parse_stabilize_strength,
+    validate_stabilize_options,
+};
 pub use self::nlmeans::{
     DEFAULT_PILOT_STRENGTH_SCALE,
     NlmTuning,

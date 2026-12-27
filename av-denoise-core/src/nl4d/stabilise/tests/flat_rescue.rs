@@ -1,5 +1,5 @@
 use super::reference::{assert_fir_gpu_cpu_parity, make_fir_geom};
-use crate::nl4d::stabilise::StabilizeStrength;
+use crate::nl4d::stabilise::{StabilizeSmoothing, StabilizeStrength};
 
 #[test]
 fn flat_surface_fb_drift_rescues_to_full_weight() {
@@ -24,6 +24,7 @@ fn flat_surface_fb_drift_rescues_to_full_weight() {
         let out = assert_fir_gpu_cpu_parity(
             &geom,
             preset,
+            StabilizeSmoothing::OFF,
             sigma_est,
             2,
             &frames,
@@ -62,6 +63,7 @@ fn hard_occlusion_on_flat_wall_never_rescued() {
         let out = assert_fir_gpu_cpu_parity(
             &geom,
             preset,
+            StabilizeSmoothing::OFF,
             sigma_est,
             1,
             &frames,
@@ -107,6 +109,7 @@ fn textured_edge_with_fb_drift_never_rescued() {
     let out = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &frames,
@@ -170,6 +173,7 @@ fn same_class_5x5_mad_isolates_drift_high_and_none_classes() {
     let out_moderate = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &frames_moderate,
@@ -215,6 +219,7 @@ fn same_class_5x5_mad_isolates_drift_high_and_none_classes() {
     let out_large_drift = assert_fir_gpu_cpu_parity(
         &geom,
         preset,
+        StabilizeSmoothing::OFF,
         sigma_est,
         1,
         &frames_large_drift,

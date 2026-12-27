@@ -11,6 +11,9 @@ from vsavd._types import (
     ChannelModeName,
     Nl4dPreset,
     Preset,
+    StabilizeSmoothingLevel,
+    StabilizeSmoothingName,
+    StabilizeSmoothingNumericStr,
     StabilizeStrengthLevel,
     StabilizeStrengthName,
     StabilizeStrengthNumericStr,
@@ -185,6 +188,100 @@ def test_nl4d_rejects_invalid_stabilize_strength(value):
     src = synthetic_clip()
     with pytest.raises(vs.Error, match="stabilize_strength"):
         Nl4d(src, stabilize_strength=value).get_frame(0)
+
+
+@pytest.mark.gpu
+def test_every_stabilize_smoothing_literal_is_accepted():
+    src = synthetic_clip()
+    for value in (
+        *get_args(StabilizeSmoothingName),
+        *get_args(StabilizeSmoothingLevel),
+        *get_args(StabilizeSmoothingNumericStr),
+    ):
+        Nl4d(src, stabilize_strength=6, stabilize_smoothing=value).get_frame(0)
+    for off_val in (0, "0", "off"):
+        Nl4d(src, stabilize_smoothing=off_val).get_frame(0)
+        Nl4d(src, stabilize_strength="off", stabilize_smoothing=off_val).get_frame(0)
+
+
+@pytest.mark.gpu
+def test_stabilize_smoothing_alias_matches_numeric_level_bit_identical():
+    src = synthetic_clip()
+    f_alias = Nl4d(src, stabilize_strength=6, stabilize_smoothing="medium", deterministic=True).get_frame(3)
+    f_num = Nl4d(src, stabilize_strength=6, stabilize_smoothing=6, deterministic=True).get_frame(3)
+    for plane in (0, 1, 2):
+        assert f_alias[plane].tolist() == f_num[plane].tolist()
+
+    f_off_alias = Nl4d(src, stabilize_strength=6, stabilize_smoothing="off", deterministic=True).get_frame(3)
+    f_off_num = Nl4d(src, stabilize_strength=6, stabilize_smoothing=0, deterministic=True).get_frame(3)
+    for plane in (0, 1, 2):
+        assert f_off_alias[plane].tolist() == f_off_num[plane].tolist()
+
+
+@pytest.mark.gpu
+def test_stabilize_smoothing_zero_matches_unset_bit_identical():
+    src = synthetic_clip()
+    f_zero = Nl4d(src, stabilize_strength=6, stabilize_smoothing=0, deterministic=True).get_frame(3)
+    f_unset = Nl4d(src, stabilize_strength=6, deterministic=True).get_frame(3)
+    for plane in (0, 1, 2):
+        assert f_zero[plane].tolist() == f_unset[plane].tolist()
+
+
+@pytest.mark.gpu
+def test_nl4d_rejects_invalid_stabilize_smoothing():
+    src = synthetic_clip()
+    for nonzero in (5, "5", "medium"):
+        with pytest.raises(vs.Error, match="stabilize_smoothing"):
+            Nl4d(src, stabilize_smoothing=nonzero).get_frame(0)
+        with pytest.raises(vs.Error, match="stabilize_smoothing"):
+            Nl4d(src, stabilize_strength="off", stabilize_smoothing=nonzero).get_frame(0)
+    for bad in (-1, 11, "-1", "11", "extreme"):
+        with pytest.raises(vs.Error, match="stabilize_smoothing"):
+            Nl4d(src, stabilize_strength=6, stabilize_smoothing=bad).get_frame(0)
+
+
+@pytest.mark.gpu
+def test_nl4d_per_plane_stabilize_renders_and_isolates_planes():
+    src = synthetic_clip()
+    f_off = Nl4d(src, deterministic=True).get_frame(3)
+    f_six = Nl4d(src, stabilize_strength=6, deterministic=True).get_frame(3)
+    f_eight_five = Nl4d(src, stabilize_strength=8, stabilize_smoothing=5, deterministic=True).get_frame(3)
+
+    f_luma_only = Nl4d(
+        src,
+        luma_stabilize_strength=6,
+        chroma_stabilize_strength="off",
+        deterministic=True,
+    ).get_frame(3)
+    assert f_luma_only[0].tolist() == f_six[0].tolist()
+    assert f_luma_only[1].tolist() == f_off[1].tolist()
+    assert f_luma_only[2].tolist() == f_off[2].tolist()
+
+    f_chroma_only = Nl4d(
+        src,
+        chroma_stabilize_strength=8,
+        chroma_stabilize_smoothing=5,
+        deterministic=True,
+    ).get_frame(3)
+    assert f_chroma_only[0].tolist() == f_off[0].tolist()
+    assert f_chroma_only[1].tolist() == f_eight_five[1].tolist()
+    assert f_chroma_only[2].tolist() == f_eight_five[2].tolist()
+
+
+@pytest.mark.gpu
+def test_nl4d_per_plane_stabilize_rejects_invalid_and_unused_combinations():
+    src = synthetic_clip()
+    with pytest.raises(vs.Error, match="chroma_stabilize_smoothing"):
+        Nl4d(src, chroma_stabilize_smoothing=5).get_frame(0)
+    with pytest.raises(vs.Error, match="luma_stabilize_smoothing"):
+        Nl4d(
+            src,
+            stabilize_strength=8,
+            luma_stabilize_strength="off",
+            luma_stabilize_smoothing=3,
+        ).get_frame(0)
+    with pytest.raises(vs.Error, match="chroma_stabilize_strength"):
+        Nl4d(src, channel_mode="luma", chroma_stabilize_strength=4).get_frame(0)
 
 
 _TUNE_SCRIPT = """

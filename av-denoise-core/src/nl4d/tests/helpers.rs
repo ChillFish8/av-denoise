@@ -1,7 +1,7 @@
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
 use crate::motion::neighbour_idx_for_k;
-use crate::nl4d::Nl4dParams;
+use crate::nl4d::{Nl4dParams, StabilizeSmoothing};
 use crate::options::{ChannelMode, HqParams};
 use crate::testing::signals::seeded_unit_gaussian;
 use crate::testing::test_gpu_client;
@@ -43,6 +43,7 @@ pub(super) fn static_clip_params(temporal_radius: u32) -> Nl4dParams {
         pooled_threshold: false,
         grain_data: false,
         stabilize: None,
+        stabilize_smoothing: StabilizeSmoothing::OFF,
         local_eb_map: false,
     }
 }

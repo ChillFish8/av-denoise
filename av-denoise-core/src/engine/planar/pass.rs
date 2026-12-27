@@ -414,6 +414,7 @@ pub(crate) fn build_pass(
     motion: Option<SharedMotion>,
     guides_only: bool,
     chroma_assisted: bool,
+    lockstep_stabilise: bool,
 ) -> Result<FramePass, Error> {
     match *pass {
         PassSpec::Nlmeans { algorithm, geometry } => {
@@ -437,6 +438,7 @@ pub(crate) fn build_pass(
                 motion,
                 guides_only,
                 chroma_assisted,
+                lockstep_stabilise,
             )?;
             Ok(FramePass::Nl4d(Box::new(engine)))
         },

@@ -1,4 +1,4 @@
-use super::{Nl4dParams, StabilizeStrength};
+use super::{Nl4dParams, StabilizeSmoothing, StabilizeStrength, validate_stabilize_options};
 use crate::error::Error;
 use crate::options::{ChannelMode, HqParams};
 
@@ -55,6 +55,8 @@ pub struct Nl4dOptions {
     pub temporal_radius: u32,
     /// Post-denoising temporal stabilization strength, or `None` when disabled.
     pub stabilize: Option<StabilizeStrength>,
+    /// Smoothing level (`0..=10`) relaxing Flow-FIR detail protection when stabilization is enabled.
+    pub stabilize_smoothing: StabilizeSmoothing,
 }
 
 impl Default for Nl4dOptions {
@@ -76,6 +78,7 @@ impl Default for Nl4dOptions {
             grain_data: defaults.grain_data,
             temporal_radius: 2,
             stabilize: defaults.stabilize,
+            stabilize_smoothing: defaults.stabilize_smoothing,
         }
     }
 }
@@ -138,6 +141,8 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         return Err(Error::InvalidOptions(message));
     }
 
+    validate_stabilize_options(options.stabilize, options.stabilize_smoothing)?;
+
     let lambda_ht = resolve_lambda_ht(options, channels).map_err(Error::InvalidOptions)?;
     let hq = hq_params(options);
 
@@ -153,6 +158,7 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         pooled_threshold: options.pooled_threshold,
         grain_data: options.grain_data,
         stabilize: options.stabilize,
+        stabilize_smoothing: options.stabilize_smoothing,
         local_eb_map: false,
     })
 }

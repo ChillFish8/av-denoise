@@ -8,6 +8,7 @@ use av_denoise::{
     FrameLayout,
     Nl4dOptions,
     Preset,
+    StabilizeSmoothing,
     StabilizeStrength,
     Subsampling,
     nlmeans_temporal_radius_for,
@@ -484,7 +485,7 @@ fn avds_is_rejected_for_nlmeans_and_nlmeans_hq() {
 }
 
 #[test]
-fn avds_is_rejected_with_chroma_channel_mode_and_accepted_with_luma_and_lumachroma() {
+fn avds_is_rejected_with_chroma_channel_mode_and_accepted_with_luma_and_luma_chroma() {
     let chroma = RawParams {
         avds: Some("out.avds".to_string()),
         channel_mode: Some("chroma".to_string()),
@@ -495,7 +496,7 @@ fn avds_is_rejected_with_chroma_channel_mode_and_accepted_with_luma_and_lumachro
         .to_string();
     assert!(err.contains("chroma"), "got {err}");
 
-    for mode in ["luma", "lumachroma"] {
+    for mode in ["luma", "luma,chroma"] {
         let raw = RawParams {
             avds: Some("out.avds".to_string()),
             channel_mode: Some(mode.to_string()),
@@ -609,4 +610,349 @@ fn avds_meta_from_clip_populates_fields_and_rejects_vfr() {
         .unwrap_err()
         .to_string();
     assert!(chroma_err.contains("chroma"), "got {chroma_err}");
+}
+
+#[test]
+fn stabilize_smoothing_defaults_to_off() {
+    let cases = [
+        RawParams::default(),
+        RawParams {
+            stabilize_smoothing: Some("0".to_string()),
+            ..RawParams::default()
+        },
+        RawParams {
+            stabilize_smoothing: Some("off".to_string()),
+            ..RawParams::default()
+        },
+        RawParams {
+            stabilize_smoothing: Some("OFF".to_string()),
+            ..RawParams::default()
+        },
+        RawParams {
+            stabilize_strength: Some("off".to_string()),
+            stabilize_smoothing: Some("0".to_string()),
+            ..RawParams::default()
+        },
+        RawParams {
+            stabilize_strength: Some("off".to_string()),
+            stabilize_smoothing: Some("off".to_string()),
+            ..RawParams::default()
+        },
+    ];
+
+    for raw in cases {
+        let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
+
+        match algorithm {
+            av_denoise::Algorithm::Nl4d(nl4d) => {
+                assert_eq!(nl4d.stabilize, None);
+                assert_eq!(nl4d.stabilize_smoothing, StabilizeSmoothing::OFF);
+            },
+            other => panic!("expected Nl4d, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn stabilize_smoothing_parses_all_levels_and_aliases_with_strength() {
+    for level in 0..=10_u8 {
+        let raw = RawParams {
+            stabilize_strength: Some("6".to_string()),
+            stabilize_smoothing: Some(level.to_string()),
+            ..RawParams::default()
+        };
+        let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
+
+        match algorithm {
+            av_denoise::Algorithm::Nl4d(nl4d) => {
+                assert_eq!(
+                    nl4d.stabilize_smoothing,
+                    StabilizeSmoothing::new(level).expect("valid level"),
+                    "level={level}"
+                );
+            },
+            other => panic!("expected Nl4d, got {other:?}"),
+        }
+    }
+
+    let aliases = [
+        ("off", StabilizeSmoothing::OFF, 0_u8),
+        ("OFF", StabilizeSmoothing::OFF, 0),
+        ("verylow", StabilizeSmoothing::VERY_LOW, 2),
+        ("VeryLow", StabilizeSmoothing::VERY_LOW, 2),
+        ("low", StabilizeSmoothing::LOW, 4),
+        ("LOW", StabilizeSmoothing::LOW, 4),
+        ("medium", StabilizeSmoothing::MEDIUM, 6),
+        ("Medium", StabilizeSmoothing::MEDIUM, 6),
+        ("high", StabilizeSmoothing::HIGH, 8),
+        ("HIGH", StabilizeSmoothing::HIGH, 8),
+        ("veryhigh", StabilizeSmoothing::VERY_HIGH, 10),
+        ("VeRyHiGh", StabilizeSmoothing::VERY_HIGH, 10),
+    ];
+
+    for (name, expected, level) in aliases {
+        let raw = RawParams {
+            stabilize_strength: Some("6".to_string()),
+            stabilize_smoothing: Some(name.to_string()),
+            ..RawParams::default()
+        };
+        let algorithm = plane_options_from(&raw, AlgorithmKind::Nl4d).unwrap().algorithm;
+
+        match algorithm {
+            av_denoise::Algorithm::Nl4d(nl4d) => {
+                assert_eq!(nl4d.stabilize_smoothing, expected, "smoothing={name}");
+                assert_eq!(
+                    nl4d.stabilize_smoothing,
+                    StabilizeSmoothing::new(level).expect("valid level"),
+                    "smoothing={name} numeric equivalence"
+                );
+            },
+            other => panic!("expected Nl4d, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn stabilize_smoothing_nonzero_rejected_without_strength_or_with_off() {
+    for smoothing in ["1", "5", "10", "verylow", "medium", "veryhigh"] {
+        for strength in [None, Some("off".to_string())] {
+            let raw = RawParams {
+                stabilize_strength: strength.clone(),
+                stabilize_smoothing: Some(smoothing.to_string()),
+                ..RawParams::default()
+            };
+            let err = plane_options_from(&raw, AlgorithmKind::Nl4d)
+                .unwrap_err()
+                .to_string();
+
+            assert!(
+                err.contains("stabilize_smoothing") && err.contains("stabilize_strength"),
+                "strength={strength:?} smoothing={smoothing}: got {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stabilize_smoothing_rejects_invalid_values() {
+    let invalid = [
+        "-1", "+5", "05", "1.5", "11", "999", "", "   ", " 5 ", "extreme", "very_low", "very-low",
+    ];
+
+    for bad in invalid {
+        let raw = RawParams {
+            stabilize_strength: Some("6".to_string()),
+            stabilize_smoothing: Some(bad.to_string()),
+            ..RawParams::default()
+        };
+        let err = plane_options_from(&raw, AlgorithmKind::Nl4d)
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("stabilize_smoothing"), "bad={bad:?} got {err}");
+        assert!(err.contains(bad), "bad={bad:?} got {err}");
+        assert!(err.contains("off"), "bad={bad:?} got {err}");
+        assert!(err.contains("0..=10"), "bad={bad:?} got {err}");
+        for alias in ["verylow", "low", "medium", "high", "veryhigh"] {
+            assert!(err.contains(alias), "bad={bad:?} missing {alias} in {err}");
+        }
+    }
+}
+
+#[test]
+fn stabilize_smoothing_is_rejected_for_nlmeans_and_nlmeans_hq() {
+    for value in ["0", "off", "medium", "5"] {
+        let raw = RawParams {
+            stabilize_smoothing: Some(value.to_string()),
+            ..RawParams::default()
+        };
+
+        for kind in [AlgorithmKind::Nlmeans, AlgorithmKind::NlmeansHq] {
+            let err = plane_options_from(&raw, kind).unwrap_err().to_string();
+
+            assert!(
+                err.contains("stabilize_smoothing"),
+                "{kind:?} value={value}: error should name stabilize_smoothing, got {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn per_plane_stabilize_params_resolve_and_validate_truth_table() {
+    let raw = RawParams {
+        stabilize_strength: Some("8".to_string()),
+        stabilize_smoothing: Some("5".to_string()),
+        luma_stabilize_strength: Some("off".to_string()),
+        ..RawParams::default()
+    };
+    let options = plane_options_from(&raw, AlgorithmKind::Nl4d).expect("luma off with shared smoothing");
+    assert_eq!(options.luma_stabilize, Some(None));
+    assert_eq!(options.chroma_stabilize, None);
+
+    // Truth table row 11: shared stabilize_smoothing with luma-only strength must succeed.
+    let row_11 = RawParams {
+        luma_stabilize_strength: Some("8".to_string()),
+        stabilize_smoothing: Some("5".to_string()),
+        ..RawParams::default()
+    };
+    let options = plane_options_from(&row_11, AlgorithmKind::Nl4d)
+        .expect("luma_stabilize_strength=8 with shared stabilize_smoothing=5 must succeed");
+    assert_eq!(options.luma_stabilize, Some(Some(StabilizeStrength::HIGH)));
+
+    let independent = RawParams {
+        luma_stabilize_strength: Some("verylow".to_string()),
+        chroma_stabilize_strength: Some("10".to_string()),
+        luma_stabilize_smoothing: Some("off".to_string()),
+        chroma_stabilize_smoothing: Some("medium".to_string()),
+        ..RawParams::default()
+    };
+    let options = plane_options_from(&independent, AlgorithmKind::Nl4d).expect("independent overrides");
+    assert_eq!(options.luma_stabilize, Some(Some(StabilizeStrength::VERY_LOW)));
+    assert_eq!(options.chroma_stabilize, Some(Some(StabilizeStrength::VERY_HIGH)));
+    assert_eq!(options.luma_stabilize_smoothing, Some(StabilizeSmoothing::OFF));
+    assert_eq!(
+        options.chroma_stabilize_smoothing,
+        Some(StabilizeSmoothing::MEDIUM)
+    );
+
+    let dead_chroma = RawParams {
+        chroma_stabilize_smoothing: Some("5".to_string()),
+        ..RawParams::default()
+    };
+    let err = plane_options_from(&dead_chroma, AlgorithmKind::Nl4d)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("chroma_stabilize_smoothing"), "got {err}");
+
+    let luma_off_with_smooth = RawParams {
+        luma_stabilize_strength: Some("off".to_string()),
+        luma_stabilize_smoothing: Some("low".to_string()),
+        ..RawParams::default()
+    };
+    let err = plane_options_from(&luma_off_with_smooth, AlgorithmKind::Nl4d)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("luma_stabilize_smoothing"), "got {err}");
+
+    let both_off_with_shared_smooth = RawParams {
+        stabilize_strength: Some("8".to_string()),
+        stabilize_smoothing: Some("5".to_string()),
+        luma_stabilize_strength: Some("off".to_string()),
+        chroma_stabilize_strength: Some("off".to_string()),
+        ..RawParams::default()
+    };
+    let err = plane_options_from(&both_off_with_shared_smooth, AlgorithmKind::Nl4d)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("stabilize_smoothing"), "got {err}");
+
+    let bad_strength = RawParams {
+        luma_stabilize_strength: Some("11".to_string()),
+        ..RawParams::default()
+    };
+    assert!(plane_options_from(&bad_strength, AlgorithmKind::Nl4d).is_err());
+
+    let bad_smoothing = RawParams {
+        chroma_stabilize_strength: Some("6".to_string()),
+        chroma_stabilize_smoothing: Some("11".to_string()),
+        ..RawParams::default()
+    };
+    assert!(plane_options_from(&bad_smoothing, AlgorithmKind::Nl4d).is_err());
+}
+
+#[test]
+fn per_plane_stabilize_params_rejected_for_nlmeans_and_nlmeans_hq() {
+    let cases = [
+        (
+            "luma_stabilize_strength",
+            RawParams {
+                luma_stabilize_strength: Some("off".to_string()),
+                ..RawParams::default()
+            },
+        ),
+        (
+            "chroma_stabilize_strength",
+            RawParams {
+                chroma_stabilize_strength: Some("6".to_string()),
+                ..RawParams::default()
+            },
+        ),
+        (
+            "luma_stabilize_smoothing",
+            RawParams {
+                luma_stabilize_smoothing: Some("0".to_string()),
+                ..RawParams::default()
+            },
+        ),
+        (
+            "chroma_stabilize_smoothing",
+            RawParams {
+                chroma_stabilize_smoothing: Some("5".to_string()),
+                ..RawParams::default()
+            },
+        ),
+    ];
+
+    for (name, raw) in cases {
+        for kind in [AlgorithmKind::Nlmeans, AlgorithmKind::NlmeansHq] {
+            let err = plane_options_from(&raw, kind).unwrap_err().to_string();
+            assert!(err.contains(name), "{kind:?} {name}: got {err}");
+        }
+    }
+}
+
+#[test]
+fn per_plane_stabilize_params_rejected_for_unused_channel_mode() {
+    let chroma_mode_cases = [
+        (
+            "luma_stabilize_strength",
+            RawParams {
+                channel_mode: Some("chroma".to_string()),
+                luma_stabilize_strength: Some("off".to_string()),
+                ..RawParams::default()
+            },
+        ),
+        (
+            "luma_stabilize_smoothing",
+            RawParams {
+                channel_mode: Some("chroma".to_string()),
+                luma_stabilize_smoothing: Some("0".to_string()),
+                ..RawParams::default()
+            },
+        ),
+    ];
+
+    for (name, raw) in chroma_mode_cases {
+        let err = plane_options_from(&raw, AlgorithmKind::Nl4d)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(name), "chroma mode {name}: got {err}");
+    }
+
+    let luma_mode_cases = [
+        (
+            "chroma_stabilize_strength",
+            RawParams {
+                channel_mode: Some("luma".to_string()),
+                chroma_stabilize_strength: Some("off".to_string()),
+                ..RawParams::default()
+            },
+        ),
+        (
+            "chroma_stabilize_smoothing",
+            RawParams {
+                channel_mode: Some("luma".to_string()),
+                chroma_stabilize_smoothing: Some("0".to_string()),
+                ..RawParams::default()
+            },
+        ),
+    ];
+
+    for (name, raw) in luma_mode_cases {
+        let err = plane_options_from(&raw, AlgorithmKind::Nl4d)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(name), "luma mode {name}: got {err}");
+    }
 }

@@ -1,5 +1,7 @@
+mod per_plane;
 mod quality;
 mod reseed;
+mod smoothing;
 
 use crate::planar::tests::reseed::test_plane_options;
 use crate::{
@@ -11,6 +13,7 @@ use crate::{
     Nl4dOptions,
     PlaneOptions,
     Planes,
+    StabilizeSmoothing,
     StabilizeStrength,
     Subsampling,
 };
@@ -41,9 +44,19 @@ pub(super) fn nl4d_stabilise_options(
     intent: ChannelIntent,
     deterministic: bool,
 ) -> PlaneOptions {
+    nl4d_stabilise_smoothing_options(stabilize, StabilizeSmoothing::OFF, intent, deterministic)
+}
+
+pub(super) fn nl4d_stabilise_smoothing_options(
+    stabilize: Option<StabilizeStrength>,
+    stabilize_smoothing: StabilizeSmoothing,
+    intent: ChannelIntent,
+    deterministic: bool,
+) -> PlaneOptions {
     let nl4d = Nl4dOptions {
         sigma: Some(1.0 / 255.0),
         stabilize,
+        stabilize_smoothing,
         ..Nl4dOptions::default()
     };
 
@@ -59,9 +72,18 @@ pub(super) fn nl4d_measured_stabilise_options(
     stabilize: Option<StabilizeStrength>,
     intent: ChannelIntent,
 ) -> PlaneOptions {
+    nl4d_measured_stabilise_smoothing_options(stabilize, StabilizeSmoothing::OFF, intent)
+}
+
+pub(super) fn nl4d_measured_stabilise_smoothing_options(
+    stabilize: Option<StabilizeStrength>,
+    stabilize_smoothing: StabilizeSmoothing,
+    intent: ChannelIntent,
+) -> PlaneOptions {
     let nl4d = Nl4dOptions {
         sigma: None,
         stabilize,
+        stabilize_smoothing,
         ..Nl4dOptions::default()
     };
 

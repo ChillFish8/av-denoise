@@ -4,7 +4,16 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from . import _plugin
-from ._types import Accelerators, ChannelMode, ChannelPlane, Nl4dPreset, Preset, StabilizeStrength, Tune
+from ._types import (
+    Accelerators,
+    ChannelMode,
+    ChannelPlane,
+    Nl4dPreset,
+    Preset,
+    StabilizeSmoothing,
+    StabilizeStrength,
+    Tune,
+)
 
 if TYPE_CHECKING:
     # vapoursynth ships a vapoursynth.pyi stub but no py.typed marker, so mypy
@@ -22,6 +31,7 @@ __all__ = [
     "ChannelPlane",
     "Tune",
     "StabilizeStrength",
+    "StabilizeSmoothing",
 ]
 
 
@@ -63,6 +73,24 @@ def _coerce_channel_mode(value: ChannelMode | None) -> str | None:
     if isinstance(value, str):
         return value
     return ",".join(value)
+
+
+def _coerce_stabilize_strength(name: str, value: StabilizeStrength | None) -> str | None:
+    """Validates and converts a stabilize strength argument to its plugin string form."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be a string or integer, not bool")
+    return str(value) if isinstance(value, int) else value
+
+
+def _coerce_stabilize_smoothing(name: str, value: StabilizeSmoothing | None) -> str | None:
+    """Validates and converts a stabilize smoothing argument to its plugin string form."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be a string or integer, not bool")
+    return str(value) if isinstance(value, int) else value
 
 
 def Nlm(
@@ -226,6 +254,11 @@ def Nl4d(
     frame_spectrum: bool | None = None,
     pooled_threshold: bool | None = None,
     stabilize_strength: StabilizeStrength | None = None,
+    stabilize_smoothing: StabilizeSmoothing | None = None,
+    luma_stabilize_strength: StabilizeStrength | None = None,
+    chroma_stabilize_strength: StabilizeStrength | None = None,
+    luma_stabilize_smoothing: StabilizeSmoothing | None = None,
+    chroma_stabilize_smoothing: StabilizeSmoothing | None = None,
     avds: str | os.PathLike[str] | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
@@ -265,10 +298,25 @@ def Nl4d(
         stabilize_strength: Post-denoising temporal stabilization strength. Accepts `"off"`,
             an integer in `1..=10` (or its string form `"1"`..`"10"`), or a named alias
             (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to `"off"`.
+        stabilize_smoothing: Smoothing level relaxing Flow-FIR detail protection toward
+            confidence-weighted temporal averaging. Accepts `"off"`, an integer in `0..=10`
+            (or its string form `"0"`..`"10"`), or a named alias (`"verylow"`, `"low"`,
+            `"medium"`, `"high"`, `"veryhigh"`). `"off"` / `0` (default) preserves sharp
+            Flow-FIR detail protection. Requires `stabilize_strength` when non-zero.
+        luma_stabilize_strength: Replaces `stabilize_strength` for the luma plane only.
+            Accepts `"off"`, an integer in `1..=10` (or `"1"`..`"10"`), or a named alias.
+        chroma_stabilize_strength: Replaces `stabilize_strength` for the chroma planes only.
+            Accepts `"off"`, an integer in `1..=10` (or `"1"`..`"10"`), or a named alias.
+        luma_stabilize_smoothing: Replaces `stabilize_smoothing` for the luma plane only.
+            Accepts `"off"`, an integer in `0..=10` (or `"0"`..`"10"`), or a named alias.
+            Requires luma stabilization to be enabled when non-zero.
+        chroma_stabilize_smoothing: Replaces `stabilize_smoothing` for the chroma planes only.
+            Accepts `"off"`, an integer in `0..=10` (or `"0"`..`"10"`), or a named alias.
+            Requires chroma stabilization to be enabled when non-zero.
         avds: Optional destination path for an `.avds` Parquet grain-data file. Streams grain
             measurements into a temporary file in the destination directory and atomically
             persists it once every frame of the clip has been rendered and served. Requires a
-            constant-fps clip and luma denoising (`channel_mode` `"luma"` or `"lumachroma"`).
+            constant-fps clip and luma denoising (`channel_mode` `"luma"` or `"luma,chroma"`).
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -289,13 +337,20 @@ def Nl4d(
     if accelerators is not None:
         accelerators_string = ",".join(accelerators)
 
-    stabilize_strength_value: str | None = None
-    if stabilize_strength is not None:
-        if isinstance(stabilize_strength, bool):
-            raise TypeError("stabilize_strength must be a string or integer, not bool")
-        stabilize_strength_value = (
-            str(stabilize_strength) if isinstance(stabilize_strength, int) else stabilize_strength
-        )
+    stabilize_strength_value = _coerce_stabilize_strength("stabilize_strength", stabilize_strength)
+    luma_stabilize_strength_value = _coerce_stabilize_strength(
+        "luma_stabilize_strength", luma_stabilize_strength
+    )
+    chroma_stabilize_strength_value = _coerce_stabilize_strength(
+        "chroma_stabilize_strength", chroma_stabilize_strength
+    )
+    stabilize_smoothing_value = _coerce_stabilize_smoothing("stabilize_smoothing", stabilize_smoothing)
+    luma_stabilize_smoothing_value = _coerce_stabilize_smoothing(
+        "luma_stabilize_smoothing", luma_stabilize_smoothing
+    )
+    chroma_stabilize_smoothing_value = _coerce_stabilize_smoothing(
+        "chroma_stabilize_smoothing", chroma_stabilize_smoothing
+    )
 
     avds_path: str | None = None
     if avds is not None:
@@ -321,6 +376,11 @@ def Nl4d(
         frame_spectrum=frame_spectrum,
         pooled_threshold=pooled_threshold,
         stabilize_strength=stabilize_strength_value,
+        stabilize_smoothing=stabilize_smoothing_value,
+        luma_stabilize_strength=luma_stabilize_strength_value,
+        chroma_stabilize_strength=chroma_stabilize_strength_value,
+        luma_stabilize_smoothing=luma_stabilize_smoothing_value,
+        chroma_stabilize_smoothing=chroma_stabilize_smoothing_value,
         avds=avds_path,
         accelerators=accelerators_string,
         tune=tune,

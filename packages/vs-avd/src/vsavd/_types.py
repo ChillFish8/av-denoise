@@ -14,3 +14,7 @@ StabilizeStrengthName = Literal["off", "verylow", "low", "medium", "high", "very
 StabilizeStrengthLevel = Literal[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 StabilizeStrengthNumericStr = Literal["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
 StabilizeStrength = StabilizeStrengthName | StabilizeStrengthLevel | StabilizeStrengthNumericStr
+StabilizeSmoothingName = Literal["off", "verylow", "low", "medium", "high", "veryhigh"]
+StabilizeSmoothingLevel = Literal[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+StabilizeSmoothingNumericStr = Literal["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+StabilizeSmoothing = StabilizeSmoothingName | StabilizeSmoothingLevel | StabilizeSmoothingNumericStr

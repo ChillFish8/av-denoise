@@ -187,7 +187,7 @@ fn a_guide_denoiser_never_reads_the_scene_map() {
     let client = make_client();
     let params = ramp_params(ChannelMode::Luma, 1.0);
     let kernels = crate::tune::KernelSelector::baseline(&client);
-    let built = Nl4dDenoiser::with_kernels(&client, params, RAMP_WIDTH, RAMP_HEIGHT, kernels, true);
+    let built = Nl4dDenoiser::with_kernels(&client, params, RAMP_WIDTH, RAMP_HEIGHT, kernels, true, false);
     let denoiser = built.expect("construction failed");
 
     assert!(!denoiser.has_scene_map(), "a guide denoiser reads the scene map");

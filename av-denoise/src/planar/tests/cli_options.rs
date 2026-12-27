@@ -1,4 +1,11 @@
-use av_denoise_core::{Nl4dOptions, NlmeansAlgorithm, NlmeansHqOptions, NlmeansOptions, StabilizeStrength};
+use av_denoise_core::{
+    Nl4dOptions,
+    NlmeansAlgorithm,
+    NlmeansHqOptions,
+    NlmeansOptions,
+    StabilizeSmoothing,
+    StabilizeStrength,
+};
 
 use super::*;
 
@@ -34,6 +41,10 @@ fn base_options(
         chroma_sigma_scale: None,
         luma_lambda_ht_scale: None,
         chroma_lambda_ht_scale: None,
+        luma_stabilize: None,
+        chroma_stabilize: None,
+        luma_stabilize_smoothing: None,
+        chroma_stabilize_smoothing: None,
         tuning: TuningMode::Off,
         deterministic: false,
     }
@@ -216,6 +227,10 @@ fn nl4d_options(luma_lambda_ht: Option<f32>, chroma_lambda_ht: Option<f32>) -> P
         chroma_sigma_scale: None,
         luma_lambda_ht_scale: None,
         chroma_lambda_ht_scale: None,
+        luma_stabilize: None,
+        chroma_stabilize: None,
+        luma_stabilize_smoothing: None,
+        chroma_stabilize_smoothing: None,
         tuning: TuningMode::Off,
         deterministic: false,
     }
@@ -374,4 +389,93 @@ fn stabilize_reaches_both_nl4d_planes() {
 
     assert_eq!(luma.stabilize, Some(StabilizeStrength::HIGH));
     assert_eq!(chroma.stabilize, Some(StabilizeStrength::HIGH));
+}
+
+#[test]
+fn stabilize_smoothing_reaches_both_nl4d_planes() {
+    let smoothing = StabilizeSmoothing::new(6).expect("level 6");
+    let shared = Nl4dOptions {
+        stabilize: Some(StabilizeStrength::HIGH),
+        stabilize_smoothing: smoothing,
+        ..Nl4dOptions::default()
+    };
+    let plane_options = PlaneOptions {
+        algorithm: Algorithm::Nl4d(shared),
+        ..nl4d_options(None, None)
+    };
+
+    let (luma, chroma) = nl4d_planes(&plane_options);
+
+    assert_eq!(luma.stabilize_smoothing, smoothing);
+    assert_eq!(chroma.stabilize_smoothing, smoothing);
+}
+
+#[test]
+fn per_plane_stabilize_truth_table_through_plane_options_and_max_held_frames() {
+    let smooth_five = StabilizeSmoothing::new(5).expect("level 5");
+    let frame_layout = layout();
+
+    let unstabilised = PlaneOptions {
+        mode: DenoisingMode::Temporal { radius: 2 },
+        algorithm: Algorithm::Nl4d(Nl4dOptions::default()),
+        ..nl4d_options(None, None)
+    };
+    let chroma_only_stab = PlaneOptions {
+        mode: DenoisingMode::Temporal { radius: 2 },
+        algorithm: Algorithm::Nl4d(Nl4dOptions::default()),
+        chroma_stabilize: Some(Some(StabilizeStrength::HIGH)),
+        chroma_stabilize_smoothing: Some(smooth_five),
+        ..nl4d_options(None, None)
+    };
+
+    assert!(chroma_only_stab.validate_stabilize().is_ok());
+    let (luma, chroma) = nl4d_planes(&chroma_only_stab);
+    assert_eq!(luma.stabilize, None);
+    assert_eq!(luma.stabilize_smoothing, StabilizeSmoothing::OFF);
+    assert_eq!(chroma.stabilize, Some(StabilizeStrength::HIGH));
+    assert_eq!(chroma.stabilize_smoothing, smooth_five);
+    assert_eq!(
+        chroma_only_stab.max_held_frames(frame_layout),
+        unstabilised.max_held_frames(frame_layout) + 2,
+        "chroma-only stabilize must report 3R + L held frames"
+    );
+
+    let luma_forced_off = PlaneOptions {
+        mode: DenoisingMode::Temporal { radius: 2 },
+        algorithm: Algorithm::Nl4d(Nl4dOptions {
+            stabilize: Some(StabilizeStrength::HIGH),
+            stabilize_smoothing: smooth_five,
+            ..Nl4dOptions::default()
+        }),
+        luma_stabilize: Some(None),
+        ..nl4d_options(None, None)
+    };
+    assert!(luma_forced_off.validate_stabilize().is_ok());
+    let (luma, chroma) = nl4d_planes(&luma_forced_off);
+    assert_eq!(luma.stabilize, None);
+    assert_eq!(luma.stabilize_smoothing, StabilizeSmoothing::OFF);
+    assert_eq!(chroma.stabilize, Some(StabilizeStrength::HIGH));
+    assert_eq!(chroma.stabilize_smoothing, smooth_five);
+
+    let invalid = PlaneOptions {
+        mode: DenoisingMode::Temporal { radius: 2 },
+        algorithm: Algorithm::Nl4d(Nl4dOptions::default()),
+        chroma_stabilize_smoothing: Some(smooth_five),
+        ..nl4d_options(None, None)
+    };
+    let err = invalid
+        .validate_stabilize()
+        .expect_err("dead chroma smoothing must fail");
+    assert!(err.to_string().contains("chroma_stabilize_smoothing"), "{err}");
+
+    // HostDenoiser::create_with must fail fast before GPU init even with empty accelerators.
+    let host_options = invalid.denoiser_options(frame_layout);
+    let result = HostDenoiser::create(&[], &Device::Default, 16, 16, host_options);
+    assert!(
+        matches!(
+            result,
+            Err(DenoiserError::Engine(av_denoise_core::Error::InvalidOptions(_)))
+        ),
+        "HostDenoiser::create must fail fast with InvalidOptions before NoAcceleratorAvailable"
+    );
 }

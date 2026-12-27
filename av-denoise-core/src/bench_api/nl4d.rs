@@ -12,8 +12,8 @@ use crate::grain::kernels::{
 };
 use crate::grain::persistence::{PersistPlan, ProjectFrame, run_grain_project};
 pub use crate::grain::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
-use crate::nl4d::StabilizeStrength;
 use crate::nl4d::stabilise::kernels::{StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
+use crate::nl4d::{StabilizeSmoothing, StabilizeStrength};
 
 /// The plane a benched grain kernel runs on.
 #[derive(Debug, Clone, Copy)]
@@ -218,6 +218,7 @@ pub fn stabilise_fir(
     client: &GpuClient,
     plane: &StabiliseBenchPlane,
     strength: StabilizeStrength,
+    smoothing: StabilizeSmoothing,
     buffers: &StabiliseBenchBuffers<'_>,
 ) -> Result<(), GpuError> {
     let blocks = plane.blocks_x * plane.blocks_y;
@@ -247,6 +248,7 @@ pub fn stabilise_fir(
         client,
         &geom,
         preset,
+        smoothing,
         6.0 / 255.0,
         plane.temporal_radius,
         bindings,

@@ -17,7 +17,7 @@ use crate::grain::consts::{
     STRENGTH_GROUPS,
 };
 use crate::motion::Subsampling;
-use crate::nl4d::denoiser::buffer_sizes;
+use crate::nl4d::denoiser::{BufferSizeFlags, buffer_sizes};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
 use crate::options::{ChannelMode, HqParams};
 use crate::testing::test_gpu_client;
@@ -385,7 +385,7 @@ fn chunks_close_when_full_and_at_each_stream_end() {
 /// The names of the buffers a denoiser with `params` counts.
 fn buffer_names(params: &Nl4dParams) -> Vec<&'static str> {
     let client = make_client();
-    let sizes = buffer_sizes(&client, params, WIDTH, HEIGHT, false, false);
+    let sizes = buffer_sizes(&client, params, WIDTH, HEIGHT, BufferSizeFlags::default());
 
     sizes.into_iter().map(|(name, _)| name).collect()
 }

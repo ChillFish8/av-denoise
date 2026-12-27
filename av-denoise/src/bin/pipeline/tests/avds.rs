@@ -70,6 +70,10 @@ fn nl4d_opts(intent: ChannelIntent, grain_data: bool) -> PlaneOptions {
         chroma_sigma_scale: None,
         luma_lambda_ht_scale: None,
         chroma_lambda_ht_scale: None,
+        luma_stabilize: None,
+        chroma_stabilize: None,
+        luma_stabilize_smoothing: None,
+        chroma_stabilize_smoothing: None,
         tuning: TuningMode::Off,
         deterministic: false,
     }

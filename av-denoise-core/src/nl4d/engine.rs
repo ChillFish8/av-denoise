@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::denoiser::{CompletedRegion, Nl4dDenoiser, buffer_sizes};
+use super::denoiser::{BufferSizeFlags, CompletedRegion, Nl4dDenoiser, buffer_sizes};
 use super::options::{Nl4dOptions, hq_params, resolve_params};
 use crate::collab::PATCH_SIZE;
 use crate::engine::io::{EgressSource, egress};
@@ -67,7 +67,7 @@ pub(crate) struct Nl4d {
     client: GpuClient,
     geometry: PassGeometry,
     temporal_radius: u32,
-    stabilise: bool,
+    stabilised_latency: bool,
     /// Regions finished but not yet emitted, oldest first.
     pending: VecDeque<CompletedRegion>,
     /// Stabilised frames ready to emit during streaming.
@@ -92,10 +92,14 @@ impl Nl4d {
         geometry: PassGeometry,
     ) -> Result<Self, Error> {
         let kernels = EngineKernels::default();
-        Self::with_kernels(client, options, geometry, kernels, None, false, false)
+        Self::with_kernels(client, options, geometry, kernels, None, false, false, false)
     }
 
     /// Builds the engine with each launch site's candidate picked from `kernels`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes GPU client, NL4D options, geometry, kernels, shared motion, and pass flags"
+    )]
     pub(crate) fn with_kernels(
         client: &GpuClient,
         options: Nl4dOptions,
@@ -104,6 +108,7 @@ impl Nl4d {
         motion: Option<SharedMotion>,
         guides_only: bool,
         chroma_assisted: bool,
+        lockstep_stabilise: bool,
     ) -> Result<Self, Error> {
         if geometry.width < PATCH_SIZE || geometry.height < PATCH_SIZE {
             let message = format!(
@@ -123,14 +128,15 @@ impl Nl4d {
         geometry.check_ring_fits(ring_slots)?;
 
         let reads_luma_motion = motion.as_ref().is_some_and(SharedMotion::reads_luma_motion);
-        let sizes = buffer_sizes(
-            client,
-            &params,
-            geometry.width,
-            geometry.height,
+        let writes_subpixel_motion = motion.as_ref().is_some_and(SharedMotion::writes_subpixel_motion);
+        let size_flags = BufferSizeFlags {
             reads_luma_motion,
+            writes_subpixel_motion,
             chroma_assisted,
-        );
+            guides_only,
+            lockstep_stabilise,
+        };
+        let sizes = buffer_sizes(client, &params, geometry.width, geometry.height, size_flags);
         let indexable = check_u32_indexable(&sizes);
         indexable.map_err(Error::InvalidGeometry)?;
 
@@ -142,6 +148,7 @@ impl Nl4d {
             geometry.height,
             selector,
             guides_only,
+            lockstep_stabilise,
         )?;
         inner.set_full_range(geometry.full_range);
         inner.set_chroma_assisted(chroma_assisted);
@@ -155,7 +162,7 @@ impl Nl4d {
             client: client.clone(),
             geometry,
             temporal_radius: options.temporal_radius,
-            stabilise: options.stabilize.is_some(),
+            stabilised_latency: options.stabilize.is_some() || lockstep_stabilise,
             pending: VecDeque::new(),
             stabilised_ready: 0,
             tail_remaining: 0,
@@ -257,6 +264,15 @@ impl Nl4d {
         window_span_for_params(options.temporal_radius, lookahead, options.stabilize.is_some())
     }
 
+    /// The base `2R + L` window span without the `+R` stabilisation latency.
+    pub(crate) fn base_window_span_for(options: &Nl4dOptions, channels: ChannelMode) -> WindowSpan {
+        let hq = hq_params(options);
+        let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
+        let lookahead = lookahead_depth_for(&front_params);
+
+        window_span_for_params(options.temporal_radius, lookahead, false)
+    }
+
     /// Whether an engine built from `options` reads the block means of each frame's colour.
     pub(crate) fn measures_colour_for(options: &Nl4dOptions, channels: ChannelMode) -> bool {
         let hq = hq_params(options);
@@ -300,7 +316,7 @@ impl Nl4d {
         self.pushes += 1;
 
         if let Some(region) = region {
-            if self.stabilise {
+            if self.stabilised_latency {
                 let ingested = self.inner.ingest_stabilised_region(region);
                 self.guard(ingested)?;
                 if self.inner.can_emit_stabilised() {
@@ -311,7 +327,7 @@ impl Nl4d {
             }
         }
 
-        Ok(if self.stabilise {
+        Ok(if self.stabilised_latency {
             self.stabilised_ready
         } else {
             self.pending.len()
@@ -341,7 +357,7 @@ impl Nl4d {
             .push_planes_with_chroma(planes, self.geometry.input, chroma);
         self.guard(pushed)?;
 
-        if self.stabilise {
+        if self.stabilised_latency {
             let primed = self.inner.prime_stabiliser_pass();
             self.guard(primed)?;
         }
@@ -355,7 +371,7 @@ impl Nl4d {
         self.check_usable()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.output)?;
 
-        if self.stabilise {
+        if self.stabilised_latency {
             let emitted = if self.stabilised_ready > 0 {
                 self.stabilised_ready -= 1;
                 let step = self.inner.emit_stabilised_next();
@@ -445,13 +461,13 @@ impl Nl4d {
     pub(crate) fn window_span(&self) -> WindowSpan {
         let lookahead = self.inner.lookahead_depth();
 
-        window_span_for_params(self.temporal_radius, lookahead, self.stabilise)
+        window_span_for_params(self.temporal_radius, lookahead, self.stabilised_latency)
     }
 
     pub(crate) fn max_held_frames(&self) -> usize {
         let lookahead = self.inner.lookahead_depth();
 
-        held_frames(self.temporal_radius, lookahead, self.stabilise)
+        held_frames(self.temporal_radius, lookahead, self.stabilised_latency)
     }
 
     pub(crate) fn drain_grain_chunks(&mut self) -> Result<Vec<GrainChunk>, Error> {
