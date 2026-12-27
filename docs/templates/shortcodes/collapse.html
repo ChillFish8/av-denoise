@@ -1,0 +1,60 @@
+{%- component collapse(title = "Details", open = false) -%}
+<details class="avd-collapse"{% if open %} open{% endif %}>
+<summary class="avd-collapse__summary">
+<span class="avd-collapse__caret" aria-hidden="true"></span>
+<span class="avd-collapse__title">{{ title }}</span>
+</summary>
+<div class="avd-collapse__body">
+{{ body | markdown | safe }}
+</div>
+</details>
+<style>
+.avd-collapse {
+  margin: 1rem 0;
+}
+.avd-collapse__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--text-base, 1rem);
+  font-weight: 600;
+  color: var(--color-heading, var(--color-text));
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.avd-collapse__summary::-webkit-details-marker {
+  display: none;
+}
+.avd-collapse__summary:hover {
+  color: var(--color-accent);
+}
+.avd-collapse__summary:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+.avd-collapse__caret {
+  width: 0;
+  height: 0;
+  border-top: 0.32rem solid transparent;
+  border-bottom: 0.32rem solid transparent;
+  border-left: 0.45rem solid currentColor;
+  transition: transform 0.12s ease;
+  flex-shrink: 0;
+}
+.avd-collapse[open] > .avd-collapse__summary .avd-collapse__caret {
+  transform: rotate(90deg);
+}
+.avd-collapse__body {
+  margin-top: 0.75rem;
+  padding-left: 1rem;
+}
+.avd-collapse__body > :first-child {
+  margin-top: 0;
+}
+.avd-collapse__body > :last-child {
+  margin-bottom: 0;
+}
+</style>
+{%- endcomponent collapse -%}
