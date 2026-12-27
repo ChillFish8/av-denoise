@@ -18,6 +18,7 @@
       <sourceFolder url="file://$MODULE_DIR$/av1-fgs/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/av-denoise/examples" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/av1-fgs/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/docs/content" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/packages/vs-avd/.venv" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
       <excludeFolder url="file://$MODULE_DIR$/scripts/.venv" />
