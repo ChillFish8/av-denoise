@@ -1,47 +1,21 @@
 title = "av-denoise"
+description = "GPU-accelerated video denoiser for CLI, VapourSynth, and Rust"
 base_url = "https://av-denoise.chillfish8.com"
+theme = "tanuki"
 compile_sass = true
 build_search_index = true
-theme = "goyo"
+generate_feeds = false
 
 [markdown]
+insert_anchor_links = "left"
 
 [markdown.highlighting]
 theme = "catppuccin-mocha"
+style = "class"
+data_attr_position = "both"
 
 [extra]
-nav = [
-    { name = "Documentation", url = "/introduction", type = "url", icon = "book" },
-    { name = "GitHub", url = "https://github.com/ChillFish8/av-denoise", type = "url", icon = "github" },
-]
-
-[extra.logo]
-text = "av-denoise"
-
-[extra.theme]
-colorset = "dark"
-brightness = "normal"
-disable_toggle = false
-default_theme_dark = "goyo-dark"
-default_theme_light = "goyo-light"
-
-[extra.sidebar]
-expand_depth = 1
-disable_root_hide = true
-
-[extra.font]
-
-[extra.lang]
-
-[extra.twitter]
-
-[extra.favicon]
-favicon_96x96 = "data:,"
-favicon_svg = "data:,"
-favicon_ico = "data:,"
-apple_touch_icon = "data:,"
-site_webmanifest = ""
-
-[extra.share]
-
-[extra.comments]
+mode = "docs"
+github = "https://github.com/ChillFish8/av-denoise"
+edit_url = "https://github.com/ChillFish8/av-denoise/edit/main/docs/content"
+show_theme_toggle = true

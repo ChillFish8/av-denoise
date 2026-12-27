@@ -23,7 +23,7 @@
       <excludeFolder url="file://$MODULE_DIR$/scripts/.venv" />
       <excludeFolder url="file://$MODULE_DIR$/scripts/vs-r81/.venv" />
       <excludeFolder url="file://$MODULE_DIR$/workspaces/vs-scripting/.venv" />
-      <excludeFolder url="file://$MODULE_DIR$/docs/themes/goyo" />
+      <excludeFolder url="file://$MODULE_DIR$/docs/themes" />
     </content>
     <orderEntry type="inheritedJdk" />
     <orderEntry type="sourceFolder" forTests="false" />
