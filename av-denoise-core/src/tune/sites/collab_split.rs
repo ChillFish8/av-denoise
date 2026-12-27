@@ -254,7 +254,7 @@ impl SiteCandidate for SearchVariant {
     }
 
     fn fidelity(self) -> Fidelity {
-        if matches!(self.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
+        if matches!(self.0.centre, Centre::SlidingBox) {
             Fidelity::Rounding {
                 min_psnr: 80.0,
                 max_abs: 1e-3,
@@ -642,6 +642,12 @@ impl VariantSite for CollabSearchSite {
     fn legal(&self, candidate: SearchVariant, limits: &DeviceLimits, legality: &Legality) -> bool {
         let uniform_only = self.shape.uniform_walk_only || legality.uniform_walk_only;
         if !candidate.0.runs_where(uniform_only) {
+            return false;
+        }
+
+        // Two-column wide search exchanges four lanes within a 16-lane row.
+        // Keep it behind the normal candidate legality check on narrower devices.
+        if candidate.0.centre == Centre::SlidingBoxWide && limits.plane_size_min < 16 {
             return false;
         }
 

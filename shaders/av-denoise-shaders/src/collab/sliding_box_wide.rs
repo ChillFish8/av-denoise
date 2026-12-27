@@ -1,25 +1,25 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::STEP;
 use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search};
-use super::sliding_box_tiled::{BOX_TILED_BATCH, BOX_TILED_MAX_RADIUS, collab_search_box_tiled_body};
+use super::sliding_box_tiled::{BOX_TILED_MAX_RADIUS, collab_search_box_tiled_body};
 use super::split_search::SearchPush;
+use super::{MAX_K, STEP};
 
 /// Reference patches per 128-thread workgroup along the horizontal axis.
-const BOX_WIDE_REFS_X: u32 = 15;
+const BOX_WIDE_REFS_X: u32 = 7;
 
 /// Reference patches per 128-thread workgroup along the vertical axis.
-const BOX_WIDE_REFS_Y: u32 = 7;
+const BOX_WIDE_REFS_Y: u32 = 8;
 
 /// Sub-blocks per 128-thread workgroup along the horizontal axis.
 const BOX_WIDE_SUB_X: u32 = BOX_WIDE_REFS_X + 1;
 
 /// Threads per 128-thread wide sliding-box workgroup.
-const BOX_WIDE_THREADS: u32 = BOX_WIDE_SUB_X * (BOX_WIDE_REFS_Y + 1);
+const BOX_WIDE_THREADS: u32 = BOX_WIDE_SUB_X * 2 * BOX_WIDE_REFS_Y;
 
 /// Padded row stride in pixels of the 128-thread candidate tile.
-const BOX_WIDE_CAND_STRIDE: u32 = 84;
+const BOX_WIDE_CAND_STRIDE: u32 = 52;
 
 /// Height in pixels of the 128-thread candidate tile at [BOX_TILED_MAX_RADIUS].
 const BOX_WIDE_CAND_HEIGHT: u32 = (BOX_WIDE_REFS_Y + 1) * STEP + 2 * BOX_TILED_MAX_RADIUS;
@@ -29,15 +29,12 @@ const fn box_wide_cand_elems(pixel_elems: u32) -> usize {
     (BOX_WIDE_CAND_STRIDE * BOX_WIDE_CAND_HEIGHT * pixel_elems) as usize
 }
 
-/// Double-buffered 4-offset horizontal-pair SSD floats for rows `1..=BOX_WIDE_REFS_Y`.
-const BOX_WIDE_SUB_BUF_FLOATS: usize = (2 * BOX_TILED_BATCH * BOX_WIDE_REFS_Y * BOX_WIDE_SUB_X) as usize;
+/// Centre candidates staged before the ordinary eight-lane group finisher.
+const BOX_WIDE_CENTRE_WORDS: usize = (BOX_WIDE_REFS_X * BOX_WIDE_REFS_Y * MAX_K) as usize;
 
 const _: () = assert!(
-    BOX_WIDE_THREADS == 128
-        && BOX_WIDE_CAND_HEIGHT == 50
-        && box_wide_cand_elems(1) == 4200
-        && BOX_WIDE_SUB_BUF_FLOATS == 896,
-    "128-thread wide sliding-box assumes 15x7 refs, 84x50 candidate tile and 896-float sub_buf"
+    BOX_WIDE_THREADS == 128 && BOX_WIDE_CAND_HEIGHT == 54 && box_wide_cand_elems(1) == 2808,
+    "128-thread wide search assumes 7x8 refs and a 52x54 candidate tile"
 );
 
 /// Emits one 128-thread f32 wide sliding-box `collab_search` compute entry point.
@@ -51,6 +48,7 @@ macro_rules! f32_box_wide_entry {
         pub fn $name(
             #[spirv(local_invocation_id)] local_id: UVec3,
             #[spirv(workgroup_id)] group_id: UVec3,
+            #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
             #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] mv_field: &[i32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] confidence: &[f32],
@@ -58,7 +56,7 @@ macro_rules! f32_box_wide_entry {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] grain_autocov: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] members: &mut [u32],
             #[spirv(workgroup)] cand_tile: &mut [f32; $cand_elems],
-            #[spirv(workgroup)] sub_buf: &mut [f32; BOX_WIDE_SUB_BUF_FLOATS],
+            #[spirv(workgroup)] centre_members: &mut [u32; BOX_WIDE_CENTRE_WORDS],
             #[spirv(push_constant)] push: &SearchPush,
             #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
             #[spirv(spec_constant(id = 1, default = 4))] grid_frames: u32,
@@ -84,10 +82,11 @@ macro_rules! f32_box_wide_entry {
                 BOX_WIDE_THREADS,
                 BOX_WIDE_CAND_STRIDE,
                 { $cand_elems },
-                BOX_WIDE_SUB_BUF_FLOATS,
+                BOX_WIDE_CENTRE_WORDS,
             >(
                 local_id,
                 group_id,
+                subgroup_lane,
                 ring,
                 ring,
                 mv_field,
@@ -96,7 +95,7 @@ macro_rules! f32_box_wide_entry {
                 grain_autocov,
                 members,
                 cand_tile,
-                sub_buf,
+                centre_members,
                 push,
                 radius,
                 grid_frames,
@@ -128,6 +127,7 @@ macro_rules! f16_box_wide_entry {
         pub fn $name(
             #[spirv(local_invocation_id)] local_id: UVec3,
             #[spirv(workgroup_id)] group_id: UVec3,
+            #[spirv(subgroup_local_invocation_id)] subgroup_lane: u32,
             #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] search_ring: &[$elem],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] mv_field: &[i32],
@@ -136,7 +136,7 @@ macro_rules! f16_box_wide_entry {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] grain_autocov: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] members: &mut [u32],
             #[spirv(workgroup)] cand_tile: &mut [$elem; $cand_elems],
-            #[spirv(workgroup)] sub_buf: &mut [f32; BOX_WIDE_SUB_BUF_FLOATS],
+            #[spirv(workgroup)] centre_members: &mut [u32; BOX_WIDE_CENTRE_WORDS],
             #[spirv(push_constant)] push: &SearchPush,
             #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
             #[spirv(spec_constant(id = 1, default = 4))] grid_frames: u32,
@@ -162,10 +162,11 @@ macro_rules! f16_box_wide_entry {
                 BOX_WIDE_THREADS,
                 BOX_WIDE_CAND_STRIDE,
                 { $cand_elems },
-                BOX_WIDE_SUB_BUF_FLOATS,
+                BOX_WIDE_CENTRE_WORDS,
             >(
                 local_id,
                 group_id,
+                subgroup_lane,
                 ring,
                 search_ring,
                 mv_field,
@@ -174,7 +175,7 @@ macro_rules! f16_box_wide_entry {
                 grain_autocov,
                 members,
                 cand_tile,
-                sub_buf,
+                centre_members,
                 push,
                 radius,
                 grid_frames,

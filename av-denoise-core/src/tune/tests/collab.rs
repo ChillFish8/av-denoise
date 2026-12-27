@@ -733,6 +733,10 @@ fn sliding_box_wide_legality_and_launch_shape() {
     let (luma_r9_search, _) = make_gpu_split_sites(&luma_r9_fused);
     assert!(luma_r9_search.legal(variant, &limits, &legality));
     assert_eq!(luma_r9_search.shape(variant), LaunchShape { x: 128, y: 1 });
+    assert_eq!(variant.fidelity().class(), FidelityClass::Exact);
+    let mut narrow = limits;
+    narrow.plane_size_min = 8;
+    assert!(!luma_r9_search.legal(variant, &narrow, &legality));
 
     let luma_r12 = SiteSpec::new(64, 48, ChannelMode::Luma, 12);
     let luma_r12_fused = make_gpu_collab_site(&client, &luma_r12);

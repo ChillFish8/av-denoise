@@ -6,7 +6,7 @@ use super::constants::{
     SLIDING_BOX_SUB_FLOATS,
     SLIDING_BOX_TILE_PIXELS,
     SLIDING_BOX_WIDE_CAND_PIXELS,
-    SLIDING_BOX_WIDE_SUB_FLOATS,
+    SLIDING_BOX_WIDE_MEMBER_WORDS,
     STRIP_SHARED_QUAD_FLOATS,
     TRANSPOSE_STRIDE9_PINGPONG_FLOATS,
     tile_height,
@@ -57,7 +57,7 @@ pub(crate) enum CollabKind {
     SearchStrip,
     /// The search alone sharing 4x4 sub-block SSDs across a 7x7 grid of references.
     SearchBox,
-    /// The search alone sharing 4x4 sub-block SSDs across a 15x7 grid using an LDS candidate tile.
+    /// Exact wide search sharing two-column SSDs across a 7x8 grid from an LDS tile.
     SearchBoxWide,
     /// The filter alone with subgroup-shuffle transpose, reading the members the search wrote.
     Filter,
@@ -411,9 +411,8 @@ pub(crate) fn collab_entry_shared_bytes(key: CollabEntryKey) -> usize {
     }
 
     if key.kind == CollabKind::SearchBoxWide {
-        let cand_tile_bytes = (SLIDING_BOX_WIDE_CAND_PIXELS * key.channels) as usize * search_bytes;
-        let sub_buf_bytes = SLIDING_BOX_WIDE_SUB_FLOATS as usize * word_bytes;
-        return cand_tile_bytes + sub_buf_bytes;
+        return (SLIDING_BOX_WIDE_CAND_PIXELS * key.channels) as usize * search_bytes
+            + SLIDING_BOX_WIDE_MEMBER_WORDS as usize * word_bytes;
     }
 
     let transpose_bytes = match key.kind {

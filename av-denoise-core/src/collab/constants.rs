@@ -20,19 +20,19 @@ pub const SLIDING_BOX_TILE_PIXELS: u32 = 32 * 32;
 pub const SLIDING_BOX_SUB_FLOATS: u32 = 128;
 
 /// Reference patches per workgroup along the horizontal axis in wide sliding-box `collab_search`.
-pub const SLIDING_BOX_WIDE_REFS_X: u32 = 15;
+pub const SLIDING_BOX_WIDE_REFS_X: u32 = 7;
 
 /// Reference patches per workgroup along the vertical axis in wide sliding-box `collab_search`.
-pub const SLIDING_BOX_WIDE_REFS_Y: u32 = 7;
+pub const SLIDING_BOX_WIDE_REFS_Y: u32 = 8;
 
 /// Threads per workgroup in wide sliding-box `collab_search`.
 pub const SLIDING_BOX_WIDE_THREADS: u32 = 128;
 
-/// Pixels in the padded 84x50 candidate tile of wide sliding-box `collab_search`.
-pub const SLIDING_BOX_WIDE_CAND_PIXELS: u32 = 84 * 50;
+/// Pixels in the padded 52x54 candidate tile of wide sliding-box `collab_search`.
+pub const SLIDING_BOX_WIDE_CAND_PIXELS: u32 = 52 * 54;
 
-/// Double-buffered 4-offset sub-block SSD floats shared by wide sliding-box `collab_search`.
-pub const SLIDING_BOX_WIDE_SUB_FLOATS: u32 = 1024;
+/// Wide centre member words shared before the standard eight-lane finisher.
+pub const SLIDING_BOX_WIDE_MEMBER_WORDS: u32 = SLIDING_BOX_WIDE_REFS_X * SLIDING_BOX_WIDE_REFS_Y * MAX_K;
 
 /// How the split collaborative filter transposes 8x8 blocks between the two 1D DCT passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,7 +80,7 @@ pub enum Centre {
     StripShared,
     /// Shares 4x4 sub-block SSDs across a 7x7 grid of overlapping references in offset-major order.
     SlidingBox,
-    /// Shares 4x4 sub-block SSDs across a 15x7 grid reading from an LDS candidate tile.
+    /// Shares exact two-column SSDs across a 7x8 grid reading from an LDS candidate tile.
     SlidingBoxWide,
 }
 
