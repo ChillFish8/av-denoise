@@ -27,7 +27,7 @@ use crate::helpers::{
 /// Minimum 3x3 active trits required to trigger the gross photometric Census cut guard.
 const GUARD_MIN_ACTIVE_TRITS: u32 = 12;
 
-/// Normalized Census mismatch threshold above which FB-consistent textured blocks are demoted.
+/// Normalized Census mismatch threshold above which textured blocks are demoted.
 const GUARD_CENSUS_MISMATCH: f32 = 0.75;
 
 /// Normalized Census mismatch threshold below which a block counts as valid for cut detection.
@@ -560,7 +560,7 @@ pub fn flow_fb_consistency(
         || (!l1_photo_textured && l2_photo_mismatch)
         || (push.has_chroma != 0 && chroma_photo_mismatch);
 
-    if conf > 0.0 && (census_demote || photo_demote) {
+    if census_demote || photo_demote {
         conf = -1.0;
     }
 

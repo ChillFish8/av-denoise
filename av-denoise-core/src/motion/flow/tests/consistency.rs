@@ -486,3 +486,199 @@ fn isoluminant_chroma_hard_cut_with_zero_flow_sets_pair_cut() {
         "isoluminant chroma hard cut must set PAIR_FLAG_CUT"
     );
 }
+
+#[test]
+fn negative_fb_conf_with_photometric_mismatch_demotes_to_hard_occlusion() {
+    let client = test_gpu_client();
+    let (width, height) = (128u32, 96u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let layout = GuideLayout::new(width, height);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 2, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+    let repeat_scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
+    repeat_scratch.reset(&client).expect("reset scratch");
+    let params = FlowParams::default();
+    let l1_width = layout.l1().width;
+    let flow_stride = ring_layout.flow_stride_words() as usize;
+
+    // 48-px horizontal period so a +24-px (+6 L1 block) shift negates the AC patch.
+    // Add light independent noise so `run_repeat_check` does not short-circuit as a repeat frame.
+    let tex_noise0 = gaussian_noise((width * height) as usize, 2.0 / 255.0, 801);
+    let tex_noise1 = gaussian_noise((width * height) as usize, 2.0 / 255.0, 802);
+    let mut textured0 = vec![0.0_f32; (width * height) as usize];
+    let mut textured1 = vec![0.0_f32; (width * height) as usize];
+    for row in 0..height {
+        for col in 0..width {
+            let idx = (row * width + col) as usize;
+            let sin_x = (col as f32 * std::f32::consts::TAU / 48.0).sin();
+            let cos_y = (row as f32 * std::f32::consts::TAU / 32.0).cos();
+            let value = 0.5 + 0.35 * sin_x * (0.6 + 0.4 * cos_y);
+            textured0[idx] = (value + tex_noise0[idx]).clamp(0.0, 1.0);
+            textured1[idx] = (value + tex_noise1[idx]).clamp(0.0, 1.0);
+        }
+    }
+
+    let tex_f0 = client.upload(&textured0).expect("tex_f0");
+    let tex_f1 = client.upload(&textured1).expect("tex_f1");
+    build_guide_frame(
+        &client,
+        &tex_f0,
+        0,
+        None,
+        &layout,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("g0");
+    build_guide_frame(
+        &client,
+        &tex_f1,
+        1,
+        Some(0),
+        &layout,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("g1");
+    run_repeat_check(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        0,
+        false,
+        &ring,
+        &repeat_scratch,
+        false,
+        &placeholder,
+    )
+    .expect("repeat");
+
+    let mut fwd = vec![0.0_f32; flow_stride * 2];
+    let mut bwd = vec![0.0_f32; flow_stride * 2];
+    let fwd_block = (10 * l1_width + 10) as usize;
+    let bwd_block = (10 * l1_width + 12) as usize;
+    fwd[fwd_block * 2] = 24.0;
+    bwd[bwd_block * 2] = 24.0;
+    client.upload_into(&ring.flow_fwd, &fwd).expect("upload fwd");
+    client.upload_into(&ring.flow_bwd, &bwd).expect("upload bwd");
+
+    run_fb_consistency_and_cut(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        &ring,
+        0,
+        &repeat_scratch,
+        &params,
+        false,
+        &placeholder,
+    )
+    .expect("fb consistency textured");
+
+    let conf_fwd: Vec<f32> = client.read(&ring.conf_fwd).expect("read conf_fwd");
+    let conf_bwd: Vec<f32> = client.read(&ring.conf_bwd).expect("read conf_bwd");
+    let flags: Vec<u32> = client.read(&ring.flags).expect("read flags");
+    assert_eq!(
+        conf_fwd[fwd_block], -1.0,
+        "negative-FB forward block with photometric mismatch must demote to -1.0"
+    );
+    assert_eq!(
+        conf_bwd[bwd_block], -1.0,
+        "negative-FB backward block with photometric mismatch must demote to -1.0"
+    );
+    assert_eq!(
+        flags[0] & PAIR_FLAG_CUT,
+        0,
+        "isolated demoted blocks must not trigger PAIR_FLAG_CUT"
+    );
+
+    // Untextured noisy flat wall: negative FB conf must NOT demote to -1.0.
+    repeat_scratch.reset(&client).expect("reset scratch");
+    let noise0 = gaussian_noise((width * height) as usize, 4.0 / 255.0, 901);
+    let noise1 = gaussian_noise((width * height) as usize, 4.0 / 255.0, 902);
+    let flat0: Vec<f32> = noise0.into_iter().map(|n| (0.5 + n).clamp(0.0, 1.0)).collect();
+    let flat1: Vec<f32> = noise1.into_iter().map(|n| (0.5 + n).clamp(0.0, 1.0)).collect();
+    let flat_f0 = client.upload(&flat0).expect("flat_f0");
+    let flat_f1 = client.upload(&flat1).expect("flat_f1");
+    build_guide_frame(
+        &client,
+        &flat_f0,
+        0,
+        None,
+        &layout,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("flat g0");
+    build_guide_frame(
+        &client,
+        &flat_f1,
+        1,
+        Some(0),
+        &layout,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("flat g1");
+    run_repeat_check(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        0,
+        false,
+        &ring,
+        &repeat_scratch,
+        false,
+        &placeholder,
+    )
+    .expect("flat repeat");
+
+    let mut flat_fwd = vec![0.0_f32; flow_stride * 2];
+    let flat_bwd = vec![0.0_f32; flow_stride * 2];
+    flat_fwd[fwd_block * 2] = 24.0;
+    client
+        .upload_into(&ring.flow_fwd, &flat_fwd)
+        .expect("upload flat fwd");
+    client
+        .upload_into(&ring.flow_bwd, &flat_bwd)
+        .expect("upload flat bwd");
+
+    run_fb_consistency_and_cut(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        &ring,
+        0,
+        &repeat_scratch,
+        &params,
+        false,
+        &placeholder,
+    )
+    .expect("fb consistency flat");
+
+    let flat_conf_fwd: Vec<f32> = client.read(&ring.conf_fwd).expect("read flat conf_fwd");
+    assert!(
+        flat_conf_fwd[fwd_block] > -0.99 && flat_conf_fwd[fwd_block] < 0.0,
+        "noisy flat wall negative-FB block must stay above -0.99 and below 0.0, got {}",
+        flat_conf_fwd[fwd_block]
+    );
+}
