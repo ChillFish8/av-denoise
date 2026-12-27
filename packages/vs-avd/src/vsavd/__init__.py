@@ -84,11 +84,13 @@ def _coerce_stabilize_strength(name: str, value: StabilizeStrength | None) -> st
     return str(value) if isinstance(value, int) else value
 
 
-def _check_stabilize_smoothing(name: str, value: StabilizeSmoothing | None) -> int | None:
-    """Rejects booleans for a stabilize smoothing argument while forwarding integers verbatim."""
+def _coerce_stabilize_smoothing(name: str, value: StabilizeSmoothing | None) -> str | None:
+    """Validates and converts a stabilize smoothing argument to its plugin string form."""
+    if value is None:
+        return None
     if isinstance(value, bool):
-        raise TypeError(f"{name} must be an integer, not bool")
-    return value
+        raise TypeError(f"{name} must be a string or integer, not bool")
+    return str(value) if isinstance(value, int) else value
 
 
 def Nlm(
@@ -296,17 +298,21 @@ def Nl4d(
         stabilize_strength: Post-denoising temporal stabilization strength. Accepts `"off"`,
             an integer in `1..=10` (or its string form `"1"`..`"10"`), or a named alias
             (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to `"off"`.
-        stabilize_smoothing: Smoothing level (`0..=10`) relaxing Flow-FIR detail protection
-            toward confidence-weighted temporal averaging. `0` (default) preserves sharp
-            Flow-FIR detail protection. Requires `stabilize_strength` when set to `1..=10`.
+        stabilize_smoothing: Smoothing level relaxing Flow-FIR detail protection toward
+            confidence-weighted temporal averaging. Accepts `"off"`, an integer in `0..=10`
+            (or its string form `"0"`..`"10"`), or a named alias (`"verylow"`, `"low"`,
+            `"medium"`, `"high"`, `"veryhigh"`). `"off"` / `0` (default) preserves sharp
+            Flow-FIR detail protection. Requires `stabilize_strength` when non-zero.
         luma_stabilize_strength: Replaces `stabilize_strength` for the luma plane only.
             Accepts `"off"`, an integer in `1..=10` (or `"1"`..`"10"`), or a named alias.
         chroma_stabilize_strength: Replaces `stabilize_strength` for the chroma planes only.
             Accepts `"off"`, an integer in `1..=10` (or `"1"`..`"10"`), or a named alias.
-        luma_stabilize_smoothing: Replaces `stabilize_smoothing` (`0..=10`) for the luma
-            plane only. Requires luma stabilization to be enabled when set to `1..=10`.
-        chroma_stabilize_smoothing: Replaces `stabilize_smoothing` (`0..=10`) for the chroma
-            planes only. Requires chroma stabilization to be enabled when set to `1..=10`.
+        luma_stabilize_smoothing: Replaces `stabilize_smoothing` for the luma plane only.
+            Accepts `"off"`, an integer in `0..=10` (or `"0"`..`"10"`), or a named alias.
+            Requires luma stabilization to be enabled when non-zero.
+        chroma_stabilize_smoothing: Replaces `stabilize_smoothing` for the chroma planes only.
+            Accepts `"off"`, an integer in `0..=10` (or `"0"`..`"10"`), or a named alias.
+            Requires chroma stabilization to be enabled when non-zero.
         avds: Optional destination path for an `.avds` Parquet grain-data file. Streams grain
             measurements into a temporary file in the destination directory and atomically
             persists it once every frame of the clip has been rendered and served. Requires a
@@ -338,11 +344,11 @@ def Nl4d(
     chroma_stabilize_strength_value = _coerce_stabilize_strength(
         "chroma_stabilize_strength", chroma_stabilize_strength
     )
-    stabilize_smoothing_value = _check_stabilize_smoothing("stabilize_smoothing", stabilize_smoothing)
-    luma_stabilize_smoothing_value = _check_stabilize_smoothing(
+    stabilize_smoothing_value = _coerce_stabilize_smoothing("stabilize_smoothing", stabilize_smoothing)
+    luma_stabilize_smoothing_value = _coerce_stabilize_smoothing(
         "luma_stabilize_smoothing", luma_stabilize_smoothing
     )
-    chroma_stabilize_smoothing_value = _check_stabilize_smoothing(
+    chroma_stabilize_smoothing_value = _coerce_stabilize_smoothing(
         "chroma_stabilize_smoothing", chroma_stabilize_smoothing
     )
 

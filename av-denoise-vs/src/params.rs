@@ -16,12 +16,12 @@ use av_denoise::{
     PlaneOptions,
     PrefilterMode,
     Preset,
-    StabilizeSmoothing,
     Subsampling,
     TuningMode,
     nlmeans_search_radius_for,
     nlmeans_temporal_radius_for,
     parse_prefilter,
+    parse_stabilize_smoothing,
     parse_stabilize_strength,
 };
 use vapoursynth::format::{ColorFamily, SampleType};
@@ -215,11 +215,11 @@ pub struct RawParams {
     pub luma_lambda_ht_scale: Option<f64>,
     pub chroma_lambda_ht_scale: Option<f64>,
     pub stabilize_strength: Option<String>,
-    pub stabilize_smoothing: Option<i64>,
+    pub stabilize_smoothing: Option<String>,
     pub luma_stabilize_strength: Option<String>,
     pub chroma_stabilize_strength: Option<String>,
-    pub luma_stabilize_smoothing: Option<i64>,
-    pub chroma_stabilize_smoothing: Option<i64>,
+    pub luma_stabilize_smoothing: Option<String>,
+    pub chroma_stabilize_smoothing: Option<String>,
     pub avds: Option<String>,
 }
 
@@ -445,11 +445,13 @@ pub fn plane_options_from(
         .transpose()?;
     let luma_stabilize_smoothing = raw
         .luma_stabilize_smoothing
-        .map(StabilizeSmoothing::try_from)
+        .as_deref()
+        .map(parse_stabilize_smoothing)
         .transpose()?;
     let chroma_stabilize_smoothing = raw
         .chroma_stabilize_smoothing
-        .map(StabilizeSmoothing::try_from)
+        .as_deref()
+        .map(parse_stabilize_smoothing)
         .transpose()?;
 
     let options = PlaneOptions {
@@ -547,9 +549,9 @@ fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
         Some(name) => parse_stabilize_strength(name)?,
     };
 
-    let stabilize_smoothing = match raw.stabilize_smoothing {
+    let stabilize_smoothing = match raw.stabilize_smoothing.as_deref() {
         None => Nl4dOptions::default().stabilize_smoothing,
-        Some(level) => StabilizeSmoothing::try_from(level)?,
+        Some(name) => parse_stabilize_smoothing(name)?,
     };
 
     let options = Nl4dOptions {

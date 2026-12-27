@@ -631,21 +631,44 @@ fn stabilize_smoothing_maps_levels_with_strength_and_accepts_british_alias() {
         );
     }
 
-    let (args, nl4d) = parse(&["--stabilize-strength", "6", "--stabilise-smoothing", "5"]);
+    let aliases = [
+        ("off", StabilizeSmoothing::OFF),
+        ("OFF", StabilizeSmoothing::OFF),
+        ("verylow", StabilizeSmoothing::VERY_LOW),
+        ("VeryLow", StabilizeSmoothing::VERY_LOW),
+        ("low", StabilizeSmoothing::LOW),
+        ("LOW", StabilizeSmoothing::LOW),
+        ("medium", StabilizeSmoothing::MEDIUM),
+        ("Medium", StabilizeSmoothing::MEDIUM),
+        ("high", StabilizeSmoothing::HIGH),
+        ("HIGH", StabilizeSmoothing::HIGH),
+        ("veryhigh", StabilizeSmoothing::VERY_HIGH),
+        ("VeRyHiGh", StabilizeSmoothing::VERY_HIGH),
+    ];
+
+    for (raw, expected) in aliases {
+        let (args, nl4d) = parse(&["--stabilize-strength", "6", "--stabilize-smoothing", raw]);
+        let opts = nl4d.build_options(&args).expect("build_options should succeed");
+        let nl4d_options = expect_nl4d(&opts);
+
+        assert_eq!(nl4d_options.stabilize_smoothing, expected, "alias={raw}");
+    }
+
+    let (args, nl4d) = parse(&["--stabilize-strength", "6", "--stabilise-smoothing", "medium"]);
     let opts = nl4d.build_options(&args).expect("build_options should succeed");
     let nl4d_options = expect_nl4d(&opts);
 
-    assert_eq!(
-        nl4d_options.stabilize_smoothing,
-        StabilizeSmoothing::new(5).expect("level 5")
-    );
+    assert_eq!(nl4d_options.stabilize_smoothing, StabilizeSmoothing::MEDIUM);
 }
 
 #[test]
 fn stabilize_smoothing_zero_allowed_without_strength_or_with_off() {
     for argv in [
         &["--stabilize-smoothing", "0"][..],
+        &["--stabilize-smoothing", "off"][..],
+        &["--stabilize-smoothing", "OFF"][..],
         &["--stabilize-strength", "off", "--stabilize-smoothing", "0"][..],
+        &["--stabilize-strength", "off", "--stabilize-smoothing", "off"][..],
     ] {
         let (args, nl4d) = parse(argv);
         let opts = nl4d.build_options(&args).expect("smoothing 0 should be allowed");
@@ -690,8 +713,9 @@ fn stabilize_smoothing_rejects_invalid_values() {
         &["--stabilize-smoothing=-1"],
         &["--stabilize-smoothing", "11"],
         &["--stabilize-smoothing", "1.5"],
-        &["--stabilize-smoothing", "off"],
-        &["--stabilize-smoothing", "medium"],
+        &["--stabilize-smoothing", "extreme"],
+        &["--stabilize-smoothing", "very_low"],
+        &["--stabilize-smoothing", "very-low"],
         &["--stabilize-smoothing", ""],
         &["--stabilize-smoothing", "+5"],
         &["--stabilize-smoothing", "05"],
@@ -702,13 +726,20 @@ fn stabilize_smoothing_rejects_invalid_values() {
         let _ = parse_err(argv);
     }
 
-    for bad in ["11", "off"] {
+    for bad in ["11", "extreme"] {
         let rendered = parse_err(&["--stabilize-smoothing", bad]).to_string();
         assert!(
             rendered.contains("stabilize_smoothing"),
             "bad={bad} err={rendered}"
         );
+        assert!(rendered.contains("off"), "bad={bad} err={rendered}");
         assert!(rendered.contains("0..=10"), "bad={bad} err={rendered}");
+        for alias in ["verylow", "low", "medium", "high", "veryhigh"] {
+            assert!(
+                rendered.contains(alias),
+                "bad={bad} missing {alias} in {rendered}"
+            );
+        }
     }
 }
 

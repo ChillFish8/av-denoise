@@ -221,12 +221,14 @@ pub struct Nl4dArgs {
     )]
     pub stabilize_strength: Option<CliStabilizeStrength>,
 
-    /// Smoothing level (`0..=10`) relaxing temporal stabilization detail protection.
+    /// Smoothing level relaxing temporal stabilization detail protection.
     ///
-    /// `0` (default) keeps sharp Flow-FIR detail protection. Higher values trade modest
-    /// sub-pixel softness for deeper residual-grain cleanup on moving textures while keeping
-    /// cut, occlusion, flash, parallax, and moving-edge protection intact. Requires
-    /// `--stabilize-strength` when set to `1..=10`.
+    /// Accepts `off`, an integer from `0` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). `off` / `0` (default) keeps
+    /// sharp Flow-FIR detail protection. Higher values trade modest sub-pixel softness for
+    /// deeper residual-grain cleanup on moving textures while keeping cut, occlusion, flash,
+    /// parallax, and moving-edge protection intact. Requires `--stabilize-strength` when
+    /// enabled (`1..=10` or a named alias other than `off`).
     #[arg(
         long,
         alias = "stabilise-smoothing",
@@ -261,10 +263,12 @@ pub struct Nl4dArgs {
     )]
     pub chroma_stabilize_strength: Option<CliStabilizeStrength>,
 
-    /// `--stabilize-smoothing` override (`0..=10`) for the luma plane only.
+    /// `--stabilize-smoothing` override for the luma plane only.
     ///
-    /// Replaces `--stabilize-smoothing` for luma when set. Requires luma stabilization to be
-    /// enabled when set to `1..=10`. Ignored when luma is not being denoised.
+    /// Accepts `off`, an integer from `0` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). Replaces `--stabilize-smoothing`
+    /// for luma when set. Requires luma stabilization to be enabled when non-zero. Ignored
+    /// when luma is not being denoised.
     #[arg(
         long,
         alias = "luma-stabilise-smoothing",
@@ -273,10 +277,12 @@ pub struct Nl4dArgs {
     )]
     pub luma_stabilize_smoothing: Option<StabilizeSmoothing>,
 
-    /// `--stabilize-smoothing` override (`0..=10`) for the colour planes only.
+    /// `--stabilize-smoothing` override for the colour planes only.
     ///
-    /// Replaces `--stabilize-smoothing` for chroma when set. Requires chroma stabilization to be
-    /// enabled when set to `1..=10`. Ignored when chroma is not being denoised.
+    /// Accepts `off`, an integer from `0` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). Replaces `--stabilize-smoothing`
+    /// for chroma when set. Requires chroma stabilization to be enabled when non-zero. Ignored
+    /// when chroma is not being denoised.
     #[arg(
         long,
         alias = "chroma-stabilise-smoothing",

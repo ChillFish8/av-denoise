@@ -127,6 +127,46 @@ fn primary_and_british_per_plane_stabilize_flags_parse_levels_presets_and_off() 
         uk_run.planes.chroma_stabilize_smoothing,
         Some(StabilizeSmoothing::new(7).expect("level 7"))
     );
+
+    let (alias_args, alias_nl4d) = parse(&[
+        "--luma-stabilize-strength",
+        "high",
+        "--chroma-stabilize-strength",
+        "medium",
+        "--luma-stabilize-smoothing",
+        "Low",
+        "--chroma-stabilise-smoothing",
+        "VERYHIGH",
+    ]);
+    let alias_run = alias_nl4d
+        .build_options(&alias_args)
+        .expect("build per-plane smoothing aliases");
+    assert_eq!(
+        alias_run.planes.luma_stabilize_smoothing,
+        Some(StabilizeSmoothing::LOW)
+    );
+    assert_eq!(
+        alias_run.planes.chroma_stabilize_smoothing,
+        Some(StabilizeSmoothing::VERY_HIGH)
+    );
+
+    let (off_args, off_nl4d) = parse(&[
+        "--luma-stabilize-smoothing",
+        "off",
+        "--chroma-stabilise-smoothing",
+        "OFF",
+    ]);
+    let off_run = off_nl4d
+        .build_options(&off_args)
+        .expect("build per-plane smoothing off");
+    assert_eq!(
+        off_run.planes.luma_stabilize_smoothing,
+        Some(StabilizeSmoothing::OFF)
+    );
+    assert_eq!(
+        off_run.planes.chroma_stabilize_smoothing,
+        Some(StabilizeSmoothing::OFF)
+    );
 }
 
 #[test]

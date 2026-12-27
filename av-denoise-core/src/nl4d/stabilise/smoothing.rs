@@ -24,6 +24,21 @@ impl StabilizeSmoothing {
     /// Disabled smoothing (`0`, default sharp Flow-FIR).
     pub const OFF: Self = Self(0);
 
+    /// Named preset alias for level `2` (`verylow`).
+    pub const VERY_LOW: Self = Self(2);
+
+    /// Named preset alias for level `4` (`low`).
+    pub const LOW: Self = Self(4);
+
+    /// Named preset alias for level `6` (`medium`).
+    pub const MEDIUM: Self = Self(6);
+
+    /// Named preset alias for level `8` (`high`).
+    pub const HIGH: Self = Self(8);
+
+    /// Named preset alias for level `10` (`veryhigh`).
+    pub const VERY_HIGH: Self = Self(10);
+
     /// All eleven smoothing levels in ascending order (`0..=10`).
     pub const ALL: [Self; 11] = [
         Self(0),
@@ -109,29 +124,30 @@ impl fmt::Display for StabilizeSmoothing {
 }
 
 fn parse_smoothing_token(raw: &str) -> Option<StabilizeSmoothing> {
-    match raw {
-        "0" => Some(StabilizeSmoothing(0)),
+    match raw.to_ascii_lowercase().as_str() {
+        "0" | "off" => Some(StabilizeSmoothing::OFF),
         "1" => Some(StabilizeSmoothing(1)),
-        "2" => Some(StabilizeSmoothing(2)),
+        "2" | "verylow" => Some(StabilizeSmoothing::VERY_LOW),
         "3" => Some(StabilizeSmoothing(3)),
-        "4" => Some(StabilizeSmoothing(4)),
+        "4" | "low" => Some(StabilizeSmoothing::LOW),
         "5" => Some(StabilizeSmoothing(5)),
-        "6" => Some(StabilizeSmoothing(6)),
+        "6" | "medium" => Some(StabilizeSmoothing::MEDIUM),
         "7" => Some(StabilizeSmoothing(7)),
-        "8" => Some(StabilizeSmoothing(8)),
+        "8" | "high" => Some(StabilizeSmoothing::HIGH),
         "9" => Some(StabilizeSmoothing(9)),
-        "10" => Some(StabilizeSmoothing(10)),
+        "10" | "veryhigh" => Some(StabilizeSmoothing::VERY_HIGH),
         _ => None,
     }
 }
 
 /// Parses a stabilization smoothing string into a [StabilizeSmoothing] in `0..=10`.
 ///
-/// Accepts canonical integers `"0"` through `"10"`.
+/// Accepts `off`, canonical integers `"0"` through `"10"`, or one of `verylow`, `low`, `medium`,
+/// `high`, `veryhigh` (case-insensitive).
 pub fn parse_stabilize_smoothing(raw: &str) -> Result<StabilizeSmoothing, Error> {
     parse_smoothing_token(raw).ok_or_else(|| {
         Error::InvalidOptions(format!(
-            "unknown stabilize_smoothing '{raw}', expected an integer in 0..=10"
+            "unknown stabilize_smoothing '{raw}', expected off, an integer in 0..=10, or one of verylow, low, medium, high, veryhigh"
         ))
     })
 }
@@ -175,6 +191,26 @@ mod tests {
     fn default_and_constants_match_bounds() {
         assert_eq!(StabilizeSmoothing::default(), StabilizeSmoothing::OFF);
         assert_eq!(StabilizeSmoothing::OFF.level(), 0);
+        assert_eq!(
+            StabilizeSmoothing::VERY_LOW,
+            StabilizeSmoothing::new(2).expect("level 2")
+        );
+        assert_eq!(
+            StabilizeSmoothing::LOW,
+            StabilizeSmoothing::new(4).expect("level 4")
+        );
+        assert_eq!(
+            StabilizeSmoothing::MEDIUM,
+            StabilizeSmoothing::new(6).expect("level 6")
+        );
+        assert_eq!(
+            StabilizeSmoothing::HIGH,
+            StabilizeSmoothing::new(8).expect("level 8")
+        );
+        assert_eq!(
+            StabilizeSmoothing::VERY_HIGH,
+            StabilizeSmoothing::new(10).expect("level 10")
+        );
         assert!(!StabilizeSmoothing::OFF.is_enabled());
         assert_eq!(StabilizeSmoothing::OFF.factor(), 0.0);
         assert_eq!(StabilizeSmoothing::ALL.len(), 11);
@@ -250,9 +286,42 @@ mod tests {
     }
 
     #[test]
+    fn parse_stabilize_smoothing_handles_aliases_case_insensitively() {
+        let aliases = [
+            ("off", StabilizeSmoothing::OFF, 0_u8),
+            ("OFF", StabilizeSmoothing::OFF, 0),
+            ("Off", StabilizeSmoothing::OFF, 0),
+            ("verylow", StabilizeSmoothing::VERY_LOW, 2),
+            ("VeryLow", StabilizeSmoothing::VERY_LOW, 2),
+            ("low", StabilizeSmoothing::LOW, 4),
+            ("LOW", StabilizeSmoothing::LOW, 4),
+            ("medium", StabilizeSmoothing::MEDIUM, 6),
+            ("Medium", StabilizeSmoothing::MEDIUM, 6),
+            ("high", StabilizeSmoothing::HIGH, 8),
+            ("HIGH", StabilizeSmoothing::HIGH, 8),
+            ("veryhigh", StabilizeSmoothing::VERY_HIGH, 10),
+            ("VeRyHiGh", StabilizeSmoothing::VERY_HIGH, 10),
+        ];
+
+        for (raw, expected, level) in aliases {
+            assert_eq!(
+                parse_stabilize_smoothing(raw).expect("alias"),
+                expected,
+                "parse_stabilize_smoothing({raw:?})"
+            );
+            assert_eq!(
+                StabilizeSmoothing::from_str(raw).expect("FromStr alias"),
+                expected,
+                "FromStr({raw:?})"
+            );
+            assert_eq!(expected.level(), level);
+        }
+    }
+
+    #[test]
     fn parse_stabilize_smoothing_rejects_non_canonical_and_out_of_range_tokens() {
         let invalid = [
-            "-1", "+5", "05", "5.0", "5.5", "11", "999", "", "   ", " 5 ", "off", "medium",
+            "-1", "+5", "05", "5.0", "5.5", "11", "999", "", "   ", " 5 ", "extreme", "very_low", "very-low",
         ];
 
         for raw in invalid {
@@ -262,7 +331,11 @@ mod tests {
                 };
                 assert!(msg.contains("stabilize_smoothing"), "raw={raw:?} msg={msg}");
                 assert!(msg.contains(raw), "raw={raw:?} msg={msg}");
+                assert!(msg.contains("off"), "raw={raw:?} msg={msg}");
                 assert!(msg.contains("0..=10"), "raw={raw:?} msg={msg}");
+                for alias in ["verylow", "low", "medium", "high", "veryhigh"] {
+                    assert!(msg.contains(alias), "raw={raw:?} missing {alias} in {msg}");
+                }
                 assert!(
                     !msg.to_ascii_lowercase().contains("invalid"),
                     "raw={raw:?} must not duplicate 'invalid': {msg}"
