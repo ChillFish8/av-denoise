@@ -23,7 +23,6 @@ use av_denoise::{
     nlmeans_temporal_radius_for,
     parse_prefilter,
     parse_stabilize_strength,
-    validate_stabilize_options,
 };
 use vapoursynth::format::{ColorFamily, SampleType};
 use vapoursynth::prelude::Property;
@@ -217,6 +216,10 @@ pub struct RawParams {
     pub chroma_lambda_ht_scale: Option<f64>,
     pub stabilize_strength: Option<String>,
     pub stabilize_smoothing: Option<i64>,
+    pub luma_stabilize_strength: Option<String>,
+    pub chroma_stabilize_strength: Option<String>,
+    pub luma_stabilize_smoothing: Option<i64>,
+    pub chroma_stabilize_smoothing: Option<i64>,
     pub avds: Option<String>,
 }
 
@@ -269,6 +272,16 @@ fn reject_mismatched_params(raw: &RawParams, algorithm_kind: AlgorithmKind) -> R
         ("pooled_threshold", raw.pooled_threshold.is_some()),
         ("stabilize_strength", raw.stabilize_strength.is_some()),
         ("stabilize_smoothing", raw.stabilize_smoothing.is_some()),
+        ("luma_stabilize_strength", raw.luma_stabilize_strength.is_some()),
+        (
+            "chroma_stabilize_strength",
+            raw.chroma_stabilize_strength.is_some(),
+        ),
+        ("luma_stabilize_smoothing", raw.luma_stabilize_smoothing.is_some()),
+        (
+            "chroma_stabilize_smoothing",
+            raw.chroma_stabilize_smoothing.is_some(),
+        ),
         ("avds", raw.avds.is_some()),
     ];
 
@@ -306,11 +319,21 @@ fn reject_unused_plane_params(raw: &RawParams, intent: ChannelIntent) -> Result<
         ("luma_strength", raw.luma_strength.is_some()),
         ("luma_sigma_scale", raw.luma_sigma_scale.is_some()),
         ("luma_lambda_ht_scale", raw.luma_lambda_ht_scale.is_some()),
+        ("luma_stabilize_strength", raw.luma_stabilize_strength.is_some()),
+        ("luma_stabilize_smoothing", raw.luma_stabilize_smoothing.is_some()),
     ];
     let chroma_params = [
         ("chroma_strength", raw.chroma_strength.is_some()),
         ("chroma_sigma_scale", raw.chroma_sigma_scale.is_some()),
         ("chroma_lambda_ht_scale", raw.chroma_lambda_ht_scale.is_some()),
+        (
+            "chroma_stabilize_strength",
+            raw.chroma_stabilize_strength.is_some(),
+        ),
+        (
+            "chroma_stabilize_smoothing",
+            raw.chroma_stabilize_smoothing.is_some(),
+        ),
     ];
 
     let (unused_params, mode, plane) = match intent {
@@ -410,7 +433,26 @@ pub fn plane_options_from(
     };
     let deterministic = raw.deterministic.unwrap_or(false);
 
-    Ok(PlaneOptions {
+    let luma_stabilize = raw
+        .luma_stabilize_strength
+        .as_deref()
+        .map(parse_stabilize_strength)
+        .transpose()?;
+    let chroma_stabilize = raw
+        .chroma_stabilize_strength
+        .as_deref()
+        .map(parse_stabilize_strength)
+        .transpose()?;
+    let luma_stabilize_smoothing = raw
+        .luma_stabilize_smoothing
+        .map(StabilizeSmoothing::try_from)
+        .transpose()?;
+    let chroma_stabilize_smoothing = raw
+        .chroma_stabilize_smoothing
+        .map(StabilizeSmoothing::try_from)
+        .transpose()?;
+
+    let options = PlaneOptions {
         accelerators,
         device,
         intent,
@@ -424,13 +466,17 @@ pub fn plane_options_from(
         chroma_sigma_scale: raw.chroma_sigma_scale.map(|value| value as f32),
         luma_lambda_ht_scale: raw.luma_lambda_ht_scale.map(|value| value as f32),
         chroma_lambda_ht_scale: raw.chroma_lambda_ht_scale.map(|value| value as f32),
-        luma_stabilize: None,
-        chroma_stabilize: None,
-        luma_stabilize_smoothing: None,
-        chroma_stabilize_smoothing: None,
+        luma_stabilize,
+        chroma_stabilize,
+        luma_stabilize_smoothing,
+        chroma_stabilize_smoothing,
         tuning,
         deterministic,
-    })
+    };
+
+    options.validate_stabilize()?;
+
+    Ok(options)
 }
 
 fn build_nlmeans_algorithm(
@@ -505,8 +551,6 @@ fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
         None => Nl4dOptions::default().stabilize_smoothing,
         Some(level) => StabilizeSmoothing::try_from(level)?,
     };
-
-    validate_stabilize_options(stabilize, stabilize_smoothing)?;
 
     let options = Nl4dOptions {
         sigma: raw.sigma.map(|value| value as f32),

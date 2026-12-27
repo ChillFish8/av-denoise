@@ -326,3 +326,79 @@ def test_nl4d_rejects_bool_stabilize_smoothing(fake, monkeypatch, value):
     with pytest.raises(TypeError, match="bool"):
         Nl4d("clip", stabilize_smoothing=value)
     assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "param",
+    [
+        "luma_stabilize_strength",
+        "chroma_stabilize_strength",
+        "luma_stabilize_smoothing",
+        "chroma_stabilize_smoothing",
+    ],
+)
+def test_nl4d_per_plane_stabilize_signature_is_keyword_only_on_nl4d_only(param):
+    parameter = inspect.signature(Nl4d).parameters[param]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is None
+    assert param not in inspect.signature(Nlm).parameters
+    assert param not in inspect.signature(NlmHQ).parameters
+
+
+def test_nl4d_omits_unset_per_plane_stabilize_params(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d(
+        "clip",
+        luma_stabilize_strength=None,
+        chroma_stabilize_strength=None,
+        luma_stabilize_smoothing=None,
+        chroma_stabilize_smoothing=None,
+    )
+    assert fake.calls == [("clip", {})]
+
+
+def test_nl4d_forwards_per_plane_stabilize_strength_and_smoothing(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d(
+        "clip",
+        luma_stabilize_strength=6,
+        chroma_stabilize_strength="off",
+        luma_stabilize_smoothing=5,
+        chroma_stabilize_smoothing=0,
+    )
+    assert fake.calls == [
+        (
+            "clip",
+            {
+                "luma_stabilize_strength": "6",
+                "chroma_stabilize_strength": "off",
+                "luma_stabilize_smoothing": 5,
+                "chroma_stabilize_smoothing": 0,
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize("param", ["luma_stabilize_smoothing", "chroma_stabilize_smoothing"])
+@pytest.mark.parametrize("value", [-1, 11])
+def test_nl4d_forwards_out_of_range_per_plane_stabilize_smoothing_verbatim(fake, monkeypatch, param, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", **{param: value})
+    assert fake.calls == [("clip", {param: value})]
+
+
+@pytest.mark.parametrize(
+    "param",
+    [
+        "luma_stabilize_strength",
+        "chroma_stabilize_strength",
+        "luma_stabilize_smoothing",
+        "chroma_stabilize_smoothing",
+    ],
+)
+@pytest.mark.parametrize("value", [True, False])
+def test_nl4d_rejects_bool_per_plane_stabilize_params(fake, monkeypatch, param, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    with pytest.raises(TypeError, match="bool"):
+        Nl4d("clip", **{param: value})
+    assert fake.calls == []
