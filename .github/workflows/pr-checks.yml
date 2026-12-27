@@ -303,7 +303,6 @@ jobs:
     name: check (windows target)
     runs-on: ubuntu-latest
     env:
-      XWIN_CACHE_DIR: ${{ runner.temp }}/cargo-xwin
       XWIN_ARCH: x86_64
     steps:
       - name: Checkout
@@ -345,7 +344,7 @@ jobs:
       - name: Cache Windows SDK and MSVC CRT
         uses: actions/cache@v4
         with:
-          path: ${{ env.XWIN_CACHE_DIR }}
+          path: ${{ runner.temp }}/cargo-xwin
           key: xwin-linux-x86_64-${{ steps.xwin-version.outputs.version }}
           save-always: true
 
@@ -353,6 +352,8 @@ jobs:
       # never compiles. `cargo check` needs no linker, so this catches a broken
       # signature or flag before a release build does.
       - name: Check
+        env:
+          XWIN_CACHE_DIR: ${{ runner.temp }}/cargo-xwin
         run: cargo xwin check -p av-denoise-vs --no-default-features --features vulkan --target x86_64-pc-windows-msvc
 
   python:
