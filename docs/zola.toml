@@ -1,0 +1,12 @@
+base_url = "https://av-denoise.chillfish8.com"
+compile_sass = true
+build_search_index = true
+theme = "goyo"
+
+[markdown]
+
+[markdown.highlighting]
+theme = "catppuccin-mocha"
+
+[extra]
+# Put all your custom variables here
