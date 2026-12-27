@@ -8,7 +8,7 @@ use crate::engine::{EdgePadding, EngineTiming, PassGeometry, SampleFormat, Windo
 use crate::error::Error;
 use crate::front::{FrontParams, MotionChroma, check_u32_indexable, lookahead_depth_for, reads_scene};
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::grain::GrainChunk;
+use crate::grain::{GrainChunk, IndexedGrainChunk};
 use crate::motion::shared::SharedMotion;
 #[cfg(test)]
 use crate::noise::NoiseSnapshot;
@@ -459,6 +459,17 @@ impl Nl4d {
 
         let drained = self.inner.drain_grain_chunks();
         self.guard(drained)
+    }
+
+    pub(crate) fn drain_indexed_grain_chunks(&mut self) -> Result<Vec<IndexedGrainChunk>, Error> {
+        self.check_usable()?;
+
+        let drained = self.inner.drain_indexed_grain_chunks();
+        self.guard(drained)
+    }
+
+    pub(crate) fn discard_grain_chunks(&mut self) {
+        self.inner.discard_grain_chunks();
     }
 
     pub(crate) fn timing(&mut self) -> EngineTiming {

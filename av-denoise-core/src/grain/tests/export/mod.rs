@@ -424,3 +424,56 @@ fn grain_data_measures_the_table_and_persistence_on_luma() {
     assert!(names.contains(&PERSISTENCE_HISTORY));
     assert!(names.contains(&PERSISTENCE_PARTIALS));
 }
+
+#[test]
+fn drain_indexed_tracks_first_stream_frame_across_chunks_and_discard() {
+    let client = make_client();
+    let export_on = params(true);
+    let mut denoiser = Nl4dDenoiser::new(&client, export_on, WIDTH, HEIGHT).expect("construction");
+    let frames = grain_frames(SIGMA, 30);
+    let mut all_chunks = Vec::new();
+
+    for (index, frame) in frames.iter().enumerate() {
+        denoiser.push_frame(frame);
+        let _ = denoiser.denoise().expect("denoise");
+
+        if index == 25 {
+            let mid = denoiser.drain_indexed_grain_chunks().expect("mid-stream drain");
+            all_chunks.extend(mid);
+        }
+    }
+
+    denoiser.flush(|_| {}).expect("flush");
+    let tail = denoiser.drain_indexed_grain_chunks().expect("tail drain");
+    all_chunks.extend(tail);
+
+    assert!(
+        all_chunks.len() >= 2,
+        "expected chunks across the 24-frame boundary and mid-stream drain"
+    );
+
+    let mut next_frame = 0u32;
+    for indexed in &all_chunks {
+        assert_eq!(
+            indexed.first_stream_frame, next_frame,
+            "chunk should start immediately after the previous chunk"
+        );
+        assert!(indexed.chunk.frames > 0, "empty chunks must not be emitted");
+        next_frame += indexed.chunk.frames;
+    }
+
+    assert_eq!(next_frame, 30, "all 30 frames must be covered contiguously");
+
+    let extra_frames = grain_frames(SIGMA, 5);
+    let mut outputs = Vec::new();
+    denoise_stream(&mut denoiser, &extra_frames, &mut outputs);
+    denoiser.discard_grain_chunks();
+
+    let after_discard = denoiser
+        .drain_indexed_grain_chunks()
+        .expect("drain after discard");
+    assert!(
+        after_discard.is_empty(),
+        "discard_grain_chunks must drop all pending GPU grain chunks"
+    );
+}

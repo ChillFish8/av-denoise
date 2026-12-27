@@ -85,6 +85,8 @@ pub use self::grain::{
     GrainMode,
     GrainRun,
     GrainTable,
+    IndexedGrainChunk,
+    IndexedGrainChunks,
     MAX_APPLY_PASSES,
     MAX_STRENGTH,
     MAX_TOLERANCE,

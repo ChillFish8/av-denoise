@@ -64,6 +64,23 @@ pub struct GrainChunks {
     pub chroma: Vec<GrainChunk>,
 }
 
+/// A [GrainChunk] tagged with the 0-based stream frame index of its first frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexedGrainChunk {
+    /// Stream-local 0-based frame index of the first frame in `chunk`.
+    pub first_stream_frame: u32,
+    pub chunk: GrainChunk,
+}
+
+/// The indexed grain chunks drained from each plane group, in frame order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IndexedGrainChunks {
+    /// Indexed chunks measured on luma.
+    pub luma: Vec<IndexedGrainChunk>,
+    /// Indexed chunks measured on the two chroma planes.
+    pub chroma: Vec<IndexedGrainChunk>,
+}
+
 impl GrainChunk {
     pub fn empty() -> Self {
         Self::default()

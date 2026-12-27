@@ -18,6 +18,7 @@ use av_denoise_core::{
     GpuBuffer,
     GpuClient,
     GrainChunks,
+    IndexedGrainChunks,
     PlaneSource,
     WindowSpan,
 };
@@ -446,6 +447,26 @@ impl HostDenoiser {
         let drained = drained.map_err(DenoiserError::from);
 
         self.poison_on_error(drained)
+    }
+
+    /// Reads back each plane group's grain chunks tagged with their first stream frame, in frame
+    /// order.
+    ///
+    /// Empty unless grain data is on.
+    pub fn drain_indexed_grain_chunks(&mut self) -> Result<IndexedGrainChunks, DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        let drained = self.engine.drain_indexed_grain_chunks();
+        let drained = drained.map_err(DenoiserError::from);
+
+        self.poison_on_error(drained)
+    }
+
+    /// Drops any pending GPU grain chunks without reading them back.
+    pub fn discard_grain_chunks(&mut self) {
+        self.engine.discard_grain_chunks();
     }
 
     #[cfg(all(test, feature = "vulkan"))]

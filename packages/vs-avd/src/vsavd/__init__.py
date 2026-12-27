@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any
 
 from . import _plugin
@@ -214,6 +215,7 @@ def Nl4d(
     frame_spectrum: bool | None = None,
     pooled_threshold: bool | None = None,
     stabilize_strength: StabilizeStrength | None = None,
+    avds: str | os.PathLike[str] | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
     deterministic: bool | None = None,
@@ -251,6 +253,10 @@ def Nl4d(
         stabilize_strength: Post-denoising temporal stabilization strength. Accepts `"off"`,
             an integer in `1..=10` (or its string form `"1"`..`"10"`), or a named alias
             (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to `"off"`.
+        avds: Optional destination path for an `.avds` Parquet grain-data file. Streams grain
+            measurements into a temporary file in the destination directory and atomically
+            persists it once every frame of the clip has been rendered and served. Requires a
+            constant-fps clip and luma denoising (`channel_mode` `"luma"` or `"lumachroma"`).
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -279,6 +285,13 @@ def Nl4d(
             str(stabilize_strength) if isinstance(stabilize_strength, int) else stabilize_strength
         )
 
+    avds_path: str | None = None
+    if avds is not None:
+        raw_avds = os.fspath(avds)
+        if not isinstance(raw_avds, str):
+            raise TypeError("avds must be a str or os.PathLike[str]")
+        avds_path = raw_avds
+
     return _forward(
         _nl4d_filter(),
         clip,
@@ -296,6 +309,7 @@ def Nl4d(
         frame_spectrum=frame_spectrum,
         pooled_threshold=pooled_threshold,
         stabilize_strength=stabilize_strength_value,
+        avds=avds_path,
         accelerators=accelerators_string,
         tune=tune,
         deterministic=deterministic,

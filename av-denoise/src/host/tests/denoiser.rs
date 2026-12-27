@@ -9,6 +9,7 @@ use av_denoise_core::{
     Engine,
     EngineTiming,
     GrainChunks,
+    IndexedGrainChunks,
     Nl4dOptions,
     NlmTuning,
     NlmeansHqOptions,
@@ -370,6 +371,12 @@ impl Engine for ScriptedEngine {
     fn drain_grain_chunks(&mut self) -> Result<GrainChunks, av_denoise_core::Error> {
         Ok(GrainChunks::default())
     }
+
+    fn drain_indexed_grain_chunks(&mut self) -> Result<IndexedGrainChunks, av_denoise_core::Error> {
+        Ok(IndexedGrainChunks::default())
+    }
+
+    fn discard_grain_chunks(&mut self) {}
 
     fn timing(&mut self) -> PassTimings {
         PassTimings {

@@ -134,6 +134,7 @@ impl Nl4dDenoiser {
         slot_t: u32,
         slot_next: Option<u32>,
         output_slot: usize,
+        stream_frame: u32,
     ) -> Result<(), GpuError> {
         let Some(grain) = self.grain.as_mut() else {
             return Ok(());
@@ -141,6 +142,14 @@ impl Nl4dDenoiser {
 
         let client = self.front.client();
         let input = self.front.input_ring();
-        grain.measure(client, input, &self.outputs, slot_t, slot_next, output_slot)
+        grain.measure(
+            client,
+            input,
+            &self.outputs,
+            slot_t,
+            slot_next,
+            output_slot,
+            stream_frame,
+        )
     }
 }

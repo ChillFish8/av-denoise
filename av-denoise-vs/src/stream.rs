@@ -279,6 +279,11 @@ impl<T> OutputBuffer<T> {
         self.frames.remove(&index)
     }
 
+    /// Drops all buffered frames.
+    pub fn clear(&mut self) {
+        self.frames.clear();
+    }
+
     /// Drops the lowest indices until at most `capacity` frames remain.
     pub fn evict_to(&mut self, capacity: usize) {
         while self.frames.len() > capacity {

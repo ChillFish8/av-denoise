@@ -41,7 +41,7 @@ use super::persistence::{
     run_grain_persistence,
 };
 use super::snapshot::{CpuCalmRing, CpuSigmaRing};
-use super::{GrainChunk, GrainGeometry, MeasuredPlanes};
+use super::{GrainChunk, GrainGeometry, IndexedGrainChunk, MeasuredPlanes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 
 /// Values in one plane's grouped records of one chunk, one slot per frame.
@@ -88,6 +88,8 @@ struct GpuChunkBuffers {
     frame_sigma: Vec<f32>,
     /// Each frame's CPU-captured motion calm weight (luma only; empty for chroma).
     frame_calm: Vec<f32>,
+    /// Stream-local 0-based frame index of the first frame stored in this chunk.
+    first_stream_frame: u32,
     frames: u32,
 }
 
@@ -561,6 +563,10 @@ impl GrainExport {
     }
 
     /// Measures the frame that just completed into the newest chunk.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes the completed frame's buffers, ring positions, and stream index"
+    )]
     pub(crate) fn measure(
         &mut self,
         client: &GpuClient,
@@ -569,6 +575,7 @@ impl GrainExport {
         frame_slot: u32,
         next_slot: Option<u32>,
         output_slot: usize,
+        stream_frame: u32,
     ) -> Result<(), GpuError> {
         let frame = GpuCompletedFrame {
             input,
@@ -578,7 +585,7 @@ impl GrainExport {
             output_slot,
         };
         let (autocov, spatial_autocov, removed, frame_record, chunk_frames) =
-            self.ensure_open_chunk(client)?;
+            self.ensure_open_chunk(client, stream_frame)?;
 
         self.table.measure(
             client,
@@ -605,6 +612,7 @@ impl GrainExport {
         if self.planes == MeasuredPlanes::Luma {
             self.calm.measure(frame_slot, &mut newest.frame_calm);
         }
+
         newest.frames += 1;
         if newest.frames == CHUNK_FRAMES {
             self.chunk_open = false;
@@ -617,6 +625,7 @@ impl GrainExport {
     fn ensure_open_chunk(
         &mut self,
         client: &GpuClient,
+        stream_frame: u32,
     ) -> Result<(GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, u32), GpuError> {
         if !self.chunk_open {
             let (autocov, spatial_autocov, removed, planes) = self.table.open_chunk(client)?;
@@ -635,9 +644,17 @@ impl GrainExport {
                 frame_record,
                 frame_sigma,
                 frame_calm,
+                first_stream_frame: stream_frame,
                 frames: 0,
             });
             self.chunk_open = true;
+        } else {
+            let chunk = self.chunks.last().expect("a chunk is open");
+            debug_assert_eq!(
+                stream_frame,
+                chunk.first_stream_frame + chunk.frames,
+                "grain frames within an open chunk must be contiguous"
+            );
         }
 
         let chunk = self.chunks.last().expect("a chunk is open");
@@ -662,19 +679,44 @@ impl GrainExport {
         self.chunk_open = false;
     }
 
-    /// Reads every chunk back in order and forgets them.
-    pub(crate) fn drain(&mut self, client: &GpuClient) -> Result<Vec<GrainChunk>, anyhow::Error> {
+    /// Reads every non-empty chunk back in order, tagged with its first stream frame, and forgets
+    /// them.
+    pub(crate) fn drain_indexed(
+        &mut self,
+        client: &GpuClient,
+    ) -> Result<Vec<IndexedGrainChunk>, anyhow::Error> {
         let buffers = std::mem::take(&mut self.chunks);
         self.chunk_open = false;
         let record_len = self.persistence.frame_record_len();
 
         let mut chunks = Vec::with_capacity(buffers.len());
         for buffer in buffers {
+            if buffer.frames == 0 {
+                continue;
+            }
+
+            let first_stream_frame = buffer.first_stream_frame;
             let chunk = read_chunk(client, buffer, record_len)?;
-            chunks.push(chunk);
+            chunks.push(IndexedGrainChunk {
+                first_stream_frame,
+                chunk,
+            });
         }
 
         Ok(chunks)
+    }
+
+    /// Reads every chunk back in order and forgets them.
+    pub(crate) fn drain(&mut self, client: &GpuClient) -> Result<Vec<GrainChunk>, anyhow::Error> {
+        let indexed = self.drain_indexed(client)?;
+
+        Ok(indexed.into_iter().map(|entry| entry.chunk).collect())
+    }
+
+    /// Drops all pending GPU grain chunks without reading them back.
+    pub(crate) fn discard(&mut self) {
+        self.chunks.clear();
+        self.chunk_open = false;
     }
 }
 

@@ -45,6 +45,8 @@ pub use av_denoise_core::{
     GrainRun,
     GrainTable,
     HqParams,
+    IndexedGrainChunk,
+    IndexedGrainChunks,
     MAX_APPLY_PASSES,
     MAX_TOLERANCE,
     MAX_WINDOW_FRAMES,

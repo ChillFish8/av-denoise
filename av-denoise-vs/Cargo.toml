@@ -10,8 +10,9 @@ description = "VapourSynth core low-level plugin for av-denoise providing fast, 
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-av-denoise.workspace = true
+av-denoise = { workspace = true, features = ["avds"] }
 anyhow.workspace = true
+tempfile = "3"
 tracing.workspace = true
 vapoursynth = "0.5.6"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

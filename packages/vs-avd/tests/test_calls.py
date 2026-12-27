@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import inspect
+import os
+import pathlib
 
 import pytest
 import vsavd
@@ -193,4 +195,68 @@ def test_nl4d_rejects_bool_stabilize_strength(fake, monkeypatch, value):
     monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
     with pytest.raises(TypeError, match="bool"):
         Nl4d("clip", stabilize_strength=value)
+    assert fake.calls == []
+
+
+class _StrPath:
+    def __init__(self, path: str) -> None:
+        self._path = path
+
+    def __fspath__(self) -> str:
+        return self._path
+
+
+class _BytesPath:
+    def __init__(self, path: bytes) -> None:
+        self._path = path
+
+    def __fspath__(self) -> bytes:
+        return self._path
+
+
+def test_nl4d_declares_avds_as_keyword_only_and_nlm_variants_do_not():
+    parameter = inspect.signature(Nl4d).parameters["avds"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is None
+    assert "avds" not in inspect.signature(Nlm).parameters
+    assert "avds" not in inspect.signature(NlmHQ).parameters
+
+
+def test_nl4d_omits_unset_avds(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip")
+    Nl4d("clip", avds=None)
+    assert fake.calls == [("clip", {}), ("clip", {})]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "grain.avds",
+        pathlib.Path("dir/grain.avds"),
+        _StrPath("custom/grain.avds"),
+    ],
+)
+def test_nl4d_forwards_str_path_and_pathlike_avds(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", avds=value)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {"avds": os.fspath(value)}
+    assert type(kwargs["avds"]) is str
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        b"grain.avds",
+        123,
+        True,
+        False,
+        _BytesPath(b"grain.avds"),
+    ],
+)
+def test_nl4d_rejects_invalid_avds_types(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    with pytest.raises(TypeError):
+        Nl4d("clip", avds=value)
     assert fake.calls == []

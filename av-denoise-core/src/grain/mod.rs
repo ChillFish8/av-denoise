@@ -28,7 +28,7 @@ pub(crate) mod template;
 #[cfg(test)]
 mod tests;
 
-pub use self::chunk::{GrainChunk, GrainChunks};
+pub use self::chunk::{GrainChunk, GrainChunks, IndexedGrainChunk, IndexedGrainChunks};
 pub(crate) use self::consts::{GrainGeometry, MeasuredPlanes};
 #[cfg(test)]
 pub(crate) use self::consts::{pattern_words, persistence_history_len, persistence_partials_len};

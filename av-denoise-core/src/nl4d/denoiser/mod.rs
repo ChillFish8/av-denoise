@@ -27,7 +27,7 @@ use crate::error::Error;
 use crate::front::{BufferSize, FrameFront, FrontParams, MotionChroma, RingView, front_buffer_sizes};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES, zero_words};
 use crate::grain::export::{GrainExport, LastFields};
-use crate::grain::{GrainChunk, GrainGeometry};
+use crate::grain::{GrainChunk, GrainGeometry, IndexedGrainChunk};
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::shared::SharedMotion;
 #[cfg(test)]
@@ -429,11 +429,12 @@ impl Nl4dDenoiser {
     /// Normalises a finished region into the next output slot and measures grain on the
     /// unstabilised output.
     pub(crate) fn read_region(&mut self, region: CompletedRegion) -> Result<GpuBuffer, anyhow::Error> {
+        let stream_frame = self.front.slot_frame(region.slot);
         let client = self.front.client().clone();
         let (buffer, output_slot) = timed(&client, self, move |denoiser| {
             denoiser.normalise_region(region.slot)
         })?;
-        self.measure_grain(region.slot, region.next, output_slot)?;
+        self.measure_grain(region.slot, region.next, output_slot, stream_frame)?;
 
         Ok(buffer)
     }
@@ -714,6 +715,23 @@ impl Nl4dDenoiser {
         };
 
         grain.drain(self.front.client())
+    }
+
+    /// Reads back the grain chunks measured since the last call, each tagged with its first
+    /// stream frame.
+    pub fn drain_indexed_grain_chunks(&mut self) -> Result<Vec<IndexedGrainChunk>, anyhow::Error> {
+        let Some(grain) = self.grain.as_mut() else {
+            return Ok(Vec::new());
+        };
+
+        grain.drain_indexed(self.front.client())
+    }
+
+    /// Drops any pending GPU grain chunks without reading them back.
+    pub fn discard_grain_chunks(&mut self) {
+        if let Some(grain) = self.grain.as_mut() {
+            grain.discard();
+        }
     }
 
     #[cfg(test)]
