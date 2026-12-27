@@ -4,7 +4,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from . import _plugin
-from ._types import Accelerators, ChannelMode, Nl4dPreset, Preset, StabilizeStrength, Tune
+from ._types import Accelerators, ChannelMode, ChannelPlane, Nl4dPreset, Preset, StabilizeStrength, Tune
 
 if TYPE_CHECKING:
     # vapoursynth ships a vapoursynth.pyi stub but no py.typed marker, so mypy
@@ -19,6 +19,7 @@ __all__ = [
     "Preset",
     "Nl4dPreset",
     "ChannelMode",
+    "ChannelPlane",
     "Tune",
     "StabilizeStrength",
 ]
@@ -56,6 +57,14 @@ def _forward(fn: "vs.Function", clip: "vs.VideoNode", /, **params: Any) -> "vs.V
     return fn(clip, **{k: v for k, v in params.items() if v is not None})
 
 
+def _coerce_channel_mode(value: ChannelMode | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return ",".join(value)
+
+
 def Nlm(
     clip: "vs.VideoNode",
     *,
@@ -80,7 +89,8 @@ def Nlm(
     Args:
         clip: The input video node to denoise.
         preset: Preset name. Unset dials fall back to whatever the av-denoise binary defaults to.
-        channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, or `"lumachroma"`.
+        channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, `"luma,chroma"`, or a
+            sequence of plane names such as `["luma", "chroma"]`.
         device: Compute device to run on, such as `"default"`, `"discrete:0"`, or `"integrated:0"`.
         strength: Overall filter strength. Mirrors FFmpeg's scaling.
         luma_strength: Strength override for the luma plane. Mirrors FFmpeg's scaling.
@@ -108,7 +118,7 @@ def Nlm(
         _nlmeans_filter(),
         clip,
         preset=preset,
-        channel_mode=channel_mode,
+        channel_mode=_coerce_channel_mode(channel_mode),
         device=device,
         strength=strength,
         luma_strength=luma_strength,
@@ -147,7 +157,8 @@ def NlmHQ(
     Args:
         clip: The input video node to denoise.
         preset: Preset name. Unset dials fall back to whatever the av-denoise binary defaults to.
-        channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, or `"lumachroma"`.
+        channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, `"luma,chroma"`, or a
+            sequence of plane names such as `["luma", "chroma"]`.
         device: Compute device to run on, such as `"default"`, `"discrete:0"`, or `"integrated:0"`.
         sigma_scale: Multiplier nudging the measured noise level up or down.
             This is the right dial to reach for when leftover grain survives filtering,
@@ -183,7 +194,7 @@ def NlmHQ(
         _nlmeans_hq_filter(),
         clip,
         preset=preset,
-        channel_mode=channel_mode,
+        channel_mode=_coerce_channel_mode(channel_mode),
         device=device,
         sigma_scale=sigma_scale,
         luma_sigma_scale=luma_sigma_scale,
@@ -230,7 +241,8 @@ def Nl4d(
     Args:
         clip: The input video node to denoise.
         preset: Preset name. NL4D runs only `"base"`.
-        channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, or `"lumachroma"`.
+        channel_mode: Which planes to filter, one of `"luma"`, `"chroma"`, `"luma,chroma"`, or a
+            sequence of plane names such as `["luma", "chroma"]`.
         device: Compute device to run on, such as `"default"`, `"discrete:0"`, or `"integrated:0"`.
         lambda_ht_scale: Threshold multiplier a transform coefficient's estimated-noise standard deviations
             must clear to survive. This  is the main dial, raising it removes more noise and takes more
@@ -296,7 +308,7 @@ def Nl4d(
         _nl4d_filter(),
         clip,
         preset=preset,
-        channel_mode=channel_mode,
+        channel_mode=_coerce_channel_mode(channel_mode),
         device=device,
         lambda_ht_scale=lambda_ht_scale,
         luma_lambda_ht_scale=luma_lambda_ht_scale,

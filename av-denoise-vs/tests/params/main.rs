@@ -74,19 +74,46 @@ fn channel_mode_yuv_is_unknown() {
 
     assert_eq!(
         err,
-        "unknown channel_mode 'yuv', expected one of luma, chroma, lumachroma"
+        "unknown channel_mode 'yuv', expected one of 'luma', 'chroma', 'luma,chroma'"
     );
 }
 
 #[test]
-fn lumachroma_parses_to_luma_chroma() {
+fn luma_comma_chroma_parses_to_luma_chroma() {
     let raw = RawParams {
-        channel_mode: Some("lumachroma".to_string()),
+        channel_mode: Some("luma,chroma".to_string()),
         ..RawParams::default()
     };
     let options = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
 
     assert_eq!(options.intent, ChannelIntent::LumaChroma);
+}
+
+#[test]
+fn chroma_comma_luma_parses_to_luma_chroma() {
+    let raw = RawParams {
+        channel_mode: Some("chroma,luma".to_string()),
+        ..RawParams::default()
+    };
+    let options = plane_options_from(&raw, AlgorithmKind::Nlmeans).unwrap();
+
+    assert_eq!(options.intent, ChannelIntent::LumaChroma);
+}
+
+#[test]
+fn lumachroma_is_rejected() {
+    let raw = RawParams {
+        channel_mode: Some("lumachroma".to_string()),
+        ..RawParams::default()
+    };
+    let err = plane_options_from(&raw, AlgorithmKind::Nlmeans)
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(
+        err,
+        "unknown channel_mode 'lumachroma', expected one of 'luma', 'chroma', 'luma,chroma'"
+    );
 }
 
 #[test]
