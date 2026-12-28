@@ -59,36 +59,8 @@ jq -s 'group_by(.scene) | map({
 ## Querying `.avds` Parquet files directly
 
 Because `.avds` files are standard Zstd-compressed Apache Parquet files (with one row per output frame), you can query
-them directly without converting to JSON first.
-
-### Parquet schema
-
-All measurement columns are nullable and are omitted (`null`) when a plane or group was not measured.
-
-| Column | Type | Description |
-| --- | --- | --- |
-| `frame` | `UInt64` | 0-based output frame index. |
-| `scene` | `UInt64` | 0-based scene index in frame order. |
-| `first_of_scene` | `Boolean` | `true` on the first frame of each scene. |
-| `frame_sigma` | `Float32` | Per-frame luma noise sigma (normalized `0.0` to `1.0` scale). |
-| `luma_curve` | `FixedSizeList<Float32, 5>` | 5-knot luma noise sigma curve at 8-bit luma knots `[0, 64, 128, 192, 255]`. |
-| `chroma_sigma` | `FixedSizeList<Float32, 2>` | Per-frame `[Cb, Cr]` noise sigmas. |
-| `cb_curve`, `cr_curve` | `FixedSizeList<Float32, 5>` | 5-knot chroma noise sigma curves for Cb and Cr. |
-| `frame_calm` | `Float32` | Per-frame motion calm weight used to down-weight high-motion frames. |
-| `persistence_cells` | `FixedSizeList<Float64, 8>` | Luma cell counts for temporal persistence lags 1 to 8. |
-| `persistence_auto` | `FixedSizeList<Float64, 8>` | Luma autocorrelation sums for lags 1 to 8. |
-| `persistence_cross` | `FixedSizeList<Float64, 8>` | Luma cross-correlation sums for lags 1 to 8. |
-| `persistence_{cb,cr}_{cells,auto,cross}` | `Float64` | Lag-1 chroma persistence cell count, auto sum, and cross sum for Cb and Cr. |
-| `table_lag_sums` | `FixedSizeList<Float32, 736>` | Luma temporal `8x8` autocovariance lag sums (16 strength groups x 46 half-plane lags). |
-| `table_pixels` | `FixedSizeList<Float32, 16>` | Accepted luma pixel counts per strength group for `table_lag_sums`. |
-| `chroma_table_{cb,cr}_lag_sums` | `FixedSizeList<Float32, 736>` | Chroma temporal `8x8` autocovariance lag sums for Cb and Cr. |
-| `chroma_table_{cb,cr}_pixels` | `FixedSizeList<Float32, 16>` | Accepted chroma pixel counts per strength group for Cb and Cr. |
-| `spatial_table_lag_sums` | `FixedSizeList<Float32, 736>` | Luma `16x16` spatial AR autocovariance lag sums (16 strength groups x 46 lags). |
-| `spatial_table_pixels` | `FixedSizeList<Float32, 16>` | Accepted luma pixel counts per strength group for `spatial_table_lag_sums`. |
-| `chroma_spatial_table_{cb,cr}_lag_sums` | `FixedSizeList<Float32, 736>` | Chroma `16x16` spatial AR autocovariance lag sums for Cb and Cr. |
-| `chroma_spatial_table_{cb,cr}_pixels` | `FixedSizeList<Float32, 16>` | Accepted chroma pixel counts per strength group for Cb and Cr. |
-| `removed_grain_{count,sum,sum_sq}` | `FixedSizeList<Float32, 16>` | Smooth-cell luma removed-grain counts, sums, and squared sums across 16 luma bins. |
-| `chroma_removed_grain_{cb,cr}_{count,sum,sum_sq}` | `FixedSizeList<Float32, 16>` | Smooth-cell chroma removed-grain counts, sums, and squared sums across 16 luma bins for Cb and Cr. |
+them directly without converting to JSON first. See the [**AVDS File Format reference**](/reference/avds-format) for the
+complete footer metadata keys, encodings, and column schema.
 
 {% <tabs> %}
 <!-- tab: DuckDB | icon: terminal -->
