@@ -4,7 +4,7 @@ use crate::seq_header::{SequenceHeader, SequenceInfo};
 
 const MAX_Y_POINTS: usize = 14;
 const MAX_CHROMA_POINTS: usize = 10;
-const DUMMY_420_Y_POINTS: [(u8, u8); 2] = [(0, 0), (255, 0)];
+const DUMMY_420_ZERO_POINTS: [(u8, u8); 2] = [(0, 0), (255, 0)];
 
 /// Chroma film grain parameters for non-monochrome AV1 streams (AV1 §5.9.30).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,8 +424,9 @@ pub(crate) fn parse_film_grain_params_full(
 /// Serializes an AV1 §5.9.30 `film_grain_params()` syntax structure into `writer`.
 ///
 /// Emits `apply_grain = 0` when `params` is `None` or all enabled planes are zero. When active,
-/// always emits `update_grain = 1` (for inter frames) and automatically inserts a minimal 2-point
-/// zero luma curve on 4:2:0 streams when luma points are empty but chroma grain is active.
+/// always emits `update_grain = 1` (for inter frames) and automatically inserts minimal 2-point
+/// zero curves on 4:2:0 streams when luma points are empty with active chroma or when only one
+/// chroma plane is active (`(num_cb_points == 0) == (num_cr_points == 0)`).
 pub(crate) fn write_film_grain_params(
     writer: &mut BitWriter,
     params: Option<&FilmGrainParams>,
@@ -458,16 +459,19 @@ pub(crate) fn write_film_grain_params(
             .as_ref()
             .is_some_and(|chroma| !points_all_zero(&chroma.cr_points));
 
+    let is_420 = !seq.mono_chrome && seq.subsampling_x && seq.subsampling_y;
     let cfl = !seq.mono_chrome && cfl_requested;
-    let write_cb = !seq.mono_chrome && cb_active;
-    let write_cr = !seq.mono_chrome && cr_active;
+    let write_cb_active = !seq.mono_chrome && cb_active;
+    let write_cr_active = !seq.mono_chrome && cr_active;
 
-    let need_420_dummy_y = !seq.mono_chrome
-        && seq.subsampling_x
-        && seq.subsampling_y
-        && !cfl
-        && (write_cb || write_cr)
-        && grain.luma_points.is_empty();
+    // In 4:2:0 with chroma_scaling_from_luma == 0, AV1 decoders (libaom, dav1d) require both
+    // chroma planes to have scaling points or neither. Emit a 2-point zero curve for an inactive
+    // peer plane so it receives zero grain while keeping the stream conformant.
+    let need_420_dummy_cb = is_420 && !cfl && !write_cb_active && write_cr_active;
+    let need_420_dummy_cr = is_420 && !cfl && write_cb_active && !write_cr_active;
+
+    let need_420_dummy_y =
+        is_420 && !cfl && (write_cb_active || write_cr_active) && grain.luma_points.is_empty();
 
     debug_assert!(
         grain.luma_points.len() <= MAX_Y_POINTS,
@@ -480,7 +484,7 @@ pub(crate) fn write_film_grain_params(
     );
 
     let emitted_y_points = if need_420_dummy_y {
-        &DUMMY_420_Y_POINTS[..]
+        &DUMMY_420_ZERO_POINTS[..]
     } else {
         &grain.luma_points[..grain.luma_points.len().min(MAX_Y_POINTS)]
     };
@@ -491,18 +495,16 @@ pub(crate) fn write_film_grain_params(
         let can_code_chroma_points =
             !cfl && !(seq.subsampling_x && seq.subsampling_y && emitted_y_points.is_empty());
         if can_code_chroma_points {
-            let cb_slice = match grain.chroma.as_ref() {
-                Some(chroma) if write_cb => {
-                    &chroma.cb_points[..chroma.cb_points.len().min(MAX_CHROMA_POINTS)]
-                },
-                _ => &[],
-            };
-            let cr_slice = match grain.chroma.as_ref() {
-                Some(chroma) if write_cr => {
-                    &chroma.cr_points[..chroma.cr_points.len().min(MAX_CHROMA_POINTS)]
-                },
-                _ => &[],
-            };
+            let cb_slice = resolve_chroma_slice(
+                grain.chroma.as_ref().map(|chroma| chroma.cb_points.as_slice()),
+                write_cb_active,
+                need_420_dummy_cb,
+            );
+            let cr_slice = resolve_chroma_slice(
+                grain.chroma.as_ref().map(|chroma| chroma.cr_points.as_slice()),
+                write_cr_active,
+                need_420_dummy_cr,
+            );
             debug_assert!(
                 knots_strictly_ascending(cb_slice),
                 "cb_points knots must be strictly ascending"
@@ -549,11 +551,15 @@ pub(crate) fn write_film_grain_params(
     if !seq.mono_chrome
         && let Some(chroma) = grain.chroma.as_ref()
     {
-        if cfl || write_cb {
+        if need_420_dummy_cb {
+            write_zero_ar_coeffs(writer, pos_chroma);
+        } else if cfl || write_cb_active {
             write_ar_coeffs(writer, &chroma.cb_ar_coeffs, pos_chroma, need_420_dummy_y);
         }
 
-        if cfl || write_cr {
+        if need_420_dummy_cr {
+            write_zero_ar_coeffs(writer, pos_chroma);
+        } else if cfl || write_cr_active {
             write_ar_coeffs(writer, &chroma.cr_ar_coeffs, pos_chroma, need_420_dummy_y);
         }
     }
@@ -574,7 +580,14 @@ pub(crate) fn write_film_grain_params(
     if !seq.mono_chrome
         && let Some(chroma) = grain.chroma.as_ref()
     {
-        write_chroma_scaling_params(writer, chroma, write_cb, write_cr);
+        write_chroma_scaling_params(
+            writer,
+            chroma,
+            write_cb_active,
+            need_420_dummy_cb,
+            write_cr_active,
+            need_420_dummy_cr,
+        );
     }
 
     writer.write_bool(grain.overlap_flag);
@@ -606,19 +619,44 @@ fn write_ar_coeffs(writer: &mut BitWriter, coeffs: &[i8], count: usize, force_ze
     }
 }
 
+fn resolve_chroma_slice(points: Option<&[(u8, u8)]>, active: bool, need_dummy: bool) -> &[(u8, u8)] {
+    if need_dummy {
+        return &DUMMY_420_ZERO_POINTS[..];
+    }
+
+    if !active {
+        return &[];
+    }
+
+    match points {
+        Some(pts) => &pts[..pts.len().min(MAX_CHROMA_POINTS)],
+        None => &[],
+    }
+}
+
 fn write_chroma_scaling_params(
     writer: &mut BitWriter,
     chroma: &ChromaGrainParams,
-    write_cb: bool,
-    write_cr: bool,
+    write_cb_active: bool,
+    need_420_dummy_cb: bool,
+    write_cr_active: bool,
+    need_420_dummy_cr: bool,
 ) {
-    if write_cb {
+    if need_420_dummy_cb {
+        writer.write_bits(u32::from(ChromaGrainParams::DEFAULT_MULT), 8);
+        writer.write_bits(u32::from(ChromaGrainParams::DEFAULT_LUMA_MULT), 8);
+        writer.write_bits(u32::from(ChromaGrainParams::DEFAULT_OFFSET), 9);
+    } else if write_cb_active {
         writer.write_bits(u32::from(chroma.cb_mult), 8);
         writer.write_bits(u32::from(chroma.cb_luma_mult), 8);
         writer.write_bits(u32::from(chroma.cb_offset.min(511)), 9);
     }
 
-    if write_cr {
+    if need_420_dummy_cr {
+        writer.write_bits(u32::from(ChromaGrainParams::DEFAULT_MULT), 8);
+        writer.write_bits(u32::from(ChromaGrainParams::DEFAULT_LUMA_MULT), 8);
+        writer.write_bits(u32::from(ChromaGrainParams::DEFAULT_OFFSET), 9);
+    } else if write_cr_active {
         writer.write_bits(u32::from(chroma.cr_mult), 8);
         writer.write_bits(u32::from(chroma.cr_luma_mult), 8);
         writer.write_bits(u32::from(chroma.cr_offset.min(511)), 9);
