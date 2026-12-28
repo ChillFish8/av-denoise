@@ -17,7 +17,14 @@
 {%- else -%}
 {%- set label = raw_header -%}
 {%- endif -%}
-<button type="button" class="avd-tabs__label" role="tab" data-tab-index="{{ tab_index }}" aria-selected="{% if tab_index == 0 %}true{% else %}false{% endif %}"{% if tab_index == 0 %} data-active="true"{% endif %}>
+{%- set label_lower = label | lower -%}
+{%- set tab_group = "" -%}
+{%- if label_lower == "vapoursynth" -%}
+{%- set tab_group = "vapoursynth" -%}
+{%- elif label_lower is starting_with(pat="cli binary") -%}
+{%- set tab_group = "cli" -%}
+{%- endif -%}
+<button type="button" class="avd-tabs__label" role="tab" data-tab-index="{{ tab_index }}" data-tab-label="{{ label_lower }}" data-tab-group="{{ tab_group }}" aria-selected="{% if tab_index == 0 %}true{% else %}false{% endif %}"{% if tab_index == 0 %} data-active="true"{% endif %}>
 {%- if icon == "terminal" or icon == "cli" -%}
 <span class="avd-tabs__icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg></span>
 {%- elif icon == "python" or icon == "py" -%}
@@ -161,12 +168,35 @@
 <script>
 if (!window.__avdTabsInit) {
   window.__avdTabsInit = true;
-  document.addEventListener('click', (event) => {
-    const button = event.target.closest('.avd-tabs__label[data-tab-index]');
-    if (!button) return;
-    const container = button.closest('.avd-tabs');
-    if (!container) return;
-    const targetIndex = button.getAttribute('data-tab-index');
+  const STORAGE_KEY = 'avd-tabs-pref';
+
+  const readPref = () => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const savePref = (targetLabel, targetGroup) => {
+    try {
+      const pref = readPref();
+      if (targetGroup) {
+        pref.group = targetGroup;
+        pref.groupLabel = targetLabel;
+      } else if (targetLabel) {
+        pref.label = targetLabel;
+      }
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(pref));
+    } catch {
+      // Ignore storage errors in private browsing or restricted contexts.
+    }
+  };
+
+  const activateTab = (container, targetIndex) => {
     container.querySelectorAll(':scope > .avd-tabs__bar > .avd-tabs__label').forEach((tab) => {
       const isActive = tab.getAttribute('data-tab-index') === targetIndex;
       tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
@@ -183,7 +213,83 @@ if (!window.__avdTabsInit) {
         panel.removeAttribute('data-active');
       }
     });
+  };
+
+  const syncContainer = (container, targetLabel, targetGroup) => {
+    const tabs = Array.from(container.querySelectorAll(':scope > .avd-tabs__bar > .avd-tabs__label'));
+    const exactMatch = targetLabel
+      ? tabs.find((tab) => tab.getAttribute('data-tab-label') === targetLabel)
+      : null;
+    if (exactMatch) {
+      activateTab(container, exactMatch.getAttribute('data-tab-index'));
+      return true;
+    }
+
+    if (!targetGroup) return false;
+
+    const activeTab = tabs.find((tab) => tab.getAttribute('data-active') === 'true');
+    if (activeTab && activeTab.getAttribute('data-tab-group') === targetGroup) {
+      return true;
+    }
+
+    const groupMatch = tabs.find((tab) => tab.getAttribute('data-tab-group') === targetGroup);
+    if (groupMatch) {
+      activateTab(container, groupMatch.getAttribute('data-tab-index'));
+      return true;
+    }
+
+    return false;
+  };
+
+  const applySavedPrefs = () => {
+    const pref = readPref();
+    const group = typeof pref.group === 'string' ? pref.group : '';
+    const groupLabel = typeof pref.groupLabel === 'string' ? pref.groupLabel : '';
+    const label = typeof pref.label === 'string' ? pref.label : '';
+    if (!group && !label) return;
+
+    document.querySelectorAll('.avd-tabs').forEach((container) => {
+      let matched = false;
+      if (group) {
+        matched = syncContainer(container, groupLabel, group);
+      }
+      if (!matched && label) {
+        syncContainer(container, label, '');
+      }
+    });
+  };
+
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('.avd-tabs__label[data-tab-index]');
+    if (!button) return;
+    const container = button.closest('.avd-tabs');
+    if (!container) return;
+
+    const beforeTop = button.getBoundingClientRect().top;
+    const targetIndex = button.getAttribute('data-tab-index');
+    const targetLabel = button.getAttribute('data-tab-label') || '';
+    const targetGroup = button.getAttribute('data-tab-group') || '';
+
+    activateTab(container, targetIndex);
+
+    document.querySelectorAll('.avd-tabs').forEach((other) => {
+      if (other === container) return;
+      syncContainer(other, targetLabel, targetGroup);
+    });
+
+    const delta = button.getBoundingClientRect().top - beforeTop;
+    if (delta) {
+      window.scrollBy({ top: delta, left: 0, behavior: 'instant' });
+    }
+
+    savePref(targetLabel, targetGroup);
   });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', applySavedPrefs, { once: true });
+  } else {
+    applySavedPrefs();
+  }
 }
 </script>
 {%- endcomponent tabs -%}
