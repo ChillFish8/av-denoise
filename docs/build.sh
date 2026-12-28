@@ -29,11 +29,15 @@ if [ -z "${ZOLA_BIN}" ]; then
 fi
 
 BUILD_ARGS=()
+LLMS_BASE_URL=""
 if [ -n "${CF_PAGES_URL:-}" ] && [ "${CF_PAGES_BRANCH:-}" != "main" ]; then
   BUILD_ARGS+=(--base-url "${CF_PAGES_URL}")
+  LLMS_BASE_URL="${CF_PAGES_URL}"
 elif [ -n "${BASE_URL:-}" ]; then
   BUILD_ARGS+=(--base-url "${BASE_URL}")
+  LLMS_BASE_URL="${BASE_URL}"
 fi
 
 cd "${SCRIPT_DIR}"
-exec "${ZOLA_BIN}" build "${BUILD_ARGS[@]}"
+"${ZOLA_BIN}" build "${BUILD_ARGS[@]}"
+LLMS_BASE_URL="${LLMS_BASE_URL}" python3 "${SCRIPT_DIR}/generate_llms.py"

@@ -24,3 +24,9 @@ table td:last-child {
   width: 100%;
   min-width: 18rem;
 }
+
+/* Hide Tanuki's "Print all pages" button in the sidebar and mobile TOC footer */
+.print-button,
+.toc-overlay__print {
+  display: none !important;
+}
