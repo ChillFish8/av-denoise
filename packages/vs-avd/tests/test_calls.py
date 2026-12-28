@@ -86,10 +86,150 @@ def test_nl4d_forwards_frame_spectrum_as_a_bool(fake, monkeypatch):
     assert kwargs == {"frame_spectrum": False}
 
 
-def test_nl4d_declares_frame_spectrum_as_a_keyword():
-    parameter = inspect.signature(Nl4d).parameters["frame_spectrum"]
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
-    assert parameter.default is None
+def test_nl4d_hidden_params_are_not_typed_parameters():
+    parameters = inspect.signature(Nl4d).parameters
+    for name in (
+        "lambda_ht",
+        "sigma_scale",
+        "luma_sigma_scale",
+        "chroma_sigma_scale",
+        "spatial_radius",
+        "frame_spectrum",
+        "pooled_threshold",
+    ):
+        assert name not in parameters, name
+
+
+def test_nl4d_hidden_params_forward_verbatim_via_kwargs(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d(
+        "clip",
+        lambda_ht=2.5,
+        sigma_scale=1.2,
+        luma_sigma_scale=1.1,
+        chroma_sigma_scale=0.9,
+        spatial_radius=6,
+        frame_spectrum=False,
+        pooled_threshold=False,
+    )
+    _, kwargs = fake.calls[0]
+    assert kwargs == {
+        "lambda_ht": 2.5,
+        "sigma_scale": 1.2,
+        "luma_sigma_scale": 1.1,
+        "chroma_sigma_scale": 0.9,
+        "spatial_radius": 6,
+        "frame_spectrum": False,
+        "pooled_threshold": False,
+    }
+
+
+def test_nl4d_typed_parameters_match_visible_cli_flags():
+    params = inspect.signature(Nl4d).parameters
+    keyword_only = [name for name, param in params.items() if param.kind is inspect.Parameter.KEYWORD_ONLY]
+    assert keyword_only == [
+        "preset",
+        "channel_mode",
+        "device",
+        "lambda_ht_scale",
+        "luma_lambda_ht_scale",
+        "chroma_lambda_ht_scale",
+        "stabilize_strength",
+        "stabilize_smoothing",
+        "luma_stabilize_strength",
+        "chroma_stabilize_strength",
+        "luma_stabilize_smoothing",
+        "chroma_stabilize_smoothing",
+        "avds",
+        "accelerators",
+        "tune",
+        "deterministic",
+    ]
+    for name in keyword_only:
+        assert params[name].default is None, name
+    assert params["kwargs"].kind is inspect.Parameter.VAR_KEYWORD
+
+
+def test_nlmhq_typed_parameters_match_visible_cli_flags():
+    params = inspect.signature(NlmHQ).parameters
+    keyword_only = [name for name, param in params.items() if param.kind is inspect.Parameter.KEYWORD_ONLY]
+    assert keyword_only == [
+        "preset",
+        "channel_mode",
+        "device",
+        "sigma_scale",
+        "luma_sigma_scale",
+        "chroma_sigma_scale",
+        "strength",
+        "luma_strength",
+        "chroma_strength",
+        "prefilter",
+        "accelerators",
+        "tune",
+        "deterministic",
+    ]
+    for name in keyword_only:
+        assert params[name].default is None, name
+    assert params["kwargs"].kind is inspect.Parameter.VAR_KEYWORD
+    for hidden in ("temporal_radius", "search_radius", "patch_radius", "self_weight", "sigma"):
+        assert hidden not in params, hidden
+
+
+def test_nlm_typed_parameters_match_visible_cli_flags():
+    params = inspect.signature(Nlm).parameters
+    keyword_only = [name for name, param in params.items() if param.kind is inspect.Parameter.KEYWORD_ONLY]
+    assert keyword_only == [
+        "preset",
+        "channel_mode",
+        "device",
+        "strength",
+        "luma_strength",
+        "chroma_strength",
+        "prefilter",
+        "temporal_radius",
+        "search_radius",
+        "patch_radius",
+        "accelerators",
+        "tune",
+        "deterministic",
+    ]
+    for name in keyword_only:
+        assert params[name].default is None, name
+    assert params["kwargs"].kind is inspect.Parameter.VAR_KEYWORD
+
+
+def test_nlmhq_omits_unset_prefilter(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nlmeans_hq_filter", lambda: fake)
+    NlmHQ("clip")
+    NlmHQ("clip", prefilter=None)
+    assert fake.calls == [("clip", {}), ("clip", {})]
+
+
+@pytest.mark.parametrize("value", ["none", "nlm", "nlm:0.8", "bilateral:3.0,0.02"])
+def test_nlmhq_forwards_prefilter(fake, monkeypatch, value):
+    monkeypatch.setattr("vsavd._nlmeans_hq_filter", lambda: fake)
+    NlmHQ("clip", prefilter=value)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {"prefilter": value}
+
+
+def test_nlm_omits_unset_tuning_and_prefilter_params(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nlmeans_filter", lambda: fake)
+    Nlm("clip")
+    Nlm("clip", prefilter=None, temporal_radius=None, search_radius=None, patch_radius=None)
+    assert fake.calls == [("clip", {}), ("clip", {})]
+
+
+def test_nlm_forwards_prefilter_and_radii(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nlmeans_filter", lambda: fake)
+    Nlm("clip", prefilter="bilateral:3.0,0.02", temporal_radius=0, search_radius=4, patch_radius=3)
+    _, kwargs = fake.calls[0]
+    assert kwargs == {
+        "prefilter": "bilateral:3.0,0.02",
+        "temporal_radius": 0,
+        "search_radius": 4,
+        "patch_radius": 3,
+    }
 
 
 def test_nl4d_forwards_pooled_threshold_as_a_bool(fake, monkeypatch):

@@ -102,6 +102,10 @@ def Nlm(
     strength: float | None = None,
     luma_strength: float | None = None,
     chroma_strength: float | None = None,
+    prefilter: str | None = None,
+    temporal_radius: int | None = None,
+    search_radius: int | None = None,
+    patch_radius: int | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
     deterministic: bool | None = None,
@@ -111,8 +115,6 @@ def Nlm(
     Runs the NLMeans denoiser.
 
     `Nlm` is the regular NLMeans algorithm as originally defined in the paper.
-    See https://github.com/ChillFish8/av-denoise/docs/CHOOSING_AN_ALGORITHM.md for working
-    out what algorithm is right for you.
 
     Args:
         clip: The input video node to denoise.
@@ -123,12 +125,20 @@ def Nlm(
         strength: Overall filter strength. Mirrors FFmpeg's scaling.
         luma_strength: Strength override for the luma plane. Mirrors FFmpeg's scaling.
         chroma_strength: Strength override for the chroma planes. Mirrors FFmpeg's scaling.
+        prefilter: Reference image prefilter used when comparing patches. Accepts `"none"`,
+            `"nlm"`, `"nlm:<strength_scale>"`, or `"bilateral:<sigma_s>,<sigma_r>"`.
+        temporal_radius: Number of neighbouring frames to include on each side. `0` disables
+            temporal blending. Defaults to whatever `preset` selects.
+        search_radius: Half-width of the spatial patch search window. Defaults to whatever
+            `preset` selects.
+        patch_radius: Half-width of each compared patch, giving `(2 * patch_radius + 1)` square
+            patches.
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
             kernels. `AV_DENOISE_TUNE` overrides it.
         deterministic: Runs only kernels whose output is bit identical to the untuned ones.
-        **kwargs: Further parameters reachable by name. Not recommended
+        **kwargs: Further parameters reachable by name. Not recommended.
 
     Returns:
         A new `vs.VideoNode` holding the denoised clip.
@@ -151,6 +161,10 @@ def Nlm(
         strength=strength,
         luma_strength=luma_strength,
         chroma_strength=chroma_strength,
+        prefilter=prefilter,
+        temporal_radius=temporal_radius,
+        search_radius=search_radius,
+        patch_radius=patch_radius,
         accelerators=accelerators_string,
         tune=tune,
         deterministic=deterministic,
@@ -170,6 +184,7 @@ def NlmHQ(
     strength: float | None = None,
     luma_strength: float | None = None,
     chroma_strength: float | None = None,
+    prefilter: str | None = None,
     accelerators: list[Accelerators] | None = None,
     tune: Tune | None = None,
     deterministic: bool | None = None,
@@ -179,8 +194,6 @@ def NlmHQ(
     Runs the NLMeans-HQ denoiser.
 
     `NlmHQ` measures the noise level per scene and uses that to drive filtering.
-    See https://github.com/ChillFish8/av-denoise/docs/CHOOSING_AN_ALGORITHM.md for working
-    out what algorithm is right for you.
 
     Args:
         clip: The input video node to denoise.
@@ -198,6 +211,8 @@ def NlmHQ(
             move instead.
         luma_strength: Strength override for the luma plane.
         chroma_strength: Strength override for the chroma planes.
+        prefilter: Reference image prefilter used when comparing patches. Accepts `"none"`,
+            `"nlm"`, `"nlm:<strength_scale>"`, or `"bilateral:<sigma_s>,<sigma_r>"`.
         accelerators: The accelerators to try and use in the order to attempt.
         tune: Whether to tune kernels for this device. `"auto"` tunes inside the first frame request
             when nothing is stored, `"cached"` uses stored results only and `"off"` runs the untuned
@@ -230,6 +245,7 @@ def NlmHQ(
         strength=strength,
         luma_strength=luma_strength,
         chroma_strength=chroma_strength,
+        prefilter=prefilter,
         accelerators=accelerators_string,
         tune=tune,
         deterministic=deterministic,
@@ -246,13 +262,6 @@ def Nl4d(
     lambda_ht_scale: float | None = None,
     luma_lambda_ht_scale: float | None = None,
     chroma_lambda_ht_scale: float | None = None,
-    lambda_ht: float | None = None,
-    sigma_scale: float | None = None,
-    luma_sigma_scale: float | None = None,
-    chroma_sigma_scale: float | None = None,
-    spatial_radius: int | None = None,
-    frame_spectrum: bool | None = None,
-    pooled_threshold: bool | None = None,
     stabilize_strength: StabilizeStrength | None = None,
     stabilize_smoothing: StabilizeSmoothing | None = None,
     luma_stabilize_strength: StabilizeStrength | None = None,
@@ -268,9 +277,6 @@ def Nl4d(
     """
     Runs the NL4D spatio-temporal denoiser.
 
-    See https://github.com/ChillFish8/av-denoise/docs/CHOOSING_AN_ALGORITHM.md for working
-    out what algorithm is right for you.
-
     Args:
         clip: The input video node to denoise.
         preset: Preset name. NL4D runs only `"base"`.
@@ -278,23 +284,10 @@ def Nl4d(
             sequence of plane names such as `["luma", "chroma"]`.
         device: Compute device to run on, such as `"default"`, `"discrete:0"`, or `"integrated:0"`.
         lambda_ht_scale: Threshold multiplier a transform coefficient's estimated-noise standard deviations
-            must clear to survive. This  is the main dial, raising it removes more noise and takes more
+            must clear to survive. This is the main dial, raising it removes more noise and takes more
             fine detail with it. Try it in steps of about 0.05.
         luma_lambda_ht_scale: Replaces `lambda_ht_scale` for the luma plane only.
         chroma_lambda_ht_scale: Replaces `lambda_ht_scale` for the chroma planes only.
-        lambda_ht: Pins luma and chroma's thresholds to the same absolute number instead of
-            their separate defaults, losing that separation. Prefer `lambda_ht_scale` first.
-        sigma_scale: Multiplier nudging the measured noise level up or down, keeping the per-scene
-            measurement rather than pinning it.
-        luma_sigma_scale: Replaces `sigma_scale` for the luma plane only.
-        chroma_sigma_scale: Replaces `sigma_scale` for the chroma planes only.
-        spatial_radius: The speed dial, 9 by default. The centre-frame search covers `(2 * radius + 1)^2`
-            positions, so it dominates the work, lowering it is the fastest way to speed a run-up.
-        frame_spectrum: Whether to raise the luma threshold per frequency band on frames whose
-            grain is stronger than their neighbours', which evens out grain that pulses from frame
-            to frame. On by default, `False` turns it off.
-        pooled_threshold: Whether to judge each frequency together with its neighbours, which
-            keeps faint texture. On by default, `False` turns it off.
         stabilize_strength: Post-denoising temporal stabilization strength. Accepts `"off"`,
             an integer in `1..=10` (or its string form `"1"`..`"10"`), or a named alias
             (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to `"off"`.
@@ -368,13 +361,6 @@ def Nl4d(
         lambda_ht_scale=lambda_ht_scale,
         luma_lambda_ht_scale=luma_lambda_ht_scale,
         chroma_lambda_ht_scale=chroma_lambda_ht_scale,
-        lambda_ht=lambda_ht,
-        sigma_scale=sigma_scale,
-        luma_sigma_scale=luma_sigma_scale,
-        chroma_sigma_scale=chroma_sigma_scale,
-        spatial_radius=spatial_radius,
-        frame_spectrum=frame_spectrum,
-        pooled_threshold=pooled_threshold,
         stabilize_strength=stabilize_strength_value,
         stabilize_smoothing=stabilize_smoothing_value,
         luma_stabilize_strength=luma_stabilize_strength_value,
