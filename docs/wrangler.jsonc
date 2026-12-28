@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/wrangler@latest/config-schema.json",
-  "name": "av-denoise-docs",
+  "name": "av-denoise",
   "compatibility_date": "2026-04-01",
   "assets": {
     "directory": "./public",
