@@ -1,5 +1,5 @@
 +++
-title = "Getting Started"
+title = "Basic Usage"
 weight = 2
 sort_by = "weight"
 +++

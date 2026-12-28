@@ -111,5 +111,5 @@ poetry add vsavd
 
 ## Post install
 
-Once you've downloaded the binary or installed `vsavd` have a look at the [**Getting Started**](getting-started) page for
+Once you've downloaded the binary or installed `vsavd` have a look at the [**Basic Usage**](basic-usage) page for
 how to start using av-denoise!

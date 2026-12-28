@@ -11,11 +11,11 @@ The goal is to provide a fast, easy to user tool that offers better detail reten
 
 ## Available Algorithms
 
-- [**NL4D**](getting-started#using-nl4d) - Our flagship algorithm built specifically for video, it offers the best noise removal while retaining the
+- [**NL4D**](basic-usage#using-nl4d) - Our flagship algorithm built specifically for video, it offers the best noise removal while retaining the
   most detail of the currently provided algorithms.
-- [**NLMeans-HQ**](getting-started#using-nlmeans-hq) - A superset of the traditional NLMeans algorithm, the algorithm adds automatic noise estimation and
+- [**NLMeans-HQ**](basic-usage#using-nlmeans-hq) - A superset of the traditional NLMeans algorithm, the algorithm adds automatic noise estimation and
   motion confidence based weighting to prevent excess blurring on sources.
-- [**NLMeans**](getting-started#using-nlmeans) - A classic NLMeans algorithm implementation, built as an alternative to the FFmpeg provided NLMeans filters,
+- [**NLMeans**](basic-usage#using-nlmeans) - A classic NLMeans algorithm implementation, built as an alternative to the FFmpeg provided NLMeans filters,
   offering better performance and equivalent API behaviour.
 
 ## Table of Contents
