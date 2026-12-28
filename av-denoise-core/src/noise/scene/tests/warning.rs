@@ -7,8 +7,8 @@ use tracing::{Event, Level, Metadata, Subscriber};
 
 use crate::noise::scene::state::warn_unreadable_window_once;
 
-const EXPECTED_WARNING: &str = "the scene noise reading found no grain to measure, as on a single \
-    frame or a held clip, so it cleans at the lowest strength. This is probably fine";
+const EXPECTED_WARNING: &str = "the noise estimator was not able to accurately model the noise \
+    correlation in the scene, falling back to a safe uniform level";
 
 struct WarningCollector {
     messages: Arc<Mutex<Vec<String>>>,
@@ -82,9 +82,5 @@ fn unreadable_window_warning_emits_once_without_sigma_guidance() {
     assert!(
         !message.to_ascii_lowercase().contains("sigma"),
         "warning should not mention sigma: {message}"
-    );
-    assert!(
-        message.to_ascii_lowercase().contains("this is probably fine"),
-        "warning should reassure the user: {message}"
     );
 }

@@ -36,8 +36,8 @@ fn fit_curves(fits: &[SceneFit]) -> [[f32; 5]; 2] {
 pub(in crate::noise::scene) fn warn_unreadable_window_once(warned: &Once) {
     warned.call_once(|| {
         tracing::warn!(
-            "the scene noise reading found no grain to measure, as on a single frame or a held \
-             clip, so it cleans at the lowest strength. This is probably fine"
+            "the noise estimator was not able to accurately model the noise correlation in the \
+             scene, falling back to a safe uniform level"
         );
     });
 }
