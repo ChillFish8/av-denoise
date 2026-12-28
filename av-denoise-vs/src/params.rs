@@ -481,6 +481,22 @@ pub fn plane_options_from(
     Ok(options)
 }
 
+/// Validates an optional `sigma` in 8-bit units and normalizes it to `0.0..=1.0`.
+fn parse_sigma(sigma: Option<f64>) -> Result<Option<f32>, anyhow::Error> {
+    let Some(sigma) = sigma else {
+        return Ok(None);
+    };
+
+    // Checked in 8-bit units so the error reports the number the user passed. The library's
+    // own check runs after the /255 normalisation, in 0..=1 units.
+    let normalized = (sigma / 255.0) as f32;
+    if !sigma.is_finite() || sigma <= 0.0 || sigma > 255.0 || !normalized.is_finite() || normalized <= 0.0 {
+        anyhow::bail!("sigma must be a finite value above 0 and at most 255 in 8-bit units (got {sigma})");
+    }
+
+    Ok(Some(normalized))
+}
+
 fn build_nlmeans_algorithm(
     raw: &RawParams,
     algorithm_kind: AlgorithmKind,
@@ -527,8 +543,9 @@ fn build_nlmeans_algorithm(
     };
 
     if hq {
+        let sigma_override = parse_sigma(raw.sigma)?;
         let hq_params = HqParams {
-            sigma_override: raw.sigma.map(|value| value as f32),
+            sigma_override,
             sigma_scale: raw
                 .sigma_scale
                 .map(|value| value as f32)
@@ -544,6 +561,8 @@ fn build_nlmeans_algorithm(
 }
 
 fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
+    let sigma = parse_sigma(raw.sigma)?;
+
     let stabilize = match raw.stabilize_strength.as_deref() {
         None => None,
         Some(name) => parse_stabilize_strength(name)?,
@@ -555,7 +574,7 @@ fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
     };
 
     let options = Nl4dOptions {
-        sigma: raw.sigma.map(|value| value as f32),
+        sigma,
         sigma_scale: raw
             .sigma_scale
             .map(|value| value as f32)

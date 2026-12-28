@@ -132,19 +132,16 @@ def _max_abs_diff(a, b):
 
 
 # Pinned once, on an 8-bit av-denoise --sigma scale, and reused for both
-# front ends below so the same number never has to be retyped in two
-# unit systems. `--sigma` on the CLI is documented in 8-bit pixel
-# units. `avd.NL4D`'s `sigma=` takes the normalised units between 0 and 1
-# that `Nl4dOptions.sigma` itself uses, so the plugin side divides by 255.
+# front ends below. Both `--sigma` on the CLI and `sigma=` on the plugin
+# take 8-bit pixel units in `0..=255`.
 PARITY_SIGMA_8BIT = 6.0
-PARITY_SIGMA_NORMALIZED = PARITY_SIGMA_8BIT / 255.0
 
 
 # Bounds how far a frame rendered after a seek may sit from a sequential render. The
 # noise level is an EMA over stream history, and a seek changes the history it has seen.
 EMA_DRIFT_TOLERANCE = 16
 
-PINNED_SIGMA = {"sigma": PARITY_SIGMA_NORMALIZED}
+PINNED_SIGMA = {"sigma": PARITY_SIGMA_8BIT}
 
 
 def _assert_frame_matches(node, n, linear, label):
@@ -449,7 +446,7 @@ def sixteen_bit_input_preserves_full_range_and_bypassed_chroma():
     src = core.std.BlankClip(
         width=160, height=120, length=3, format=vs.YUV420P16, color=[49153, 32769, 65534]
     )
-    out = core.avd.NL4D(src, channel_mode="luma", sigma=0.03, temporal_radius=1, tune="off")
+    out = core.avd.NL4D(src, channel_mode="luma", sigma=7.65, temporal_radius=1, tune="off")
     frame = out.get_frame(1)
 
     assert frame.format.id == vs.YUV420P16
@@ -573,7 +570,7 @@ def the_plugin_matches_the_cli_on_the_same_clip():
 
         cli = source_filter(out.name)
         src = source_filter(str(PARITY_CLIP))
-        plugin = core.avd.NL4D(src, sigma=PARITY_SIGMA_NORMALIZED)
+        plugin = core.avd.NL4D(src, sigma=PARITY_SIGMA_8BIT)
 
         for n, plane, cli_plane, plugin_plane in _parity_frame_diffs(cli, plugin):
             diff = _max_abs_diff(cli_plane, plugin_plane)

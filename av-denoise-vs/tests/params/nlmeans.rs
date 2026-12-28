@@ -144,7 +144,7 @@ fn sigma_reaches_nl4d_options() {
 
     match opts.algorithm {
         av_denoise::Algorithm::Nl4d(nl4d) => {
-            assert_eq!(nl4d.sigma, Some(6.0_f32));
+            assert_eq!(nl4d.sigma, Some((6.0_f64 / 255.0) as f32));
         },
         other => panic!("expected Nl4d algorithm, got {other:?}"),
     }
@@ -160,9 +160,65 @@ fn sigma_reaches_hq_sigma_override_on_nlmeans_hq() {
 
     match opts.algorithm {
         av_denoise::Algorithm::NlmeansHq(hq) => {
-            assert_eq!(hq.hq.sigma_override, Some(6.0_f32));
+            assert_eq!(hq.hq.sigma_override, Some((6.0_f64 / 255.0) as f32));
         },
         other => panic!("expected NlmeansHq algorithm, got {other:?}"),
+    }
+}
+
+#[test]
+fn sigma_out_of_range_or_non_finite_is_rejected_for_nlmeans_hq_and_nl4d() {
+    let invalid = [
+        0.0,
+        -0.0,
+        -1.0,
+        1e-50,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        255.0 + 1e-12,
+        255.1,
+        300.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ];
+
+    for kind in [AlgorithmKind::NlmeansHq, AlgorithmKind::Nl4d] {
+        for bad in invalid {
+            let raw = RawParams {
+                sigma: Some(bad),
+                ..RawParams::default()
+            };
+            let err = plane_options_from(&raw, kind)
+                .expect_err("out-of-range or non-finite sigma should be rejected")
+                .to_string();
+
+            assert!(
+                err.contains("sigma") && err.contains("8-bit units"),
+                "kind={kind:?} sigma={bad}: expected clear error mentioning sigma and 8-bit units, got {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sigma_boundary_255_is_accepted_and_normalizes_to_one() {
+    for kind in [AlgorithmKind::NlmeansHq, AlgorithmKind::Nl4d] {
+        let raw = RawParams {
+            sigma: Some(255.0),
+            ..RawParams::default()
+        };
+        let opts = plane_options_from(&raw, kind).expect("sigma=255.0 should be accepted");
+
+        match (kind, opts.algorithm) {
+            (AlgorithmKind::NlmeansHq, av_denoise::Algorithm::NlmeansHq(hq)) => {
+                assert_eq!(hq.hq.sigma_override, Some(1.0_f32));
+            },
+            (AlgorithmKind::Nl4d, av_denoise::Algorithm::Nl4d(nl4d)) => {
+                assert_eq!(nl4d.sigma, Some(1.0_f32));
+            },
+            (_, other) => panic!("unexpected algorithm for {kind:?}: {other:?}"),
+        }
     }
 }
 

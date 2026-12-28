@@ -500,7 +500,7 @@ fn avds_is_rejected_with_chroma_channel_mode_and_accepted_with_luma_and_luma_chr
         let raw = RawParams {
             avds: Some("out.avds".to_string()),
             channel_mode: Some(mode.to_string()),
-            sigma: Some(0.02),
+            sigma: Some(6.0),
             stabilize_strength: Some("medium".to_string()),
             ..RawParams::default()
         };
@@ -508,7 +508,7 @@ fn avds_is_rejected_with_chroma_channel_mode_and_accepted_with_luma_and_luma_chr
         match opts.algorithm {
             av_denoise::Algorithm::Nl4d(nl4d) => {
                 assert!(nl4d.grain_data, "mode={mode}");
-                assert_eq!(nl4d.sigma, Some(0.02), "mode={mode}");
+                assert_eq!(nl4d.sigma, Some((6.0_f64 / 255.0) as f32), "mode={mode}");
                 assert_eq!(nl4d.stabilize, Some(StabilizeStrength::MEDIUM), "mode={mode}");
             },
             other => panic!("expected Nl4d, got {other:?}"),
