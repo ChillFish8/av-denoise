@@ -115,7 +115,6 @@ def Nlm(
     Runs the NLMeans denoiser.
 
     `Nlm` is the regular NLMeans algorithm as originally defined in the paper.
-    See https://av-denoise.chillfish8.com for choosing the right algorithm.
 
     Args:
         clip: The input video node to denoise.
@@ -195,7 +194,6 @@ def NlmHQ(
     Runs the NLMeans-HQ denoiser.
 
     `NlmHQ` measures the noise level per scene and uses that to drive filtering.
-    See https://av-denoise.chillfish8.com for choosing the right algorithm.
 
     Args:
         clip: The input video node to denoise.
@@ -278,8 +276,6 @@ def Nl4d(
 ) -> "vs.VideoNode":
     """
     Runs the NL4D spatio-temporal denoiser.
-
-    See https://av-denoise.chillfish8.com for choosing the right algorithm.
 
     Args:
         clip: The input video node to denoise.
