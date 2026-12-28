@@ -9,6 +9,8 @@ use std::sync::Arc;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use anyhow::Context;
 
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(in crate::noise::scene) use self::fitting::warn_unreadable_window_once;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use self::fitting::{channel_histories, nan_cell_map, scene_limits};
 #[cfg(any(feature = "vulkan", feature = "metal"))]

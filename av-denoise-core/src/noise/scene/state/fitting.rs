@@ -32,16 +32,21 @@ fn fit_curves(fits: &[SceneFit]) -> [[f32; 5]; 2] {
     curves
 }
 
+/// Warns, once for `warned`, that a window held no cell with a level to read.
+pub(in crate::noise::scene) fn warn_unreadable_window_once(warned: &Once) {
+    warned.call_once(|| {
+        tracing::warn!(
+            "the noise estimator was not able to accurately model the noise correlation in the \
+             scene, falling back to a safe uniform level"
+        );
+    });
+}
+
 /// Warns, once per process, that a window held no cell with a level to read.
 fn warn_unreadable_window() {
     static WARNED: Once = Once::new();
 
-    WARNED.call_once(|| {
-        tracing::warn!(
-            "the scene noise reading found no grain to measure, as on a single frame or a held \
-             clip, so it cleans at the lowest strength. Pin `sigma` to set the strength"
-        );
-    });
+    warn_unreadable_window_once(&WARNED);
 }
 
 impl SceneReading {
