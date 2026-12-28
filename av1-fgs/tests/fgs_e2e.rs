@@ -414,3 +414,132 @@ fn e2e_dav1d_8bit_multi_frame_inter_altref_fgs_table() {
 fn e2e_dav1d_10bit_multi_frame_inter_altref_fgs_table() {
     run_three_part_e2e("yuv420p10le", 10);
 }
+
+/// 24-frame (`24 fps`) table exercising all four single-chroma-plane 4:2:0 cases from issue #77:
+/// - Frames `0..6`: active Cb + empty Cr (`sCr 0`)
+/// - Frames `6..12`: active Cb + all-zero Cr (`sCr 5 0 0 64 0 128 0 192 0 255 0`)
+/// - Frames `12..18`: empty Cb (`sCb 0`) + active Cr
+/// - Frames `18..24`: all-zero Cb (`sCb 5 0 0 64 0 128 0 192 0 255 0`) + active Cr
+const SINGLE_CHROMA_420_TABLE: &str = "\
+filmgrn1
+E 0 2500000 1 1234 1
+\tp 0 6 0 8 0 1 128 192 256 128 192 256
+\tsY 2 0 40 255 40
+\tsCb 2 0 40 255 40
+\tsCr 0
+\tcY
+\tcCb 0
+\tcCr 0
+E 2500000 5000000 1 2345 1
+\tp 0 6 0 8 0 1 128 192 256 128 192 256
+\tsY 2 0 40 255 40
+\tsCb 2 0 40 255 40
+\tsCr 5 0 0 64 0 128 0 192 0 255 0
+\tcY
+\tcCb 0
+\tcCr 0
+E 5000000 7500000 1 3456 1
+\tp 0 6 0 8 0 1 128 192 256 128 192 256
+\tsY 2 0 40 255 40
+\tsCb 0
+\tsCr 2 0 40 255 40
+\tcY
+\tcCb 0
+\tcCr 0
+E 7500000 9223372036854775807 1 4567 1
+\tp 0 6 0 8 0 1 128 192 256 128 192 256
+\tsY 2 0 40 255 40
+\tsCb 5 0 0 64 0 128 0 192 0 255 0
+\tsCr 2 0 40 255 40
+\tcY
+\tcCb 0
+\tcCr 0
+";
+
+#[test]
+fn e2e_dav1d_420_single_chroma_plane_decodes_cleanly_and_leaves_inactive_plane_untouched() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let Some(input_ivf) = encode_test_ivf(dir.path(), "single_chroma_in.ivf", "yuv420p10le") else {
+        return;
+    };
+
+    let index = scan_ivf(&input_ivf).expect("scan input IVF");
+    let table = GrainTable::parse(SINGLE_CHROMA_420_TABLE).expect("parse single-chroma grain table");
+    let grain_map = table
+        .to_frame_grain_map_for_ivf(&index, Some((24, 1)))
+        .expect("build grain map");
+
+    let rewritten_ivf = dir.path().join("single_chroma_out.ivf");
+    let out_file = File::create(&rewritten_ivf).expect("create output IVF");
+    rewrite_ivf(&input_ivf, out_file, &index, &grain_map).expect("rewrite IVF");
+
+    let Some(fg0_yuv) = decode_ivf_yuv(dir.path(), &rewritten_ivf, "yuv420p10le", false, "sc_fg0") else {
+        return;
+    };
+    let Some(fg1_yuv) = decode_ivf_yuv(dir.path(), &rewritten_ivf, "yuv420p10le", true, "sc_fg1") else {
+        return;
+    };
+
+    let sample_bytes = 2usize;
+    let y_bytes = WIDTH * HEIGHT * sample_bytes;
+    let uv_bytes = (WIDTH / 2) * (HEIGHT / 2) * sample_bytes;
+    let frame_bytes = y_bytes + 2 * uv_bytes;
+    assert_eq!(fg0_yuv.len(), FRAMES * frame_bytes);
+    assert_eq!(fg1_yuv.len(), FRAMES * frame_bytes);
+
+    for frame_idx in 0..FRAMES {
+        let base_frame = &fg0_yuv[frame_idx * frame_bytes..(frame_idx + 1) * frame_bytes];
+        let grain_frame = &fg1_yuv[frame_idx * frame_bytes..(frame_idx + 1) * frame_bytes];
+
+        let (base_y, base_uv) = base_frame.split_at(y_bytes);
+        let (base_u, base_v) = base_uv.split_at(uv_bytes);
+        let (grain_y, grain_uv) = grain_frame.split_at(y_bytes);
+        let (grain_u, grain_v) = grain_uv.split_at(uv_bytes);
+
+        assert!(
+            plane_rms(base_y, grain_y, 10) > 2.0,
+            "frame {frame_idx}: expected Y grain"
+        );
+
+        if frame_idx < 12 {
+            assert!(
+                plane_rms(base_u, grain_u, 10) > 2.0,
+                "frame {frame_idx}: expected Cb grain"
+            );
+            assert_eq!(
+                in_range_chroma_diffs_10bit(base_v, grain_v),
+                0,
+                "frame {frame_idx}: inactive Cr plane must have zero grain on all in-range samples"
+            );
+        } else {
+            assert_eq!(
+                in_range_chroma_diffs_10bit(base_u, grain_u),
+                0,
+                "frame {frame_idx}: inactive Cb plane must have zero grain on all in-range samples"
+            );
+            assert!(
+                plane_rms(base_v, grain_v, 10) > 2.0,
+                "frame {frame_idx}: expected Cr grain"
+            );
+        }
+    }
+}
+
+/// Counts 10-bit limited-range chroma samples (`64..=960`) whose value changed.
+///
+/// With `clip_to_restricted_range = 1`, AV1 clamps out-of-range samples to `[64, 960]` even when
+/// the scaling curve is all zeros, while every in-range sample must remain bit-identical.
+fn in_range_chroma_diffs_10bit(base: &[u8], grained: &[u8]) -> usize {
+    let (base_samples, _) = base.as_chunks::<2>();
+    let (grain_samples, _) = grained.as_chunks::<2>();
+
+    base_samples
+        .iter()
+        .zip(grain_samples.iter())
+        .filter(|&(base_bytes, grain_bytes)| {
+            let base_val = u16::from_le_bytes(*base_bytes);
+            let grain_val = u16::from_le_bytes(*grain_bytes);
+            (64..=960).contains(&base_val) && base_val != grain_val
+        })
+        .count()
+}

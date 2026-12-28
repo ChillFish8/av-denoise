@@ -306,7 +306,8 @@ fn full_roundtrip_across_ar_lags_variable_points_cfl_overlap_and_custom_chroma()
 
 #[test]
 fn cb_only_and_cr_only_roundtrip_independently() {
-    let seq = test_seq(false, false);
+    // 4:4:4 permits single-plane chroma grain without a dummy peer curve (unlike 4:2:0).
+    let seq = test_seq_subsampling(1, false, false, false, false);
 
     let cb_only = FilmGrainParams {
         seed: 0x1111,
@@ -669,4 +670,172 @@ fn monochrome_omits_chroma_syntax_elements_and_zero_luma_emits_apply_grain_zero(
         1,
         "4:0:0 with zero luma must emit apply_grain = 0"
     );
+}
+
+#[test]
+fn single_active_chroma_plane_on_420_synthesizes_zero_dummy_for_peer_plane() {
+    let seq = test_seq(false, false);
+    let active_points = vec![(0, 20), (255, 20)];
+    let all_zero_points = vec![(0, 0), (64, 0), (128, 0), (192, 0), (255, 0)];
+    let active_ar = vec![3, -2, 1, -1, 4];
+
+    let cases = [
+        ("cb active, cr empty", active_points.clone(), Vec::new(), true),
+        (
+            "cb active, cr all-zero",
+            active_points.clone(),
+            all_zero_points.clone(),
+            true,
+        ),
+        ("cr active, cb empty", Vec::new(), active_points.clone(), false),
+        (
+            "cr active, cb all-zero",
+            all_zero_points,
+            active_points.clone(),
+            false,
+        ),
+    ];
+
+    for (label, cb_points, cr_points, cb_is_active) in cases {
+        let params = FilmGrainParams {
+            seed: 1234,
+            ar_coeff_lag: 1,
+            ar_shift: 7,
+            scaling_shift: 9,
+            grain_scale_shift: 0,
+            overlap_flag: true,
+            luma_points: vec![(0, 20), (255, 20)],
+            luma_ar_coeffs: vec![1, -1, 2, -2],
+            chroma: Some(ChromaGrainParams {
+                chroma_scaling_from_luma: false,
+                cb_points,
+                cr_points,
+                cb_ar_coeffs: if cb_is_active {
+                    active_ar.clone()
+                } else {
+                    Vec::new()
+                },
+                cr_ar_coeffs: if cb_is_active {
+                    Vec::new()
+                } else {
+                    active_ar.clone()
+                },
+                cb_mult: 140,
+                cb_luma_mult: 180,
+                cb_offset: 240,
+                cr_mult: 132,
+                cr_luma_mult: 200,
+                cr_offset: 264,
+            }),
+        };
+
+        let mut writer = BitWriter::new();
+        write_film_grain_params(&mut writer, Some(&params), &seq, true);
+        let bytes = writer.into_bytes();
+
+        let mut reader = BitReader::new(&bytes);
+        let ParsedFullGrain::Full(parsed) =
+            parse_film_grain_params_full(&mut reader, &seq, true).expect("parse 4:2:0 single-chroma params")
+        else {
+            panic!("{label}: expected Full grain params");
+        };
+
+        let chroma = parsed.chroma.expect("chroma must be present");
+        let dummy = vec![(0, 0), (255, 0)];
+        let zero_ar = vec![0i8; 5];
+
+        if cb_is_active {
+            assert_eq!(chroma.cb_points, active_points, "{label}: cb_points");
+            assert_eq!(chroma.cb_ar_coeffs, active_ar, "{label}: cb_ar_coeffs");
+            assert_eq!(chroma.cb_mult, 140, "{label}: cb_mult");
+            assert_eq!(chroma.cr_points, dummy, "{label}: cr dummy points");
+            assert_eq!(chroma.cr_ar_coeffs, zero_ar, "{label}: cr zero AR coeffs");
+            assert_eq!(
+                chroma.cr_mult,
+                ChromaGrainParams::DEFAULT_MULT,
+                "{label}: cr_mult"
+            );
+            assert_eq!(
+                chroma.cr_luma_mult,
+                ChromaGrainParams::DEFAULT_LUMA_MULT,
+                "{label}: cr_luma_mult"
+            );
+            assert_eq!(
+                chroma.cr_offset,
+                ChromaGrainParams::DEFAULT_OFFSET,
+                "{label}: cr_offset"
+            );
+        } else {
+            assert_eq!(chroma.cr_points, active_points, "{label}: cr_points");
+            assert_eq!(chroma.cr_ar_coeffs, active_ar, "{label}: cr_ar_coeffs");
+            assert_eq!(chroma.cr_mult, 132, "{label}: cr_mult");
+            assert_eq!(chroma.cb_points, dummy, "{label}: cb dummy points");
+            assert_eq!(chroma.cb_ar_coeffs, zero_ar, "{label}: cb zero AR coeffs");
+            assert_eq!(
+                chroma.cb_mult,
+                ChromaGrainParams::DEFAULT_MULT,
+                "{label}: cb_mult"
+            );
+            assert_eq!(
+                chroma.cb_luma_mult,
+                ChromaGrainParams::DEFAULT_LUMA_MULT,
+                "{label}: cb_luma_mult"
+            );
+            assert_eq!(
+                chroma.cb_offset,
+                ChromaGrainParams::DEFAULT_OFFSET,
+                "{label}: cb_offset"
+            );
+        }
+    }
+}
+
+#[test]
+fn single_active_chroma_plane_on_422_and_444_keeps_inactive_plane_empty() {
+    let seq_422 = test_seq_subsampling(2, false, true, false, false);
+    let seq_444 = test_seq_subsampling(1, false, false, false, false);
+
+    let params = FilmGrainParams {
+        seed: 1234,
+        ar_coeff_lag: 0,
+        ar_shift: 7,
+        scaling_shift: 9,
+        grain_scale_shift: 0,
+        overlap_flag: true,
+        luma_points: vec![(0, 20), (255, 20)],
+        luma_ar_coeffs: Vec::new(),
+        chroma: Some(ChromaGrainParams {
+            chroma_scaling_from_luma: false,
+            cb_points: vec![(0, 20), (255, 20)],
+            cr_points: Vec::new(),
+            cb_ar_coeffs: vec![0],
+            cr_ar_coeffs: Vec::new(),
+            cb_mult: ChromaGrainParams::DEFAULT_MULT,
+            cb_luma_mult: ChromaGrainParams::DEFAULT_LUMA_MULT,
+            cb_offset: ChromaGrainParams::DEFAULT_OFFSET,
+            cr_mult: ChromaGrainParams::DEFAULT_MULT,
+            cr_luma_mult: ChromaGrainParams::DEFAULT_LUMA_MULT,
+            cr_offset: ChromaGrainParams::DEFAULT_OFFSET,
+        }),
+    };
+
+    for (label, seq) in [("4:2:2", &seq_422), ("4:4:4", &seq_444)] {
+        let mut writer = BitWriter::new();
+        write_film_grain_params(&mut writer, Some(&params), seq, true);
+        let bytes = writer.into_bytes();
+
+        let mut reader = BitReader::new(&bytes);
+        let ParsedFullGrain::Full(parsed) =
+            parse_film_grain_params_full(&mut reader, seq, true).expect("parse 4:2:2/4:4:4 single-chroma")
+        else {
+            panic!("{label}: expected Full grain params");
+        };
+
+        let chroma = parsed.chroma.expect("chroma present");
+        assert_eq!(chroma.cb_points, vec![(0, 20), (255, 20)], "{label}");
+        assert!(
+            chroma.cr_points.is_empty(),
+            "{label} must keep inactive cr_points empty"
+        );
+    }
 }
