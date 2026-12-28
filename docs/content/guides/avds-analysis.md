@@ -1,6 +1,6 @@
 +++
 title = "Analyzing grain with AVDS"
-weight = 5
+weight = 2
 sort_by = "weight"
 +++
 

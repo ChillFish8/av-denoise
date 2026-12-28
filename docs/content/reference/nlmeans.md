@@ -74,7 +74,7 @@ clip = vsavd.Nlm(
 ### Temporal Radius
 
 _Defaults to the active preset (`2` at `base`)_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `8`._
 
 Number of neighbouring frames searched on each side. `0` disables temporal blending and filters each frame spatially on
 its own. Resets at scene cuts on file inputs.
@@ -94,7 +94,7 @@ clip = vsavd.Nlm(clip, temporal_radius=4)
 ### Search Radius
 
 _Defaults to the active preset (`2` at `base`)_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `8`._
 
 Half-width of the spatial search window inside each frame. Larger values cost quadratically more and can introduce
 false patch matches.
@@ -114,7 +114,7 @@ clip = vsavd.Nlm(clip, search_radius=4)
 ### Patch Radius
 
 _Defaults to `4`_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `16`._
 
 Radius of each square patch being compared (`2 * patch_radius + 1` pixels across).
 

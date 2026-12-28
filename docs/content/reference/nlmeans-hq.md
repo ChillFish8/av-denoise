@@ -314,7 +314,7 @@ properly, your issue will be closed without investigation.
 ### Temporal Radius
 
 _Defaults to the active preset (`2` at `base`)_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `8`._
 
 Number of neighbouring frames searched on each side. `0` disables temporal blending. Resets at scene cuts on file
 inputs.
@@ -334,7 +334,7 @@ clip = vsavd.NlmHQ(clip, temporal_radius=4)
 ### Search Radius
 
 _Defaults to the active preset (`2` at `base`)_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `8`._
 
 Half-width of the spatial search window inside each frame. Larger values cost quadratically more and can introduce
 false patch matches.
@@ -354,7 +354,7 @@ clip = vsavd.NlmHQ(clip, search_radius=4)
 ### Patch Radius
 
 _Defaults to `4`_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `16`._
 
 Radius of each square patch being compared (`2 * patch_radius + 1` pixels across).
 
@@ -373,10 +373,11 @@ clip = vsavd.NlmHQ(clip, patch_radius=3)
 ### Sigma
 
 _Defaults to automatic per-scene measurement_<br/>
-_Supports values above `0` and at most `255` (8-bit scale)._
+_CLI supports values above `0` and at most `255` (8-bit scale). VapourSynth supports normalized values above `0.0` and at most `1.0`._
 
-Pins the source noise level on an 8-bit `0` to `255` scale regardless of source bit depth, bypassing automatic noise
-estimation.
+Pins the source noise level regardless of source bit depth, bypassing automatic noise estimation. The CLI accepts
+values on an 8-bit `0` to `255` scale, while VapourSynth takes normalized `0.0` to `1.0` values (for example
+`6.0 / 255.0`).
 
 {% <tabs> %}
 <!-- tab: CLI Binary | icon: terminal -->
@@ -386,7 +387,7 @@ av-denoise nlmeans-hq -i my-video.mkv --sigma 6
 
 <!-- tab: VapourSynth | icon: python -->
 ```python
-clip = vsavd.NlmHQ(clip, sigma=6.0)
+clip = vsavd.NlmHQ(clip, sigma=6.0 / 255.0)
 ```
 {% </tabs> %}
 

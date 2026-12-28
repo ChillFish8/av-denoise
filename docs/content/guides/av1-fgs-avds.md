@@ -1,6 +1,6 @@
 +++
 title = "Generating AV1 FGS tables"
-weight = 4
+weight = 1
 sort_by = "weight"
 +++
 

@@ -6,7 +6,7 @@ sort_by = "weight"
 
 {% <callout type="note"> %}
 This guide assumes you have either the `av-denoise` binary or the `vsavd` VapourSynth plugin library installed. If you
-are missing these, have a look at the [**installation**](installation) page.
+are missing these, have a look at the [**installation**](/introduction/installation) page.
 {% </callout> %}
 
 Now we have av-denoise installed, we can start denoising our video. In av-denoise, each algorithm is exposed
@@ -217,7 +217,7 @@ clip = vsavd.Nl4d(
 {% </tabs> %}
 {% </collapse> %}
 
-[**The full tuning guide for NL4D can be found here**](/guides/tuning-nl4d)
+[**The full parameter reference for NL4D can be found here**](/reference/nl4d)
 
 
 ## Using NLMeans-HQ
@@ -279,15 +279,14 @@ vspipe -c y4m denoise.vpy - \
 ### Recommended parameters
 
 NLMeans-HQ automatically measures the noise level per scene and calibrates its strength for you. Start with the
-defaults first, then adjust the preset, noise scale, or temporal window if needed.
+defaults first, then adjust the preset or noise scale if needed.
 
 {% <collapse title="Preset" id="nlmeans-hq-preset"> %}
 _Defaults to `base`_<br/>
 _Supports `veryfast`, `fast`, `base`, `slow`, `veryslow`._<br/>
 _Environment variable: `AVD_PRESET`_
 
-Sets the speed vs. quality tradeoff by choosing both the temporal radius and spatial search radius together. Explicit
-`--temporal-radius` or `--search-radius` flags override whatever the preset selects.
+Sets the speed vs. quality tradeoff by selecting both temporal radius and spatial search radius together.
 
 | Preset     | Temporal Radius    | Search Radius |
 |------------|--------------------|---------------|
@@ -352,82 +351,7 @@ clip = vsavd.NlmHQ(
 {% </tabs> %}
 {% </collapse> %}
 
-{% <collapse title="Temporal Radius" id="nlmeans-hq-temporal-radius"> %}
-_Defaults to `2` (from the `base` preset)_<br/>
-_Supports values `0` and above._
-
-This controls how many neighbouring frames before and after the current frame NLMeans-HQ looks at when denoising.
-Setting it to `0` disables temporal blending and cleans each frame on its own.
-
-Increasing the temporal radius gives NLMeans-HQ more frames to average across, improving noise removal on grain-heavy
-footage at the cost of extra memory and processing time. When reading from a file, the temporal window resets at scene
-changes so raising it does not blend across cuts.
-
-**Example usage - Widening the temporal window for heavier grain:**
-{% <tabs> %}
-<!-- tab: CLI Binary | icon: terminal -->
-```shell
-av-denoise nlmeans-hq -i my-video.mkv --temporal-radius 4
-```
-
-<!-- tab: VapourSynth | icon: python -->
-```python
-clip = vsavd.NlmHQ(clip, temporal_radius=4)
-```
-{% </tabs> %}
-{% </collapse> %}
-
-{% <collapse title="Search Radius" id="nlmeans-hq-search-radius"> %}
-_Defaults to `2` (from the `base` preset)_<br/>
-_Supports values `0` and above._
-
-This sets how far away inside a frame NLMeans-HQ searches for similar patches (the spatial search window). Larger
-values find more matching patches and improve noise removal on textured or repetitive areas, at a quadratic GPU cost.
-
-{% <callout type="warning"> %}
-Increasing the search radius is not always better. A wider window can pick up false patch matches from unrelated parts
-of the frame, softening fine detail rather than improving quality.
-{% </callout> %}
-
-**Example usage - Widening the spatial search window:**
-{% <tabs> %}
-<!-- tab: CLI Binary | icon: terminal -->
-```shell
-av-denoise nlmeans-hq -i my-video.mkv --search-radius 4
-```
-
-
-<!-- tab: VapourSynth | icon: python -->
-```python
-clip = vsavd.NlmHQ(clip, search_radius=4)
-```
-{% </tabs> %}
-{% </collapse> %}
-
-{% <collapse title="Patch Radius" id="nlmeans-hq-patch-radius"> %}
-_Defaults to `4`_<br/>
-_Supports values `0` and above._
-
-This sets the radius of each square patch being compared (`2 * patch_radius + 1` pixels across, so the default `4` uses
-`9×9` patches). Larger patches preserve fine structure and edges better, while smaller patches are faster and can
-adapt more tightly to tiny details.
-
-**Example usage - Using smaller patches for faster processing:**
-{% <tabs> %}
-<!-- tab: CLI Binary | icon: terminal -->
-```shell
-av-denoise nlmeans-hq -i my-video.mkv --patch-radius 3
-```
-
-
-<!-- tab: VapourSynth | icon: python -->
-```python
-clip = vsavd.NlmHQ(clip, patch_radius=3)
-```
-{% </tabs> %}
-{% </collapse> %}
-
-[**The full tuning guide for NLMeans-HQ can be found here**](/guides/tuning-nlmeans-hq)
+[**The full parameter reference for NLMeans-HQ can be found here**](/reference/nlmeans-hq)
 
 
 ## Using NLMeans
@@ -564,7 +488,7 @@ clip = vsavd.Nlm(
 
 {% <collapse title="Temporal Radius" id="nlmeans-temporal-radius"> %}
 _Defaults to `2` (from the `base` preset)_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `8`._
 
 This controls how many neighbouring frames before and after the current frame NLMeans searches for matching patches.
 Setting it to `0` disables temporal blending and filters each frame spatially on its own.
@@ -590,7 +514,7 @@ clip = vsavd.Nlm(clip, temporal_radius=4)
 
 {% <collapse title="Search Radius" id="nlmeans-search-radius"> %}
 _Defaults to `2` (from the `base` preset)_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `8`._
 
 This sets how far away inside a frame NLMeans searches for similar patches (the spatial search window). Larger values
 find more matching patches and improve noise removal on textured or repetitive areas, at a quadratic GPU cost.
@@ -617,7 +541,7 @@ clip = vsavd.Nlm(clip, search_radius=4)
 
 {% <collapse title="Patch Radius" id="nlmeans-patch-radius"> %}
 _Defaults to `4`_<br/>
-_Supports values `0` and above._
+_Supports values between `0` and `16`._
 
 This sets the radius of each square patch being compared (`2 * patch_radius + 1` pixels across, so the default `4` uses
 `9×9` patches). Larger patches preserve fine structure and edges better, while smaller patches are faster and can
@@ -638,4 +562,4 @@ clip = vsavd.Nlm(clip, patch_radius=3)
 {% </tabs> %}
 {% </collapse> %}
 
-[**The full tuning guide for NLMeans can be found here**](/guides/tuning-nlmeans)
+[**The full parameter reference for NLMeans can be found here**](/reference/nlmeans)

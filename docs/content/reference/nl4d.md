@@ -146,6 +146,26 @@ clip = vsavd.Nl4d(clip, avds="grain.avds")
 
 Options shared by both the CLI binary and the VapourSynth plugin.
 
+### Preset
+
+_Defaults to `base`_<br/>
+_Supports `base` only._<br/>
+_Environment variable: `AVD_PRESET`_
+
+Selects the NL4D configuration preset.
+
+{% <tabs> %}
+<!-- tab: CLI Binary | icon: terminal -->
+```shell
+av-denoise nl4d -i my-video.mkv --preset base
+```
+
+<!-- tab: VapourSynth | icon: python -->
+```python
+clip = vsavd.Nl4d(clip, preset="base")
+```
+{% </tabs> %}
+
 ### Channel Mode
 
 _Defaults to `luma,chroma`_<br/>
@@ -400,10 +420,11 @@ clip = vsavd.Nl4d(
 ### Sigma
 
 _Defaults to automatic per-scene measurement_<br/>
-_Supports values above `0` and at most `255` (8-bit scale)._
+_CLI supports values above `0` and at most `255` (8-bit scale). VapourSynth supports normalized values above `0.0` and at most `1.0`._
 
-Pins the source noise level on an 8-bit `0` to `255` scale regardless of source bit depth, bypassing automatic noise
-estimation.
+Pins the source noise level regardless of source bit depth, bypassing automatic noise estimation. The CLI accepts
+values on an 8-bit `0` to `255` scale, while VapourSynth takes normalized `0.0` to `1.0` values (for example
+`6.0 / 255.0`).
 
 {% <tabs> %}
 <!-- tab: CLI Binary | icon: terminal -->
@@ -413,7 +434,7 @@ av-denoise nl4d -i my-video.mkv --sigma 6
 
 <!-- tab: VapourSynth | icon: python -->
 ```python
-clip = vsavd.Nl4d(clip, sigma=6.0)
+clip = vsavd.Nl4d(clip, sigma=6.0 / 255.0)
 ```
 {% </tabs> %}
 
