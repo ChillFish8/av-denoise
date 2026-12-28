@@ -101,24 +101,21 @@ and we'd appreciate a bug report with a copy of the clip!_
 {% <tabs> %}
 <!-- tab: CLI Binary | icon: terminal -->
 ```shell
+# Both planes
 av-denoise nl4d -i my-video.mkv --lambda-ht-scale 0.8
-```
 
-Setting separate values for each plane individually:
-```shell
+# Per-plane overrides (replaces --lambda-ht-scale for that plane)
 av-denoise nl4d -i my-video.mkv \
   --luma-lambda-ht-scale 0.8 \
   --chroma-lambda-ht-scale 0.9
 ```
 
-
 <!-- tab: VapourSynth | icon: python -->
 ```python
+# Both planes
 clip = vsavd.Nl4d(clip, lambda_ht_scale=0.8)
-```
 
-Setting separate values for each plane individually:
-```python
+# Per-plane overrides (replaces lambda_ht_scale for that plane)
 clip = vsavd.Nl4d(
     clip,
     luma_lambda_ht_scale=0.8,
@@ -147,24 +144,21 @@ of the stabilization and the losses it introduces. More details under the stabil
 {% <tabs> %}
 <!-- tab: CLI Binary | icon: terminal -->
 ```shell
+# Both planes
 av-denoise nl4d -i my-video.mkv --stabilize-strength low
-```
 
-Setting separate values for each plane individually:
-```shell
+# Per-plane overrides
 av-denoise nl4d -i my-video.mkv \
   --luma-stabilize-strength low \
   --chroma-stabilize-strength medium
 ```
 
-
 <!-- tab: VapourSynth | icon: python -->
 ```python
+# Both planes
 clip = vsavd.Nl4d(clip, stabilize_strength="low")
-```
 
-Setting separate values for each plane individually:
-```python
+# Per-plane overrides
 clip = vsavd.Nl4d(
     clip,
     luma_stabilize_strength="low",
@@ -191,30 +185,33 @@ in the output. Increasing the smoothing parameter along with the strength parame
 {% <tabs> %}
 <!-- tab: CLI Binary | icon: terminal -->
 ```shell
-av-denoise nl4d -i my-video.mkv --stabilize-smoothing high --stabilize-strength medium
-```
-
-Setting separate values for each plane individually:
-```shell
+# Both planes
 av-denoise nl4d -i my-video.mkv \
-  --luma-stabilize-smoothing medium \
-  --chroma-stabilize-smoothing high \
-  --stabilize-strength medium
-```
+  --stabilize-strength medium \
+  --stabilize-smoothing high
 
+# Per-plane overrides
+av-denoise nl4d -i my-video.mkv \
+  --stabilize-strength medium \
+  --luma-stabilize-smoothing medium \
+  --chroma-stabilize-smoothing high
+```
 
 <!-- tab: VapourSynth | icon: python -->
 ```python
-clip = vsavd.Nl4d(clip, stabilize_smoothing="high", stabilize_strength="medium")
-```
-
-Setting separate values for each plane individually:
-```python
+# Both planes
 clip = vsavd.Nl4d(
     clip,
+    stabilize_strength="medium",
+    stabilize_smoothing="high",
+)
+
+# Per-plane overrides
+clip = vsavd.Nl4d(
+    clip,
+    stabilize_strength="medium",
     luma_stabilize_smoothing="medium",
     chroma_stabilize_smoothing="high",
-    stabilize_strength="medium",
 )
 ```
 {% </tabs> %}
@@ -331,11 +328,10 @@ noisy. Lowering it (for example `0.8` to `0.9`) keeps more residual grain in exc
 {% <tabs> %}
 <!-- tab: CLI Binary | icon: terminal -->
 ```shell
+# Both planes
 av-denoise nlmeans-hq -i my-video.mkv --sigma-scale 1.2
-```
 
-Setting separate values for each plane individually:
-```shell
+# Per-plane overrides
 av-denoise nlmeans-hq -i my-video.mkv \
   --luma-sigma-scale 1.1 \
   --chroma-sigma-scale 1.3
@@ -343,11 +339,10 @@ av-denoise nlmeans-hq -i my-video.mkv \
 
 <!-- tab: VapourSynth | icon: python -->
 ```python
+# Both planes
 clip = vsavd.NlmHQ(clip, sigma_scale=1.2)
-```
 
-Setting separate values for each plane individually:
-```python
+# Per-plane overrides
 clip = vsavd.NlmHQ(
     clip,
     luma_sigma_scale=1.1,
@@ -543,24 +538,21 @@ Light grain typically sits around `0.8` to `1.5`, while heavier noise may need `
 {% <tabs> %}
 <!-- tab: CLI Binary | icon: terminal -->
 ```shell
+# Both planes
 av-denoise nlmeans -i my-video.mkv --strength 2.0
-```
 
-Setting separate values for each plane individually:
-```shell
+# Per-plane overrides
 av-denoise nlmeans -i my-video.mkv \
   --luma-strength 1.5 \
   --chroma-strength 2.5
 ```
 
-
 <!-- tab: VapourSynth | icon: python -->
 ```python
+# Both planes
 clip = vsavd.Nlm(clip, strength=2.0)
-```
 
-Setting separate values for each plane individually:
-```python
+# Per-plane overrides
 clip = vsavd.Nlm(
     clip,
     luma_strength=1.5,
