@@ -129,8 +129,8 @@ pub fn planes_from_v_frame_u16(frame: &Frame<u16>, layout: FrameLayout) -> Resul
 }
 
 pub fn collect_plane_u8(plane: &Plane<u8>) -> Vec<u8> {
-    let width = plane.width().get();
-    let height = plane.height().get();
+    let width = plane.width();
+    let height = plane.height();
     let mut bytes = Vec::with_capacity(width * height);
 
     for row in plane.rows() {
@@ -142,8 +142,8 @@ pub fn collect_plane_u8(plane: &Plane<u8>) -> Vec<u8> {
 
 /// Serialises a plane to little-endian bytes, two per sample.
 pub fn collect_plane_u16(plane: &Plane<u16>) -> Vec<u8> {
-    let width = plane.width().get();
-    let height = plane.height().get();
+    let width = plane.width();
+    let height = plane.height();
     let mut bytes = Vec::with_capacity(width * height * 2);
 
     for row in plane.rows() {

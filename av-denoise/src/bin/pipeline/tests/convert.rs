@@ -1,4 +1,3 @@
-use std::num::{NonZeroU8, NonZeroUsize};
 use std::sync::Arc;
 
 use av_denoise::{ChromaSiting, Depth, FrameLayout, Subsampling};
@@ -14,10 +13,7 @@ use crate::pipeline::convert::{
 
 #[test]
 fn collect_plane_u16_writes_little_endian_bytes() {
-    let width = NonZeroUsize::new(2).expect("width is non-zero");
-    let height = NonZeroUsize::new(2).expect("height is non-zero");
-    let bit_depth = NonZeroU8::new(10).expect("depth is non-zero");
-    let mut frame: Frame<u16> = FrameBuilder::new(width, height, ChromaSubsampling::Yuv420, bit_depth)
+    let mut frame: Frame<u16> = FrameBuilder::new(2, 2, ChromaSubsampling::Yuv420, 10)
         .build()
         .expect("a 2x2 10-bit frame builds");
 
@@ -46,10 +42,7 @@ fn planes_from_v_frame_u8_matching_layout_succeeds() {
         chroma_siting: ChromaSiting::Unknown,
         full_range: false,
     };
-    let width = NonZeroUsize::new(2).expect("width is non-zero");
-    let height = NonZeroUsize::new(2).expect("height is non-zero");
-    let bit_depth = NonZeroU8::new(8).expect("depth is non-zero");
-    let frame: Frame<u8> = FrameBuilder::new(width, height, ChromaSubsampling::Yuv420, bit_depth)
+    let frame: Frame<u8> = FrameBuilder::new(2, 2, ChromaSubsampling::Yuv420, 8)
         .build()
         .expect("a 2x2 8-bit frame builds");
 
@@ -70,10 +63,7 @@ fn planes_from_v_frame_u16_matching_layout_succeeds() {
         chroma_siting: ChromaSiting::Unknown,
         full_range: false,
     };
-    let width = NonZeroUsize::new(2).expect("width is non-zero");
-    let height = NonZeroUsize::new(2).expect("height is non-zero");
-    let bit_depth = NonZeroU8::new(10).expect("depth is non-zero");
-    let frame: Frame<u16> = FrameBuilder::new(width, height, ChromaSubsampling::Yuv420, bit_depth)
+    let frame: Frame<u16> = FrameBuilder::new(2, 2, ChromaSubsampling::Yuv420, 10)
         .build()
         .expect("a 2x2 10-bit frame builds");
 
@@ -86,10 +76,7 @@ fn planes_from_v_frame_u16_matching_layout_succeeds() {
 
 #[test]
 fn planes_from_v_frame_u8_mismatched_layout_errors() {
-    let width = NonZeroUsize::new(2).expect("width is non-zero");
-    let height = NonZeroUsize::new(2).expect("height is non-zero");
-    let bit_depth = NonZeroU8::new(8).expect("depth is non-zero");
-    let frame: Frame<u8> = FrameBuilder::new(width, height, ChromaSubsampling::Yuv420, bit_depth)
+    let frame: Frame<u8> = FrameBuilder::new(2, 2, ChromaSubsampling::Yuv420, 8)
         .build()
         .expect("a 2x2 8-bit frame builds");
 
@@ -118,10 +105,7 @@ fn planes_from_v_frame_u8_mismatched_layout_errors() {
 
 #[test]
 fn a_decoded_frame_only_unwraps_to_its_own_depth() {
-    let width = NonZeroUsize::new(2).expect("width is non-zero");
-    let height = NonZeroUsize::new(2).expect("height is non-zero");
-    let bit_depth = NonZeroU8::new(8).expect("depth is non-zero");
-    let frame: Frame<u8> = FrameBuilder::new(width, height, ChromaSubsampling::Yuv420, bit_depth)
+    let frame: Frame<u8> = FrameBuilder::new(2, 2, ChromaSubsampling::Yuv420, 8)
         .build()
         .expect("a 2x2 8-bit frame builds");
     let shared = Arc::new(frame);

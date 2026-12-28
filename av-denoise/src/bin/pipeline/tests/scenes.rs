@@ -51,7 +51,7 @@ fn decoder_over(bytes: &[u8]) -> Decoder {
 fn reference(bytes: &[u8]) -> (Vec<usize>, usize) {
     let mut decoder = decoder_over(bytes);
     let options = DetectionOptions::default();
-    let results = detect_scene_changes::<u8>(&mut decoder, options, None, None)
+    let results = detect_scene_changes::<u8>(&mut decoder, options, None, None, None)
         .expect("reference detection should run");
 
     (results.scene_changes, results.frame_count)

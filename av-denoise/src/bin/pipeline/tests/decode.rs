@@ -1,5 +1,3 @@
-use std::num::{NonZeroU8, NonZeroUsize};
-
 use v_frame::chroma::ChromaSubsampling;
 use v_frame::frame::{Frame, FrameBuilder};
 
@@ -10,11 +8,7 @@ use crate::pipeline::source::open_y4m;
 use crate::pipeline::stage::frame_permit_channel;
 
 fn tiny_frame() -> Frame<u8> {
-    let width = NonZeroUsize::new(2).expect("width is non-zero");
-    let height = NonZeroUsize::new(2).expect("height is non-zero");
-    let bit_depth = NonZeroU8::new(8).expect("depth is non-zero");
-
-    FrameBuilder::new(width, height, ChromaSubsampling::Yuv420, bit_depth)
+    FrameBuilder::new(2, 2, ChromaSubsampling::Yuv420, 8)
         .build()
         .expect("a 2x2 8-bit frame builds")
 }

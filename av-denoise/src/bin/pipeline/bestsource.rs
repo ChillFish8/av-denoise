@@ -266,12 +266,17 @@ impl BestSourceReader {
         let mut target = PlanarTarget { planes, alpha: None };
         decoded.export_planar(&mut target)?;
 
-        let mut frame = FrameBuilder::new(shape.width, shape.height, shape.subsampling, shape.bit_depth)
-            .luma_padding_top(LUMA_PADDING)
-            .luma_padding_bottom(LUMA_PADDING)
-            .luma_padding_left(LUMA_PADDING)
-            .luma_padding_right(LUMA_PADDING)
-            .build::<T>()?;
+        let mut frame = FrameBuilder::new(
+            shape.width.get(),
+            shape.height.get(),
+            shape.subsampling,
+            shape.bit_depth.get(),
+        )
+        .luma_padding_top(LUMA_PADDING)
+        .luma_padding_bottom(LUMA_PADDING)
+        .luma_padding_left(LUMA_PADDING)
+        .luma_padding_right(LUMA_PADDING)
+        .build::<T>()?;
 
         let y_plane = Some(&mut frame.y_plane);
         let y_row_bytes = shape.row_bytes(0);
@@ -297,11 +302,12 @@ fn copy_plane<T: SourcePixel>(
     let Some(plane) = plane else {
         anyhow::bail!("the frame has no chroma plane to fill");
     };
-    let Some(stride) = NonZeroUsize::new(row_bytes) else {
-        anyhow::bail!("the frame has an empty row");
-    };
 
-    plane.copy_from_u8_slice_with_stride(bytes, stride)?;
+    if row_bytes == 0 {
+        anyhow::bail!("the frame has an empty row");
+    }
+
+    plane.copy_from_u8_slice_with_stride(bytes, row_bytes)?;
 
     Ok(())
 }
@@ -388,5 +394,12 @@ fn video_details(properties: &VideoProperties, shape: FrameShape) -> Result<Vide
         chroma_sampling: shape.subsampling,
         frame_rate: Rational32::new(numerator, denominator),
         total_frames: Some(total_frames),
+        color_range: None,
+        color_primaries: None,
+        color_transfer_characteristic: None,
+        color_space: None,
+        chroma_location: None,
+        mastering_display: None,
+        content_light_level: None,
     })
 }
