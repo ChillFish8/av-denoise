@@ -12,6 +12,11 @@ We build statically linked binaries which can be downloaded here from the [GitHu
 - [Download latest Linux build](https://github.com/ChillFish8/av-denoise/releases/latest/download/av-denoise-linux-x86.tar.gz)
 - [Download latest macOS build (Apple Silicon Only)](https://github.com/ChillFish8/av-denoise/releases/latest/download/av-denoise-macos-aarch64.tar.gz)
 
+The binary should work anywhere:
+```shell
+./av-denoise --version
+# v0.7.0
+```
 
 {% <collapse title="Building the CLI from source (dynamically linked)"> %}
 
