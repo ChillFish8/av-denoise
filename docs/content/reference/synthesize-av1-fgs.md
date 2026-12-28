@@ -7,6 +7,12 @@ sort_by = "weight"
 Complete parameter reference for the `av-denoise synthesize av1-fgs` CLI subcommand, which builds a standalone AV1
 `filmgrn1` film grain table from an `.avds` grain data file. Its timestamps suit constant frame rate video.
 
+{% <callout type="tip"> %}
+Prefer [`av-denoise synthesize av1-apply`](/reference/synthesize-av1-apply) when injecting grain into an
+encoded AV1 stream. It uses closed-loop refinement to produce better-fitting grain. Use `av1-fgs` when you
+specifically need a standalone `filmgrn1` table for an external encoder.
+{% </callout> %}
+
 ## Input and Output
 
 ### Input
