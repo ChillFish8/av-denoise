@@ -18,4 +18,6 @@ mod runner;
 mod samples;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod state;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod warning;
 mod window;
