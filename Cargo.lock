@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "av-denoise"
-version = "0.7.0-alpha6"
+version = "0.7.0-alpha7"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "av-denoise-core"
-version = "0.7.0-alpha6"
+version = "0.7.0-alpha7"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "av-denoise-vs"
-version = "0.7.0-alpha6"
+version = "0.7.0-alpha7"
 dependencies = [
  "anyhow",
  "av-denoise",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "av-gpu-client"
-version = "0.7.0-alpha6"
+version = "0.7.0-alpha7"
 dependencies = [
  "anyhow",
  "ash",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "av1-fgs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
  "thiserror",
