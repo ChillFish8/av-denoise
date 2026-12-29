@@ -1,6 +1,7 @@
 #![cfg(any(feature = "vulkan", feature = "metal"))]
 
 mod direct;
+mod subpixel_pan;
 
 use super::synthetic::gaussian_field;
 use crate::bench_api::HostIo;
@@ -9,13 +10,17 @@ use crate::gpu::GpuClient;
 use crate::grain::MeasuredPlanes;
 use crate::grain::chunk::{GrainChunk, TableSums};
 use crate::grain::consts::{
+    AUTOCOV_LEN,
     CHROMA_PLANES,
     CHROMA_RECORD_LEN,
     CHUNK_FRAMES,
     FRAME_RECORD_LEN,
     FRAME_TABLE_LEN,
+    LAG_COUNT,
+    LAGS,
     STRENGTH_GROUPS,
 };
+use crate::grain::fit::undo_mean_removal;
 use crate::motion::Subsampling;
 use crate::nl4d::denoiser::{BufferSizeFlags, buffer_sizes};
 use crate::nl4d::{Nl4dDenoiser, Nl4dParams};
@@ -186,6 +191,56 @@ fn merged_table(chunks: &[GrainChunk]) -> TableSums {
     }
 
     merged
+}
+
+/// Plane `plane`'s table statistics of every chunk, summed.
+fn merged_chroma_table(chunks: &[GrainChunk], plane: usize) -> TableSums {
+    let empty = GrainChunk::empty();
+    let mut merged = empty.summed_table();
+    for chunk in chunks {
+        let table = chunk.summed_chroma_table(plane);
+        merged.add(&table);
+    }
+
+    merged
+}
+
+/// Each lag sum over every strength group, per accepted pixel.
+fn lags_per_pixel(table: &TableSums) -> Vec<f64> {
+    let pixels: f64 = table.pixels.iter().sum();
+    let mut lags = vec![0.0f64; LAG_COUNT];
+    for group in 0..STRENGTH_GROUPS {
+        let sums = table.group_autocov(group);
+        for (total, &sum) in lags.iter_mut().zip(sums) {
+            *total += sum;
+        }
+    }
+
+    assert!(pixels > 0.0);
+
+    lags.iter().map(|&sum| sum / pixels).collect()
+}
+
+/// Unbiased normalized autocorrelation at `(dy, dx)` after undoing block mean removal.
+fn unbiased_lag_correlation(table: &TableSums, dy: i32, dx: i32) -> f64 {
+    let lane = LAGS
+        .iter()
+        .position(|&lag| lag == (dy, dx))
+        .expect("requested lag exists in LAGS");
+    let mut record = vec![0.0_f64; AUTOCOV_LEN];
+    for group in 0..STRENGTH_GROUPS {
+        let sums = table.group_autocov(group);
+        for (dst, &val) in record[..LAG_COUNT].iter_mut().zip(sums) {
+            *dst += val;
+        }
+        record[LAG_COUNT] += table.pixels[group];
+    }
+
+    assert!(record[LAG_COUNT] > 0.0, "expected accepted source pixels");
+    let unbiased = undo_mean_removal(&record);
+    assert!(unbiased[0] > 0.0, "expected positive zero-lag autocovariance");
+
+    unbiased[lane] / unbiased[0]
 }
 
 /// Total accepted source pixels across every strength group.
