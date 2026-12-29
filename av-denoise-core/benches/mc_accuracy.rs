@@ -13,6 +13,7 @@ use av_denoise_core::bench_api::flow_run::BenchFlowRun;
 use av_denoise_core::bench_api::harness::{Clip, KindScore, MotionClass, Score, Still, score, synthesise};
 use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::{Device, HostIo, Nl4dDenoiser, Nl4dParams};
+use av_denoise_core::tune::KernelSelector;
 use clap::Parser;
 
 /// Grain levels on the 8-bit scale.
@@ -103,6 +104,7 @@ fn score_arm_case(
     still: &NamedStill,
     class: MotionClass,
     grain: f32,
+    flow_selector: Option<&KernelSelector>,
 ) -> Score {
     let sigma = grain / 255.0;
     match arm.kind {
@@ -114,9 +116,26 @@ fn score_arm_case(
         ArmKind::FlowPass => {
             let radius = Nl4dParams::default().temporal_radius;
             let clip = synthesise(&still.still, class, radius, sigma, 7);
-            let snapshot =
-                BenchFlowRun::snapshot_clip(client, clip.width, clip.height, clip.radius, &clip.frames, true)
-                    .expect("flow_pass snapshot failed");
+            let snapshot = match flow_selector {
+                Some(selector) => BenchFlowRun::snapshot_clip_with_selector(
+                    client,
+                    clip.width,
+                    clip.height,
+                    clip.radius,
+                    &clip.frames,
+                    true,
+                    selector,
+                ),
+                None => BenchFlowRun::snapshot_clip(
+                    client,
+                    clip.width,
+                    clip.height,
+                    clip.radius,
+                    &clip.frames,
+                    true,
+                ),
+            }
+            .expect("flow_pass snapshot failed");
             score(&clip, &snapshot, 0)
         },
     }
@@ -136,22 +155,45 @@ fn print_case_score(still_name: &str, class: MotionClass, grain: f32, clip_score
     print_kind("occluded", &clip_score.occluded);
 }
 
-fn run_arm_still(client: &GpuClient, arm: &Arm, still: &NamedStill) {
+fn tune_flow_for_still(client: &GpuClient, still: &Still, deterministic: bool) -> KernelSelector {
+    let radius = Nl4dParams::default().temporal_radius;
+    let clip = synthesise(still, MotionClass::IntegerPan, radius, 6.0 / 255.0, 7);
+    let frame_slices: Vec<&[f32]> = clip.frames.iter().map(Vec::as_slice).collect();
+
+    BenchFlowRun::tune_flow_selector(
+        client,
+        clip.width,
+        clip.height,
+        clip.radius,
+        &frame_slices,
+        true,
+        deterministic,
+    )
+    .expect("flow_pass tuning failed")
+}
+
+fn run_arm_still(client: &GpuClient, arm: &Arm, still: &NamedStill, tune: bool, deterministic: bool) {
+    let flow_selector = match arm.kind {
+        ArmKind::FlowPass if tune => Some(tune_flow_for_still(client, &still.still, deterministic)),
+        ArmKind::FlowPass => Some(KernelSelector::baseline(client)),
+        ArmKind::Denoiser(_) => None,
+    };
+
     for class in MotionClass::ALL {
         for grain in GRAIN {
-            let clip_score = score_arm_case(client, arm, still, class, grain);
+            let clip_score = score_arm_case(client, arm, still, class, grain, flow_selector.as_ref());
             print_case_score(&still.name, class, grain, &clip_score);
         }
     }
 }
 
-fn run_all(client: &GpuClient, stills: &[NamedStill]) {
+fn run_all(client: &GpuClient, stills: &[NamedStill], tune: bool, deterministic: bool) {
     for arm in arms() {
         println!();
         println!("=== arm: {} ===", arm.name);
 
         for still in stills {
-            run_arm_still(client, &arm, still);
+            run_arm_still(client, &arm, still, tune, deterministic);
         }
     }
 }
@@ -166,6 +208,14 @@ struct Cli {
     /// A still to build clips from, as `name=path.pgm`. Repeatable.
     #[arg(long = "still")]
     stills: Vec<String>,
+
+    /// Autotune FlowPass kernels once per still before scoring.
+    #[arg(long)]
+    tune: bool,
+
+    /// Restrict autotuning to bit-exact candidates only.
+    #[arg(long)]
+    deterministic: bool,
 
     /// Swallowed, since cargo passes this when invoking the bench binary.
     #[arg(long, hide = true)]
@@ -193,5 +243,5 @@ fn main() {
 
     let client = GpuClient::open(cli.device).expect("opening GPU device");
     println!("device: {}", client.properties().name);
-    run_all(&client, &stills);
+    run_all(&client, &stills, cli.tune, cli.deterministic);
 }

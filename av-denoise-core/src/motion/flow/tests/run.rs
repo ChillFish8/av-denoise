@@ -754,3 +754,62 @@ fn pair_skips_indirect_tuning_skips_held_repeats_and_reads_nothing_when_idle() {
         );
     }
 }
+
+fn make_textured_bench_frame(width: u32, height: u32) -> Vec<f32> {
+    let mut data = Vec::with_capacity((width * height) as usize);
+    for row in 0..height {
+        let row_f = row as f32;
+        let sin_y1 = (row_f * 0.07).sin();
+        let cos_y2 = (row_f * 0.15 + 0.4).cos();
+        let sin_y3 = (row_f * 0.27 - 0.8).sin();
+        let checker_y = (row / 16) & 1;
+
+        for col in 0..width {
+            let col_f = col as f32;
+            let waves = 0.18 * (col_f * 0.09).sin() * sin_y1
+                + 0.14 * (col_f * 0.17 + row_f * 0.13).cos()
+                + 0.12 * (col_f * 0.29 - 0.3).sin() * cos_y2
+                + 0.08 * (col_f * 0.23 - row_f * 0.19).cos() * sin_y3;
+            let checker = if ((col / 16) & 1) ^ checker_y == 0 {
+                0.12
+            } else {
+                -0.12
+            };
+            let seed = row * width + col;
+            let hash = seed
+                .wrapping_mul(2654435761)
+                .wrapping_add(seed.wrapping_mul(340573321));
+            let noise = (hash as f32 / u32::MAX as f32 - 0.5) * 0.016;
+            let sample = (0.5 + waves + checker + noise).clamp(0.0, 1.0);
+            data.push(sample);
+        }
+    }
+
+    data
+}
+
+#[test]
+fn textured_bench_frame_activates_nearly_all_ic_subpixel_blocks() {
+    let client = test_gpu_client();
+    let (width, height) = (128u32, 96u32);
+    let still = make_textured_bench_frame(width, height);
+    let mut moved = Vec::with_capacity(still.len());
+    for row in still.chunks(width as usize) {
+        for col in 0..width as usize {
+            moved.push(row[col.saturating_sub(6)]);
+        }
+    }
+
+    let mut pass = FlowPass::new(&client, width, height, 2, 6, FlowParams::default()).expect("new");
+    let still_buf = client.upload(&still).expect("upload still");
+    let moved_buf = client.upload(&moved).expect("upload moved");
+    pass.add_frame(&client, 0, &still_buf).expect("add frame 0");
+    pass.add_frame(&client, 1, &moved_buf).expect("add frame 1");
+
+    let fraction = pass.ic_active_fraction_for_test(&client);
+    assert!(
+        fraction >= 0.95,
+        "textured bench frame should activate >= 95% of IC subpixel blocks, got {:.2}%",
+        fraction * 100.0
+    );
+}

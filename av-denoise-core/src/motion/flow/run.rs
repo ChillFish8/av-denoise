@@ -153,6 +153,17 @@ impl FlowPass {
             .count()
     }
 
+    #[cfg(test)]
+    pub(crate) fn ic_active_fraction_for_test(&self, client: &GpuClient) -> f32 {
+        let values: Vec<f32> = client.read(&self.ic_active).expect("read ic_active");
+        if values.is_empty() {
+            return 0.0;
+        }
+
+        let active = values.iter().filter(|&&flag| flag > 0.5).count();
+        active as f32 / values.len() as f32
+    }
+
     /// Allocates a depth-1, span-4 scratch buffer set for `compose_scene_lags`.
     #[cfg(test)]
     pub(crate) fn alloc_scene_lags(&self, client: &GpuClient) -> Result<ComposedSceneLags, GpuError> {

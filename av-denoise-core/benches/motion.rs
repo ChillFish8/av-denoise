@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use av_denoise_core::bench_api::flow_run::BenchFlowRun;
 use av_denoise_core::bench_api::io::GpuClient;
 use av_denoise_core::bench_api::{ChannelMode, Device, HostIo, NlmDenoiser, NlmParams};
+use av_denoise_core::tune::KernelSelector;
 use av_denoise_core::{HqParams, PrefilterMode};
 use clap::Parser;
 
@@ -35,6 +36,50 @@ fn make_synthetic_frame(width: u32, height: u32, channels: u32) -> Vec<f32> {
     }
 
     data
+}
+
+fn make_textured_frame(width: u32, height: u32) -> Vec<f32> {
+    let mut data = Vec::with_capacity((width * height) as usize);
+    for row in 0..height {
+        let row_f = row as f32;
+        let sin_y1 = (row_f * 0.07).sin();
+        let cos_y2 = (row_f * 0.15 + 0.4).cos();
+        let sin_y3 = (row_f * 0.27 - 0.8).sin();
+        let checker_y = (row / 16) & 1;
+
+        for col in 0..width {
+            let col_f = col as f32;
+            let waves = 0.18 * (col_f * 0.09).sin() * sin_y1
+                + 0.14 * (col_f * 0.17 + row_f * 0.13).cos()
+                + 0.12 * (col_f * 0.29 - 0.3).sin() * cos_y2
+                + 0.08 * (col_f * 0.23 - row_f * 0.19).cos() * sin_y3;
+            let checker = if ((col / 16) & 1) ^ checker_y == 0 {
+                0.12
+            } else {
+                -0.12
+            };
+            let seed = row * width + col;
+            let hash = seed
+                .wrapping_mul(2654435761)
+                .wrapping_add(seed.wrapping_mul(340573321));
+            let noise = (hash as f32 / u32::MAX as f32 - 0.5) * 0.016;
+            let sample = (0.5 + waves + checker + noise).clamp(0.0, 1.0);
+            data.push(sample);
+        }
+    }
+
+    data
+}
+
+fn shift_horizontal(still: &[f32], width: u32, shift: usize) -> Vec<f32> {
+    let mut moved = Vec::with_capacity(still.len());
+    for row in still.chunks(width as usize) {
+        for col in 0..width as usize {
+            moved.push(row[col.saturating_sub(shift)]);
+        }
+    }
+
+    moved
 }
 
 struct BenchResult {
@@ -178,6 +223,10 @@ fn run_mc_radius_comparison(backend: &str, client: &GpuClient) {
     println!();
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "benchmark case parameters for FlowPass fixture construction"
+)]
 fn bench_flow_run(
     client: &GpuClient,
     backend: &str,
@@ -185,17 +234,11 @@ fn bench_flow_run(
     width: u32,
     height: u32,
     radius: u32,
+    frames: &[&[f32]],
+    selector: KernelSelector,
 ) -> BenchResult {
-    let still = make_synthetic_frame(width, height, 1);
-    let mut moved = Vec::with_capacity(still.len());
-    for row in still.chunks(width as usize) {
-        for x in 0..width as usize {
-            moved.push(row[x.saturating_sub(FLOW_PAN)]);
-        }
-    }
-    let frames = [still.as_slice(), moved.as_slice()];
-    let mut fixture =
-        BenchFlowRun::new(client, width, height, radius, &frames, true).expect("flow pass builds");
+    let mut fixture = BenchFlowRun::new_with_selector(client, width, height, radius, frames, true, selector)
+        .expect("flow pass builds");
     let name = format!("flow_run/{label}/r{radius}");
 
     run_pipeline_bench(&name, backend, client, WARMUP_PIPELINE, ITERS_PIPELINE, || {
@@ -203,20 +246,60 @@ fn bench_flow_run(
     })
 }
 
-fn run_flow(backend: &str, client: &GpuClient) {
-    println!();
-    println!("--- {backend}: FlowPass (1080p & 4K across R = 2, 4, 8) ---");
-
-    for &(label, width, height) in &[("1080p", WIDTH, HEIGHT), ("4k", 3840, 2160)] {
-        for &radius in &[2u32, 4, 8] {
-            let result = bench_flow_run(client, backend, label, width, height, radius);
-            result.print();
-        }
+fn selector_for_flow(
+    client: &GpuClient,
+    width: u32,
+    height: u32,
+    radius: u32,
+    frames: &[&[f32]],
+    tune: bool,
+    deterministic: bool,
+) -> KernelSelector {
+    if tune {
+        BenchFlowRun::tune_flow_selector(client, width, height, radius, frames, true, deterministic)
+            .expect("flow tuning failed")
+    } else {
+        KernelSelector::baseline(client)
     }
 }
 
-fn run_all(backend: &str, client: &GpuClient) {
-    run_flow(backend, client);
+fn run_flow(backend: &str, client: &GpuClient, tune: bool, deterministic: bool) {
+    println!();
+    println!("--- {backend}: FlowPass (1080p & 4K across R = 2, 4, 8 + textured R = 2) ---");
+
+    for &(label, width, height) in &[("1080p", WIDTH, HEIGHT), ("4k", 3840, 2160)] {
+        let still = make_synthetic_frame(width, height, 1);
+        let moved = shift_horizontal(&still, width, FLOW_PAN);
+        let frames = [still.as_slice(), moved.as_slice()];
+        let selector = selector_for_flow(client, width, height, 2, &frames, tune, deterministic);
+
+        for &radius in &[2u32, 4, 8] {
+            let result = bench_flow_run(
+                client,
+                backend,
+                label,
+                width,
+                height,
+                radius,
+                &frames,
+                selector.clone(),
+            );
+            result.print();
+        }
+    }
+
+    for &(label, width, height) in &[("1080p_textured", WIDTH, HEIGHT), ("4k_textured", 3840, 2160)] {
+        let still = make_textured_frame(width, height);
+        let moved = shift_horizontal(&still, width, FLOW_PAN);
+        let frames = [still.as_slice(), moved.as_slice()];
+        let selector = selector_for_flow(client, width, height, 2, &frames, tune, deterministic);
+        let result = bench_flow_run(client, backend, label, width, height, 2, &frames, selector);
+        result.print();
+    }
+}
+
+fn run_all(backend: &str, client: &GpuClient, tune: bool, deterministic: bool) {
+    run_flow(backend, client, tune, deterministic);
     run_pipelines(backend, client);
     run_mc_radius_comparison(backend, client);
 }
@@ -228,6 +311,14 @@ struct Cli {
     #[arg(long, default_value = "default")]
     device: Device,
 
+    /// Autotune FlowPass kernels before benchmarking.
+    #[arg(long)]
+    tune: bool,
+
+    /// Restrict autotuning to bit-exact candidates only.
+    #[arg(long)]
+    deterministic: bool,
+
     /// Swallowed, since cargo passes this when invoking the bench binary.
     #[arg(long, hide = true)]
     bench: bool,
@@ -238,9 +329,13 @@ fn main() {
 
     println!("Motion-Compensation Benchmarks - 1920x1080");
     println!("  pipeline: warmup={WARMUP_PIPELINE}, timed={ITERS_PIPELINE}");
+    println!(
+        "  tuning:   tune={}, deterministic={}",
+        cli.tune, cli.deterministic
+    );
 
     let client = GpuClient::open(cli.device).expect("opening GPU device");
     let backend = format!("{:?}", client.api());
     println!("  device:   {}", client.properties().name);
-    run_all(&backend, &client);
+    run_all(&backend, &client, cli.tune, cli.deterministic);
 }
