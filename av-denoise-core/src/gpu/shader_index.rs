@@ -2830,7 +2830,7 @@ pub(crate) const FLOW_PM_INIT_COARSE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x49ef24f3015f959b,
+    source_hash: 0x289457a9b08193c9,
 };
 
 pub(crate) const FLOW_PM_INIT_LEVEL: KernelEntry = KernelEntry {
@@ -2950,12 +2950,12 @@ pub(crate) const FLOW_REPEAT_DECIDE: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000e,
-    push_bytes: 64,
+    push_bytes: 80,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x385618a4bb6cde60,
+    source_hash: 0x02d7796749dd41c2,
 };
 
 pub(crate) const FLOW_REPEAT_ENERGY: KernelEntry = KernelEntry {

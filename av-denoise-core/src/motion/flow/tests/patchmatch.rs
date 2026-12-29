@@ -440,7 +440,7 @@ fn l0_int_refine_preserves_chroma_locked_vector_when_l0_is_flat() {
             push: bytemuck::bytes_of(&push),
             bindings: &bindings,
             indirect: &repeat_scratch.indirect,
-            indirect_offset: crate::motion::flow::repeat::IndirectSlot::L1.byte_offset(),
+            indirect_offset: crate::motion::flow::repeat::IndirectSlot::L0Refine.byte_offset(),
         })
         .expect("dispatch l0 int refine");
 

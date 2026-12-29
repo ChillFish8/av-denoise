@@ -5,11 +5,13 @@ use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::constants::{PAIR_FLAG_CUT, PAIR_FLAG_REPEAT};
 use crate::motion::flow::guide::{ChromaInput, GuideLayout};
 use crate::motion::flow::params::FlowParams;
-use crate::motion::flow::run::FlowPass;
+use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
+use crate::motion::flow::run::{FlowPass, pair_skips_indirect_tuning};
 use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nl4d::harness::Still;
 use crate::testing::test_gpu_client;
+use crate::tune::{EngineKernels, KernelSelector, TuneLedger, TunePhase};
 
 fn bilinear_shift(still: &Still, dx: f32, dy: f32) -> Vec<f32> {
     let (width, height) = (still.width, still.height);
@@ -588,6 +590,7 @@ fn isoluminant_chroma_lines_track_motion_without_false_cuts() {
                         .expect("cr");
                     pass.add_frame_with_chroma(
                         &client,
+                        &KernelSelector::baseline(&client),
                         frame,
                         &luma_buf,
                         ChromaInput::Planes {
@@ -699,6 +702,55 @@ fn coarse_ar1_075_static_stays_calm_with_zero_false_cuts() {
         assert!(
             is_cut == 0 && med_mv <= 1.5,
             "pair {pair_frame}: is_cut={is_cut} med_conf={med_conf:.3} med_mv={med_mv:.3} pos_conf={pos_conf}/{conf_stride}"
+        );
+    }
+}
+
+#[test]
+fn pair_skips_indirect_tuning_skips_held_repeats_and_reads_nothing_when_idle() {
+    let client = test_gpu_client();
+    let (width, height) = (128u32, 96u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 4, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+
+    let stride = ring_layout.flags_stride_words() as usize;
+    let mut flags = vec![0_u32; stride * 4];
+    flags[0] = 0;
+    flags[stride] = PAIR_FLAG_REPEAT;
+    client.upload_into(&ring.flags, &flags).expect("upload flags");
+
+    let baseline = KernelSelector::baseline(&client);
+    assert!(
+        !pair_skips_indirect_tuning(&client, &baseline, &ring, 1).expect("baseline repeat slot"),
+        "baseline selector without ledger must never read back flags"
+    );
+
+    let ledger = TuneLedger::new(false);
+    let selector = KernelSelector::new(
+        &client,
+        EngineKernels {
+            ledger: Some(ledger.clone()),
+            ..EngineKernels::default()
+        },
+    );
+
+    ledger.set_phase(TunePhase::Idle);
+    assert!(
+        !pair_skips_indirect_tuning(&client, &selector, &ring, 1).expect("idle repeat slot"),
+        "Idle phase must return false with zero host readback even when PAIR_FLAG_REPEAT is set"
+    );
+
+    for phase in [TunePhase::Census, TunePhase::Tune] {
+        ledger.set_phase(phase);
+        assert!(
+            !pair_skips_indirect_tuning(&client, &selector, &ring, 0).expect("moving slot"),
+            "{phase:?} must return false on a moving pair"
+        );
+        assert!(
+            pair_skips_indirect_tuning(&client, &selector, &ring, 1).expect("repeat slot"),
+            "{phase:?} must return true on a held repeat pair"
         );
     }
 }

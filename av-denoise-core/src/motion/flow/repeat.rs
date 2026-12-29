@@ -10,7 +10,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, IndirectLaunch, Launch, WORD_BY
 pub(crate) const REPEAT_STATE_WORDS: u64 = 16;
 
 /// Number of `[u32; 3]` indirect dispatch triples in `RepeatScratch::indirect`.
-pub(crate) const INDIRECT_SLOT_COUNT: u64 = 7;
+pub(crate) const INDIRECT_SLOT_COUNT: u64 = 9;
 
 /// Word offset of `count` in `RepeatScratch::state`.
 #[cfg(test)]
@@ -35,6 +35,29 @@ pub(crate) enum IndirectSlot {
     L1 = 4,
     IcL1 = 5,
     CutDecide = 6,
+    L0Refine = 7,
+    PmL1Step = 8,
+}
+
+/// Planned 2D dispatch group counts for autotuned Stage 2 and Stage 3 kernels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlannedFlowGroups {
+    pub ic: [u32; 2],
+    pub l0_refine: [u32; 2],
+    pub pm_l1: [u32; 2],
+}
+
+impl PlannedFlowGroups {
+    /// Baseline workgroup counts for `layout`.
+    pub(crate) fn baseline(layout: &GuideLayout) -> Self {
+        let l1 = layout.l1();
+        let tiled = [l1.width.div_ceil(GUIDE_TILE), l1.height.div_ceil(GUIDE_TILE)];
+        Self {
+            ic: [l1.width, l1.height],
+            l0_refine: tiled,
+            pm_l1: tiled,
+        }
+    }
 }
 
 impl IndirectSlot {
@@ -118,6 +141,10 @@ struct RepeatDecidePush {
     ic_groups_y: u32,
     subpixel_enabled: u32,
     has_l4: u32,
+    l0_groups_x: u32,
+    l0_groups_y: u32,
+    pm_l1_groups_x: u32,
+    pm_l1_groups_y: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -134,8 +161,8 @@ const _: () = assert!(size_of::<EmitZeroPush>() == FLOW_EMIT_ZERO.push_bytes as 
 const _: () = assert!(FLOW_REPEAT_ENERGY.workgroup[0] == GUIDE_TILE);
 const _: () = assert!(FLOW_REPEAT_ENERGY.workgroup[1] == GUIDE_TILE);
 
-/// Runs Stage 1 held-frame detection, populates indirect dispatch args, and zeroes `FlowRing`
-/// when the adjacent pair is a repeat.
+/// Runs Stage 1 held-frame detection with baseline workgroup counts.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "takes pair guides, layout, ring, and scratch"
@@ -147,6 +174,40 @@ pub(crate) fn run_repeat_check(
     layout: &GuideLayout,
     pair_slot: u32,
     subpixel_enabled: bool,
+    ring: &FlowRing,
+    scratch: &RepeatScratch,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
+) -> Result<(), GpuError> {
+    run_repeat_check_with_groups(
+        client,
+        prev_guide,
+        curr_guide,
+        layout,
+        pair_slot,
+        subpixel_enabled,
+        PlannedFlowGroups::baseline(layout),
+        ring,
+        scratch,
+        has_chroma,
+        placeholder,
+    )
+}
+
+/// Runs Stage 1 held-frame detection, populates all 9 indirect dispatch args, and zeroes `FlowRing`
+/// when the adjacent pair is a repeat.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "takes pair guides, layout, planned groups, ring, and scratch"
+)]
+pub(crate) fn run_repeat_check_with_groups(
+    client: &GpuClient,
+    prev_guide: &GuideFrame,
+    curr_guide: &GuideFrame,
+    layout: &GuideLayout,
+    pair_slot: u32,
+    subpixel_enabled: bool,
+    planned: PlannedFlowGroups,
     ring: &FlowRing,
     scratch: &RepeatScratch,
     has_chroma: bool,
@@ -206,10 +267,14 @@ pub(crate) fn run_repeat_check(
         l2_groups_y: l2.height.div_ceil(GUIDE_TILE),
         l1_groups_x: l1.width.div_ceil(GUIDE_TILE),
         l1_groups_y: l1.height.div_ceil(GUIDE_TILE),
-        ic_groups_x: l1.width,
-        ic_groups_y: l1.height,
+        ic_groups_x: planned.ic[0],
+        ic_groups_y: planned.ic[1],
         subpixel_enabled: u32::from(subpixel_enabled),
         has_l4: u32::from(l4.is_some()),
+        l0_groups_x: planned.l0_refine[0],
+        l0_groups_y: planned.l0_refine[1],
+        pm_l1_groups_x: planned.pm_l1[0],
+        pm_l1_groups_y: planned.pm_l1[1],
     };
     let decide_bindings = [
         scratch.block_energies.whole(),

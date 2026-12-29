@@ -128,11 +128,15 @@ impl FrameFront {
                 .frame_pass
                 .as_mut()
                 .expect("only a front on the motion pass adds to it");
-            pass.own_mut()
-                .pass
-                .add_frame_with_chroma(&front.client, frame, &plane, chroma)?;
+            pass.own_mut().pass.add_frame_with_chroma(
+                &front.client,
+                &front.kernels,
+                frame,
+                &plane,
+                chroma,
+            )?;
             pass.added += 1;
-            Ok::<(), GpuError>(())
+            Ok::<(), anyhow::Error>(())
         })?;
 
         self.record_ready_centres();

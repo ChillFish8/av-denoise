@@ -375,6 +375,11 @@ pub(crate) fn run_patchmatch<'a>(
         }
 
         let strides: &[u32] = if level_idx == 0 { &[8, 4, 2, 1] } else { &[4, 2, 1] };
+        let propagate_slot = if level_idx == 0 {
+            IndirectSlot::PmL1Step
+        } else {
+            slot
+        };
         for &stride in strides {
             let (in_buf, out_buf) = active_pair(active_is_ping);
             let prop_push = PmStepPush {
@@ -407,7 +412,7 @@ pub(crate) fn run_patchmatch<'a>(
                 push: bytemuck::bytes_of(&prop_push),
                 bindings: &bindings,
                 indirect: &repeat_scratch.indirect,
-                indirect_offset: slot.byte_offset(),
+                indirect_offset: propagate_slot.byte_offset(),
             })?;
             active_is_ping = !active_is_ping;
         }
@@ -437,7 +442,7 @@ pub(crate) fn run_patchmatch<'a>(
             push: bytemuck::bytes_of(&l0_push),
             bindings: &bindings,
             indirect: &repeat_scratch.indirect,
-            indirect_offset: IndirectSlot::L1.byte_offset(),
+            indirect_offset: IndirectSlot::L0Refine.byte_offset(),
         })?;
         active_is_ping = !active_is_ping;
     }

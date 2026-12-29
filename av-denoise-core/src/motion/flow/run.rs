@@ -9,10 +9,11 @@ use super::compose::{
 use super::consistency::run_fb_consistency_and_cut;
 #[cfg(test)]
 use super::constants::PAIR_FLAG_CUT;
+use super::constants::PAIR_FLAG_REPEAT;
 use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame};
 use super::params::FlowParams;
 use super::patchmatch::{PatchMatchScratch, run_patchmatch};
-use super::repeat::{RepeatScratch, run_repeat_check};
+use super::repeat::{PlannedFlowGroups, RepeatScratch, run_repeat_check_with_groups};
 use super::ring::{FlowRing, FlowRingBuffers, FlowRingLayout};
 use super::smooth::run_edge_aware_smooth;
 use super::subpixel::run_ic_subpixel;
@@ -21,6 +22,33 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::lag_slice;
+use crate::tune::{KernelSelector, TunePhase};
+
+/// Returns whether Stages 2 and 3 should skip autotuner census/tuning for `pair_slot`.
+///
+/// Outside `TunePhase::Census` and `TunePhase::Tune` this performs zero GPU-to-host readbacks
+/// and returns `false`. During active tuning it reads `ring.flags` and returns `true` for held
+/// repeat pairs so indirect-skipped stages never record bogus zero-workgroup timings.
+pub(crate) fn pair_skips_indirect_tuning(
+    client: &GpuClient,
+    kernels: &KernelSelector,
+    ring: &FlowRing,
+    pair_slot: u32,
+) -> Result<bool, GpuError> {
+    if kernels
+        .ledger()
+        .is_none_or(|ledger| ledger.phase() == TunePhase::Idle)
+    {
+        return Ok(false);
+    }
+
+    let word_idx = (pair_slot * ring.layout.flags_stride_words()) as usize;
+    let flag = client.read_with(&ring.flags, |bytes| {
+        bytemuck::cast_slice::<u8, u32>(bytes)[word_idx]
+    })?;
+
+    Ok((flag & PAIR_FLAG_REPEAT) != 0)
+}
 
 /// Adjacent-pair bidirectional optical flow engine with on-demand multi-lag composition.
 pub(crate) struct FlowPass {
@@ -137,16 +165,29 @@ impl FlowPass {
         ComposedSceneLags::new(client, &grid, align)
     }
 
-    /// Ingests frame `frame`'s luma plane, building its Stage 0 guide and solving Stages 1 to 5
-    /// for adjacent pair `(frame - 1, frame)` when `frame > 0`.
+    /// Ingests frame `frame`'s luma plane using the baseline kernel selector, building its Stage 0
+    /// guide and solving Stages 1 to 5 for adjacent pair `(frame - 1, frame)` when `frame > 0`.
     #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn add_frame(
         &mut self,
         client: &GpuClient,
         frame: u64,
         plane: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        self.add_frame_with_chroma(client, frame, plane, ChromaInput::None)
+    ) -> Result<(), anyhow::Error> {
+        self.add_frame_with_selector(client, &KernelSelector::baseline(client), frame, plane)
+    }
+
+    /// Ingests frame `frame`'s luma plane using `kernels`, building its Stage 0 guide and solving
+    /// Stages 1 to 5 for adjacent pair `(frame - 1, frame)` when `frame > 0`.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub(crate) fn add_frame_with_selector(
+        &mut self,
+        client: &GpuClient,
+        kernels: &KernelSelector,
+        frame: u64,
+        plane: &GpuBuffer,
+    ) -> Result<(), anyhow::Error> {
+        self.add_frame_with_chroma(client, kernels, frame, plane, ChromaInput::None)
     }
 
     /// Ingests frame `frame`'s luma plane and optional native chroma planes, building its Stage 0
@@ -154,10 +195,11 @@ impl FlowPass {
     pub(crate) fn add_frame_with_chroma(
         &mut self,
         client: &GpuClient,
+        kernels: &KernelSelector,
         frame: u64,
         plane: &GpuBuffer,
         chroma: ChromaInput<'_>,
-    ) -> Result<(), GpuError> {
+    ) -> Result<(), anyhow::Error> {
         debug_assert_eq!(
             self.has_chroma,
             !matches!(chroma, ChromaInput::None),
@@ -185,19 +227,24 @@ impl FlowPass {
             let pair_slot = (frame % u64::from(self.flow_ring.layout.depth)) as u32;
             let prev_guide = self.guides.slot(prev_slot);
             let curr_guide = self.guides.slot(curr_slot);
+            let planned = PlannedFlowGroups::baseline(&self.guide_layout);
 
-            run_repeat_check(
+            run_repeat_check_with_groups(
                 client,
                 prev_guide,
                 curr_guide,
                 &self.guide_layout,
                 pair_slot,
                 self.subpixel_enabled,
+                planned,
                 &self.flow_ring,
                 &self.repeat_scratch,
                 self.has_chroma,
                 &self.placeholder,
             )?;
+
+            let _skip_indirect_tuning =
+                pair_skips_indirect_tuning(client, kernels, &self.flow_ring, pair_slot)?;
 
             let pm_out = run_patchmatch(
                 client,

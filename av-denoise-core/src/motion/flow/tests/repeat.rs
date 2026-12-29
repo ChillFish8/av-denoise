@@ -6,12 +6,15 @@ use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, PAIR_FLAG_REPEAT};
 use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::repeat::{
+    INDIRECT_SLOT_COUNT,
     IndirectSlot,
+    PlannedFlowGroups,
     RepeatScratch,
     STATE_COUNT,
     STATE_HAS_NON_REPEAT,
     STATE_LAST_NON_REPEAT_SLOT,
     run_repeat_check,
+    run_repeat_check_with_groups,
 };
 use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::pass::grid::fine_motion_ctx;
@@ -632,4 +635,165 @@ fn sparse_isoluminant_chroma_line_wakes_patchmatch_while_jitter_stays_repeat() {
         PAIR_FLAG_REPEAT,
         "0.1/255 codec jitter in luma + chroma must remain flagged PAIR_FLAG_REPEAT"
     );
+}
+
+#[test]
+fn repeat_decide_populates_all_nine_indirect_slots_for_moving_and_repeat_pairs() {
+    let client = test_gpu_client();
+    let (width, height) = (128u32, 96u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let layout = GuideLayout::new(width, height);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 4, align);
+    let ring = FlowRing::new(&client, ring_layout).expect("flow ring");
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+    let scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
+    scratch.reset(&client).expect("reset scratch");
+
+    let still = Still::anime_cel(width, height);
+    let f0 = client.upload(&still.luma).expect("upload f0");
+    let f1_moved = client.upload(&shift_frame(&still, 16, 0)).expect("upload f1");
+
+    build_guide_frame(
+        &client,
+        &f0,
+        0,
+        None,
+        &layout,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("guide 0");
+    build_guide_frame(
+        &client,
+        &f1_moved,
+        1,
+        Some(0),
+        &layout,
+        &guides,
+        ChromaInput::None,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("guide 1");
+
+    let planned = PlannedFlowGroups {
+        ic: [11, 7],
+        l0_refine: [5, 9],
+        pm_l1: [3, 6],
+    };
+
+    run_repeat_check_with_groups(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        0,
+        true,
+        planned,
+        &ring,
+        &scratch,
+        false,
+        &placeholder,
+    )
+    .expect("moving pair with subpixel");
+
+    let indirect_sub: Vec<u32> = client.read(&scratch.indirect).expect("read indirect subpixel");
+    assert_eq!(indirect_sub.len(), (INDIRECT_SLOT_COUNT * 3) as usize);
+    assert_eq!(
+        &indirect_sub[IndirectSlot::IcL1 as usize * 3..][..3],
+        &[11, 7, 2],
+        "moving pair with subpixel must populate IcL1 from planned.ic"
+    );
+    assert_eq!(
+        &indirect_sub[IndirectSlot::CutDecide as usize * 3..][..3],
+        &[1, 1, 1],
+        "moving pair must schedule CutDecide"
+    );
+    assert_eq!(
+        &indirect_sub[IndirectSlot::L0Refine as usize * 3..][..3],
+        &[5, 9, 2],
+        "moving pair must populate L0Refine from planned.l0_refine"
+    );
+    assert_eq!(
+        &indirect_sub[IndirectSlot::PmL1Step as usize * 3..][..3],
+        &[3, 6, 2],
+        "moving pair must populate PmL1Step from planned.pm_l1"
+    );
+
+    run_repeat_check_with_groups(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        1,
+        false,
+        planned,
+        &ring,
+        &scratch,
+        false,
+        &placeholder,
+    )
+    .expect("moving pair without subpixel");
+
+    let indirect_no_sub: Vec<u32> = client.read(&scratch.indirect).expect("read indirect no subpixel");
+    assert_eq!(
+        &indirect_no_sub[IndirectSlot::IcL1 as usize * 3..][..3],
+        &[0, 1, 1],
+        "moving pair without subpixel must zero IcL1"
+    );
+    assert_eq!(
+        &indirect_no_sub[IndirectSlot::L0Refine as usize * 3..][..3],
+        &[5, 9, 2],
+        "moving pair without subpixel must still populate L0Refine"
+    );
+    assert_eq!(
+        &indirect_no_sub[IndirectSlot::PmL1Step as usize * 3..][..3],
+        &[3, 6, 2],
+        "moving pair without subpixel must still populate PmL1Step"
+    );
+
+    // Held repeat pair: identical guide slots.
+    run_repeat_check_with_groups(
+        &client,
+        guides.slot(1),
+        guides.slot(1),
+        &layout,
+        2,
+        true,
+        planned,
+        &ring,
+        &scratch,
+        false,
+        &placeholder,
+    )
+    .expect("repeat pair");
+
+    let indirect_rep: Vec<u32> = client.read(&scratch.indirect).expect("read indirect repeat");
+    assert!(
+        indirect_rep[IndirectSlot::ZeroEmit as usize * 3] > 0,
+        "repeat pair must schedule ZeroEmit"
+    );
+    for slot in [
+        IndirectSlot::L4,
+        IndirectSlot::L3,
+        IndirectSlot::L2,
+        IndirectSlot::L1,
+        IndirectSlot::IcL1,
+        IndirectSlot::CutDecide,
+        IndirectSlot::L0Refine,
+        IndirectSlot::PmL1Step,
+    ] {
+        let base = slot as usize * 3;
+        assert_eq!(
+            &indirect_rep[base..base + 3],
+            &[0, 1, 1],
+            "repeat pair must zero indirect slot {slot:?}"
+        );
+    }
 }
