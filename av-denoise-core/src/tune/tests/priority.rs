@@ -4,6 +4,7 @@ use crate::tune::sites::{
     COLLAB_SEARCH,
     CollabVariant,
     FilterCandidate,
+    FlowIcSubpixelCandidate,
     NLM_ACCUMULATE,
     NLM_WINDOW,
     SearchVariant,
@@ -104,6 +105,7 @@ fn every_site() -> Vec<SiteFamilies> {
         site_families(&[FilterCandidate::baseline()]),
         site_families(&[WindowCandidate::baseline()]),
         site_families(&[AccumulateCandidate::baseline()]),
+        site_families(&[FlowIcSubpixelCandidate::baseline()]),
     ]
 }
 

@@ -8,6 +8,8 @@ mod engine_set;
 mod family;
 mod family_search;
 pub(crate) mod fixtures;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod flow_sites;
 mod group;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod harness;

@@ -11,7 +11,16 @@ use crate::motion::pass::constants::STATS_CUT;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nl4d::harness::Still;
 use crate::testing::test_gpu_client;
-use crate::tune::{EngineKernels, KernelSelector, TuneLedger, TunePhase};
+use crate::tune::sites::{FLOW_IC_SUBPIXEL, FlowIcSubpixelCandidate, flow_ic_subpixel_key};
+use crate::tune::{
+    DeviceLimits,
+    EngineKernels,
+    KernelSelector,
+    Legality,
+    SiteCandidate,
+    TuneLedger,
+    TunePhase,
+};
 
 fn bilinear_shift(still: &Still, dx: f32, dy: f32) -> Vec<f32> {
     let (width, height) = (still.width, still.height);
@@ -811,5 +820,145 @@ fn textured_bench_frame_activates_nearly_all_ic_subpixel_blocks() {
         fraction >= 0.95,
         "textured bench frame should activate >= 95% of IC subpixel blocks, got {:.2}%",
         fraction * 100.0
+    );
+}
+
+#[test]
+fn flow_pass_runs_overridden_ic_subpixel_candidate_via_indirect_dispatch() {
+    let client = test_gpu_client();
+    let (width, height) = (128_u32, 96_u32);
+    let still = make_textured_bench_frame(width, height);
+    let mut moved = Vec::with_capacity(still.len());
+    for row in still.chunks(width as usize) {
+        for col in 0..width as usize {
+            moved.push(row[col.saturating_sub(6)]);
+        }
+    }
+
+    let still_buf = client.upload(&still).expect("upload still");
+    let moved_buf = client.upload(&moved).expect("upload moved");
+    let baseline_selector = KernelSelector::baseline(&client);
+
+    let mut base_pass = FlowPass::new(&client, width, height, 2, 6, FlowParams::default()).expect("new");
+    base_pass
+        .add_frame_with_selector(&client, &baseline_selector, 0, &still_buf)
+        .expect("base f0");
+    base_pass
+        .add_frame_with_selector(&client, &baseline_selector, 1, &moved_buf)
+        .expect("base f1");
+
+    let base_fwd: Vec<f32> = client
+        .read(base_pass.pair_ring().flow_fwd)
+        .expect("read base fwd");
+    let slot = base_pass.pair_slot(1).expect("pair slot 1") as usize;
+    let flow_stride = base_pass.pair_ring().layout.flow_stride_words() as usize;
+    let base_slice = &base_fwd[slot * flow_stride..(slot + 1) * flow_stride];
+
+    let limits = DeviceLimits::from_gpu_client(&client);
+    let legality = Legality::default();
+
+    for &candidate in FlowIcSubpixelCandidate::ALL {
+        if !candidate.fits_device(&limits, &legality) {
+            continue;
+        }
+
+        let selector = KernelSelector::baseline(&client).with_override(FLOW_IC_SUBPIXEL, candidate.name());
+        let mut cand_pass = FlowPass::new(&client, width, height, 2, 6, FlowParams::default()).expect("new");
+        cand_pass
+            .add_frame_with_selector(&client, &selector, 0, &still_buf)
+            .expect("cand f0");
+        cand_pass
+            .add_frame_with_selector(&client, &selector, 1, &moved_buf)
+            .expect("cand f1");
+
+        let cand_fwd: Vec<f32> = client
+            .read(cand_pass.pair_ring().flow_fwd)
+            .expect("read cand fwd");
+        let cand_slice = &cand_fwd[slot * flow_stride..(slot + 1) * flow_stride];
+
+        let mut max_epe = 0.0_f32;
+        for (base_vec, cand_vec) in base_slice
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(cand_slice.as_chunks::<2>().0.iter())
+        {
+            let epe = (base_vec[0] - cand_vec[0]).hypot(base_vec[1] - cand_vec[1]);
+            assert!(
+                epe.is_finite(),
+                "candidate {} produced non-finite flow",
+                candidate.name()
+            );
+            max_epe = max_epe.max(epe);
+        }
+
+        assert!(
+            max_epe <= 0.1,
+            "candidate {} max composed flow EPE {max_epe:.4} exceeded 0.1 px",
+            candidate.name()
+        );
+    }
+}
+
+#[test]
+fn flow_pass_skips_ic_census_on_held_repeat_and_handles_mid_frame_switch() {
+    let client = test_gpu_client();
+    let (width, height) = (128_u32, 96_u32);
+    let params = FlowParams::default();
+    let still = make_textured_bench_frame(width, height);
+    let mut moved1 = Vec::with_capacity(still.len());
+    let mut moved2 = Vec::with_capacity(still.len());
+    for row in still.chunks(width as usize) {
+        for col in 0..width as usize {
+            moved1.push(row[col.saturating_sub(4)]);
+            moved2.push(row[col.saturating_sub(8)]);
+        }
+    }
+
+    let f0 = client.upload(&still).expect("upload f0");
+    let f1 = client.upload(&moved1).expect("upload f1");
+    let f2 = client.upload(&moved2).expect("upload f2");
+
+    let ledger = TuneLedger::new(false);
+    ledger.set_phase(TunePhase::Census);
+    let selector = KernelSelector::new(
+        &client,
+        EngineKernels {
+            ledger: Some(ledger.clone()),
+            ..EngineKernels::default()
+        },
+    );
+
+    let mut pass = FlowPass::new(&client, width, height, 2, 6, params).expect("new");
+    pass.add_frame_with_selector(&client, &selector, 0, &f0)
+        .expect("f0");
+    pass.add_frame_with_selector(&client, &selector, 1, &f1)
+        .expect("f1 moved");
+    pass.add_frame_with_selector(&client, &selector, 2, &f1)
+        .expect("f2 held repeat");
+
+    let ic_key = flow_ic_subpixel_key(width, height, params.ic_iters);
+    let census = ledger.take_census();
+    let entry = census
+        .get(&ic_key)
+        .expect("FLOW_IC_SUBPIXEL must be observed during moving census frame");
+    assert_eq!(
+        entry.launches, 1,
+        "held repeat pair 1->2 must skip IC census launch (got {} launches)",
+        entry.launches
+    );
+
+    ledger.set_phase(TunePhase::Tune);
+    ledger.set_target(ic_key.clone());
+    pass.add_frame_with_selector(&client, &selector, 3, &f2)
+        .expect("f3 tune moving pair");
+
+    assert!(
+        ledger.target_settled(),
+        "FLOW_IC_SUBPIXEL target must settle during moving tune frame"
+    );
+    assert!(
+        !ledger.failed().contains(&ic_key),
+        "FLOW_IC_SUBPIXEL tuning must succeed without failure"
     );
 }

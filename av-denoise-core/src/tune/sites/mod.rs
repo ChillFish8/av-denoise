@@ -3,6 +3,7 @@ mod collab;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod collab_search_verify;
 mod collab_split;
+mod flow_ic_subpixel;
 mod window;
 
 use std::collections::BTreeMap;
@@ -23,6 +24,11 @@ pub use self::collab_split::{COLLAB_FILTER, COLLAB_SEARCH, FilterCandidate, Sear
 pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};
 #[cfg(any(test, feature = "bench-api"))]
 pub use self::collab_split::{SEARCH_VARIANT_COUNT, SEARCH_VARIANTS};
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::flow_ic_subpixel::FlowIcSubpixelOutputs;
+pub use self::flow_ic_subpixel::{FLOW_IC_SUBPIXEL, FlowIcSubpixelCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::flow_ic_subpixel::{FlowIcSubpixelSite, flow_ic_subpixel_key};
 pub use self::window::WindowCandidate;
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
@@ -49,6 +55,7 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         COLLAB_FUSED => CollabVariant::from_name(name).is_some(),
         COLLAB_SEARCH => SearchVariant::from_name(name).is_some(),
         COLLAB_FILTER => FilterCandidate::from_name(name).is_some(),
+        FLOW_IC_SUBPIXEL => FlowIcSubpixelCandidate::from_name(name).is_some(),
         _ => false,
     }
 }
@@ -91,6 +98,10 @@ fn matches_collab_search(name: &str) -> bool {
 
 fn matches_collab_filter(name: &str) -> bool {
     name.starts_with("collab_filter_")
+}
+
+fn matches_flow_ic_subpixel(name: &str) -> bool {
+    name.starts_with("flow_ic_subpixel")
 }
 
 pub(crate) type ShaderMatcher = fn(&str) -> bool;
@@ -142,6 +153,7 @@ fn build_site_catalog() -> BTreeMap<String, u64> {
     insert_site::<CollabVariant>(&mut catalog, COLLAB_FUSED, matches_collab_fused);
     insert_site::<SearchVariant>(&mut catalog, COLLAB_SEARCH, matches_collab_search);
     insert_site::<FilterCandidate>(&mut catalog, COLLAB_FILTER, matches_collab_filter);
+    insert_site::<FlowIcSubpixelCandidate>(&mut catalog, FLOW_IC_SUBPIXEL, matches_flow_ic_subpixel);
     catalog
 }
 
@@ -160,5 +172,6 @@ pub(crate) fn site_shader_matchers() -> Vec<(&'static str, ShaderMatcher)> {
         (COLLAB_FUSED, matches_collab_fused),
         (COLLAB_SEARCH, matches_collab_search),
         (COLLAB_FILTER, matches_collab_filter),
+        (FLOW_IC_SUBPIXEL, matches_flow_ic_subpixel),
     ]
 }
