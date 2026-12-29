@@ -4,6 +4,7 @@ pub mod compose;
 pub mod consistency;
 pub mod guide;
 pub mod pm_init;
+pub mod pm_l0;
 pub mod pm_step;
 pub mod repeat;
 pub mod smooth;

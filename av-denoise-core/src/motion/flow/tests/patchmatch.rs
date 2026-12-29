@@ -1,6 +1,12 @@
 use super::{gaussian_noise, rich_still};
 use crate::engine::align::StorageAlign;
-use crate::gpu::shader_index::FLOW_PM_L0_INT_REFINE;
+use crate::gpu::shader_index::{
+    FLOW_PM_L0_INT_REFINE,
+    FLOW_PM_L0_INT_REFINE_SUB16_B8,
+    FLOW_PM_L0_INT_REFINE_SUB32_B4,
+    FLOW_PM_L0_INT_REFINE_SUB32_B8,
+    FLOW_PM_L0_INT_REFINE_WG8X8_TILED,
+};
 use crate::gpu::{IndirectLaunch, WORD_BYTES};
 use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::params::FlowParams;
@@ -462,4 +468,44 @@ fn l0_int_refine_preserves_chroma_locked_vector_when_l0_is_flat() {
         "flat noisy L0 must preserve >= 94% of chroma-locked (12, 0) vectors, got {:.1}% ({preserved}/{total})",
         ratio * 100.0
     );
+}
+
+#[test]
+fn l0_refine_shader_entries_exist_with_expected_geometry_and_bindings() {
+    let entries = [
+        (&FLOW_PM_L0_INT_REFINE, [16, 16, 1], None),
+        (&FLOW_PM_L0_INT_REFINE_WG8X8_TILED, [8, 8, 1], None),
+        (&FLOW_PM_L0_INT_REFINE_SUB32_B4, [128, 1, 1], Some(32)),
+        (&FLOW_PM_L0_INT_REFINE_SUB32_B8, [256, 1, 1], Some(32)),
+        (&FLOW_PM_L0_INT_REFINE_SUB16_B8, [128, 1, 1], Some(16)),
+    ];
+
+    for (kernel, expected_workgroup, expected_subgroup_size) in entries {
+        assert_eq!(
+            kernel.binding_slots(),
+            6,
+            "{} must bind 6 storage buffers",
+            kernel.name
+        );
+        assert_eq!(
+            kernel.push_bytes, 20,
+            "{} must take 20-byte push constants",
+            kernel.name
+        );
+        assert_eq!(
+            kernel.workgroup, expected_workgroup,
+            "{} workgroup mismatch",
+            kernel.name
+        );
+
+        #[cfg(feature = "vulkan")]
+        assert_eq!(
+            kernel.subgroup_size, expected_subgroup_size,
+            "{} subgroup size mismatch",
+            kernel.name
+        );
+
+        #[cfg(not(feature = "vulkan"))]
+        let _ = expected_subgroup_size;
+    }
 }
