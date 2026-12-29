@@ -5,12 +5,15 @@ use crate::tune::sites::{
     FLOW_GUIDE_PREFILTER,
     FLOW_IC_SUBPIXEL,
     FLOW_L0_REFINE,
+    FLOW_PM_L1,
     FlowGuidePrefilterCandidate,
     FlowIcSubpixelCandidate,
     FlowL0RefineCandidate,
+    FlowPmL1Candidate,
     flow_guide_prefilter_key,
     flow_ic_subpixel_key,
     flow_l0_refine_key,
+    flow_pm_l1_key,
 };
 use crate::tune::{
     DeviceLimits,
@@ -346,5 +349,80 @@ fn flow_pass_tunes_and_overrides_flow_guide_prefilter() {
     assert!(
         !ledger.failed().contains(&prefilter_key),
         "FLOW_GUIDE_PREFILTER tuning must succeed without failure"
+    );
+}
+
+#[test]
+fn flow_pass_tunes_and_overrides_flow_pm_l1_via_indirect_dispatch() {
+    let client = test_gpu_client();
+    let (width, height) = (128_u32, 96_u32);
+    let params = FlowParams::default();
+    let still = make_textured_bench_frame(width, height);
+    let f0 = client.upload(&still).expect("upload f0");
+    let f1 = client
+        .upload(&shift_right_clamped(&still, width, 6))
+        .expect("upload f1");
+    let f2 = client
+        .upload(&shift_right_clamped(&still, width, 12))
+        .expect("upload f2");
+
+    let baseline = KernelSelector::baseline(&client);
+    let base_slice = run_pair_flow_fwd(&client, &baseline, width, height, &f0, &f1);
+
+    let limits = DeviceLimits::from_gpu_client(&client);
+    let legality = Legality::default();
+
+    for &candidate in FlowPmL1Candidate::ALL {
+        if !candidate.fits_device(&limits, &legality) {
+            continue;
+        }
+
+        let selector = KernelSelector::baseline(&client).with_override(FLOW_PM_L1, candidate.name());
+        let cand_slice = run_pair_flow_fwd(&client, &selector, width, height, &f0, &f1);
+        assert_flow_close(&base_slice, &cand_slice, 0.0, candidate.name());
+    }
+
+    let ledger = TuneLedger::new(false);
+    ledger.set_phase(TunePhase::Census);
+    let selector = KernelSelector::new(
+        &client,
+        EngineKernels {
+            ledger: Some(ledger.clone()),
+            ..EngineKernels::default()
+        },
+    );
+
+    let mut pass = FlowPass::new(&client, width, height, 2, 6, params).expect("new");
+    pass.add_frame_with_selector(&client, &selector, 0, &f0)
+        .expect("f0");
+    pass.add_frame_with_selector(&client, &selector, 1, &f1)
+        .expect("f1 moved");
+    pass.add_frame_with_selector(&client, &selector, 2, &f1)
+        .expect("f2 held repeat");
+
+    let l1 = pass.guide_layout().l1();
+    let pm_l1_key = flow_pm_l1_key(l1.width, l1.height, false);
+    let census = ledger.take_census();
+    let entry = census
+        .get(&pm_l1_key)
+        .expect("FLOW_PM_L1 must be observed during moving census frame");
+    assert_eq!(
+        entry.launches, 4,
+        "one moving pair runs 4 L1 propagate strides and held repeat pair 1->2 skips census (got {} launches)",
+        entry.launches
+    );
+
+    ledger.set_phase(TunePhase::Tune);
+    ledger.set_target(pm_l1_key.clone());
+    pass.add_frame_with_selector(&client, &selector, 3, &f2)
+        .expect("f3 tune moving pair");
+
+    assert!(
+        ledger.target_settled(),
+        "FLOW_PM_L1 target must settle during moving tune frame"
+    );
+    assert!(
+        !ledger.failed().contains(&pm_l1_key),
+        "FLOW_PM_L1 tuning must succeed without failure"
     );
 }

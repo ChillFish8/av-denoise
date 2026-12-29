@@ -11,6 +11,7 @@ use crate::tune::driver::{TuneOutcome, TuneReport, TuneRequest, is_tuned, tune_f
 use crate::tune::engine_set::EngineSet;
 use crate::tune::profile_key::spec_profile_keys;
 use crate::tune::setup::{KernelSetup, device_priority};
+use crate::tune::sites::{FLOW_GUIDE_PREFILTER, FLOW_IC_SUBPIXEL, FLOW_L0_REFINE, FLOW_PM_L1, site_catalog};
 use crate::tune::{
     DeviceIdentity,
     DeviceLimits,
@@ -691,4 +692,104 @@ fn a_report_run_overwrites_a_stored_key() {
 
     let summary = report.summary.expect("an exhaustive pass sums up its search");
     assert!(summary.contains(key.as_str()), "{summary}");
+}
+
+fn moving_plane_bytes(plane: usize, frame: u32, width: u32, height: u32) -> Vec<u8> {
+    let shift_x = frame * 4;
+    let shift_y = frame * 2;
+    let mut out = Vec::with_capacity((width * height) as usize);
+
+    for row in 0..height {
+        let sy = row.wrapping_add(shift_y);
+        let checker_y = (sy / 8) & 1;
+
+        for col in 0..width {
+            let sx = col.wrapping_add(shift_x);
+            let checker = if ((sx / 8) & 1) ^ checker_y == 0 {
+                28_i32
+            } else {
+                -28_i32
+            };
+            let wave = ((((sx * 19 + sy * 11) % 64) as i32) - 32) * 2;
+            let base = if plane == 0 { 128 } else { 120 };
+            let value = (base + checker + wave).clamp(16, 239) as u8;
+            out.push(value);
+        }
+    }
+
+    out
+}
+
+fn moving_frames(client: &GpuClient, specs: &[EngineSpec], count: usize) -> Vec<TuningFrame> {
+    let mut clip = Vec::with_capacity(count);
+
+    for frame in 0..count as u32 {
+        let mut planes = Vec::with_capacity(specs.len());
+
+        for spec in specs {
+            let geometry = spec.geometry();
+            let handles = (0..geometry.chroma.plane_count())
+                .map(|plane| {
+                    let (width, height) = geometry.plane_dims(plane);
+                    let bytes = moving_plane_bytes(plane, frame, width, height);
+                    client.upload(&bytes).expect("upload moving plane")
+                })
+                .collect();
+            planes.push(handles);
+        }
+
+        clip.push(TuningFrame::new(planes));
+    }
+
+    clip
+}
+
+#[test]
+fn tune_frames_tunes_all_four_flow_pass_sites_on_moving_clip() {
+    let store = tempfile::tempdir().unwrap();
+    let config = auto_config(store.path());
+    let client = crate::testing::test_gpu_client();
+    let options = Nl4dOptions {
+        temporal_radius: 1,
+        ..Nl4dOptions::default()
+    };
+    let specs = vec![EngineSpec::Nl4d {
+        luma: Some(options),
+        chroma: Some(options),
+        geometry: geometry(256, 192, ChromaLayout::Yuv420),
+    }];
+    let frame_count = tuning_frame_count(&specs).max(13);
+    let clip = moving_frames(&client, &specs, frame_count);
+
+    let first = tune_frames(&client, &specs, &clip, &config, &request());
+
+    assert_eq!(first.outcome, TuneOutcome::Tuned, "{first:?}");
+    assert!(first.saved, "{first:?}");
+    assert_eq!(first.partial_keys, 0, "{first:?}");
+    assert!(is_tuned(&client, &specs, &config), "{first:?}");
+
+    let identity = DeviceIdentity::from_gpu_client(&client);
+    let stored = TuneStore::at(store.path()).load(&identity);
+    assert!(stored.failed.is_empty(), "failed keys: {:?}", stored.failed);
+    assert_eq!(
+        &stored.site_catalog,
+        site_catalog(),
+        "saved store must stamp current site_catalog"
+    );
+
+    for expected_site in [FLOW_GUIDE_PREFILTER, FLOW_PM_L1, FLOW_L0_REFINE, FLOW_IC_SUBPIXEL] {
+        let found = stored
+            .sites
+            .keys()
+            .any(|key| key.as_str().starts_with(expected_site));
+        assert!(
+            found,
+            "missing tuned flow site {expected_site} in {:?}",
+            stored.sites.keys().collect::<Vec<_>>()
+        );
+    }
+
+    let second = tune_frames(&client, &specs, &clip, &config, &request());
+    assert_eq!(second.outcome, TuneOutcome::AlreadyTuned, "{second:?}");
+    assert_eq!(second.tuned_keys, 0, "{second:?}");
 }

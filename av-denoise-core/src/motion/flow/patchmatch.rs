@@ -34,7 +34,7 @@ use crate::gpu::{
     WORD_BYTES,
 };
 use crate::tune::KernelSelector;
-use crate::tune::sites::{FlowL0RefineCandidate, FlowL0RefineSite};
+use crate::tune::sites::{FlowL0RefineCandidate, FlowL0RefineSite, FlowPmL1Candidate, FlowPmL1Site};
 
 /// Double-buffered ping-pong flow storage shared across Stage 2 PatchMatch and Stage 3 IC.
 ///
@@ -173,6 +173,160 @@ const _: () = assert!(FLOW_PM_L0_INT_REFINE_WG8X8_TILED.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B4.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B8.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB16_B8.binding_slots() == 6);
+
+/// Returns the `L1` PatchMatch propagation shader entry for `candidate` and `has_chroma`.
+pub(crate) fn pm_propagate_kernel(candidate: FlowPmL1Candidate, has_chroma: bool) -> &'static KernelEntry {
+    match (candidate, has_chroma) {
+        (FlowPmL1Candidate::Wg16x16, false) => &FLOW_PM_PROPAGATE,
+        (FlowPmL1Candidate::Wg16x16, true) => &FLOW_PM_PROPAGATE_CHROMA,
+        (FlowPmL1Candidate::Wg32x8, false) => &FLOW_PM_PROPAGATE_32X8,
+        (FlowPmL1Candidate::Wg32x8, true) => &FLOW_PM_PROPAGATE_32X8_CHROMA,
+        (FlowPmL1Candidate::Wg8x8, false) => &FLOW_PM_PROPAGATE_8X8,
+        (FlowPmL1Candidate::Wg8x8, true) => &FLOW_PM_PROPAGATE_8X8_CHROMA,
+    }
+}
+
+fn pm_l1_propagate_push(
+    layout: &GuideLayout,
+    dir_stride_words: u32,
+    stride: u32,
+    frame_idx: u32,
+    params: &FlowParams,
+    has_chroma: bool,
+) -> PmStepPush {
+    let l1 = layout.l1();
+    let weight_chroma = if has_chroma { params.weight_chroma } else { 0.0 };
+
+    PmStepPush {
+        width: l1.width,
+        height: l1.height,
+        level_offset: l1.offset_words,
+        dir_stride_words,
+        stride,
+        frame_idx,
+        iter_flags: 0,
+        weight_census: params.weight_census,
+        weight_mrsad: params.weight_mrsad,
+        weight_smooth: params.weight_smooth,
+        smooth_cap: params.smooth_cap,
+        weight_chroma,
+    }
+}
+
+fn pm_step_bindings<'a>(
+    prev_guide: &'a GuideFrame,
+    curr_guide: &'a GuideFrame,
+    in_flows: &'a GpuBuffer,
+    out_flows: &'a GpuBuffer,
+    has_chroma: bool,
+    placeholder: &'a GpuBuffer,
+) -> ([BufferRange<'a>; 8], usize) {
+    let prev_chroma = if has_chroma {
+        prev_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
+    };
+    let curr_chroma = if has_chroma {
+        curr_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
+    } else {
+        placeholder
+    };
+    let bindings = [
+        prev_guide.pyramid_luma.whole(),
+        prev_guide.pyramid_census.whole(),
+        curr_guide.pyramid_luma.whole(),
+        curr_guide.pyramid_census.whole(),
+        in_flows.whole(),
+        out_flows.whole(),
+        prev_chroma.whole(),
+        curr_chroma.whole(),
+    ];
+    let len = if has_chroma { 8 } else { 6 };
+
+    (bindings, len)
+}
+
+/// Runs Stage 2 `L1` PatchMatch propagation directly for `candidate` using its computed workgroup grid.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "binds pair guides, flows, layout, params, and optional chroma"
+)]
+pub(crate) fn run_pm_l1_propagate_direct(
+    client: &GpuClient,
+    candidate: FlowPmL1Candidate,
+    prev_guide: &GuideFrame,
+    curr_guide: &GuideFrame,
+    layout: &GuideLayout,
+    in_flows: &GpuBuffer,
+    out_flows: &GpuBuffer,
+    dir_stride_words: u32,
+    stride: u32,
+    frame_idx: u32,
+    params: &FlowParams,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
+) -> Result<(), GpuError> {
+    let l1 = layout.l1();
+    let push = pm_l1_propagate_push(layout, dir_stride_words, stride, frame_idx, params, has_chroma);
+    let (bindings, binding_len) = pm_step_bindings(
+        prev_guide,
+        curr_guide,
+        in_flows,
+        out_flows,
+        has_chroma,
+        placeholder,
+    );
+
+    client.dispatch(&Launch {
+        kernel: pm_propagate_kernel(candidate, has_chroma),
+        spec: &[],
+        push: bytemuck::bytes_of(&push),
+        bindings: &bindings[..binding_len],
+        groups: candidate.groups(l1.width, l1.height),
+    })
+}
+
+/// Runs Stage 2 `L1` PatchMatch propagation for `candidate` via indirect dispatch (`0` workgroups on
+/// held repeats).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "binds pair guides, flows, layout, params, optional chroma, and indirect scratch"
+)]
+pub(crate) fn run_pm_l1_propagate_indirect(
+    client: &GpuClient,
+    candidate: FlowPmL1Candidate,
+    prev_guide: &GuideFrame,
+    curr_guide: &GuideFrame,
+    layout: &GuideLayout,
+    in_flows: &GpuBuffer,
+    out_flows: &GpuBuffer,
+    dir_stride_words: u32,
+    stride: u32,
+    frame_idx: u32,
+    params: &FlowParams,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
+    repeat_scratch: &RepeatScratch,
+) -> Result<(), GpuError> {
+    let push = pm_l1_propagate_push(layout, dir_stride_words, stride, frame_idx, params, has_chroma);
+    let (bindings, binding_len) = pm_step_bindings(
+        prev_guide,
+        curr_guide,
+        in_flows,
+        out_flows,
+        has_chroma,
+        placeholder,
+    );
+
+    client.dispatch_indirect(&IndirectLaunch {
+        kernel: pm_propagate_kernel(candidate, has_chroma),
+        spec: &[],
+        push: bytemuck::bytes_of(&push),
+        bindings: &bindings[..binding_len],
+        indirect: &repeat_scratch.indirect,
+        indirect_offset: IndirectSlot::PmL1Step.byte_offset(),
+    })
+}
 
 /// Returns the shader entry corresponding to `candidate`.
 pub(crate) fn l0_refine_kernel(candidate: FlowL0RefineCandidate) -> &'static KernelEntry {
@@ -346,6 +500,7 @@ pub(crate) fn run_patchmatch<'a>(
         &baseline,
         false,
         FlowL0RefineCandidate::Wg16x16,
+        FlowPmL1Candidate::Wg16x16,
     )
 }
 
@@ -370,6 +525,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
     kernels: &KernelSelector,
     skip_indirect_tuning: bool,
     planned_l0: FlowL0RefineCandidate,
+    planned_pm_l1: FlowPmL1Candidate,
 ) -> Result<&'a GpuBuffer, anyhow::Error> {
     let levels = layout.coarse_levels();
     let l1 = layout.l1();
@@ -598,45 +754,116 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
         }
 
         let strides: &[u32] = if level_idx == 0 { &[8, 4, 2, 1] } else { &[4, 2, 1] };
-        let propagate_slot = if level_idx == 0 {
-            IndirectSlot::PmL1Step
-        } else {
-            slot
-        };
+
         for &stride in strides {
             let (in_buf, out_buf) = active_pair(active_is_ping);
-            let prop_push = PmStepPush {
-                width: level.width,
-                height: level.height,
-                level_offset: level.offset_words,
-                dir_stride_words: dir_stride,
-                stride,
-                frame_idx,
-                iter_flags: 0,
-                weight_census: params.weight_census,
-                weight_mrsad: params.weight_mrsad,
-                weight_smooth: params.weight_smooth,
-                smooth_cap: params.smooth_cap,
-                weight_chroma,
-            };
-            let bindings = [
-                prev_guide.pyramid_luma.whole(),
-                prev_guide.pyramid_census.whole(),
-                curr_guide.pyramid_luma.whole(),
-                curr_guide.pyramid_census.whole(),
-                in_buf.whole(),
-                out_buf.whole(),
-                prev_chroma.whole(),
-                curr_chroma.whole(),
-            ];
-            client.dispatch_indirect(&IndirectLaunch {
-                kernel: coarse_kernels.propagate,
-                spec: &[],
-                push: bytemuck::bytes_of(&prop_push),
-                bindings: &bindings[..coarse_kernels.step_binding_len],
-                indirect: &repeat_scratch.indirect,
-                indirect_offset: propagate_slot.byte_offset(),
-            })?;
+
+            if level_idx == 0 {
+                if skip_indirect_tuning {
+                    run_pm_l1_propagate_indirect(
+                        client,
+                        planned_pm_l1,
+                        prev_guide,
+                        curr_guide,
+                        layout,
+                        in_buf,
+                        out_buf,
+                        dir_stride,
+                        stride,
+                        frame_idx,
+                        params,
+                        has_chroma,
+                        placeholder,
+                        repeat_scratch,
+                    )?;
+                } else {
+                    let site = FlowPmL1Site {
+                        client,
+                        prev_guide,
+                        curr_guide,
+                        layout,
+                        in_flows: in_buf,
+                        out_flows: out_buf,
+                        dir_stride_words: dir_stride,
+                        stride,
+                        frame_idx,
+                        params: *params,
+                        has_chroma,
+                        placeholder,
+                    };
+
+                    kernels.run_with(&site, |candidate| {
+                        if candidate == planned_pm_l1 {
+                            run_pm_l1_propagate_indirect(
+                                client,
+                                candidate,
+                                prev_guide,
+                                curr_guide,
+                                layout,
+                                in_buf,
+                                out_buf,
+                                dir_stride,
+                                stride,
+                                frame_idx,
+                                params,
+                                has_chroma,
+                                placeholder,
+                                repeat_scratch,
+                            )
+                        } else {
+                            run_pm_l1_propagate_direct(
+                                client,
+                                candidate,
+                                prev_guide,
+                                curr_guide,
+                                layout,
+                                in_buf,
+                                out_buf,
+                                dir_stride,
+                                stride,
+                                frame_idx,
+                                params,
+                                has_chroma,
+                                placeholder,
+                            )
+                        }
+                    })?;
+                }
+            } else {
+                let prop_push = PmStepPush {
+                    width: level.width,
+                    height: level.height,
+                    level_offset: level.offset_words,
+                    dir_stride_words: dir_stride,
+                    stride,
+                    frame_idx,
+                    iter_flags: 0,
+                    weight_census: params.weight_census,
+                    weight_mrsad: params.weight_mrsad,
+                    weight_smooth: params.weight_smooth,
+                    smooth_cap: params.smooth_cap,
+                    weight_chroma,
+                };
+                let bindings = [
+                    prev_guide.pyramid_luma.whole(),
+                    prev_guide.pyramid_census.whole(),
+                    curr_guide.pyramid_luma.whole(),
+                    curr_guide.pyramid_census.whole(),
+                    in_buf.whole(),
+                    out_buf.whole(),
+                    prev_chroma.whole(),
+                    curr_chroma.whole(),
+                ];
+                client.dispatch_indirect(&IndirectLaunch {
+                    kernel: coarse_kernels.propagate,
+                    spec: &[],
+                    push: bytemuck::bytes_of(&prop_push),
+                    bindings: &bindings[..coarse_kernels.step_binding_len],
+                    indirect: &repeat_scratch.indirect,
+                    indirect_offset: slot.byte_offset(),
+                })?;
+            }
+
             active_is_ping = !active_is_ping;
         }
     }

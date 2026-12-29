@@ -1,6 +1,7 @@
 mod guide_prefilter;
 mod ic_subpixel;
 mod l0_refine;
+mod pm_l1;
 
 use crate::tune::DeviceLimits;
 
