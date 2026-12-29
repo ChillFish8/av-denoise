@@ -1,6 +1,12 @@
 use super::{active_trit_count, ar1_noise, gaussian_noise, pack_native_chroma};
 use crate::SampleFormat;
 use crate::gpu::WORD_BYTES;
+use crate::gpu::shader_index::{
+    FLOW_GUIDE_PREFILTER,
+    FLOW_GUIDE_PREFILTER_WG16X8,
+    FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST,
+    FLOW_GUIDE_PREFILTER_WG16X16_SUBL1,
+};
 use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::constants::{CENSUS_TAU_MIN, CENSUS_TAU_SCALE, FLOW_L0_ALPHA};
 use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
@@ -736,4 +742,40 @@ fn chroma_l1_downsample_handles_420_422_444_odd_dims_and_formats() {
         slot0_words, slot1_words,
         "ChromaInput::DuplicateLast must copy pyramid_chroma and chroma_sigma tail bit-for-bit"
     );
+}
+
+#[test]
+fn guide_prefilter_shader_entries_exist_with_expected_geometry_and_bindings() {
+    let entries = [
+        (&FLOW_GUIDE_PREFILTER, [16, 16, 1]),
+        (&FLOW_GUIDE_PREFILTER_WG16X8, [16, 8, 1]),
+        (&FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST, [16, 16, 1]),
+        (&FLOW_GUIDE_PREFILTER_WG16X16_SUBL1, [256, 1, 1]),
+    ];
+
+    for (kernel, expected_workgroup) in entries {
+        assert_eq!(
+            kernel.binding_slots(),
+            4,
+            "{} must bind 4 storage buffers",
+            kernel.name
+        );
+        assert_eq!(
+            kernel.push_bytes, 24,
+            "{} must take 24-byte push constants",
+            kernel.name
+        );
+        assert_eq!(
+            kernel.workgroup, expected_workgroup,
+            "{} workgroup mismatch",
+            kernel.name
+        );
+
+        #[cfg(feature = "vulkan")]
+        assert_eq!(
+            kernel.subgroup_size, None,
+            "{} must not pin a fixed subgroup size",
+            kernel.name
+        );
+    }
 }

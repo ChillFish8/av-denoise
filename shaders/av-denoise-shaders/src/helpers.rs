@@ -96,6 +96,13 @@ pub(crate) fn fexp(value: f32) -> f32 {
     glsl_unary::<GLSL_EXP>(value)
 }
 
+/// `2` raised to `value`, as `GLSL.std.450` `Exp2`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fexp2(value: f32) -> f32 {
+    glsl_unary::<GLSL_EXP2>(value)
+}
+
 /// The square root of `value`, as `GLSL.std.450` `Sqrt`.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
@@ -177,6 +184,9 @@ const GLSL_EXP: u32 = 27;
 
 /// `GLSL.std.450` instruction number for `Log`.
 const GLSL_LOG: u32 = 28;
+
+/// `GLSL.std.450` instruction number for `Exp2`.
+const GLSL_EXP2: u32 = 29;
 
 /// `GLSL.std.450` instruction number for `Sqrt`.
 const GLSL_SQRT: u32 = 31;
