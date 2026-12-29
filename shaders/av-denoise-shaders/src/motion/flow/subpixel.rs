@@ -413,7 +413,7 @@ pub fn flow_ic_subpixel(
     } else {
         sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
     };
-    let eps_noise = 64.0 * sigma_l1 * sigma_l1 + 1.0e-6;
+    let eps_noise = 384.0 * sigma_l1 * sigma_l1 + 1.0e-6;
     let trace = h00 + h11;
     let reg = eps_noise + push.ic_beta * trace;
 
@@ -483,8 +483,10 @@ pub fn flow_ic_subpixel(
     }
 
     if local_idx == 0 {
-        write_unchecked(out_flows, flow_idx, vx);
-        write_unchecked(out_flows, flow_idx + 1, vy);
+        let out_vx = shrink_ic_flow(base_vx, vx, sigma_l1, h00, reg);
+        let out_vy = shrink_ic_flow(base_vy, vy, sigma_l1, h11, reg);
+        write_unchecked(out_flows, flow_idx, out_vx);
+        write_unchecked(out_flows, flow_idx + 1, out_vy);
         write_unchecked(out_flows, flow_idx + 2, prev_cost);
         write_unchecked(out_ic_active, active_idx, 1.0);
     }
@@ -635,6 +637,7 @@ macro_rules! define_ic_subpixel_subgroup {
             let gx_sum = plane_sum(gx_sum_part);
             let gy_sum = plane_sum(gy_sum_part);
 
+            let mut sigma_l1 = 0.0_f32;
             let mut reg = 0.0_f32;
             let mut l_max = 0.0_f32;
             let mut is_1d = false;
@@ -642,12 +645,12 @@ macro_rules! define_ic_subpixel_subgroup {
             let mut eig_y = 0.0_f32;
 
             if lane == 0 {
-                let sigma_l1 = if dir == 0 {
+                sigma_l1 = if dir == 0 {
                     sample_sigma_median5(prev_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
                 } else {
                     sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
                 };
-                let eps_noise = 64.0 * sigma_l1 * sigma_l1 + 1.0e-6;
+                let eps_noise = 384.0 * sigma_l1 * sigma_l1 + 1.0e-6;
                 let trace = h00 + h11;
                 reg = eps_noise + push.ic_beta * trace;
 
@@ -720,9 +723,11 @@ macro_rules! define_ic_subpixel_subgroup {
             }
 
             if lane == 0 {
+                let out_vx = shrink_ic_flow(base_vx, vx, sigma_l1, h00, reg);
+                let out_vy = shrink_ic_flow(base_vy, vy, sigma_l1, h11, reg);
                 let prev_cost = read_unchecked(in_flows, flow_idx + 2);
-                write_unchecked(out_flows, flow_idx, vx);
-                write_unchecked(out_flows, flow_idx + 1, vy);
+                write_unchecked(out_flows, flow_idx, out_vx);
+                write_unchecked(out_flows, flow_idx + 1, out_vy);
                 write_unchecked(out_flows, flow_idx + 2, prev_cost);
                 write_unchecked(out_ic_active, active_idx, 1.0);
             }
@@ -826,4 +831,22 @@ fn solve_ic_step(
         -(a11 * rhs_x - h01 * rhs_y) * inv_det,
         -(-h01 * rhs_x + a00 * rhs_y) * inv_det,
     )
+}
+
+/// Applies non-negative Garrote shrinkage to a noisy IC sub-pixel update using a Cramér-Rao floor.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn shrink_ic_flow(base: f32, refined: f32, sigma_l1: f32, h_diag: f32, reg: f32) -> f32 {
+    let excess_sigma = fmax(sigma_l1 - 0.0035, 0.0);
+    if excess_sigma == 0.0 {
+        return refined;
+    }
+
+    let thresh = 4.5 * excess_sigma / fsqrt(h_diag + reg);
+    let delta = refined - base;
+    if delta.abs() <= thresh {
+        base
+    } else {
+        base + (delta - (thresh * thresh) / delta)
+    }
 }

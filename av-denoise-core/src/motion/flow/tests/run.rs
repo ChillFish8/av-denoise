@@ -754,3 +754,128 @@ fn pair_skips_indirect_tuning_skips_held_repeats_and_reads_nothing_when_idle() {
         );
     }
 }
+
+#[test]
+fn flow_pass_suppresses_static_textured_grain_jitter_and_tracks_half_pixel_pan() {
+    let client = test_gpu_client();
+    let (width, height) = (256u32, 192u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let grid = fine_motion_ctx(width, height, 4, align);
+    let static_still = Still {
+        width,
+        height,
+        luma: (0..height)
+            .flat_map(|row| {
+                (0..width).map(move |col| {
+                    let val = 40.0
+                        + 160.0 * (col as f32) / (width - 1) as f32
+                        + 20.0 * (col as f32 / 8.0).sin() * (row as f32 / 8.0).cos();
+                    val.clamp(16.0, 235.0) / 255.0
+                })
+            })
+            .collect(),
+    };
+    let pan_still = rich_still(width, height);
+    let neighbours = [0u64, 1, 2, 3, 5, 6, 7, 8];
+    let mv_stride = grid.mv_stride() as usize;
+
+    let measure_lags = |still: &Still, pan_dx: f32, seed_base: u32| -> [(i64, f32, f32, f32); 3] {
+        let mut pass = FlowPass::new(&client, width, height, 4, 16, FlowParams::default()).expect("new");
+        pass.set_subpixel(true);
+        for frame in 0..9u64 {
+            let shifted = bilinear_shift(still, pan_dx * frame as f32, 0.0);
+            let noise = gaussian_noise((width * height) as usize, 12.0 / 255.0, seed_base + frame as u32);
+            let noisy: Vec<f32> = shifted
+                .into_iter()
+                .zip(noise)
+                .map(|(pixel, grain)| (pixel + grain).clamp(0.0, 1.0))
+                .collect();
+            let buf = client.upload(&noisy).expect("upload noisy frame");
+            pass.add_frame(&client, frame, &buf).expect("add noisy frame");
+        }
+
+        let count = neighbours.len() as u64;
+        let out_v = client
+            .alloc(count * grid.mv_field_bytes_per_neighbour())
+            .expect("out_v");
+        let out_c = client
+            .alloc(count * grid.confidence_bytes_per_neighbour())
+            .expect("out_c");
+        let out_s = client
+            .alloc(count * grid.mv_field_bytes_per_neighbour())
+            .expect("out_s");
+        pass.compose_window(&client, 4, &neighbours, &grid, &out_v, &out_c, Some(&out_s))
+            .expect("compose window");
+
+        let vecs: Vec<i32> = client.read(&out_v).expect("read integer vecs");
+        let sub: Vec<f32> = client.read(&out_s).expect("read subpixel vecs");
+
+        let mut results = [(0i64, 0.0f32, 0.0f32, 0.0f32); 3];
+        let mut out_idx = 0usize;
+        for (neighbour_idx, &neighbour_frame) in neighbours.iter().enumerate() {
+            let lag = neighbour_frame as i64 - 4;
+            if lag != 1 && lag != 2 && lag != 4 {
+                continue;
+            }
+
+            let gt_x = pan_dx * lag as f32;
+            let mut errs = Vec::new();
+            let mut int_err_count = 0usize;
+            for by in 4..(grid.blocks_y - 4) {
+                for bx in 6..(grid.blocks_x - 6) {
+                    let block = (by * grid.blocks_x + bx) as usize;
+                    let svx = sub[neighbour_idx * mv_stride + block * 2];
+                    let svy = sub[neighbour_idx * mv_stride + block * 2 + 1];
+                    let ivx = vecs[neighbour_idx * mv_stride + block * 2];
+                    let ivy = vecs[neighbour_idx * mv_stride + block * 2 + 1];
+                    let epe = ((svx - gt_x).powi(2) + svy.powi(2)).sqrt();
+                    errs.push(epe);
+                    if (ivx as f32 - gt_x.round()).abs() > 0.0 || ivy != 0 {
+                        int_err_count += 1;
+                    }
+                }
+            }
+
+            errs.sort_by(f32::total_cmp);
+            let mean_epe = errs.iter().sum::<f32>() / errs.len() as f32;
+            let median_epe = errs[errs.len() / 2];
+            let int_err_rate = int_err_count as f32 / errs.len() as f32;
+            results[out_idx] = (lag, mean_epe, median_epe, int_err_rate);
+            out_idx += 1;
+        }
+
+        results
+    };
+
+    let static_results = measure_lags(&static_still, 0.0, 1000);
+    let static_bounds: [(i64, f32, f32); 3] = [(1, 0.38, 0.12), (2, 0.68, 0.25), (4, 0.95, 0.40)];
+    for (&(lag, mean_epe, median_epe, int_err_rate), &(exp_lag, max_mean, max_int_err)) in
+        static_results.iter().zip(static_bounds.iter())
+    {
+        assert_eq!(lag, exp_lag);
+        assert!(
+            mean_epe < max_mean,
+            "static textured sigma=12 lag=+{lag}: mean_epe={mean_epe:.3} (p50={median_epe:.3}) >= {max_mean}"
+        );
+        assert!(
+            int_err_rate < max_int_err,
+            "static textured sigma=12 lag=+{lag}: int_err_rate={int_err_rate:.3} >= {max_int_err}"
+        );
+    }
+
+    let pan_results = measure_lags(&pan_still, 0.5, 2000);
+    let pan_bounds: [(i64, f32, f32); 3] = [(1, 0.25, 0.30), (2, 0.28, 0.35), (4, 0.35, 0.40)];
+    for (&(lag, mean_epe, median_epe, _int_err_rate), &(exp_lag, max_median, max_mean)) in
+        pan_results.iter().zip(pan_bounds.iter())
+    {
+        assert_eq!(lag, exp_lag);
+        assert!(
+            median_epe < max_median,
+            "half-pixel textured pan sigma=12 lag=+{lag}: median_epe={median_epe:.3} (mean={mean_epe:.3}) >= {max_median}"
+        );
+        assert!(
+            mean_epe < max_mean,
+            "half-pixel textured pan sigma=12 lag=+{lag}: mean_epe={mean_epe:.3} (p50={median_epe:.3}) >= {max_mean}"
+        );
+    }
+}
