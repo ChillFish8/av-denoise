@@ -12,7 +12,7 @@ use super::constants::PAIR_FLAG_CUT;
 use super::constants::PAIR_FLAG_REPEAT;
 use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame};
 use super::params::FlowParams;
-use super::patchmatch::{PatchMatchScratch, run_patchmatch};
+use super::patchmatch::{PatchMatchScratch, run_patchmatch_with_selector};
 use super::repeat::{PlannedFlowGroups, RepeatScratch, run_repeat_check_with_groups};
 use super::ring::{FlowRing, FlowRingBuffers, FlowRingLayout};
 use super::smooth::run_edge_aware_smooth;
@@ -22,7 +22,13 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::lag_slice;
-use crate::tune::sites::{FlowIcSubpixelCandidate, FlowIcSubpixelSite, flow_ic_subpixel_key};
+use crate::tune::sites::{
+    FlowIcSubpixelCandidate,
+    FlowIcSubpixelSite,
+    FlowL0RefineCandidate,
+    flow_ic_subpixel_key,
+    flow_l0_refine_key,
+};
 use crate::tune::{KernelSelector, TunePhase};
 
 /// Returns whether Stages 2 and 3 should skip autotuner census/tuning for `pair_slot`.
@@ -248,8 +254,13 @@ impl FlowPass {
             let planned_ic = kernels
                 .resolve_candidate::<FlowIcSubpixelCandidate>(&ic_key, FlowIcSubpixelCandidate::fits_device);
             let ic_groups = planned_ic.groups(l1.width, l1.height);
+            let l0_key = flow_l0_refine_key(self.guide_layout.width, self.guide_layout.height);
+            let planned_l0 = kernels
+                .resolve_candidate::<FlowL0RefineCandidate>(&l0_key, FlowL0RefineCandidate::fits_device);
+            let l0_groups = planned_l0.groups(l1.width, l1.height);
             let mut planned = PlannedFlowGroups::baseline(&self.guide_layout);
             planned.ic = [ic_groups[0], ic_groups[1]];
+            planned.l0_refine = [l0_groups[0], l0_groups[1]];
 
             run_repeat_check_with_groups(
                 client,
@@ -268,7 +279,7 @@ impl FlowPass {
             let skip_indirect_tuning =
                 pair_skips_indirect_tuning(client, kernels, &self.flow_ring, pair_slot)?;
 
-            let pm_out = run_patchmatch(
+            let pm_out = run_patchmatch_with_selector(
                 client,
                 prev_guide,
                 curr_guide,
@@ -280,6 +291,9 @@ impl FlowPass {
                 &self.params,
                 self.has_chroma,
                 &self.placeholder,
+                kernels,
+                skip_indirect_tuning,
+                planned_l0,
             )?;
 
             let smooth_in = self.maybe_run_ic_subpixel(

@@ -13,6 +13,7 @@ use super::sites::{
     COLLAB_FUSED,
     COLLAB_SEARCH,
     FLOW_IC_SUBPIXEL,
+    FLOW_L0_REFINE,
     NLM_ACCUMULATE,
     NLM_WINDOW,
 };
@@ -78,6 +79,18 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
             order: &[FamilyId("sub32"), FamilyId("wg64_tiled"), FamilyId("sub16")],
             skip: &[],
         },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_L0_REFINE,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("sub32"),
+                FamilyId("wg8x8_tiled"),
+                FamilyId("wg16x16"),
+                FamilyId("sub16"),
+            ],
+            skip: &[],
+        },
     ],
     // split -7%, baseline 0%, f32 +3%
     profiles_basis: Basis::Measured,
@@ -138,6 +151,18 @@ const NVIDIA: PriorityTable = PriorityTable {
             site: FLOW_IC_SUBPIXEL,
             basis: Basis::Expected,
             order: &[FamilyId("sub32"), FamilyId("wg64_tiled"), FamilyId("sub16")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_L0_REFINE,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("sub32"),
+                FamilyId("wg8x8_tiled"),
+                FamilyId("wg16x16"),
+                FamilyId("sub16"),
+            ],
             skip: &[],
         },
     ],
@@ -223,6 +248,18 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
             order: &[FamilyId("sub32"), FamilyId("wg64_tiled"), FamilyId("sub16")],
             skip: &[],
         },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_L0_REFINE,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("sub32"),
+                FamilyId("wg8x8_tiled"),
+                FamilyId("wg16x16"),
+                FamilyId("sub16"),
+            ],
+            skip: &[],
+        },
     ],
     // No timings, expected order
     profiles_basis: Basis::Expected,
@@ -295,6 +332,18 @@ const APPLE: PriorityTable = PriorityTable {
             order: &[FamilyId("sub32"), FamilyId("wg64_tiled"), FamilyId("sub16")],
             skip: &[],
         },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_L0_REFINE,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("sub32"),
+                FamilyId("wg8x8_tiled"),
+                FamilyId("wg16x16"),
+                FamilyId("sub16"),
+            ],
+            skip: &[],
+        },
     ],
     // No timings, expected order
     profiles_basis: Basis::Expected,
@@ -362,6 +411,18 @@ const INTEL: PriorityTable = PriorityTable {
             site: FLOW_IC_SUBPIXEL,
             basis: Basis::Expected,
             order: &[FamilyId("sub16"), FamilyId("sub32"), FamilyId("wg64_tiled")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_L0_REFINE,
+            basis: Basis::Expected,
+            order: &[
+                FamilyId("sub16"),
+                FamilyId("sub32"),
+                FamilyId("wg8x8_tiled"),
+                FamilyId("wg16x16"),
+            ],
             skip: &[],
         },
     ],

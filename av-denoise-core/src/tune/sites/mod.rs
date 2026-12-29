@@ -4,6 +4,7 @@ mod collab;
 mod collab_search_verify;
 mod collab_split;
 mod flow_ic_subpixel;
+mod flow_l0_refine;
 mod window;
 
 use std::collections::BTreeMap;
@@ -29,6 +30,9 @@ pub(crate) use self::flow_ic_subpixel::FlowIcSubpixelOutputs;
 pub use self::flow_ic_subpixel::{FLOW_IC_SUBPIXEL, FlowIcSubpixelCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::flow_ic_subpixel::{FlowIcSubpixelSite, flow_ic_subpixel_key};
+pub use self::flow_l0_refine::{FLOW_L0_REFINE, FlowL0RefineCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::flow_l0_refine::{FlowL0RefineSite, flow_l0_refine_key};
 pub use self::window::WindowCandidate;
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
@@ -56,6 +60,7 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         COLLAB_SEARCH => SearchVariant::from_name(name).is_some(),
         COLLAB_FILTER => FilterCandidate::from_name(name).is_some(),
         FLOW_IC_SUBPIXEL => FlowIcSubpixelCandidate::from_name(name).is_some(),
+        FLOW_L0_REFINE => FlowL0RefineCandidate::from_name(name).is_some(),
         _ => false,
     }
 }
@@ -102,6 +107,10 @@ fn matches_collab_filter(name: &str) -> bool {
 
 fn matches_flow_ic_subpixel(name: &str) -> bool {
     name.starts_with("flow_ic_subpixel")
+}
+
+fn matches_flow_l0_refine(name: &str) -> bool {
+    name.starts_with("flow_pm_l0_int_refine")
 }
 
 pub(crate) type ShaderMatcher = fn(&str) -> bool;
@@ -154,6 +163,7 @@ fn build_site_catalog() -> BTreeMap<String, u64> {
     insert_site::<SearchVariant>(&mut catalog, COLLAB_SEARCH, matches_collab_search);
     insert_site::<FilterCandidate>(&mut catalog, COLLAB_FILTER, matches_collab_filter);
     insert_site::<FlowIcSubpixelCandidate>(&mut catalog, FLOW_IC_SUBPIXEL, matches_flow_ic_subpixel);
+    insert_site::<FlowL0RefineCandidate>(&mut catalog, FLOW_L0_REFINE, matches_flow_l0_refine);
     catalog
 }
 
@@ -173,5 +183,6 @@ pub(crate) fn site_shader_matchers() -> Vec<(&'static str, ShaderMatcher)> {
         (COLLAB_SEARCH, matches_collab_search),
         (COLLAB_FILTER, matches_collab_filter),
         (FLOW_IC_SUBPIXEL, matches_flow_ic_subpixel),
+        (FLOW_L0_REFINE, matches_flow_l0_refine),
     ]
 }

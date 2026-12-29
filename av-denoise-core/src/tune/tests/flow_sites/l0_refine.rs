@@ -1,0 +1,339 @@
+use super::{bilinear_shift, flat_grain_frame, limits_with, textured_frame};
+use crate::gpu::WORD_BYTES;
+use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
+use crate::motion::flow::params::FlowParams;
+use crate::motion::flow::patchmatch::PatchMatchScratch;
+use crate::testing::test_gpu_client;
+use crate::tune::sites::{FLOW_L0_REFINE, FlowL0RefineCandidate, FlowL0RefineSite};
+use crate::tune::{
+    CompareResult,
+    DeviceLimits,
+    FidelityClass,
+    Legality,
+    SiteCandidate,
+    VariantSite,
+    fit_candidates,
+};
+
+struct L0RefineFixture {
+    layout: GuideLayout,
+    guides: GuideRing,
+    pm_scratch: PatchMatchScratch,
+}
+
+impl L0RefineFixture {
+    fn new(
+        client: &crate::gpu::GpuClient,
+        width: u32,
+        height: u32,
+        frame0: &[f32],
+        frame1: &[f32],
+        init_fwd: impl Fn(u32, u32) -> [f32; 3],
+        init_bwd: impl Fn(u32, u32) -> [f32; 3],
+    ) -> Self {
+        let layout = GuideLayout::new(width, height);
+        let guides = GuideRing::new(client, &layout, false).expect("guide ring");
+        let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+        let pm_scratch = PatchMatchScratch::new(client, &layout).expect("pm scratch");
+        let params = FlowParams::default();
+
+        let buf0 = client.upload(frame0).expect("upload f0");
+        let buf1 = client.upload(frame1).expect("upload f1");
+        build_guide_frame(
+            client,
+            &buf0,
+            0,
+            None,
+            &layout,
+            &guides,
+            ChromaInput::None,
+            &placeholder,
+            params.census_tau_min,
+            params.census_tau_scale,
+        )
+        .expect("guide 0");
+        build_guide_frame(
+            client,
+            &buf1,
+            1,
+            Some(0),
+            &layout,
+            &guides,
+            ChromaInput::None,
+            &placeholder,
+            params.census_tau_min,
+            params.census_tau_scale,
+        )
+        .expect("guide 1");
+
+        let l1 = layout.l1();
+        let dir_stride = pm_scratch.dir_stride_words() as usize;
+        let mut init_data = vec![0.0_f32; dir_stride * 2];
+
+        for by in 0..l1.height {
+            for bx in 0..l1.width {
+                let block = (by * l1.width + bx) as usize;
+                let fwd = init_fwd(bx, by);
+                let bwd = init_bwd(bx, by);
+                init_data[block * 3] = fwd[0];
+                init_data[block * 3 + 1] = fwd[1];
+                init_data[block * 3 + 2] = fwd[2];
+                init_data[dir_stride + block * 3] = bwd[0];
+                init_data[dir_stride + block * 3 + 1] = bwd[1];
+                init_data[dir_stride + block * 3 + 2] = bwd[2];
+            }
+        }
+
+        client
+            .upload_into(&pm_scratch.ping, &init_data)
+            .expect("upload init flows");
+
+        Self {
+            layout,
+            guides,
+            pm_scratch,
+        }
+    }
+
+    fn site<'a>(&'a self, client: &'a crate::gpu::GpuClient) -> FlowL0RefineSite<'a> {
+        FlowL0RefineSite {
+            client,
+            prev_guide: self.guides.slot(0),
+            curr_guide: self.guides.slot(1),
+            layout: &self.layout,
+            in_flows: &self.pm_scratch.ping,
+            out_flows: &self.pm_scratch.pong,
+            dir_stride_words: self.pm_scratch.dir_stride_words(),
+        }
+    }
+}
+
+fn assert_all_legal_l0_candidates_pass(
+    client: &crate::gpu::GpuClient,
+    site: &FlowL0RefineSite<'_>,
+    label: &str,
+) {
+    let limits = DeviceLimits::from_gpu_client(client);
+    let candidates = fit_candidates(site, &limits).expect("fit l0 candidates");
+    let baseline = site.baseline();
+    let baseline_outputs = site.scratch_outputs().expect("baseline scratch");
+    site.launch(baseline, &baseline_outputs).expect("launch baseline");
+
+    let candidate_outputs = site.scratch_outputs().expect("candidate scratch");
+
+    for candidate in candidates {
+        site.clear_outputs(&candidate_outputs)
+            .expect("clear candidate scratch");
+        site.launch(candidate, &candidate_outputs)
+            .expect("launch candidate");
+
+        let verdict = site
+            .verify_candidate(candidate, &baseline_outputs, &candidate_outputs)
+            .expect("verify candidate");
+        assert_eq!(
+            verdict,
+            CompareResult::Pass,
+            "{label}: candidate {} failed verify_candidate: {verdict:?}",
+            candidate.name()
+        );
+    }
+}
+
+#[test]
+fn flow_l0_refine_legality_and_deterministic_filter() {
+    let client = test_gpu_client();
+    let frame = textured_frame(64, 64);
+    let fixture = L0RefineFixture::new(
+        &client,
+        64,
+        64,
+        &frame,
+        &frame,
+        |_, _| [0.0, 0.0, 0.25],
+        |_, _| [0.0, 0.0, 0.25],
+    );
+    let site = fixture.site(&client);
+    let legality = Legality::default();
+
+    let xe2_16k = limits_with(16, 32, 16 * 1024);
+    let fitted_xe2 = fit_candidates(&site, &xe2_16k).expect("xe2 16k");
+    assert_eq!(
+        fitted_xe2,
+        vec![
+            FlowL0RefineCandidate::Wg16x16,
+            FlowL0RefineCandidate::Wg8x8Tiled,
+            FlowL0RefineCandidate::Sub32B4,
+            FlowL0RefineCandidate::Sub32B8,
+            FlowL0RefineCandidate::Sub16B8,
+        ],
+        "Xe2 with 16 KiB SLM must allow all 5 L0 refine candidates"
+    );
+    for &candidate in FlowL0RefineCandidate::ALL {
+        assert!(
+            candidate.fits_device(&xe2_16k, &legality),
+            "candidate {} should fit 16 KiB Xe2 limits",
+            candidate.name()
+        );
+    }
+
+    let wave32 = limits_with(32, 32, 16 * 1024);
+    let fitted_wave32 = fit_candidates(&site, &wave32).expect("wave32");
+    assert_eq!(
+        fitted_wave32,
+        vec![
+            FlowL0RefineCandidate::Wg16x16,
+            FlowL0RefineCandidate::Wg8x8Tiled,
+            FlowL0RefineCandidate::Sub32B4,
+            FlowL0RefineCandidate::Sub32B8,
+        ],
+        "fixed wave32 must drop Sub16B8"
+    );
+
+    let wave64 = limits_with(64, 64, 64 * 1024);
+    let fitted_wave64 = fit_candidates(&site, &wave64).expect("wave64");
+    assert_eq!(
+        fitted_wave64,
+        vec![FlowL0RefineCandidate::Wg16x16, FlowL0RefineCandidate::Wg8x8Tiled,],
+        "wave64 Vega must allow both exact variants"
+    );
+
+    let exact_only: Vec<_> = FlowL0RefineCandidate::ALL
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.fidelity().class() == FidelityClass::Exact)
+        .collect();
+    assert_eq!(
+        exact_only,
+        vec![FlowL0RefineCandidate::Wg16x16, FlowL0RefineCandidate::Wg8x8Tiled,],
+        "deterministic mode must permit Wg16x16 and Wg8x8Tiled"
+    );
+    assert_eq!(FlowL0RefineCandidate::SITE, FLOW_L0_REFINE);
+}
+
+#[test]
+fn flow_l0_refine_verify_candidate_passes_exact_and_tie_aware_rounding() {
+    let client = test_gpu_client();
+
+    for (width, height, label) in [(33_u32, 17_u32, "odd_33x17"), (70_u32, 45_u32, "odd_70x45")] {
+        let base = textured_frame(width, height);
+        let shifted = bilinear_shift(&base, width, height, 6.0, -3.0);
+        let fixture = L0RefineFixture::new(
+            &client,
+            width,
+            height,
+            &base,
+            &shifted,
+            |_, _| [4.0, -4.0, 0.25],
+            |_, _| [-4.0, 4.0, 0.25],
+        );
+        assert_all_legal_l0_candidates_pass(&client, &fixture.site(&client), label);
+    }
+
+    let textured0 = textured_frame(128, 96);
+    let textured1 = bilinear_shift(&textured0, 128, 96, 6.0, -3.0);
+    let textured_fix = L0RefineFixture::new(
+        &client,
+        128,
+        96,
+        &textured0,
+        &textured1,
+        |_, _| [4.0, -4.0, 0.3],
+        |_, _| [-4.0, 4.0, 0.4],
+    );
+    assert_all_legal_l0_candidates_pass(&client, &textured_fix.site(&client), "textured_pan_128x96");
+
+    let grain0 = flat_grain_frame(128, 96, 100);
+    let grain1 = flat_grain_frame(128, 96, 200);
+    let grain_fix = L0RefineFixture::new(
+        &client,
+        128,
+        96,
+        &grain0,
+        &grain1,
+        |_, _| [0.0, 0.0, 0.5],
+        |_, _| [0.0, 0.0, 0.5],
+    );
+    assert_all_legal_l0_candidates_pass(&client, &grain_fix.site(&client), "noisy_grain_128x96");
+
+    // Flat luma with non-zero coarse L1 anchor exercises chroma-locked flat L0 preservation.
+    let flat = vec![0.5_f32; (128 * 96) as usize];
+    let flat_fix = L0RefineFixture::new(
+        &client,
+        128,
+        96,
+        &flat,
+        &flat,
+        |_, _| [8.0, -4.0, 0.125],
+        |_, _| [-8.0, 4.0, 0.25],
+    );
+    assert_all_legal_l0_candidates_pass(&client, &flat_fix.site(&client), "flat_chroma_locked_128x96");
+}
+
+#[test]
+fn flow_l0_refine_verify_candidate_rejects_corrupted_outputs() {
+    let client = test_gpu_client();
+    let (width, height) = (128_u32, 96_u32);
+    let frame0 = textured_frame(width, height);
+    let frame1 = bilinear_shift(&frame0, width, height, 6.0, -3.0);
+    let fixture = L0RefineFixture::new(
+        &client,
+        width,
+        height,
+        &frame0,
+        &frame1,
+        |_, _| [4.0, -4.0, 0.25],
+        |_, _| [-4.0, 4.0, 0.25],
+    );
+    let site = fixture.site(&client);
+    let base_out = site.scratch_outputs().expect("baseline scratch");
+    site.launch(site.baseline(), &base_out).expect("launch baseline");
+
+    let base_flows: Vec<f32> = client.read(&base_out).expect("read base flows");
+    let make_perturbed = |flows: &[f32]| -> crate::gpu::GpuBuffer {
+        let out = site.scratch_outputs().expect("perturbed scratch");
+        client.upload_into(&out, flows).expect("upload perturbed flows");
+        out
+    };
+
+    // Matched block with sad error > 1e-5 must fail.
+    let mut matched_sad = base_flows.clone();
+    matched_sad[2] += 5.0e-5;
+    let matched_out = make_perturbed(&matched_sad);
+    let matched_verdict = site
+        .verify_candidate(FlowL0RefineCandidate::Sub32B4, &base_out, &matched_out)
+        .expect("verify matched sad");
+    assert!(
+        matches!(matched_verdict, CompareResult::Fail(_)),
+        "matched block sad delta 5e-5 must fail verify_candidate"
+    );
+
+    // Tie-broken block with sad error > 2e-4 must fail.
+    let mut tie_sad = base_flows.clone();
+    tie_sad[0] += 1.0;
+    tie_sad[2] += 5.0e-4;
+    let tie_out = make_perturbed(&tie_sad);
+    let tie_verdict = site
+        .verify_candidate(FlowL0RefineCandidate::Sub32B4, &base_out, &tie_out)
+        .expect("verify tie sad");
+    assert!(
+        matches!(tie_verdict, CompareResult::Fail(_)),
+        "tie-broken block sad delta 5e-4 must fail verify_candidate"
+    );
+
+    // More than 0.5% of blocks changing vectors (even with identical sad) must fail.
+    let l1 = fixture.layout.l1();
+    let total_blocks = (l1.width * l1.height * 2) as usize;
+    let excessive_ties = total_blocks / 200 + 2;
+    let mut many_ties = base_flows.clone();
+    for block in 0..excessive_ties {
+        many_ties[block * 3] += 1.0;
+    }
+    let many_ties_out = make_perturbed(&many_ties);
+    let many_ties_verdict = site
+        .verify_candidate(FlowL0RefineCandidate::Sub32B4, &base_out, &many_ties_out)
+        .expect("verify many ties");
+    assert!(
+        matches!(many_ties_verdict, CompareResult::Fail(_)),
+        "tie-break rate above 0.5% must fail verify_candidate"
+    );
+}
