@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use super::consts::{BASELINE_INDEX, MAX_LAUNCHES_PER_SAMPLE, REWARM, SAMPLE_TARGET};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::decide::{DecideLimits, median};
+use super::device::DeviceLimits;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
+use super::device::{DeviceIdentity, DeviceProfile};
 use super::family::Families;
 use super::fidelity::Fidelity;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -62,6 +63,12 @@ pub trait SiteCandidate: Copy + Eq + Debug + Send + Sync + 'static {
             .copied()
             .find(|candidate| candidate.name() == name)
     }
+}
+
+/// Whether `limits` guarantees exact subgroup width `width`, via subgroup-size pinning or a fixed
+/// native subgroup size.
+pub fn supports_exact_subgroup(limits: &DeviceLimits, width: u32) -> bool {
+    width.is_power_of_two() && (limits.plane_size_min..=limits.plane_size_max).contains(&width)
 }
 
 /// The cube shape a candidate launches with.

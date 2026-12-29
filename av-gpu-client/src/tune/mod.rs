@@ -125,7 +125,7 @@ pub use self::search::{
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::selector::{EngineKernels, KernelSelector};
-pub use self::site::{FitError, LaunchShape, SiteCandidate};
+pub use self::site::{FitError, LaunchShape, SiteCandidate, supports_exact_subgroup};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::site::{VariantSite, compare_outputs, fit_candidates, legal_candidates, tune_site};
 #[cfg(any(feature = "vulkan", feature = "metal"))]

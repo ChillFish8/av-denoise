@@ -15,6 +15,7 @@ use crate::tune::{
     CompileProgress,
     DeviceClass,
     DeviceIdentity,
+    DeviceLimits,
     EngineKernels,
     Families,
     FamilyId,
@@ -24,6 +25,7 @@ use crate::tune::{
     KernelPlan,
     KernelSelector,
     LaunchShape,
+    Legality,
     PipelineProfile,
     PriorityTable,
     SiteCandidate,
@@ -38,6 +40,7 @@ use crate::tune::{
     fit_candidates,
     legal_candidates,
     priority_for,
+    supports_exact_subgroup,
 };
 
 fn selector_with(plan: KernelPlan) -> KernelSelector {
@@ -661,4 +664,247 @@ fn selector_runs_census_and_in_place_tune_recording_entries_hash() {
         selector.run(&site).expect("idle run with tuned plan");
         client.sync().expect("sync");
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FidelityProbe {
+    Baseline,
+    ExactAlt,
+    RoundingFast,
+}
+
+impl SiteCandidate for FidelityProbe {
+    const SITE: &'static str = "fidelity_probe";
+    const ALL: &'static [Self] = &[
+        FidelityProbe::Baseline,
+        FidelityProbe::ExactAlt,
+        FidelityProbe::RoundingFast,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            FidelityProbe::Baseline => "baseline",
+            FidelityProbe::ExactAlt => "exact_alt",
+            FidelityProbe::RoundingFast => "rounding_fast",
+        }
+    }
+
+    fn fidelity(self) -> Fidelity {
+        match self {
+            FidelityProbe::Baseline | FidelityProbe::ExactAlt => Fidelity::Exact,
+            FidelityProbe::RoundingFast => Fidelity::Rounding {
+                min_psnr: 75.0,
+                max_abs: 2.0e-3,
+            },
+        }
+    }
+
+    fn families() -> Families<Self> {
+        Families::Flat(&[
+            FlatFamily {
+                id: FamilyId("baseline"),
+                representative: FidelityProbe::Baseline,
+                members: &[FidelityProbe::Baseline],
+            },
+            FlatFamily {
+                id: FamilyId("exact_alt"),
+                representative: FidelityProbe::ExactAlt,
+                members: &[FidelityProbe::ExactAlt],
+            },
+            FlatFamily {
+                id: FamilyId("rounding_fast"),
+                representative: FidelityProbe::RoundingFast,
+                members: &[FidelityProbe::RoundingFast],
+            },
+        ])
+    }
+}
+
+fn accept_all<C: SiteCandidate>(_candidate: C, _limits: &DeviceLimits, _legality: &Legality) -> bool {
+    true
+}
+
+#[test]
+fn resolve_candidate_mirrors_plan_ledger_and_deterministic_rules() {
+    let client = test_client();
+    let limits = small_device_limits();
+    let probe_key = SiteKey::builder(ProbeCandidate::SITE, 128, 64).build();
+
+    // Empty plan + no ledger returns baseline.
+    let empty_selector = KernelSelector::with_limits(&client, EngineKernels::default(), limits);
+    assert_eq!(
+        empty_selector.resolve_candidate::<ProbeCandidate>(&probe_key, accept_all),
+        ProbeCandidate::baseline(),
+        "empty plan without ledger must resolve to baseline"
+    );
+
+    // Plan naming Medium returns Medium when fits accepts it, and baseline when fits rejects it.
+    let mut medium_plan = KernelPlan::baseline();
+    medium_plan.insert(probe_key.clone(), "medium");
+    let medium_selector = KernelSelector::with_limits(
+        &client,
+        EngineKernels {
+            plan: medium_plan,
+            ..EngineKernels::default()
+        },
+        limits,
+    );
+    assert_eq!(
+        medium_selector.resolve_candidate::<ProbeCandidate>(&probe_key, accept_all),
+        ProbeCandidate::Medium,
+        "planned candidate that fits must be selected"
+    );
+    assert_eq!(
+        medium_selector.resolve_candidate::<ProbeCandidate>(&probe_key, |candidate, _, _| {
+            candidate != ProbeCandidate::Medium
+        }),
+        ProbeCandidate::baseline(),
+        "planned candidate rejected by fits must fall back to baseline"
+    );
+
+    // Deterministic ledger rejects a Rounding candidate named by plan or ledger, but still allows
+    // Exact candidates.
+    let fidelity_key = SiteKey::builder(FidelityProbe::SITE, 128, 64).build();
+    let mut rounding_plan = KernelPlan::baseline();
+    rounding_plan.insert(fidelity_key.clone(), "rounding_fast");
+
+    let det_ledger = TuneLedger::new(true);
+    let det_selector = KernelSelector::with_limits(
+        &client,
+        EngineKernels {
+            plan: rounding_plan.clone(),
+            ledger: Some(det_ledger.clone()),
+            ..EngineKernels::default()
+        },
+        limits,
+    );
+    assert_eq!(
+        det_selector.resolve_candidate::<FidelityProbe>(&fidelity_key, accept_all),
+        FidelityProbe::Baseline,
+        "deterministic ledger must reject rounding candidate from plan"
+    );
+
+    let mut ledger_rounding_seed = KernelPlan::baseline();
+    ledger_rounding_seed.insert(fidelity_key.clone(), "rounding_fast");
+    det_ledger.seed(&ledger_rounding_seed);
+    assert_eq!(
+        det_selector.resolve_candidate::<FidelityProbe>(&fidelity_key, accept_all),
+        FidelityProbe::Baseline,
+        "deterministic ledger must reject rounding candidate from ledger"
+    );
+
+    let exact_key = SiteKey::builder(FidelityProbe::SITE, 256, 64).build();
+    let mut exact_seed = KernelPlan::baseline();
+    exact_seed.insert(exact_key.clone(), "exact_alt");
+    det_ledger.seed(&exact_seed);
+    assert_eq!(
+        det_selector.resolve_candidate::<FidelityProbe>(&exact_key, accept_all),
+        FidelityProbe::ExactAlt,
+        "deterministic ledger must still select exact candidates"
+    );
+    assert!(
+        det_ledger.seen().is_empty(),
+        "resolve_candidate must not mutate ledger seen state"
+    );
+
+    // Non-deterministic ledger: Unplanned falls back to plan, Named overrides plan (and falls back
+    // to baseline when rejected by fits), and Baseline (failure) overrides plan.
+    let nondet_ledger = TuneLedger::new(false);
+    let nondet_selector = KernelSelector::with_limits(
+        &client,
+        EngineKernels {
+            plan: rounding_plan,
+            ledger: Some(nondet_ledger.clone()),
+            ..EngineKernels::default()
+        },
+        limits,
+    );
+    assert_eq!(
+        nondet_selector.resolve_candidate::<FidelityProbe>(&fidelity_key, accept_all),
+        FidelityProbe::RoundingFast,
+        "LedgerChoice::Unplanned must fall back to plan"
+    );
+
+    let mut named_seed = KernelPlan::baseline();
+    named_seed.insert(fidelity_key.clone(), "exact_alt");
+    nondet_ledger.seed(&named_seed);
+    assert_eq!(
+        nondet_selector.resolve_candidate::<FidelityProbe>(&fidelity_key, accept_all),
+        FidelityProbe::ExactAlt,
+        "LedgerChoice::Named must override plan"
+    );
+    assert_eq!(
+        nondet_selector.resolve_candidate::<FidelityProbe>(&fidelity_key, |candidate, _, _| {
+            candidate != FidelityProbe::ExactAlt
+        }),
+        FidelityProbe::Baseline,
+        "LedgerChoice::Named rejected by fits must fall back to baseline"
+    );
+
+    nondet_ledger.record_failure(fidelity_key.clone());
+    assert_eq!(
+        nondet_selector.resolve_candidate::<FidelityProbe>(&fidelity_key, accept_all),
+        FidelityProbe::Baseline,
+        "LedgerChoice::Baseline after failure must override plan"
+    );
+    assert!(
+        nondet_ledger.seen().is_empty(),
+        "resolve_candidate must never observe keys on the ledger"
+    );
+}
+
+fn limits_with_planes(plane_size_min: u32, plane_size_max: u32) -> DeviceLimits {
+    DeviceLimits {
+        plane_size_min,
+        plane_size_max,
+        ..small_device_limits()
+    }
+}
+
+#[test]
+fn supports_exact_subgroup_checks_pinnable_and_fixed_widths() {
+    // Intel Xe2: pinnable 16..=32.
+    let xe2 = limits_with_planes(16, 32);
+    assert!(supports_exact_subgroup(&xe2, 16), "Xe2 supports 16");
+    assert!(supports_exact_subgroup(&xe2, 32), "Xe2 supports 32");
+    assert!(!supports_exact_subgroup(&xe2, 8), "Xe2 rejects 8");
+    assert!(!supports_exact_subgroup(&xe2, 64), "Xe2 rejects 64");
+    assert!(
+        !supports_exact_subgroup(&xe2, 24),
+        "Xe2 rejects non-power-of-two 24"
+    );
+
+    // NVIDIA / Apple Metal: fixed 32.
+    let wave32 = limits_with_planes(32, 32);
+    assert!(!supports_exact_subgroup(&wave32, 16), "fixed wave32 rejects 16");
+    assert!(supports_exact_subgroup(&wave32, 32), "fixed wave32 supports 32");
+    assert!(!supports_exact_subgroup(&wave32, 64), "fixed wave32 rejects 64");
+
+    // AMD Vega: fixed 64.
+    let wave64 = limits_with_planes(64, 64);
+    assert!(!supports_exact_subgroup(&wave64, 16), "fixed wave64 rejects 16");
+    assert!(!supports_exact_subgroup(&wave64, 32), "fixed wave64 rejects 32");
+    assert!(supports_exact_subgroup(&wave64, 64), "fixed wave64 supports 64");
+
+    // Intel Gen12: pinnable 8..=32.
+    let gen12 = limits_with_planes(8, 32);
+    assert!(supports_exact_subgroup(&gen12, 8), "Gen12 supports 8");
+    assert!(supports_exact_subgroup(&gen12, 16), "Gen12 supports 16");
+    assert!(supports_exact_subgroup(&gen12, 32), "Gen12 supports 32");
+    assert!(!supports_exact_subgroup(&gen12, 64), "Gen12 rejects 64");
+
+    // Non-power-of-two widths are always rejected, even inside the numeric range.
+    let wide_range = limits_with_planes(0, 64);
+    assert!(
+        !supports_exact_subgroup(&wide_range, 0),
+        "0 is not a power of two"
+    );
+    assert!(
+        !supports_exact_subgroup(&wide_range, 12),
+        "12 is not a power of two"
+    );
+    assert!(
+        !supports_exact_subgroup(&wide_range, 24),
+        "24 is not a power of two"
+    );
 }
