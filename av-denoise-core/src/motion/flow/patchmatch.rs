@@ -6,14 +6,22 @@ use super::repeat::{IndirectSlot, RepeatScratch};
 use super::ring::FlowRing;
 use crate::gpu::shader_index::{
     FLOW_PM_INIT_COARSE,
+    FLOW_PM_INIT_COARSE_CHROMA,
     FLOW_PM_INIT_LEVEL,
+    FLOW_PM_INIT_LEVEL_CHROMA,
     FLOW_PM_L0_INT_REFINE,
     FLOW_PM_L0_INT_REFINE_SUB16_B8,
     FLOW_PM_L0_INT_REFINE_SUB32_B4,
     FLOW_PM_L0_INT_REFINE_SUB32_B8,
     FLOW_PM_L0_INT_REFINE_WG8X8_TILED,
     FLOW_PM_PROPAGATE,
+    FLOW_PM_PROPAGATE_8X8,
+    FLOW_PM_PROPAGATE_8X8_CHROMA,
+    FLOW_PM_PROPAGATE_32X8,
+    FLOW_PM_PROPAGATE_32X8_CHROMA,
+    FLOW_PM_PROPAGATE_CHROMA,
     FLOW_PM_REFINE,
+    FLOW_PM_REFINE_CHROMA,
 };
 use crate::gpu::{
     BufferRange,
@@ -131,14 +139,35 @@ pub(crate) struct PmL0RefinePush {
 }
 
 const _: () = assert!(size_of::<PmInitCoarsePush>() == FLOW_PM_INIT_COARSE.push_bytes as usize);
+const _: () = assert!(size_of::<PmInitCoarsePush>() == FLOW_PM_INIT_COARSE_CHROMA.push_bytes as usize);
 const _: () = assert!(size_of::<PmInitLevelPush>() == FLOW_PM_INIT_LEVEL.push_bytes as usize);
+const _: () = assert!(size_of::<PmInitLevelPush>() == FLOW_PM_INIT_LEVEL_CHROMA.push_bytes as usize);
 const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_PROPAGATE.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_PROPAGATE_CHROMA.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_PROPAGATE_32X8.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_PROPAGATE_32X8_CHROMA.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_PROPAGATE_8X8.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_PROPAGATE_8X8_CHROMA.push_bytes as usize);
 const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_REFINE.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_REFINE_CHROMA.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_WG8X8_TILED.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB32_B4.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB32_B8.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB16_B8.push_bytes as usize);
+
+const _: () = assert!(FLOW_PM_INIT_COARSE.binding_slots() == 9);
+const _: () = assert!(FLOW_PM_INIT_COARSE_CHROMA.binding_slots() == 9);
+const _: () = assert!(FLOW_PM_INIT_LEVEL.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_INIT_LEVEL_CHROMA.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_REFINE.binding_slots() == 6);
+const _: () = assert!(FLOW_PM_REFINE_CHROMA.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_PROPAGATE.binding_slots() == 6);
+const _: () = assert!(FLOW_PM_PROPAGATE_CHROMA.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_PROPAGATE_32X8.binding_slots() == 6);
+const _: () = assert!(FLOW_PM_PROPAGATE_32X8_CHROMA.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_PROPAGATE_8X8.binding_slots() == 6);
+const _: () = assert!(FLOW_PM_PROPAGATE_8X8_CHROMA.binding_slots() == 8);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE_WG8X8_TILED.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B4.binding_slots() == 6);
@@ -242,6 +271,34 @@ pub(crate) fn run_l0_refine_indirect(
     })
 }
 
+struct CoarseKernels {
+    init_coarse: &'static KernelEntry,
+    init_level: &'static KernelEntry,
+    propagate: &'static KernelEntry,
+    refine: &'static KernelEntry,
+    step_binding_len: usize,
+}
+
+fn select_coarse_kernels(has_chroma: bool) -> CoarseKernels {
+    if has_chroma {
+        CoarseKernels {
+            init_coarse: &FLOW_PM_INIT_COARSE_CHROMA,
+            init_level: &FLOW_PM_INIT_LEVEL_CHROMA,
+            propagate: &FLOW_PM_PROPAGATE_CHROMA,
+            refine: &FLOW_PM_REFINE_CHROMA,
+            step_binding_len: 8,
+        }
+    } else {
+        CoarseKernels {
+            init_coarse: &FLOW_PM_INIT_COARSE,
+            init_level: &FLOW_PM_INIT_LEVEL,
+            propagate: &FLOW_PM_PROPAGATE,
+            refine: &FLOW_PM_REFINE,
+            step_binding_len: 6,
+        }
+    }
+}
+
 fn indirect_slot_for_level(level_idx: usize) -> IndirectSlot {
     match level_idx {
         0 => IndirectSlot::L1,
@@ -342,6 +399,8 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
         }
     };
 
+    let coarse_kernels = select_coarse_kernels(has_chroma);
+
     // Coarsest level initialization into `ping`.
     let init_coarse_push = PmInitCoarsePush {
         width: coarsest.width,
@@ -370,7 +429,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
         curr_guide.pyramid_sigma.whole(),
     ];
     client.dispatch_indirect(&IndirectLaunch {
-        kernel: &FLOW_PM_INIT_COARSE,
+        kernel: coarse_kernels.init_coarse,
         spec: &[],
         push: bytemuck::bytes_of(&init_coarse_push),
         bindings: &init_coarse_bindings,
@@ -406,10 +465,10 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
             curr_chroma.whole(),
         ];
         client.dispatch_indirect(&IndirectLaunch {
-            kernel: &FLOW_PM_PROPAGATE,
+            kernel: coarse_kernels.propagate,
             spec: &[],
             push: bytemuck::bytes_of(&step_push),
-            bindings: &bindings,
+            bindings: &bindings[..coarse_kernels.step_binding_len],
             indirect: &repeat_scratch.indirect,
             indirect_offset: coarsest_slot.byte_offset(),
         })?;
@@ -443,10 +502,10 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
             curr_chroma.whole(),
         ];
         client.dispatch_indirect(&IndirectLaunch {
-            kernel: &FLOW_PM_REFINE,
+            kernel: coarse_kernels.refine,
             spec: &[],
             push: bytemuck::bytes_of(&refine_push),
-            bindings: &bindings,
+            bindings: &bindings[..coarse_kernels.step_binding_len],
             indirect: &repeat_scratch.indirect,
             indirect_offset: coarsest_slot.byte_offset(),
         })?;
@@ -490,7 +549,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                 out_buf.whole(),
             ];
             client.dispatch_indirect(&IndirectLaunch {
-                kernel: &FLOW_PM_INIT_LEVEL,
+                kernel: coarse_kernels.init_level,
                 spec: &[],
                 push: bytemuck::bytes_of(&init_push),
                 bindings: &bindings,
@@ -528,10 +587,10 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                 curr_chroma.whole(),
             ];
             client.dispatch_indirect(&IndirectLaunch {
-                kernel: &FLOW_PM_REFINE,
+                kernel: coarse_kernels.refine,
                 spec: &[],
                 push: bytemuck::bytes_of(&refine_push),
-                bindings: &bindings,
+                bindings: &bindings[..coarse_kernels.step_binding_len],
                 indirect: &repeat_scratch.indirect,
                 indirect_offset: slot.byte_offset(),
             })?;
@@ -571,10 +630,10 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                 curr_chroma.whole(),
             ];
             client.dispatch_indirect(&IndirectLaunch {
-                kernel: &FLOW_PM_PROPAGATE,
+                kernel: coarse_kernels.propagate,
                 spec: &[],
                 push: bytemuck::bytes_of(&prop_push),
-                bindings: &bindings,
+                bindings: &bindings[..coarse_kernels.step_binding_len],
                 indirect: &repeat_scratch.indirect,
                 indirect_offset: propagate_slot.byte_offset(),
             })?;

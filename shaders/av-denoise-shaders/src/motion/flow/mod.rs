@@ -5,6 +5,7 @@ pub mod consistency;
 pub mod guide;
 pub mod pm_init;
 pub mod pm_l0;
+pub mod pm_patch;
 pub mod pm_step;
 pub mod prefilter;
 pub mod repeat;

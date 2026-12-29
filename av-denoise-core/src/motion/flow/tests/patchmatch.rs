@@ -1,13 +1,27 @@
 use super::{gaussian_noise, rich_still};
+use crate::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::gpu::shader_index::{
+    FLOW_PM_INIT_COARSE,
+    FLOW_PM_INIT_COARSE_CHROMA,
+    FLOW_PM_INIT_LEVEL,
+    FLOW_PM_INIT_LEVEL_CHROMA,
     FLOW_PM_L0_INT_REFINE,
     FLOW_PM_L0_INT_REFINE_SUB16_B8,
     FLOW_PM_L0_INT_REFINE_SUB32_B4,
     FLOW_PM_L0_INT_REFINE_SUB32_B8,
     FLOW_PM_L0_INT_REFINE_WG8X8_TILED,
+    FLOW_PM_PROPAGATE,
+    FLOW_PM_PROPAGATE_8X8,
+    FLOW_PM_PROPAGATE_8X8_CHROMA,
+    FLOW_PM_PROPAGATE_32X8,
+    FLOW_PM_PROPAGATE_32X8_CHROMA,
+    FLOW_PM_PROPAGATE_CHROMA,
+    FLOW_PM_REFINE,
+    FLOW_PM_REFINE_CHROMA,
 };
 use crate::gpu::{IndirectLaunch, WORD_BYTES};
+use crate::motion::chroma_map::Subsampling;
 use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::patchmatch::{PatchMatchScratch, run_patchmatch};
@@ -508,4 +522,177 @@ fn l0_refine_shader_entries_exist_with_expected_geometry_and_bindings() {
         #[cfg(not(feature = "vulkan"))]
         let _ = expected_subgroup_size;
     }
+}
+
+#[test]
+fn patchmatch_chroma_and_shape_entries_have_exact_binding_slots_and_luma_slm() {
+    let entries = [
+        (&FLOW_PM_INIT_COARSE, 9u32, [16, 16, 1]),
+        (&FLOW_PM_INIT_COARSE_CHROMA, 9, [16, 16, 1]),
+        (&FLOW_PM_INIT_LEVEL, 8, [16, 16, 1]),
+        (&FLOW_PM_INIT_LEVEL_CHROMA, 8, [16, 16, 1]),
+        (&FLOW_PM_REFINE, 6, [16, 16, 1]),
+        (&FLOW_PM_REFINE_CHROMA, 8, [16, 16, 1]),
+        (&FLOW_PM_PROPAGATE, 6, [16, 16, 1]),
+        (&FLOW_PM_PROPAGATE_CHROMA, 8, [16, 16, 1]),
+        (&FLOW_PM_PROPAGATE_32X8, 6, [32, 8, 1]),
+        (&FLOW_PM_PROPAGATE_32X8_CHROMA, 8, [32, 8, 1]),
+        (&FLOW_PM_PROPAGATE_8X8, 6, [8, 8, 1]),
+        (&FLOW_PM_PROPAGATE_8X8_CHROMA, 8, [8, 8, 1]),
+    ];
+
+    for (kernel, expected_slots, expected_workgroup) in entries {
+        assert_eq!(
+            kernel.binding_slots(),
+            expected_slots,
+            "{} must bind {expected_slots} storage buffers",
+            kernel.name
+        );
+        assert_eq!(
+            kernel.workgroup, expected_workgroup,
+            "{} workgroup mismatch",
+            kernel.name
+        );
+
+        #[cfg(feature = "vulkan")]
+        assert_eq!(
+            kernel.subgroup_size, None,
+            "{} must not pin a subgroup size",
+            kernel.name
+        );
+    }
+
+    // Exercise both luma-only (6-binding) and chroma-assisted (8-binding) PatchMatch dispatches.
+    let (width, height) = (192u32, 128u32);
+    let still = rich_still(width, height);
+    let frame1 = shift_plane(&still, 12, -4);
+    let (fwd_luma, _) = run_pair_pm(&still.luma, &frame1, width, height, 1);
+
+    let client = test_gpu_client();
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let layout = GuideLayout::new(width, height);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 2, align);
+    let ring = FlowRing::new(&client, ring_layout).expect("flow ring");
+    let guides = GuideRing::new(&client, &layout, true).expect("chroma guide ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+    let repeat_scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
+    repeat_scratch.reset(&client).expect("reset scratch");
+    let pm_scratch = PatchMatchScratch::new(&client, &layout).expect("pm scratch");
+    let params = FlowParams::default();
+
+    let buf0 = client.upload(&still.luma).expect("upload frame0");
+    let buf1 = client.upload(&frame1).expect("upload frame1");
+    let cb0_host: Vec<f32> = still.luma.iter().map(|&v| 0.25 + 0.5 * v).collect();
+    let cr0_host: Vec<f32> = still.luma.iter().map(|&v| 0.75 - 0.5 * v).collect();
+    let cb1_host: Vec<f32> = frame1.iter().map(|&v| 0.25 + 0.5 * v).collect();
+    let cr1_host: Vec<f32> = frame1.iter().map(|&v| 0.75 - 0.5 * v).collect();
+    let cb0 = client.upload(&cb0_host).expect("upload cb0");
+    let cr0 = client.upload(&cr0_host).expect("upload cr0");
+    let cb1 = client.upload(&cb1_host).expect("upload cb1");
+    let cr1 = client.upload(&cr1_host).expect("upload cr1");
+
+    build_guide_frame(
+        &client,
+        &buf0,
+        0,
+        None,
+        &layout,
+        &guides,
+        ChromaInput::Planes {
+            cb: &cb0,
+            cr: &cr0,
+            format: SampleFormat::F32,
+            subsampling: Subsampling {
+                shift_x: 0,
+                shift_y: 0,
+            },
+        },
+        &placeholder,
+        params.census_tau_min,
+        params.census_tau_scale,
+    )
+    .expect("guide 0 chroma");
+    build_guide_frame(
+        &client,
+        &buf1,
+        1,
+        Some(0),
+        &layout,
+        &guides,
+        ChromaInput::Planes {
+            cb: &cb1,
+            cr: &cr1,
+            format: SampleFormat::F32,
+            subsampling: Subsampling {
+                shift_x: 0,
+                shift_y: 0,
+            },
+        },
+        &placeholder,
+        params.census_tau_min,
+        params.census_tau_scale,
+    )
+    .expect("guide 1 chroma");
+
+    run_repeat_check(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        0,
+        false,
+        &ring,
+        &repeat_scratch,
+        true,
+        &placeholder,
+    )
+    .expect("repeat check chroma");
+
+    let out_buf = run_patchmatch(
+        &client,
+        guides.slot(0),
+        guides.slot(1),
+        &layout,
+        &ring,
+        &repeat_scratch,
+        &pm_scratch,
+        1,
+        &params,
+        true,
+        &placeholder,
+    )
+    .expect("run patchmatch chroma");
+
+    let raw: Vec<f32> = client.read(out_buf).expect("read chroma pm output");
+    let (l1_w, l1_h) = (layout.l1().width, layout.l1().height);
+    let mut luma_good = 0usize;
+    let mut chroma_good = 0usize;
+    let mut total = 0usize;
+    for by in 4..(l1_h - 4) {
+        for bx in 6..(l1_w - 6) {
+            let idx = (by * l1_w + bx) as usize;
+            total += 1;
+            if (fwd_luma[idx][0] - 12.0).abs() <= 1.0 && (fwd_luma[idx][1] - -4.0).abs() <= 1.0 {
+                luma_good += 1;
+            }
+
+            let cvx = raw[idx * 3];
+            let cvy = raw[idx * 3 + 1];
+            if (cvx - 12.0).abs() <= 1.0 && (cvy - -4.0).abs() <= 1.0 {
+                chroma_good += 1;
+            }
+        }
+    }
+
+    assert!(
+        luma_good as f32 / total as f32 >= 0.95,
+        "luma PatchMatch accuracy {:.1}% < 95%",
+        100.0 * luma_good as f32 / total as f32
+    );
+    assert!(
+        chroma_good as f32 / total as f32 >= 0.95,
+        "chroma PatchMatch accuracy {:.1}% < 95%",
+        100.0 * chroma_good as f32 / total as f32
+    );
 }
