@@ -13,6 +13,7 @@ use spirv_std::arch::{
     subgroup_f_add,
     subgroup_f_max,
     subgroup_f_min,
+    subgroup_i_add,
     subgroup_inclusive_i_add,
     subgroup_shuffle,
     subgroup_shuffle_down,
@@ -675,6 +676,12 @@ pub(crate) fn plane_any(vote: bool) -> bool {
 #[inline(always)]
 pub(crate) fn plane_sum(value: f32) -> f32 {
     subgroup_f_add(value)
+}
+
+/// Sums `value` across the subgroup.
+#[inline(always)]
+pub(crate) fn plane_sum_u32(value: u32) -> u32 {
+    subgroup_i_add(value)
 }
 
 /// The lowest `value` across the subgroup.

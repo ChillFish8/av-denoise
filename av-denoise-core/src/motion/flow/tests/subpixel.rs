@@ -1,6 +1,13 @@
 use super::gaussian_noise;
 use crate::engine::align::StorageAlign;
 use crate::gpu::WORD_BYTES;
+use crate::gpu::shader_index::{
+    FLOW_IC_SUBPIXEL,
+    FLOW_IC_SUBPIXEL_SUB16_B8,
+    FLOW_IC_SUBPIXEL_SUB16_B16,
+    FLOW_IC_SUBPIXEL_SUB32_B4,
+    FLOW_IC_SUBPIXEL_SUB32_B8,
+};
 use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::patchmatch::PatchMatchScratch;
@@ -258,4 +265,44 @@ fn aperture_projection_prevents_parallel_drift_along_1d_anime_line() {
         checked += 1;
     }
     assert!(checked > 0);
+}
+
+#[test]
+fn ic_subpixel_shader_entries_exist_with_expected_geometry_and_bindings() {
+    let entries = [
+        (&FLOW_IC_SUBPIXEL, [64, 1, 1], None),
+        (&FLOW_IC_SUBPIXEL_SUB32_B4, [128, 1, 1], Some(32)),
+        (&FLOW_IC_SUBPIXEL_SUB32_B8, [256, 1, 1], Some(32)),
+        (&FLOW_IC_SUBPIXEL_SUB16_B8, [128, 1, 1], Some(16)),
+        (&FLOW_IC_SUBPIXEL_SUB16_B16, [256, 1, 1], Some(16)),
+    ];
+
+    for (kernel, expected_workgroup, expected_subgroup_size) in entries {
+        assert_eq!(
+            kernel.binding_slots(),
+            9,
+            "{} must bind 9 storage buffers",
+            kernel.name
+        );
+        assert_eq!(
+            kernel.push_bytes, 32,
+            "{} must take 32-byte push constants",
+            kernel.name
+        );
+        assert_eq!(
+            kernel.workgroup, expected_workgroup,
+            "{} workgroup mismatch",
+            kernel.name
+        );
+
+        #[cfg(feature = "vulkan")]
+        assert_eq!(
+            kernel.subgroup_size, expected_subgroup_size,
+            "{} subgroup size mismatch",
+            kernel.name
+        );
+
+        #[cfg(not(feature = "vulkan"))]
+        let _ = expected_subgroup_size;
+    }
 }

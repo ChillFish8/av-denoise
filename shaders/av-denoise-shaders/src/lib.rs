@@ -133,4 +133,8 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("collab_fused_tiled_g16_c1_f16_r16", 64),
     ("collab_fused_tiled_g16_c2_f16_r9", 64),
     ("collab_fused_tiled_g16_c2_f16_r16", 64),
+    ("flow_ic_subpixel_sub32_b4", 32),
+    ("flow_ic_subpixel_sub32_b8", 32),
+    ("flow_ic_subpixel_sub16_b8", 16),
+    ("flow_ic_subpixel_sub16_b16", 16),
 ];
