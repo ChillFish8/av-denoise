@@ -20,9 +20,11 @@ use crate::tune::sites::{
     COLLAB_FUSED,
     COLLAB_SEARCH,
     CollabVariant,
+    FLOW_GUIDE_PREFILTER,
     FLOW_IC_SUBPIXEL,
     FLOW_L0_REFINE,
     FilterCandidate,
+    FlowGuidePrefilterCandidate,
     FlowIcSubpixelCandidate,
     FlowL0RefineCandidate,
     NLM_ACCUMULATE,
@@ -79,6 +81,7 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<WindowCandidate>();
     assert_all_known::<AccumulateCandidate>();
     assert_all_known::<CollabVariant>();
+    assert_all_known::<FlowGuidePrefilterCandidate>();
     assert_all_known::<FlowIcSubpixelCandidate>();
     assert_all_known::<FlowL0RefineCandidate>();
 }
@@ -396,6 +399,7 @@ fn site_catalog_covers_every_known_site_with_at_least_one_shader() {
         COLLAB_FUSED,
         COLLAB_SEARCH,
         COLLAB_FILTER,
+        FLOW_GUIDE_PREFILTER,
         FLOW_IC_SUBPIXEL,
         FLOW_L0_REFINE,
     ];
@@ -411,6 +415,7 @@ fn site_catalog_covers_every_known_site_with_at_least_one_shader() {
     assert_all_known::<CollabVariant>();
     assert_all_known::<SearchVariant>();
     assert_all_known::<FilterCandidate>();
+    assert_all_known::<FlowGuidePrefilterCandidate>();
     assert_all_known::<FlowIcSubpixelCandidate>();
     assert_all_known::<FlowL0RefineCandidate>();
 

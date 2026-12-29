@@ -2,10 +2,13 @@ use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::run::FlowPass;
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{
+    FLOW_GUIDE_PREFILTER,
     FLOW_IC_SUBPIXEL,
     FLOW_L0_REFINE,
+    FlowGuidePrefilterCandidate,
     FlowIcSubpixelCandidate,
     FlowL0RefineCandidate,
+    flow_guide_prefilter_key,
     flow_ic_subpixel_key,
     flow_l0_refine_key,
 };
@@ -273,5 +276,75 @@ fn flow_pass_tunes_and_overrides_flow_l0_refine_via_indirect_dispatch() {
     assert!(
         !ledger.failed().contains(&l0_key),
         "FLOW_L0_REFINE tuning must succeed without failure"
+    );
+}
+
+#[test]
+fn flow_pass_tunes_and_overrides_flow_guide_prefilter() {
+    let client = test_gpu_client();
+    let (width, height) = (128_u32, 96_u32);
+    let params = FlowParams::default();
+    let still = make_textured_bench_frame(width, height);
+    let f0 = client.upload(&still).expect("upload f0");
+    let f1 = client
+        .upload(&shift_right_clamped(&still, width, 6))
+        .expect("upload f1");
+
+    let baseline = KernelSelector::baseline(&client);
+    let base_slice = run_pair_flow_fwd(&client, &baseline, width, height, &f0, &f1);
+    let limits = DeviceLimits::from_gpu_client(&client);
+
+    for &candidate in FlowGuidePrefilterCandidate::ALL {
+        if limits.plane_size_min < candidate.min_plane_size() {
+            continue;
+        }
+
+        let selector =
+            KernelSelector::baseline(&client).with_override(FLOW_GUIDE_PREFILTER, candidate.name());
+        let cand_slice = run_pair_flow_fwd(&client, &selector, width, height, &f0, &f1);
+        assert_flow_close(&base_slice, &cand_slice, 0.05, candidate.name());
+    }
+
+    let ledger = TuneLedger::new(false);
+    ledger.set_phase(TunePhase::Census);
+    let selector = KernelSelector::new(
+        &client,
+        EngineKernels {
+            ledger: Some(ledger.clone()),
+            ..EngineKernels::default()
+        },
+    );
+
+    let mut pass = FlowPass::new(&client, width, height, 2, 6, params).expect("new");
+    pass.add_frame_with_selector(&client, &selector, 0, &f0)
+        .expect("f0");
+    pass.add_frame_with_selector(&client, &selector, 1, &f1)
+        .expect("f1 moved");
+    pass.add_frame_with_selector(&client, &selector, 2, &f1)
+        .expect("f2 held repeat");
+
+    let prefilter_key = flow_guide_prefilter_key(width, height);
+    let census = ledger.take_census();
+    let entry = census
+        .get(&prefilter_key)
+        .expect("FLOW_GUIDE_PREFILTER must be observed during census");
+    assert_eq!(
+        entry.launches, 3,
+        "Stage 0 prefilter must run on every frame including repeats (got {} launches)",
+        entry.launches
+    );
+
+    ledger.set_phase(TunePhase::Tune);
+    ledger.set_target(prefilter_key.clone());
+    pass.add_frame_with_selector(&client, &selector, 3, &f1)
+        .expect("f3 tune prefilter");
+
+    assert!(
+        ledger.target_settled(),
+        "FLOW_GUIDE_PREFILTER target must settle during tune frame"
+    );
+    assert!(
+        !ledger.failed().contains(&prefilter_key),
+        "FLOW_GUIDE_PREFILTER tuning must succeed without failure"
     );
 }

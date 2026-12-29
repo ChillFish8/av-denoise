@@ -10,7 +10,7 @@ use super::consistency::run_fb_consistency_and_cut;
 #[cfg(test)]
 use super::constants::PAIR_FLAG_CUT;
 use super::constants::PAIR_FLAG_REPEAT;
-use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame};
+use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame_with_selector};
 use super::params::FlowParams;
 use super::patchmatch::{PatchMatchScratch, run_patchmatch_with_selector};
 use super::repeat::{PlannedFlowGroups, RepeatScratch, run_repeat_check_with_groups};
@@ -227,8 +227,9 @@ impl FlowPass {
 
         let curr_slot = (frame as usize) & 1;
         let prev_slot_opt = self.last_frame.map(|prev| (prev as usize) & 1);
-        build_guide_frame(
+        build_guide_frame_with_selector(
             client,
+            kernels,
             plane,
             curr_slot,
             prev_slot_opt,

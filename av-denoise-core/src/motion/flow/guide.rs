@@ -7,9 +7,14 @@ use crate::gpu::shader_index::{
     FLOW_GUIDE_CHROMA_L1,
     FLOW_GUIDE_DOWNSAMPLE,
     FLOW_GUIDE_PREFILTER,
+    FLOW_GUIDE_PREFILTER_WG16X8,
+    FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST,
+    FLOW_GUIDE_PREFILTER_WG16X16_SUBL1,
 };
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES};
 use crate::motion::chroma_map::Subsampling;
+use crate::tune::KernelSelector;
+use crate::tune::sites::{FlowGuidePrefilterCandidate, FlowGuidePrefilterSite};
 
 /// Optional chroma input supplied alongside a luma frame when building a Stage 0 guide.
 #[derive(Clone, Copy)]
@@ -176,13 +181,13 @@ impl GuideRing {
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
-struct PrefilterPush {
-    width: u32,
-    height: u32,
-    l1_width: u32,
-    l1_height: u32,
-    l1_offset: u32,
-    sigma_offset: u32,
+pub(crate) struct PrefilterPush {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) l1_width: u32,
+    pub(crate) l1_height: u32,
+    pub(crate) l1_offset: u32,
+    pub(crate) sigma_offset: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -226,35 +231,48 @@ struct CensusPush {
 }
 
 const _: () = assert!(size_of::<PrefilterPush>() == FLOW_GUIDE_PREFILTER.push_bytes as usize);
+const _: () = assert!(size_of::<PrefilterPush>() == FLOW_GUIDE_PREFILTER_WG16X8.push_bytes as usize);
+const _: () = assert!(size_of::<PrefilterPush>() == FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST.push_bytes as usize);
+const _: () = assert!(size_of::<PrefilterPush>() == FLOW_GUIDE_PREFILTER_WG16X16_SUBL1.push_bytes as usize);
+const _: () = assert!(FLOW_GUIDE_PREFILTER.binding_slots() == 4);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X8.binding_slots() == 4);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST.binding_slots() == 4);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X16_SUBL1.binding_slots() == 4);
 const _: () = assert!(size_of::<ChromaL1Push>() == FLOW_GUIDE_CHROMA_L1.push_bytes as usize);
 const _: () = assert!(size_of::<DownsamplePush>() == FLOW_GUIDE_DOWNSAMPLE.push_bytes as usize);
 const _: () = assert!(size_of::<CensusPush>() == FLOW_CENSUS.push_bytes as usize);
 const _: () = assert!(FLOW_GUIDE_PREFILTER.workgroup[0] == GUIDE_TILE);
 const _: () = assert!(FLOW_GUIDE_PREFILTER.workgroup[1] == GUIDE_TILE);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X8.workgroup[0] == GUIDE_TILE);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X8.workgroup[1] == GUIDE_TILE / 2);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST.workgroup[0] == GUIDE_TILE);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST.workgroup[1] == GUIDE_TILE);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X16_SUBL1.workgroup[0] == GUIDE_TILE * GUIDE_TILE);
+const _: () = assert!(FLOW_GUIDE_PREFILTER_WG16X16_SUBL1.workgroup[1] == 1);
 const _: () = assert!(FLOW_GUIDE_CHROMA_L1.workgroup[0] == GUIDE_TILE);
 const _: () = assert!(FLOW_GUIDE_CHROMA_L1.workgroup[1] == GUIDE_TILE);
 
-/// Builds the perceptual `L0` guide, coarse `L1..L3[/L4]` pyramid, optional coarse chroma pyramid,
-/// and Ternary Census descriptors into `guide_ring.slot(frame_slot)`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Stage 0 guide builder takes input plane, slots, layout, guide ring, chroma input, and thresholds"
-)]
-pub(crate) fn build_guide_frame(
-    client: &GpuClient,
-    input_plane: &GpuBuffer,
-    frame_slot: usize,
-    prev_frame_slot: Option<usize>,
-    layout: &GuideLayout,
-    guide_ring: &GuideRing,
-    chroma: ChromaInput<'_>,
-    placeholder: &GpuBuffer,
-    tau_min: f32,
-    tau_scale: f32,
-) -> Result<(), GpuError> {
-    let slot = guide_ring.slot(frame_slot);
-    let l1 = layout.l1();
+/// Returns the compiled shader entry for a [FlowGuidePrefilterCandidate].
+pub(crate) fn prefilter_kernel(candidate: FlowGuidePrefilterCandidate) -> &'static KernelEntry {
+    match candidate {
+        FlowGuidePrefilterCandidate::Wg16x16 => &FLOW_GUIDE_PREFILTER,
+        FlowGuidePrefilterCandidate::Wg16x8 => &FLOW_GUIDE_PREFILTER_WG16X8,
+        FlowGuidePrefilterCandidate::Wg16x16Subhist => &FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST,
+        FlowGuidePrefilterCandidate::Wg16x16Subl1 => &FLOW_GUIDE_PREFILTER_WG16X16_SUBL1,
+    }
+}
 
+/// Dispatches one [FlowGuidePrefilterCandidate] into `l0_out`, `pyramid_luma`, and `pyramid_sigma`.
+pub(crate) fn run_prefilter_candidate(
+    client: &GpuClient,
+    candidate: FlowGuidePrefilterCandidate,
+    input_plane: &GpuBuffer,
+    layout: &GuideLayout,
+    l0_out: &GpuBuffer,
+    pyramid_luma: &GpuBuffer,
+    pyramid_sigma: &GpuBuffer,
+) -> Result<(), GpuError> {
+    let l1 = layout.l1();
     let prefilter_push = PrefilterPush {
         width: layout.width,
         height: layout.height,
@@ -270,17 +288,82 @@ pub(crate) fn build_guide_frame(
     ];
     let prefilter_bindings = [
         input_plane.whole(),
-        slot.l0.whole(),
-        slot.pyramid_luma.whole(),
-        slot.pyramid_sigma.whole(),
+        l0_out.whole(),
+        pyramid_luma.whole(),
+        pyramid_sigma.whole(),
     ];
     client.dispatch(&Launch {
-        kernel: &FLOW_GUIDE_PREFILTER,
+        kernel: prefilter_kernel(candidate),
         spec: &[],
         push: bytemuck::bytes_of(&prefilter_push),
         bindings: &prefilter_bindings,
         groups: prefilter_groups,
-    })?;
+    })
+}
+
+/// Builds the perceptual `L0` guide, coarse `L1..L3[/L4]` pyramid, optional coarse chroma pyramid,
+/// and Ternary Census descriptors into `guide_ring.slot(frame_slot)` using the baseline selector.
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Stage 0 guide builder takes input plane, slots, layout, guide ring, chroma input, and thresholds"
+)]
+pub(crate) fn build_guide_frame(
+    client: &GpuClient,
+    input_plane: &GpuBuffer,
+    frame_slot: usize,
+    prev_frame_slot: Option<usize>,
+    layout: &GuideLayout,
+    guide_ring: &GuideRing,
+    chroma: ChromaInput<'_>,
+    placeholder: &GpuBuffer,
+    tau_min: f32,
+    tau_scale: f32,
+) -> Result<(), anyhow::Error> {
+    build_guide_frame_with_selector(
+        client,
+        &KernelSelector::baseline(client),
+        input_plane,
+        frame_slot,
+        prev_frame_slot,
+        layout,
+        guide_ring,
+        chroma,
+        placeholder,
+        tau_min,
+        tau_scale,
+    )
+}
+
+/// Builds the perceptual `L0` guide, coarse `L1..L3[/L4]` pyramid, optional coarse chroma pyramid,
+/// and Ternary Census descriptors into `guide_ring.slot(frame_slot)` using `kernels`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Stage 0 guide builder takes selector, input plane, slots, layout, guide ring, chroma input, and thresholds"
+)]
+pub(crate) fn build_guide_frame_with_selector(
+    client: &GpuClient,
+    kernels: &KernelSelector,
+    input_plane: &GpuBuffer,
+    frame_slot: usize,
+    prev_frame_slot: Option<usize>,
+    layout: &GuideLayout,
+    guide_ring: &GuideRing,
+    chroma: ChromaInput<'_>,
+    placeholder: &GpuBuffer,
+    tau_min: f32,
+    tau_scale: f32,
+) -> Result<(), anyhow::Error> {
+    let slot = guide_ring.slot(frame_slot);
+    let l1 = layout.l1();
+
+    let prefilter_site = FlowGuidePrefilterSite {
+        client,
+        input_plane,
+        layout,
+        slot,
+    };
+    kernels.run(&prefilter_site)?;
 
     match chroma {
         ChromaInput::None => {},

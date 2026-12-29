@@ -1,3 +1,4 @@
+mod guide_prefilter;
 mod ic_subpixel;
 mod l0_refine;
 

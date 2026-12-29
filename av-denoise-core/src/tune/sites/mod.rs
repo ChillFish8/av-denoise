@@ -3,6 +3,7 @@ mod collab;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod collab_search_verify;
 mod collab_split;
+mod flow_guide_prefilter;
 mod flow_ic_subpixel;
 mod flow_l0_refine;
 mod window;
@@ -25,6 +26,13 @@ pub use self::collab_split::{COLLAB_FILTER, COLLAB_SEARCH, FilterCandidate, Sear
 pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};
 #[cfg(any(test, feature = "bench-api"))]
 pub use self::collab_split::{SEARCH_VARIANT_COUNT, SEARCH_VARIANTS};
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::flow_guide_prefilter::FlowGuidePrefilterOutputs;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::flow_guide_prefilter::FlowGuidePrefilterSite;
+#[cfg(test)]
+pub(crate) use self::flow_guide_prefilter::flow_guide_prefilter_key;
+pub use self::flow_guide_prefilter::{FLOW_GUIDE_PREFILTER, FlowGuidePrefilterCandidate};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::flow_ic_subpixel::FlowIcSubpixelOutputs;
 pub use self::flow_ic_subpixel::{FLOW_IC_SUBPIXEL, FlowIcSubpixelCandidate};
@@ -59,6 +67,7 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         COLLAB_FUSED => CollabVariant::from_name(name).is_some(),
         COLLAB_SEARCH => SearchVariant::from_name(name).is_some(),
         COLLAB_FILTER => FilterCandidate::from_name(name).is_some(),
+        FLOW_GUIDE_PREFILTER => FlowGuidePrefilterCandidate::from_name(name).is_some(),
         FLOW_IC_SUBPIXEL => FlowIcSubpixelCandidate::from_name(name).is_some(),
         FLOW_L0_REFINE => FlowL0RefineCandidate::from_name(name).is_some(),
         _ => false,
@@ -103,6 +112,10 @@ fn matches_collab_search(name: &str) -> bool {
 
 fn matches_collab_filter(name: &str) -> bool {
     name.starts_with("collab_filter_")
+}
+
+fn matches_flow_guide_prefilter(name: &str) -> bool {
+    name.starts_with("flow_guide_prefilter")
 }
 
 fn matches_flow_ic_subpixel(name: &str) -> bool {
@@ -162,6 +175,11 @@ fn build_site_catalog() -> BTreeMap<String, u64> {
     insert_site::<CollabVariant>(&mut catalog, COLLAB_FUSED, matches_collab_fused);
     insert_site::<SearchVariant>(&mut catalog, COLLAB_SEARCH, matches_collab_search);
     insert_site::<FilterCandidate>(&mut catalog, COLLAB_FILTER, matches_collab_filter);
+    insert_site::<FlowGuidePrefilterCandidate>(
+        &mut catalog,
+        FLOW_GUIDE_PREFILTER,
+        matches_flow_guide_prefilter,
+    );
     insert_site::<FlowIcSubpixelCandidate>(&mut catalog, FLOW_IC_SUBPIXEL, matches_flow_ic_subpixel);
     insert_site::<FlowL0RefineCandidate>(&mut catalog, FLOW_L0_REFINE, matches_flow_l0_refine);
     catalog
@@ -182,6 +200,7 @@ pub(crate) fn site_shader_matchers() -> Vec<(&'static str, ShaderMatcher)> {
         (COLLAB_FUSED, matches_collab_fused),
         (COLLAB_SEARCH, matches_collab_search),
         (COLLAB_FILTER, matches_collab_filter),
+        (FLOW_GUIDE_PREFILTER, matches_flow_guide_prefilter),
         (FLOW_IC_SUBPIXEL, matches_flow_ic_subpixel),
         (FLOW_L0_REFINE, matches_flow_l0_refine),
     ]
