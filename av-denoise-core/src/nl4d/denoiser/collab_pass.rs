@@ -60,8 +60,7 @@ impl Nl4dDenoiser {
         let neighbour_slots = view.neighbour_slots_buf.clone();
 
         let centre_frame = self.front.slot_frame(centre_slot);
-        let sigma_est = self.pass_stabilise_sigma();
-        if let Some(StabiliseStage::Fir(stabiliser)) = self.stabilise_stage.as_mut() {
+        if let Some(StabiliseStage::Active(stabiliser)) = self.stabilise_stage.as_mut() {
             let neighbour_frames: Vec<u32> = view
                 .neighbour_slots
                 .iter()
@@ -77,7 +76,6 @@ impl Nl4dDenoiser {
                 subpixel_mv,
                 &view.confidence,
                 &neighbour_frames,
-                sigma_est,
             )?;
         }
 

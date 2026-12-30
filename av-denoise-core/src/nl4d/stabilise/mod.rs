@@ -160,246 +160,80 @@ mod preset_tests {
     use super::*;
 
     #[test]
-    fn fir_presets_match_spec_table() {
+    fn mdegrain_presets_match_spec_table() {
         let expected = [
-            (
-                StabilizeStrength::ALL[0],
-                0.26_f32,
-                0.12_f32 / 0.26_f32,
-                0.90_f32 / 255.0_f32,
-                1.65_f32 / 255.0_f32,
-                0.15_f32,
-                0.56_f32,
-            ),
-            (
-                StabilizeStrength::ALL[1],
-                0.36_f32,
-                0.18_f32 / 0.36_f32,
-                1.20_f32 / 255.0_f32,
-                2.15_f32 / 255.0_f32,
-                0.20_f32,
-                0.48_f32,
-            ),
+            (StabilizeStrength::ALL[0], 60.0_f32 / 16_320.0, 0.30_f32, 0.40_f32),
+            (StabilizeStrength::ALL[1], 85.0_f32 / 16_320.0, 0.40_f32, 0.36_f32),
             (
                 StabilizeStrength::ALL[2],
-                0.48_f32,
-                0.25_f32 / 0.48_f32,
-                1.60_f32 / 255.0_f32,
-                2.80_f32 / 255.0_f32,
-                0.27_f32,
-                0.42_f32,
+                110.0_f32 / 16_320.0,
+                0.50_f32,
+                0.32_f32,
             ),
             (
                 StabilizeStrength::ALL[3],
+                140.0_f32 / 16_320.0,
                 0.60_f32,
-                0.32_f32 / 0.60_f32,
-                2.05_f32 / 255.0_f32,
-                3.50_f32 / 255.0_f32,
-                0.35_f32,
-                0.34_f32,
-            ),
-            (
-                StabilizeStrength::ALL[4],
-                0.70_f32,
-                0.40_f32 / 0.70_f32,
-                2.50_f32 / 255.0_f32,
-                4.25_f32 / 255.0_f32,
-                0.44_f32,
                 0.28_f32,
             ),
             (
+                StabilizeStrength::ALL[4],
+                170.0_f32 / 16_320.0,
+                0.70_f32,
+                0.25_f32,
+            ),
+            (
                 StabilizeStrength::ALL[5],
+                200.0_f32 / 16_320.0,
                 0.78_f32,
-                0.48_f32 / 0.78_f32,
-                2.95_f32 / 255.0_f32,
-                5.00_f32 / 255.0_f32,
-                0.52_f32,
                 0.22_f32,
             ),
             (
                 StabilizeStrength::ALL[6],
+                245.0_f32 / 16_320.0,
                 0.82_f32,
-                0.56_f32 / 0.82_f32,
-                3.35_f32 / 255.0_f32,
-                5.55_f32 / 255.0_f32,
-                0.58_f32,
-                0.18_f32,
+                0.19_f32,
             ),
             (
                 StabilizeStrength::ALL[7],
+                295.0_f32 / 16_320.0,
                 0.85_f32,
-                0.64_f32 / 0.85_f32,
-                3.75_f32 / 255.0_f32,
-                6.00_f32 / 255.0_f32,
-                0.63_f32,
-                0.15_f32,
+                0.16_f32,
             ),
             (
                 StabilizeStrength::ALL[8],
+                355.0_f32 / 16_320.0,
                 0.88_f32,
-                0.70_f32 / 0.88_f32,
-                4.15_f32 / 255.0_f32,
-                6.50_f32 / 255.0_f32,
-                0.69_f32,
-                0.12_f32,
+                0.13_f32,
             ),
             (
                 StabilizeStrength::ALL[9],
+                420.0_f32 / 16_320.0,
                 0.90_f32,
-                0.76_f32 / 0.90_f32,
-                4.55_f32 / 255.0_f32,
-                7.00_f32 / 255.0_f32,
-                0.75_f32,
                 0.10_f32,
             ),
         ];
 
+        let mut prev_th_mad = 0.0_f32;
         let mut prev_blend = 0.0_f32;
-        let mut prev_detail_cap = 0.0_f32;
-        let mut prev_detail_min_weight = 0.0_f32;
-        let mut prev_th_min = 0.0_f32;
-        let mut prev_th_max = 0.0_f32;
-        let mut prev_sigma_scale = 0.0_f32;
         let mut prev_conf = 1.0_f32;
 
-        for (strength, max_blend, detail_min_weight, th_mad_min, th_mad_max, sigma_scale, conf_floor) in
-            expected
-        {
+        for (strength, th_mad, max_blend, conf_floor) in expected {
             let preset = strength.preset();
+            assert_eq!(preset.th_mad, th_mad, "{strength:?} th_mad");
             assert_eq!(preset.max_blend, max_blend, "{strength:?} max_blend");
-            assert!(
-                (preset.detail_min_weight - detail_min_weight).abs() < 1e-6,
-                "{strength:?} detail_min_weight"
-            );
-            assert_eq!(preset.th_mad_min, th_mad_min, "{strength:?} th_mad_min");
-            assert_eq!(preset.th_mad_max, th_mad_max, "{strength:?} th_mad_max");
-            assert_eq!(preset.sigma_scale, sigma_scale, "{strength:?} sigma_scale");
             assert_eq!(preset.conf_floor, conf_floor, "{strength:?} conf_floor");
 
-            let detail_cap = preset.max_blend * preset.detail_min_weight;
+            assert!(preset.th_mad > prev_th_mad, "{strength:?} th_mad monotonic");
             assert!(preset.max_blend > prev_blend, "{strength:?} max_blend monotonic");
-            assert!(detail_cap > prev_detail_cap, "{strength:?} detail_cap monotonic");
-            assert!(
-                preset.detail_min_weight > prev_detail_min_weight,
-                "{strength:?} detail_min_weight monotonic"
-            );
-            assert!(
-                preset.th_mad_min > prev_th_min,
-                "{strength:?} th_mad_min monotonic"
-            );
-            assert!(
-                preset.th_mad_max > prev_th_max,
-                "{strength:?} th_mad_max monotonic"
-            );
-            assert!(
-                preset.sigma_scale > prev_sigma_scale,
-                "{strength:?} sigma_scale monotonic"
-            );
             assert!(
                 preset.conf_floor < prev_conf,
                 "{strength:?} conf_floor decreasing"
             );
 
+            prev_th_mad = preset.th_mad;
             prev_blend = preset.max_blend;
-            prev_detail_cap = detail_cap;
-            prev_detail_min_weight = preset.detail_min_weight;
-            prev_th_min = preset.th_mad_min;
-            prev_th_max = preset.th_mad_max;
-            prev_sigma_scale = preset.sigma_scale;
             prev_conf = preset.conf_floor;
-        }
-    }
-
-    #[test]
-    fn resolve_th_mad_clamps_sanitizes_and_stays_monotonic() {
-        for strength in StabilizeStrength::ALL {
-            let preset = strength.preset();
-            assert_eq!(preset.resolve_th_mad(0.0), preset.th_mad_min, "{strength:?} zero");
-            assert_eq!(
-                preset.resolve_th_mad(-0.05),
-                preset.th_mad_min,
-                "{strength:?} negative"
-            );
-            assert_eq!(
-                preset.resolve_th_mad(f32::NAN),
-                preset.th_mad_min,
-                "{strength:?} NaN"
-            );
-            assert_eq!(
-                preset.resolve_th_mad(f32::INFINITY),
-                preset.th_mad_min,
-                "{strength:?} +inf"
-            );
-            assert_eq!(
-                preset.resolve_th_mad(f32::NEG_INFINITY),
-                preset.th_mad_min,
-                "{strength:?} -inf"
-            );
-            assert_eq!(
-                preset.resolve_th_mad(0.5),
-                preset.th_mad_max,
-                "{strength:?} saturate"
-            );
-        }
-
-        let checkpoints = [
-            (
-                1.0_f32,
-                [1.05_f32, 1.40, 1.87, 2.40, 2.94, 3.47, 3.93, 4.38, 4.84, 5.30],
-            ),
-            (
-                1.12_f32,
-                [
-                    1.068_f32, 1.424, 1.9024, 2.442, 2.9928, 3.5324, 3.9996, 4.4556, 4.9228, 5.39,
-                ],
-            ),
-            (
-                2.0_f32,
-                [1.20_f32, 1.60, 2.14, 2.75, 3.38, 3.99, 4.51, 5.01, 5.53, 6.05],
-            ),
-            (
-                3.0_f32,
-                [1.35_f32, 1.80, 2.41, 3.10, 3.82, 4.51, 5.09, 5.64, 6.22, 6.80],
-            ),
-            (
-                4.0_f32,
-                [1.50_f32, 2.00, 2.68, 3.45, 4.25, 5.00, 5.55, 6.00, 6.50, 7.00],
-            ),
-            (
-                5.0_f32,
-                [1.65_f32, 2.15, 2.80, 3.50, 4.25, 5.00, 5.55, 6.00, 6.50, 7.00],
-            ),
-        ];
-
-        for (sigma_codes, expected_codes) in checkpoints {
-            for (strength, want_codes) in StabilizeStrength::ALL.into_iter().zip(expected_codes) {
-                let preset = strength.preset();
-                let got = preset.resolve_th_mad(sigma_codes / 255.0) * 255.0;
-                assert!(
-                    (got - want_codes).abs() < 1e-4,
-                    "{strength:?} at {sigma_codes}/255: got {got}, want {want_codes}"
-                );
-                if sigma_codes == 1.0 {
-                    assert!(
-                        got > preset.th_mad_min * 255.0,
-                        "{strength:?} at 1.0/255 must lift strictly above th_mad_min"
-                    );
-                }
-            }
-        }
-
-        for sigma_codes in [0.0_f32, 1.0, 1.12, 1.5, 2.0, 3.0, 4.0, 6.0, 12.0] {
-            let sigma = sigma_codes / 255.0;
-            let resolved: Vec<f32> = StabilizeStrength::ALL
-                .into_iter()
-                .map(|strength| strength.preset().resolve_th_mad(sigma))
-                .collect();
-            for pair in resolved.windows(2) {
-                assert!(
-                    pair[0] < pair[1],
-                    "resolve_th_mad not strictly increasing at sigma={sigma_codes}/255: {resolved:?}"
-                );
-            }
         }
     }
 
@@ -540,236 +374,69 @@ mod preset_tests {
     fn resolve_is_bit_exact_at_off_and_monotonic_across_smoothing() {
         for strength in StabilizeStrength::ALL {
             let preset = strength.preset();
-            for sigma in [0.0_f32, 1.12 / 255.0, 5.0 / 255.0, -0.05, f32::NAN, f32::INFINITY] {
-                let resolved = preset.resolve(StabilizeSmoothing::OFF, sigma);
-                let expected_th_mad = preset.resolve_th_mad(sigma);
+            let resolved = preset.resolve(StabilizeSmoothing::OFF);
 
-                assert_eq!(
-                    resolved.max_blend.to_bits(),
-                    preset.max_blend.to_bits(),
-                    "{strength:?} sigma={sigma} max_blend bits"
-                );
-                assert_eq!(
-                    resolved.detail_min_weight.to_bits(),
-                    preset.detail_min_weight.to_bits(),
-                    "{strength:?} sigma={sigma} detail_min_weight bits"
-                );
-                assert_eq!(
-                    resolved.th_mad.to_bits(),
-                    expected_th_mad.to_bits(),
-                    "{strength:?} sigma={sigma} th_mad bits"
-                );
-                assert_eq!(
-                    resolved.conf_floor.to_bits(),
-                    preset.conf_floor.to_bits(),
-                    "{strength:?} sigma={sigma} conf_floor bits"
-                );
-                assert_eq!(
-                    resolved.w_pixel_hi_ratio.to_bits(),
-                    1.5_f32.to_bits(),
-                    "{strength:?} sigma={sigma} w_pixel_hi_ratio bits"
-                );
-                assert_eq!(
-                    resolved.conf_full_weight.to_bits(),
-                    0.78_f32.to_bits(),
-                    "{strength:?} sigma={sigma} conf_full_weight bits"
-                );
-            }
+            assert_eq!(
+                resolved.th_mad.to_bits(),
+                preset.th_mad.to_bits(),
+                "{strength:?} th_mad bits"
+            );
+            assert_eq!(
+                resolved.max_blend.to_bits(),
+                preset.max_blend.to_bits(),
+                "{strength:?} max_blend bits"
+            );
+            assert_eq!(
+                resolved.conf_floor.to_bits(),
+                preset.conf_floor.to_bits(),
+                "{strength:?} conf_floor bits"
+            );
         }
 
         for strength in StabilizeStrength::ALL {
             let preset = strength.preset();
-            for sigma in [0.0_f32, 1.12 / 255.0, 5.0 / 255.0] {
-                let resolved: Vec<_> = StabilizeSmoothing::ALL
-                    .into_iter()
-                    .map(|smoothing| preset.resolve(smoothing, sigma))
-                    .collect();
+            let resolved: Vec<_> = StabilizeSmoothing::ALL
+                .into_iter()
+                .map(|smoothing| preset.resolve(smoothing))
+                .collect();
 
-                for pair in resolved.windows(2) {
-                    assert!(
-                        pair[0].detail_min_weight < pair[1].detail_min_weight,
-                        "{strength:?} sigma={sigma} detail_min_weight not strictly increasing"
-                    );
-                    assert!(
-                        pair[0].th_mad < pair[1].th_mad,
-                        "{strength:?} sigma={sigma} th_mad not strictly increasing"
-                    );
-                    assert!(
-                        pair[0].w_pixel_hi_ratio < pair[1].w_pixel_hi_ratio,
-                        "{strength:?} sigma={sigma} w_pixel_hi_ratio not strictly increasing"
-                    );
-                    assert!(
-                        pair[0].th_mad * pair[0].w_pixel_hi_ratio < pair[1].th_mad * pair[1].w_pixel_hi_ratio,
-                        "{strength:?} sigma={sigma} w_pixel_hi not strictly increasing"
-                    );
-                    assert!(
-                        pair[0].conf_floor > pair[1].conf_floor,
-                        "{strength:?} sigma={sigma} conf_floor not strictly decreasing"
-                    );
-                    assert!(
-                        pair[0].conf_full_weight > pair[1].conf_full_weight,
-                        "{strength:?} sigma={sigma} conf_full_weight not strictly decreasing"
-                    );
-                }
-
-                let max_resolved = resolved[StabilizeSmoothing::MAX as usize];
+            for pair in resolved.windows(2) {
                 assert!(
-                    (max_resolved.detail_min_weight - 1.0).abs() < 1e-6,
-                    "{strength:?} sigma={sigma} detail_min_weight at smoothing=10 should be 1.0"
+                    pair[0].th_mad < pair[1].th_mad,
+                    "{strength:?} th_mad not strictly increasing"
+                );
+                assert!(
+                    pair[0].conf_floor > pair[1].conf_floor,
+                    "{strength:?} conf_floor not strictly decreasing"
+                );
+                assert_eq!(
+                    pair[0].max_blend.to_bits(),
+                    pair[1].max_blend.to_bits(),
+                    "{strength:?} max_blend must be invariant across smoothing"
                 );
             }
-        }
 
-        for strength in StabilizeStrength::ALL {
-            let preset = strength.preset();
-            for smoothing in StabilizeSmoothing::ALL {
-                for sigma in [0.0_f32, 1.12 / 255.0, 10.0 / 255.0] {
-                    let resolved = preset.resolve(smoothing, sigma);
-                    let w_pixel_hi = resolved.th_mad * resolved.w_pixel_hi_ratio;
-
-                    assert!(
-                        resolved.conf_floor >= 0.05,
-                        "{strength:?} {smoothing:?} conf_floor={}",
-                        resolved.conf_floor
-                    );
-                    assert!(
-                        resolved.conf_full_weight - resolved.conf_floor >= 0.20 - 1e-6,
-                        "{strength:?} {smoothing:?} span={}",
-                        resolved.conf_full_weight - resolved.conf_floor
-                    );
-                    assert!(
-                        w_pixel_hi < 18.0 / 255.0,
-                        "{strength:?} {smoothing:?} sigma={sigma} w_pixel_hi={}",
-                        w_pixel_hi * 255.0
-                    );
-                }
-            }
-        }
-
-        let bluray_sigma = 1.12_f32 / 255.0;
-        let bluray_checkpoints = [
-            (
-                StabilizeStrength::MEDIUM,
-                0_u8,
-                0.480_f32,
-                3.5324_f32,
-                5.2986_f32,
-                0.22_f32,
-                0.78_f32,
-            ),
-            (
-                StabilizeStrength::MEDIUM,
-                5_u8,
-                0.630_f32,
-                4.1506_f32,
-                6.9522_f32,
-                0.165_f32,
-                0.63_f32,
-            ),
-            (
-                StabilizeStrength::MEDIUM,
-                10_u8,
-                0.780_f32,
-                4.7687_f32,
-                8.8222_f32,
-                0.11_f32,
-                0.48_f32,
-            ),
-            (
-                StabilizeStrength::HIGH,
-                0_u8,
-                0.640_f32,
-                4.4556_f32,
-                6.6834_f32,
-                0.15_f32,
-                0.78_f32,
-            ),
-            (
-                StabilizeStrength::HIGH,
-                5_u8,
-                0.745_f32,
-                5.2353_f32,
-                8.7692_f32,
-                0.1125_f32,
-                0.63_f32,
-            ),
-            (
-                StabilizeStrength::HIGH,
-                10_u8,
-                0.850_f32,
-                6.0151_f32,
-                11.1279_f32,
-                0.075_f32,
-                0.48_f32,
-            ),
-            (
-                StabilizeStrength::VERY_HIGH,
-                0_u8,
-                0.760_f32,
-                5.3900_f32,
-                8.0850_f32,
-                0.10_f32,
-                0.78_f32,
-            ),
-            (
-                StabilizeStrength::VERY_HIGH,
-                5_u8,
-                0.830_f32,
-                6.33325_f32,
-                10.6082_f32,
-                0.075_f32,
-                0.63_f32,
-            ),
-            (
-                StabilizeStrength::VERY_HIGH,
-                10_u8,
-                0.900_f32,
-                7.2765_f32,
-                13.4615_f32,
-                0.05_f32,
-                0.48_f32,
-            ),
-        ];
-
-        for (strength, level, want_cap, want_th_c, want_hi_c, want_floor, want_full) in bluray_checkpoints {
-            let smoothing = StabilizeSmoothing::new(level).expect("valid smoothing");
-            let resolved = strength.preset().resolve(smoothing, bluray_sigma);
-            let detail_cap = resolved.max_blend * resolved.detail_min_weight;
-            let th_codes = resolved.th_mad * 255.0;
-            let hi_codes = resolved.th_mad * resolved.w_pixel_hi_ratio * 255.0;
-
+            let max_resolved = resolved[StabilizeSmoothing::MAX as usize];
             assert!(
-                (detail_cap - want_cap).abs() < 1e-4,
-                "{strength:?} s={level} detail_cap={detail_cap} want={want_cap}"
+                (max_resolved.th_mad - preset.th_mad * 1.80).abs() < 1e-6,
+                "{strength:?} th_mad at smoothing=10: got {}, want {}",
+                max_resolved.th_mad,
+                preset.th_mad * 1.80
             );
             assert!(
-                (th_codes - want_th_c).abs() < 1e-3,
-                "{strength:?} s={level} th_mad={th_codes} want={want_th_c}"
+                (max_resolved.conf_floor - preset.conf_floor * 0.50).abs() < 1e-6,
+                "{strength:?} conf_floor at smoothing=10: got {}, want {}",
+                max_resolved.conf_floor,
+                preset.conf_floor * 0.50
             );
             assert!(
-                (hi_codes - want_hi_c).abs() < 1e-3,
-                "{strength:?} s={level} w_pixel_hi={hi_codes} want={want_hi_c}"
+                max_resolved.conf_floor >= 0.05,
+                "{strength:?} conf_floor at smoothing=10 must stay >= 0.05"
             );
             assert!(
-                (resolved.conf_floor - want_floor).abs() < 1e-5,
-                "{strength:?} s={level} conf_floor={} want={want_floor}",
-                resolved.conf_floor
-            );
-            assert!(
-                (resolved.conf_full_weight - want_full).abs() < 1e-5,
-                "{strength:?} s={level} conf_full_weight={} want={want_full}",
-                resolved.conf_full_weight
+                max_resolved.th_mad <= 756.0 / 16_320.0 + 1e-6,
+                "{strength:?} th_mad at smoothing=10 must stay <= 756/16320"
             );
         }
-
-        let saturated = StabilizeStrength::VERY_HIGH
-            .preset()
-            .resolve(StabilizeSmoothing::new(10).expect("level 10"), 5.0 / 255.0);
-        let saturated_hi = saturated.th_mad * saturated.w_pixel_hi_ratio;
-        assert!(
-            (saturated_hi - 17.4825 / 255.0).abs() < 1e-4,
-            "saturated VERY_HIGH s=10 w_pixel_hi={}",
-            saturated_hi * 255.0
-        );
     }
 }

@@ -2453,7 +2453,7 @@ pub(crate) const COPY_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd9963a933e202398,
+    source_hash: 0x78de93c899f86c77,
 };
 
 #[cfg(test)]
@@ -2479,7 +2479,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdc44470ae1c0b708,
+    source_hash: 0xada49a8b865f1b6a,
 };
 
 #[cfg(test)]
@@ -2505,7 +2505,7 @@ pub(crate) const DCT8_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x827de25ab53cc935,
+    source_hash: 0xd23b232cfb9c6d74,
 };
 
 pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
@@ -2530,7 +2530,7 @@ pub(crate) const EGRESS_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8097889d587d79aa,
+    source_hash: 0x1212c935b85bbddb,
 };
 
 pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
@@ -2555,7 +2555,7 @@ pub(crate) const EGRESS_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x086ba2813dfcea88,
+    source_hash: 0xd7601e5366ad60b5,
 };
 
 pub(crate) const FLOW_CENSUS: KernelEntry = KernelEntry {
@@ -2880,7 +2880,7 @@ pub(crate) const FLOW_IC_SUBPIXEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x54ed3d740dbe8978,
+    source_hash: 0x9209a172af50e5e3,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL_SUB16_B16: KernelEntry = KernelEntry {
@@ -2905,7 +2905,7 @@ pub(crate) const FLOW_IC_SUBPIXEL_SUB16_B16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(16),
     needs_f16: false,
-    source_hash: 0x1fc849b604db4cab,
+    source_hash: 0x335ab8b4789406f9,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL_SUB16_B8: KernelEntry = KernelEntry {
@@ -2930,7 +2930,7 @@ pub(crate) const FLOW_IC_SUBPIXEL_SUB16_B8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(16),
     needs_f16: false,
-    source_hash: 0x11f4162793a2999e,
+    source_hash: 0x61b41bac500c3227,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL_SUB32_B4: KernelEntry = KernelEntry {
@@ -2955,7 +2955,7 @@ pub(crate) const FLOW_IC_SUBPIXEL_SUB32_B4: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xced8d4078c5cb0e1,
+    source_hash: 0xd74214fc8be1432b,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL_SUB32_B8: KernelEntry = KernelEntry {
@@ -2980,7 +2980,7 @@ pub(crate) const FLOW_IC_SUBPIXEL_SUB32_B8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xdcf385e73cee57ca,
+    source_hash: 0xd898bf72bf3bba4d,
 };
 
 pub(crate) const FLOW_PM_INIT_COARSE: KernelEntry = KernelEntry {
@@ -3481,7 +3481,7 @@ pub(crate) const GAP_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3d185869897755c5,
+    source_hash: 0x49d436d15498ecfe,
 };
 
 pub(crate) const GRAIN_AUTOCOV: KernelEntry = KernelEntry {
@@ -3531,7 +3531,7 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xf5e9210511f92b37,
+    source_hash: 0x4413068d339168c0,
 };
 
 pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {
@@ -3556,7 +3556,7 @@ pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x82cd2c06f2402ee0,
+    source_hash: 0xc001c75791df1207,
 };
 
 pub(crate) const GRAIN_PERSIST_REDUCE: KernelEntry = KernelEntry {
@@ -3581,7 +3581,7 @@ pub(crate) const GRAIN_PERSIST_REDUCE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x797c15916de535f3,
+    source_hash: 0x7d15c5d29906f3b0,
 };
 
 pub(crate) const GRAIN_PROJECT: KernelEntry = KernelEntry {
@@ -3606,7 +3606,7 @@ pub(crate) const GRAIN_PROJECT: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x53140ab1cc81fed5,
+    source_hash: 0xed740ac19895f32e,
 };
 
 pub(crate) const GRAIN_REDUCE_PARTIALS: KernelEntry = KernelEntry {
@@ -3631,7 +3631,7 @@ pub(crate) const GRAIN_REDUCE_PARTIALS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb902c4ce125cf685,
+    source_hash: 0x3215f2152d86c0a7,
 };
 
 pub(crate) const GRAIN_REMOVED_MEASURE: KernelEntry = KernelEntry {
@@ -3656,7 +3656,7 @@ pub(crate) const GRAIN_REMOVED_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x6e1948a94469aac4,
+    source_hash: 0x6a22f6787eed7458,
 };
 
 pub(crate) const GRAIN_REMOVED_REDUCE: KernelEntry = KernelEntry {
@@ -3681,7 +3681,7 @@ pub(crate) const GRAIN_REMOVED_REDUCE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1d873a701a883892,
+    source_hash: 0x7bc6d8716d2ebf37,
 };
 
 pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
@@ -3706,7 +3706,7 @@ pub(crate) const GRAIN_SAVE_VECTORS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc49fa67e164f0823,
+    source_hash: 0x2120490e2c59637f,
 };
 
 pub(crate) const GRAIN_SEED_FFT_COL_PSD: KernelEntry = KernelEntry {
@@ -3731,7 +3731,7 @@ pub(crate) const GRAIN_SEED_FFT_COL_PSD: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa6894716b523129c,
+    source_hash: 0x47320b76e0a8f0bc,
 };
 
 pub(crate) const GRAIN_SEED_FFT_ROW: KernelEntry = KernelEntry {
@@ -3756,7 +3756,7 @@ pub(crate) const GRAIN_SEED_FFT_ROW: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x859fd3265a523c83,
+    source_hash: 0x034c239c382d007f,
 };
 
 pub(crate) const GRAIN_SEED_IFFT_ROW: KernelEntry = KernelEntry {
@@ -3781,7 +3781,7 @@ pub(crate) const GRAIN_SEED_IFFT_ROW: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x034c53c36c093f0b,
+    source_hash: 0x8575756e6863ab20,
 };
 
 pub(crate) const GRAIN_SPATIAL_MEASURE: KernelEntry = KernelEntry {
@@ -3806,7 +3806,7 @@ pub(crate) const GRAIN_SPATIAL_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd951b49fc63ef201,
+    source_hash: 0x634f3ff760c211eb,
 };
 
 #[cfg(test)]
@@ -3832,7 +3832,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x5bb3fe8f8fa70459,
+    source_hash: 0x23c356d3beaeea78,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -3857,7 +3857,7 @@ pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x322e573be5e1772b,
+    source_hash: 0xc1b88e851fabb069,
 };
 
 pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
@@ -3882,7 +3882,7 @@ pub(crate) const INGEST_WORDS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x021e3052fc5fe144,
+    source_hash: 0xc79c7bc53ac7472b,
 };
 
 pub(crate) const MC_BLOCK_MATCH_COARSE_DEEP: KernelEntry = KernelEntry {
@@ -3958,7 +3958,7 @@ pub(crate) const MC_BLOCK_MATCH_COARSE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x66090e1909e41527,
+    source_hash: 0x41773cbc8e8acb75,
 };
 
 pub(crate) const MC_BLOCK_MATCH_FINE_REFINE: KernelEntry = KernelEntry {
@@ -4059,7 +4059,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x9889289d18e48139,
+    source_hash: 0x0ab6f93389aa6fc0,
 };
 
 pub(crate) const MC_BOX_ROWS: KernelEntry = KernelEntry {
@@ -4412,29 +4412,54 @@ pub(crate) const MC_WARP: KernelEntry = KernelEntry {
     source_hash: 0xed1daf97287c6ea0,
 };
 
-pub(crate) const NL4D_STABILISE_FIR: KernelEntry = KernelEntry {
-    name: "nl4d_stabilise_fir",
+pub(crate) const NL4D_STABILISE_BLEND: KernelEntry = KernelEntry {
+    name: "nl4d_stabilise_blend",
     #[cfg(feature = "vulkan")]
-    entry: "nl4d::stabilise::nl4d_stabilise_fir",
+    entry: "nl4d::stabilise::nl4d_stabilise_blend",
     #[cfg(feature = "vulkan")]
-    spirv: include_bytes!("../../shaders/nl4d/nl4d_stabilise_fir.spv.zst"),
+    spirv: include_bytes!("../../shaders/nl4d/nl4d_stabilise_blend.spv.zst"),
     #[cfg(feature = "vulkan")]
     spirv_dict: Some(&[]),
     #[cfg(feature = "metal")]
-    msl_entry: "nl4d_stabilise_nl4d_stabilise_fir",
+    msl_entry: "nl4d_stabilise_nl4d_stabilise_blend",
     #[cfg(feature = "metal")]
-    msl: include_bytes!("../../shaders/nl4d/nl4d_stabilise_fir.msl.zst"),
+    msl: include_bytes!("../../shaders/nl4d/nl4d_stabilise_blend.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(&[]),
     spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
     bindings: &[0, 1, 2, 3, 4],
     writable_bindings: 0x00000010,
-    push_bytes: 28,
+    push_bytes: 4,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x7defb20ca8156a1b,
+    source_hash: 0xdafbc99802d80d47,
+};
+
+pub(crate) const NL4D_STABILISE_WEIGHTS: KernelEntry = KernelEntry {
+    name: "nl4d_stabilise_weights",
+    #[cfg(feature = "vulkan")]
+    entry: "nl4d::stabilise::nl4d_stabilise_weights",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/nl4d/nl4d_stabilise_weights.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(&[]),
+    #[cfg(feature = "metal")]
+    msl_entry: "nl4d_stabilise_nl4d_stabilise_weights",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/nl4d/nl4d_stabilise_weights.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(&[]),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000030,
+    push_bytes: 16,
+    workgroup: [8, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x62b39c08ce59bf25,
 };
 
 pub(crate) const NLM_ACCUMULATE_C1_32X16: KernelEntry = KernelEntry {
@@ -11419,7 +11444,7 @@ pub(crate) const SIZED_PROBE_NARROW: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x410a6d217b4779d6,
+    source_hash: 0x50bdbd45ae9fac66,
 };
 
 #[cfg(test)]
@@ -11445,7 +11470,7 @@ pub(crate) const SIZED_PROBE_TILE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe8b0713fe8d89d17,
+    source_hash: 0xc260210d92055fc7,
 };
 
 #[cfg(test)]
@@ -11471,7 +11496,7 @@ pub(crate) const SUBGROUP_PROBE_FULL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xd983a981c3b30499,
+    source_hash: 0x26e5f86d92dca708,
 };
 
 #[cfg(test)]
@@ -11497,7 +11522,7 @@ pub(crate) const SUBGROUP_PROBE_PARTIAL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xb880943297625a70,
+    source_hash: 0x012d37598ae1b451,
 };
 
 pub(crate) const ZERO_WORDS: KernelEntry = KernelEntry {
@@ -11719,7 +11744,8 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &MC_MAP_LUMA_SUBPIXEL_YUV422,
     &MC_MAP_LUMA_SUBPIXEL_YUV444,
     &MC_WARP,
-    &NL4D_STABILISE_FIR,
+    &NL4D_STABILISE_BLEND,
+    &NL4D_STABILISE_WEIGHTS,
     &NLM_ACCUMULATE_C1_32X16,
     &NLM_ACCUMULATE_C1_32X8,
     &NLM_ACCUMULATE_C2_32X16,

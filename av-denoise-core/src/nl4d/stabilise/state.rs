@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::kernels::{MAX_NEIGHBOURS, StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
+use super::kernels::{MAX_NEIGHBOURS, StabiliseBindings, StabiliseGeometry, launch_stabilise};
 use super::{StabilisePreset, StabilizeSmoothing, StabilizeStrength};
 use crate::engine::BufferSize;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
@@ -29,13 +29,15 @@ pub(crate) fn stabilise_buffer_sizes(
         ("stabiliser denoised ring", ring_elems),
         ("stabiliser saved vectors", saved_vectors),
         ("stabiliser saved confidence", saved_confidence),
+        ("stabiliser refined vectors", mv_words),
+        ("stabiliser block weights", conf_words),
         ("stabiliser output", frame_elems),
     ]
 }
 
-/// Manages the `2R + 1` denoised-frame ring and saved composed flow fields for FIR stabilisation.
+/// Manages the `2R + 1` denoised-frame ring and saved flow fields for MDegrain stabilisation.
 pub(crate) struct Stabiliser {
-    geom: StabiliseFirGeometry,
+    geom: StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
     temporal_radius: u32,
@@ -45,17 +47,19 @@ pub(crate) struct Stabiliser {
     frames: GpuBuffer,
     vectors: GpuBuffer,
     confidence: GpuBuffer,
+    refined_mv: GpuBuffer,
+    block_weights: GpuBuffer,
     neighbour_slots: GpuBuffer,
     outputs: [GpuBuffer; 2],
     next_output_slot: usize,
-    saved_sigma: Vec<f32>,
     saved_neighbour_frames: Vec<Vec<Option<u32>>>,
     ready_frames: VecDeque<u32>,
     resident_range: Option<(u32, u32)>,
 }
 
 impl Stabiliser {
-    /// Allocates the `2R + 1` denoised ring, saved motion/confidence rings, and ping-pong outputs.
+    /// Allocates the `2R + 1` denoised ring, saved motion/confidence rings, scratch buffers, and
+    /// ping-pong outputs.
     #[expect(
         clippy::too_many_arguments,
         reason = "takes GPU client, stabilisation strength/smoothing, plane geometry, and motion grid"
@@ -75,7 +79,7 @@ impl Stabiliser {
         let mv_stride = grid.mv_stride();
         let conf_stride = grid.conf_stride();
 
-        let geom = StabiliseFirGeometry {
+        let geom = StabiliseGeometry {
             width,
             height,
             channels,
@@ -96,6 +100,8 @@ impl Stabiliser {
         let frames = client.alloc((u64::from(ring_frames) * frame_bytes).max(WORD_BYTES))?;
         let vectors = client.alloc((u64::from(ring_frames) * mv_set_bytes).max(WORD_BYTES))?;
         let confidence = client.alloc((u64::from(ring_frames) * conf_set_bytes).max(WORD_BYTES))?;
+        let refined_mv = client.alloc(mv_set_bytes.max(WORD_BYTES))?;
+        let block_weights = client.alloc(conf_set_bytes.max(WORD_BYTES))?;
         let neighbour_slots = client.alloc(slots_bytes)?;
         let output_0 = client.alloc(frame_bytes.max(WORD_BYTES))?;
         let output_1 = client.alloc(frame_bytes.max(WORD_BYTES))?;
@@ -111,18 +117,19 @@ impl Stabiliser {
             frames,
             vectors,
             confidence,
+            refined_mv,
+            block_weights,
             neighbour_slots,
             outputs: [output_0, output_1],
             next_output_slot: 0,
-            saved_sigma: vec![0.0_f32; ring_frames as usize],
             saved_neighbour_frames: vec![vec![None; neighbours as usize]; ring_frames as usize],
             ready_frames: VecDeque::with_capacity(ring_frames as usize),
             resident_range: None,
         })
     }
 
-    /// Saves the centre frame's composed sub-pixel flow fields, confidence planes, deduplicated
-    /// in-radius neighbour stream frame IDs, and noise sigma into `stream_frame % ring_frames`.
+    /// Saves the centre frame's composed sub-pixel flow fields, confidence planes, and deduplicated
+    /// in-radius neighbour stream frame IDs into `stream_frame % ring_frames`.
     pub(crate) fn save_fields(
         &mut self,
         client: &GpuClient,
@@ -130,10 +137,8 @@ impl Stabiliser {
         subpixel_mv: &GpuBuffer,
         confidence: &GpuBuffer,
         neighbour_frames: &[u32],
-        sigma_est: f32,
     ) -> Result<(), GpuError> {
         let slot = (stream_frame % self.geom.ring_frames) as usize;
-        self.saved_sigma[slot] = sigma_est;
 
         let entry = &mut self.saved_neighbour_frames[slot];
         entry.fill(None);
@@ -220,7 +225,7 @@ impl Stabiliser {
         self.ready_frames.len()
     }
 
-    /// Runs the symmetric multi-frame FIR kernel for the oldest queued frame and returns its
+    /// Runs the two-pass MDegrain temporal stabiliser for the oldest queued frame and returns its
     /// stream frame ID and output buffer.
     pub(crate) fn stabilise_next(
         &mut self,
@@ -272,6 +277,18 @@ impl Stabiliser {
             self.confidence.range(0, WORD_BYTES)
         };
 
+        let refined_mv_range = if self.geom.neighbours > 0 {
+            self.refined_mv.range(0, self.mv_set_bytes)
+        } else {
+            self.refined_mv.range(0, WORD_BYTES)
+        };
+
+        let weights_range = if self.geom.neighbours > 0 {
+            self.block_weights.range(0, self.conf_set_bytes)
+        } else {
+            self.block_weights.range(0, WORD_BYTES)
+        };
+
         let slots_range = if self.geom.neighbours > 0 {
             self.neighbour_slots
                 .range(0, u64::from(self.geom.neighbours) * WORD_BYTES)
@@ -279,20 +296,19 @@ impl Stabiliser {
             self.neighbour_slots.range(0, WORD_BYTES)
         };
 
-        let sigma_est = self.saved_sigma[slot_usize];
-
-        launch_stabilise_fir(
+        launch_stabilise(
             client,
             &self.geom,
             self.preset,
             self.smoothing,
-            sigma_est,
             centre_slot,
-            StabiliseFirBindings {
+            StabiliseBindings {
                 frames: self.frames.whole(),
                 subpixel_mv: mv_range,
                 confidence: conf_range,
                 neighbour_slots: slots_range,
+                refined_mv: refined_mv_range,
+                block_weights: weights_range,
                 output: self.outputs[out_slot].whole(),
             },
         )?;
@@ -305,7 +321,6 @@ impl Stabiliser {
         self.ready_frames.clear();
         self.resident_range = None;
         self.next_output_slot = 0;
-        self.saved_sigma.fill(0.0);
         for entry in &mut self.saved_neighbour_frames {
             entry.fill(None);
         }

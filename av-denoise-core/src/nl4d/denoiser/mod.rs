@@ -75,8 +75,8 @@ enum StreamStart {
 
 /// Post-denoising temporal stage for a pass running at stabilised `+R` latency.
 pub(super) enum StabiliseStage {
-    /// Runs the full FIR temporal stabiliser with saved motion and confidence rings.
-    Fir(Box<Stabiliser>),
+    /// Runs the MDegrain temporal stabiliser with saved motion and confidence rings.
+    Active(Box<Stabiliser>),
     /// Delays unstabilised denoised frames by `+R` for lockstep with a stabilised sibling pass.
     Delay(DenoisedDelayRing),
     /// Delays stream frame ids by `+R` for a `guides_only` pass without GPU frame storage.
@@ -242,7 +242,7 @@ fn build_stabilise_stage(
             params.temporal_radius,
             motion_ctx,
         )?;
-        return Ok(Some(StabiliseStage::Fir(Box::new(state))));
+        return Ok(Some(StabiliseStage::Active(Box::new(state))));
     }
 
     if lockstep_stabilise {
@@ -698,7 +698,7 @@ impl Nl4dDenoiser {
         }
 
         match self.stabilise_stage.as_mut() {
-            Some(StabiliseStage::Fir(stabiliser)) => stabiliser.reset(),
+            Some(StabiliseStage::Active(stabiliser)) => stabiliser.reset(),
             Some(StabiliseStage::Delay(delay)) => delay.reset(),
             Some(StabiliseStage::GuidesDelay(queue)) => queue.clear(),
             None => {},
@@ -799,23 +799,6 @@ impl Nl4dDenoiser {
     #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn scene_mut(&mut self) -> Option<&mut SceneReading> {
         self.front.scene_mut()
-    }
-
-    /// Returns the normalized host-side noise sigma for the current pass's centre frame
-    /// without issuing any GPU readback.
-    pub(super) fn pass_stabilise_sigma(&self) -> f32 {
-        if let Some(pinned) = self.front.pinned_sigma() {
-            return pinned;
-        }
-
-        let Some((sigmas, _, _)) = self.front.scene().and_then(|scene| scene.last_reading()) else {
-            return 0.0;
-        };
-
-        match self.channels {
-            ChannelMode::Luma => sigmas[0],
-            ChannelMode::Chroma => sigmas[0].max(sigmas[1]),
-        }
     }
 
     /// The map the filter binds, which the front's scene reading predicts when active.

@@ -1,51 +1,88 @@
 use bytemuck::{Pod, Zeroable};
 
 use super::{StabilisePreset, StabilizeSmoothing};
-use crate::gpu::shader_index::NL4D_STABILISE_FIR;
+use crate::gpu::shader_index::{NL4D_STABILISE_BLEND, NL4D_STABILISE_WEIGHTS};
 use crate::gpu::{BufferRange, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::motion::spec_values;
 use crate::noise::check_bytes;
 
-/// Workgroup side for [NL4D_STABILISE_FIR].
-const FIR_TILE: u32 = 16;
+/// Workgroup side for [NL4D_STABILISE_WEIGHTS].
+const WEIGHTS_BLOCK: u32 = 8;
 
-const FIR_SLOTS: u32 = 5;
+/// Workgroup side for [NL4D_STABILISE_BLEND].
+const BLEND_TILE: u32 = 16;
+
+const WEIGHTS_SLOTS: u32 = 6;
+const BLEND_SLOTS: u32 = 5;
+const SPEC_COUNT: usize = 8;
 
 /// Maximum supported neighbour count (`2 * MAX_TEMPORAL_RADIUS`).
 pub(crate) const MAX_NEIGHBOURS: u32 = 16;
 
 const _: () = assert!(
-    NL4D_STABILISE_FIR.workgroup[0] == FIR_TILE && NL4D_STABILISE_FIR.workgroup[1] == FIR_TILE,
-    "nl4d_stabilise_fir runs a 16x16 workgroup"
+    NL4D_STABILISE_WEIGHTS.workgroup[0] == WEIGHTS_BLOCK
+        && NL4D_STABILISE_WEIGHTS.workgroup[1] == WEIGHTS_BLOCK
+        && NL4D_STABILISE_WEIGHTS.workgroup[2] == 1,
+    "nl4d_stabilise_weights runs an 8x8x1 workgroup"
 );
 const _: () = assert!(
-    NL4D_STABILISE_FIR.binding_slots() == FIR_SLOTS,
-    "nl4d_stabilise_fir binds five storage buffers"
+    NL4D_STABILISE_WEIGHTS.binding_slots() == WEIGHTS_SLOTS,
+    "nl4d_stabilise_weights binds six storage buffers"
 );
 const _: () = assert!(
-    NL4D_STABILISE_FIR.push_bytes as usize == std::mem::size_of::<StabiliseFirPush>(),
-    "StabiliseFirPush byte layout must match compiled shader"
+    NL4D_STABILISE_WEIGHTS.spec_ids.len() == SPEC_COUNT,
+    "nl4d_stabilise_weights retains all eight spec constants"
 );
 const _: () = assert!(
-    !NL4D_STABILISE_FIR.needs_f16,
-    "nl4d_stabilise_fir must not require f16 support"
+    NL4D_STABILISE_WEIGHTS.push_bytes as usize == std::mem::size_of::<StabiliseWeightsPush>(),
+    "StabiliseWeightsPush byte layout must match compiled shader"
+);
+const _: () = assert!(
+    !NL4D_STABILISE_WEIGHTS.needs_f16,
+    "nl4d_stabilise_weights must not require f16 support"
+);
+
+const _: () = assert!(
+    NL4D_STABILISE_BLEND.workgroup[0] == BLEND_TILE
+        && NL4D_STABILISE_BLEND.workgroup[1] == BLEND_TILE
+        && NL4D_STABILISE_BLEND.workgroup[2] == 1,
+    "nl4d_stabilise_blend runs a 16x16x1 workgroup"
+);
+const _: () = assert!(
+    NL4D_STABILISE_BLEND.binding_slots() == BLEND_SLOTS,
+    "nl4d_stabilise_blend binds five storage buffers"
+);
+const _: () = assert!(
+    NL4D_STABILISE_BLEND.spec_ids.len() == SPEC_COUNT,
+    "nl4d_stabilise_blend retains all eight spec constants"
+);
+const _: () = assert!(
+    NL4D_STABILISE_BLEND.push_bytes as usize == std::mem::size_of::<StabiliseBlendPush>(),
+    "StabiliseBlendPush byte layout must match compiled shader"
+);
+const _: () = assert!(
+    !NL4D_STABILISE_BLEND.needs_f16,
+    "nl4d_stabilise_blend must not require f16 support"
 );
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
-struct StabiliseFirPush {
+struct StabiliseWeightsPush {
     centre_slot: u32,
-    max_blend: f32,
-    detail_min_weight: f32,
     th_mad: f32,
+    max_blend: f32,
     conf_floor: f32,
-    w_pixel_hi_ratio: f32,
-    conf_full_weight: f32,
 }
 
-/// Plane, block grid, and ring geometry for [launch_stabilise_fir].
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct StabiliseBlendPush {
+    centre_slot: u32,
+}
+
+/// Plane, block grid, and ring geometry for temporal stabilisation passes.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub(crate) struct StabiliseFirGeometry {
+pub(crate) struct StabiliseGeometry {
     pub width: u32,
     pub height: u32,
     pub channels: u32,
@@ -57,13 +94,42 @@ pub(crate) struct StabiliseFirGeometry {
     pub ring_frames: u32,
 }
 
-/// Buffer bindings for [launch_stabilise_fir].
-pub(crate) struct StabiliseFirBindings<'a> {
+/// Buffer bindings for [launch_stabilise_weights].
+pub(crate) struct StabiliseWeightsBindings<'a> {
     pub frames: BufferRange<'a>,
     pub subpixel_mv: BufferRange<'a>,
     pub confidence: BufferRange<'a>,
     pub neighbour_slots: BufferRange<'a>,
+    pub refined_mv: BufferRange<'a>,
+    pub block_weights: BufferRange<'a>,
+}
+
+/// Buffer bindings for [launch_stabilise_blend].
+pub(crate) struct StabiliseBlendBindings<'a> {
+    pub frames: BufferRange<'a>,
+    pub refined_mv: BufferRange<'a>,
+    pub block_weights: BufferRange<'a>,
+    pub neighbour_slots: BufferRange<'a>,
     pub output: BufferRange<'a>,
+}
+
+/// Buffer bindings for combined [launch_stabilise].
+pub(crate) struct StabiliseBindings<'a> {
+    pub frames: BufferRange<'a>,
+    pub subpixel_mv: BufferRange<'a>,
+    pub confidence: BufferRange<'a>,
+    pub neighbour_slots: BufferRange<'a>,
+    pub refined_mv: BufferRange<'a>,
+    pub block_weights: BufferRange<'a>,
+    pub output: BufferRange<'a>,
+}
+
+struct CommonBufferBytes {
+    frame_bytes: u64,
+    ring_bytes: u64,
+    mv_bytes: u64,
+    conf_bytes: u64,
+    slots_bytes: u64,
 }
 
 fn check_at_least(kernel: &KernelEntry, what: &'static str, value: u32, least: u32) -> Result<(), GpuError> {
@@ -79,17 +145,11 @@ fn check_at_least(kernel: &KernelEntry, what: &'static str, value: u32, least: u
     })
 }
 
-/// Dispatches [NL4D_STABILISE_FIR] to apply symmetric multi-frame Flow-FIR temporal stabilisation.
-pub(crate) fn launch_stabilise_fir(
-    client: &GpuClient,
-    geom: &StabiliseFirGeometry,
-    preset: StabilisePreset,
-    smoothing: StabilizeSmoothing,
-    sigma_est: f32,
+fn validate_common_geometry(
+    kernel: &KernelEntry,
+    geom: &StabiliseGeometry,
     centre_slot: u32,
-    bindings: StabiliseFirBindings<'_>,
-) -> Result<(), GpuError> {
-    let kernel = &NL4D_STABILISE_FIR;
+) -> Result<CommonBufferBytes, GpuError> {
     check_channels(kernel, geom.channels)?;
     check_at_least(kernel, "frame width", geom.width, 1)?;
     check_at_least(kernel, "frame height", geom.height, 1)?;
@@ -117,53 +177,52 @@ pub(crate) fn launch_stabilise_fir(
 
     let frame_bytes = u64::from(geom.width) * u64::from(geom.height) * u64::from(geom.channels) * WORD_BYTES;
     let ring_bytes = u64::from(geom.ring_frames) * frame_bytes;
-    check_bytes(kernel.name, "frames ring bytes", ring_bytes, bindings.frames)?;
-    check_bytes(kernel.name, "output bytes", frame_bytes, bindings.output)?;
 
-    if geom.neighbours > 0 {
-        let blocks = u64::from(geom.blocks_x) * u64::from(geom.blocks_y);
-        let min_mv_stride = blocks * 2;
-        if u64::from(geom.mv_stride) < min_mv_stride {
-            return Err(GpuError::LaunchMismatch {
-                name: kernel.name,
-                what: "mv_stride",
-                expected: min_mv_stride as usize,
-                got: geom.mv_stride as usize,
-            });
-        }
-
-        if u64::from(geom.conf_stride) < blocks {
-            return Err(GpuError::LaunchMismatch {
-                name: kernel.name,
-                what: "conf_stride",
-                expected: blocks as usize,
-                got: geom.conf_stride as usize,
-            });
-        }
-
-        let mv_bytes = u64::from(geom.neighbours) * u64::from(geom.mv_stride) * WORD_BYTES;
-        let conf_bytes = u64::from(geom.neighbours) * u64::from(geom.conf_stride) * WORD_BYTES;
-        let slots_bytes = u64::from(geom.neighbours) * WORD_BYTES;
-        check_bytes(kernel.name, "subpixel_mv bytes", mv_bytes, bindings.subpixel_mv)?;
-        check_bytes(kernel.name, "confidence bytes", conf_bytes, bindings.confidence)?;
-        check_bytes(
-            kernel.name,
-            "neighbour_slots bytes",
-            slots_bytes,
-            bindings.neighbour_slots,
-        )?;
-    } else {
-        check_bytes(kernel.name, "subpixel_mv bytes", WORD_BYTES, bindings.subpixel_mv)?;
-        check_bytes(kernel.name, "confidence bytes", WORD_BYTES, bindings.confidence)?;
-        check_bytes(
-            kernel.name,
-            "neighbour_slots bytes",
-            WORD_BYTES,
-            bindings.neighbour_slots,
-        )?;
+    if geom.neighbours == 0 {
+        return Ok(CommonBufferBytes {
+            frame_bytes,
+            ring_bytes,
+            mv_bytes: WORD_BYTES,
+            conf_bytes: WORD_BYTES,
+            slots_bytes: WORD_BYTES,
+        });
     }
 
-    let spec = spec_values(
+    let blocks = u64::from(geom.blocks_x) * u64::from(geom.blocks_y);
+    let min_mv_stride = blocks * 2;
+    if u64::from(geom.mv_stride) < min_mv_stride {
+        return Err(GpuError::LaunchMismatch {
+            name: kernel.name,
+            what: "mv_stride",
+            expected: min_mv_stride as usize,
+            got: geom.mv_stride as usize,
+        });
+    }
+
+    if u64::from(geom.conf_stride) < blocks {
+        return Err(GpuError::LaunchMismatch {
+            name: kernel.name,
+            what: "conf_stride",
+            expected: blocks as usize,
+            got: geom.conf_stride as usize,
+        });
+    }
+
+    let mv_bytes = u64::from(geom.neighbours) * u64::from(geom.mv_stride) * WORD_BYTES;
+    let conf_bytes = u64::from(geom.neighbours) * u64::from(geom.conf_stride) * WORD_BYTES;
+    let slots_bytes = u64::from(geom.neighbours) * WORD_BYTES;
+
+    Ok(CommonBufferBytes {
+        frame_bytes,
+        ring_bytes,
+        mv_bytes,
+        conf_bytes,
+        slots_bytes,
+    })
+}
+
+fn stabilise_spec_values(kernel: &KernelEntry, geom: &StabiliseGeometry) -> Vec<u32> {
+    spec_values(
         kernel,
         &[
             geom.width,
@@ -175,22 +234,133 @@ pub(crate) fn launch_stabilise_fir(
             geom.mv_stride,
             geom.conf_stride,
         ],
-    );
-    let resolved = preset.resolve(smoothing, sigma_est);
-    let push = StabiliseFirPush {
+    )
+}
+
+/// Dispatches [NL4D_STABILISE_WEIGHTS] to refine sub-pixel vectors and compute block weights.
+pub(crate) fn launch_stabilise_weights(
+    client: &GpuClient,
+    geom: &StabiliseGeometry,
+    preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
+    centre_slot: u32,
+    bindings: StabiliseWeightsBindings<'_>,
+) -> Result<(), GpuError> {
+    let kernel = &NL4D_STABILISE_WEIGHTS;
+    let sizes = validate_common_geometry(kernel, geom, centre_slot)?;
+
+    check_bytes(
+        kernel.name,
+        "frames ring bytes",
+        sizes.ring_bytes,
+        bindings.frames,
+    )?;
+    check_bytes(
+        kernel.name,
+        "subpixel_mv bytes",
+        sizes.mv_bytes,
+        bindings.subpixel_mv,
+    )?;
+    check_bytes(
+        kernel.name,
+        "confidence bytes",
+        sizes.conf_bytes,
+        bindings.confidence,
+    )?;
+    check_bytes(
+        kernel.name,
+        "neighbour_slots bytes",
+        sizes.slots_bytes,
+        bindings.neighbour_slots,
+    )?;
+    check_bytes(
+        kernel.name,
+        "refined_mv bytes",
+        sizes.mv_bytes,
+        bindings.refined_mv,
+    )?;
+    check_bytes(
+        kernel.name,
+        "block_weights bytes",
+        sizes.conf_bytes,
+        bindings.block_weights,
+    )?;
+
+    let spec = stabilise_spec_values(kernel, geom);
+    let resolved = preset.resolve(smoothing);
+    let push = StabiliseWeightsPush {
         centre_slot,
-        max_blend: resolved.max_blend,
-        detail_min_weight: resolved.detail_min_weight,
         th_mad: resolved.th_mad,
+        max_blend: resolved.max_blend,
         conf_floor: resolved.conf_floor,
-        w_pixel_hi_ratio: resolved.w_pixel_hi_ratio,
-        conf_full_weight: resolved.conf_full_weight,
     };
-    let groups = [geom.width.div_ceil(FIR_TILE), geom.height.div_ceil(FIR_TILE), 1];
+    let groups = [geom.blocks_x, geom.blocks_y, 1];
     let binding_slice = [
         bindings.frames,
         bindings.subpixel_mv,
         bindings.confidence,
+        bindings.neighbour_slots,
+        bindings.refined_mv,
+        bindings.block_weights,
+    ];
+    let launch = Launch {
+        kernel,
+        spec: &spec,
+        push: bytemuck::bytes_of(&push),
+        bindings: &binding_slice,
+        groups,
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Dispatches [NL4D_STABILISE_BLEND] to reconstruct stabilised pixels via overlap-add.
+pub(crate) fn launch_stabilise_blend(
+    client: &GpuClient,
+    geom: &StabiliseGeometry,
+    centre_slot: u32,
+    bindings: StabiliseBlendBindings<'_>,
+) -> Result<(), GpuError> {
+    let kernel = &NL4D_STABILISE_BLEND;
+    let sizes = validate_common_geometry(kernel, geom, centre_slot)?;
+
+    check_bytes(
+        kernel.name,
+        "frames ring bytes",
+        sizes.ring_bytes,
+        bindings.frames,
+    )?;
+    check_bytes(
+        kernel.name,
+        "refined_mv bytes",
+        sizes.mv_bytes,
+        bindings.refined_mv,
+    )?;
+    check_bytes(
+        kernel.name,
+        "block_weights bytes",
+        sizes.conf_bytes,
+        bindings.block_weights,
+    )?;
+    check_bytes(
+        kernel.name,
+        "neighbour_slots bytes",
+        sizes.slots_bytes,
+        bindings.neighbour_slots,
+    )?;
+    check_bytes(kernel.name, "output bytes", sizes.frame_bytes, bindings.output)?;
+
+    let spec = stabilise_spec_values(kernel, geom);
+    let push = StabiliseBlendPush { centre_slot };
+    let groups = [
+        geom.width.div_ceil(BLEND_TILE),
+        geom.height.div_ceil(BLEND_TILE),
+        1,
+    ];
+    let binding_slice = [
+        bindings.frames,
+        bindings.refined_mv,
+        bindings.block_weights,
         bindings.neighbour_slots,
         bindings.output,
     ];
@@ -203,4 +373,43 @@ pub(crate) fn launch_stabilise_fir(
     };
 
     client.dispatch(&launch)
+}
+
+/// Dispatches [NL4D_STABILISE_WEIGHTS] followed by [NL4D_STABILISE_BLEND].
+pub(crate) fn launch_stabilise(
+    client: &GpuClient,
+    geom: &StabiliseGeometry,
+    preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
+    centre_slot: u32,
+    bindings: StabiliseBindings<'_>,
+) -> Result<(), GpuError> {
+    launch_stabilise_weights(
+        client,
+        geom,
+        preset,
+        smoothing,
+        centre_slot,
+        StabiliseWeightsBindings {
+            frames: bindings.frames,
+            subpixel_mv: bindings.subpixel_mv,
+            confidence: bindings.confidence,
+            neighbour_slots: bindings.neighbour_slots,
+            refined_mv: bindings.refined_mv,
+            block_weights: bindings.block_weights,
+        },
+    )?;
+
+    launch_stabilise_blend(
+        client,
+        geom,
+        centre_slot,
+        StabiliseBlendBindings {
+            frames: bindings.frames,
+            refined_mv: bindings.refined_mv,
+            block_weights: bindings.block_weights,
+            neighbour_slots: bindings.neighbour_slots,
+            output: bindings.output,
+        },
+    )
 }

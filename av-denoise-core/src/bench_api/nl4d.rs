@@ -12,7 +12,15 @@ use crate::grain::kernels::{
 };
 use crate::grain::persistence::{PersistPlan, ProjectFrame, run_grain_project};
 pub use crate::grain::persistence::{persist_blocks, run_grain_persist, run_grain_persist_reduce};
-use crate::nl4d::stabilise::kernels::{StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
+use crate::nl4d::stabilise::kernels::{
+    StabiliseBindings,
+    StabiliseBlendBindings,
+    StabiliseGeometry,
+    StabiliseWeightsBindings,
+    launch_stabilise,
+    launch_stabilise_blend,
+    launch_stabilise_weights,
+};
 use crate::nl4d::{StabilizeSmoothing, StabilizeStrength};
 
 /// The plane a benched grain kernel runs on.
@@ -182,7 +190,7 @@ pub fn project(
     )
 }
 
-/// The plane a benched FIR stabiliser kernel runs on.
+/// The plane a benched temporal stabiliser kernel runs on.
 #[derive(Debug, Clone, Copy)]
 pub struct StabiliseBenchPlane {
     /// The plane width in pixels.
@@ -199,7 +207,24 @@ pub struct StabiliseBenchPlane {
     pub temporal_radius: u32,
 }
 
-/// The buffers a benched FIR stabiliser kernel reads and writes.
+impl StabiliseBenchPlane {
+    fn geometry(&self) -> StabiliseGeometry {
+        let blocks = self.blocks_x * self.blocks_y;
+        StabiliseGeometry {
+            width: self.width,
+            height: self.height,
+            channels: self.channels,
+            blocks_x: self.blocks_x,
+            blocks_y: self.blocks_y,
+            neighbours: 2 * self.temporal_radius,
+            mv_stride: blocks * 2,
+            conf_stride: blocks,
+            ring_frames: 2 * self.temporal_radius + 1,
+        }
+    }
+}
+
+/// The buffers a benched temporal stabiliser kernel reads and writes.
 pub struct StabiliseBenchBuffers<'a> {
     /// Denoised frame ring holding `2 * temporal_radius + 1` frames.
     pub frames: &'a GpuBuffer,
@@ -209,48 +234,73 @@ pub struct StabiliseBenchBuffers<'a> {
     pub confidence: &'a GpuBuffer,
     /// Ring slot indices for each neighbour (`2 * temporal_radius` words).
     pub neighbour_slots: &'a GpuBuffer,
+    /// Refined sub-pixel motion fields written by Pass 1 and read by Pass 2.
+    pub refined_mv: &'a GpuBuffer,
+    /// Normalized block weights written by Pass 1 and read by Pass 2.
+    pub block_weights: &'a GpuBuffer,
     /// Stabilised output plane.
     pub output: &'a GpuBuffer,
 }
 
-/// Dispatches the single-pass symmetric multi-frame FIR temporal stabiliser kernel for benchmarking.
-pub fn stabilise_fir(
+/// Dispatches Pass 1 (`nl4d_stabilise_weights`) for benchmarking.
+pub fn stabilise_weights(
     client: &GpuClient,
     plane: &StabiliseBenchPlane,
     strength: StabilizeStrength,
     smoothing: StabilizeSmoothing,
     buffers: &StabiliseBenchBuffers<'_>,
 ) -> Result<(), GpuError> {
-    let blocks = plane.blocks_x * plane.blocks_y;
-    let neighbours = 2 * plane.temporal_radius;
-    let ring_frames = 2 * plane.temporal_radius + 1;
-    let geom = StabiliseFirGeometry {
-        width: plane.width,
-        height: plane.height,
-        channels: plane.channels,
-        blocks_x: plane.blocks_x,
-        blocks_y: plane.blocks_y,
-        neighbours,
-        mv_stride: blocks * 2,
-        conf_stride: blocks,
-        ring_frames,
-    };
+    let geom = plane.geometry();
     let preset = strength.preset();
-    let bindings = StabiliseFirBindings {
+    let bindings = StabiliseWeightsBindings {
         frames: buffers.frames.whole(),
         subpixel_mv: buffers.subpixel_mv.whole(),
         confidence: buffers.confidence.whole(),
         neighbour_slots: buffers.neighbour_slots.whole(),
+        refined_mv: buffers.refined_mv.whole(),
+        block_weights: buffers.block_weights.whole(),
+    };
+
+    launch_stabilise_weights(client, &geom, preset, smoothing, plane.temporal_radius, bindings)
+}
+
+/// Dispatches Pass 2 (`nl4d_stabilise_blend`) for benchmarking.
+pub fn stabilise_blend(
+    client: &GpuClient,
+    plane: &StabiliseBenchPlane,
+    buffers: &StabiliseBenchBuffers<'_>,
+) -> Result<(), GpuError> {
+    let geom = plane.geometry();
+    let bindings = StabiliseBlendBindings {
+        frames: buffers.frames.whole(),
+        refined_mv: buffers.refined_mv.whole(),
+        block_weights: buffers.block_weights.whole(),
+        neighbour_slots: buffers.neighbour_slots.whole(),
         output: buffers.output.whole(),
     };
 
-    launch_stabilise_fir(
-        client,
-        &geom,
-        preset,
-        smoothing,
-        6.0 / 255.0,
-        plane.temporal_radius,
-        bindings,
-    )
+    launch_stabilise_blend(client, &geom, plane.temporal_radius, bindings)
+}
+
+/// Dispatches both MDegrain temporal stabiliser passes (`weights` + `blend`) for benchmarking.
+pub fn stabilise(
+    client: &GpuClient,
+    plane: &StabiliseBenchPlane,
+    strength: StabilizeStrength,
+    smoothing: StabilizeSmoothing,
+    buffers: &StabiliseBenchBuffers<'_>,
+) -> Result<(), GpuError> {
+    let geom = plane.geometry();
+    let preset = strength.preset();
+    let bindings = StabiliseBindings {
+        frames: buffers.frames.whole(),
+        subpixel_mv: buffers.subpixel_mv.whole(),
+        confidence: buffers.confidence.whole(),
+        neighbour_slots: buffers.neighbour_slots.whole(),
+        refined_mv: buffers.refined_mv.whole(),
+        block_weights: buffers.block_weights.whole(),
+        output: buffers.output.whole(),
+    };
+
+    launch_stabilise(client, &geom, preset, smoothing, plane.temporal_radius, bindings)
 }

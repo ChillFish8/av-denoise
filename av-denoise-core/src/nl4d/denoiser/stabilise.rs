@@ -24,35 +24,35 @@ impl Nl4dDenoiser {
         let client = self.front.client().clone();
 
         match self.stabilise_stage.as_mut() {
-            Some(StabiliseStage::Fir(stabiliser)) => {
+            Some(StabiliseStage::Active(stabiliser)) => {
                 stabiliser.push_denoised(&client, stream_frame, &frame)?;
             },
             Some(StabiliseStage::Delay(delay)) => {
                 delay.push(&client, stream_frame, &frame)?;
             },
             Some(StabiliseStage::GuidesDelay(_)) | None => {
-                unreachable!("stabilised latency allocates Fir or Delay on real passes")
+                unreachable!("stabilised latency allocates Active or Delay on real passes")
             },
         }
 
         Ok(())
     }
 
-    /// Runs a priming pass during context ingestion and populates the FIR stabiliser ring
+    /// Runs a priming pass during context ingestion and populates the temporal stabiliser ring
     /// without measuring grain or queueing an emission.
     pub(crate) fn prime_stabiliser_pass(&mut self) -> Result<(), anyhow::Error> {
         let Some(region) = self.submit_passes()? else {
             return Ok(());
         };
 
-        if matches!(self.stabilise_stage, Some(StabiliseStage::Fir(_))) {
+        if matches!(self.stabilise_stage, Some(StabiliseStage::Active(_))) {
             let stream_frame = self.front.slot_frame(region.slot);
             let client = self.front.client().clone();
             let (buffer, _) = timed(&client, self, move |denoiser| {
                 denoiser.normalise_region(region.slot)
             })?;
-            let Some(StabiliseStage::Fir(stabiliser)) = self.stabilise_stage.as_mut() else {
-                unreachable!("FIR stabiliser checked above");
+            let Some(StabiliseStage::Active(stabiliser)) = self.stabilise_stage.as_mut() else {
+                unreachable!("active stabiliser checked above");
             };
             stabiliser.push_priming_denoised(&client, stream_frame, &buffer)?;
         }
@@ -63,7 +63,7 @@ impl Nl4dDenoiser {
     /// Whether the oldest queued stabilised frame has all future neighbours resident.
     pub(crate) fn can_emit_stabilised(&self) -> bool {
         match self.stabilise_stage.as_ref() {
-            Some(StabiliseStage::Fir(stabiliser)) => stabiliser.can_emit(),
+            Some(StabiliseStage::Active(stabiliser)) => stabiliser.can_emit(),
             Some(StabiliseStage::Delay(delay)) => delay.can_emit(),
             Some(StabiliseStage::GuidesDelay(delay)) => delay.len() > self.temporal_radius as usize,
             None => false,
@@ -73,7 +73,7 @@ impl Nl4dDenoiser {
     /// Number of denoised frames currently queued in the stabiliser ring or delay queue.
     pub(crate) fn stabiliser_pending_len(&self) -> usize {
         match self.stabilise_stage.as_ref() {
-            Some(StabiliseStage::Fir(stabiliser)) => stabiliser.pending_len(),
+            Some(StabiliseStage::Active(stabiliser)) => stabiliser.pending_len(),
             Some(StabiliseStage::Delay(delay)) => delay.pending_len(),
             Some(StabiliseStage::GuidesDelay(delay)) => delay.len(),
             None => 0,
@@ -93,12 +93,12 @@ impl Nl4dDenoiser {
                     .map(|(frame_id, buffer)| (frame_id, Some(buffer)));
                 Ok(next)
             },
-            Some(StabiliseStage::Fir(_)) => {
+            Some(StabiliseStage::Active(_)) => {
                 let client = self.front.client().clone();
                 let emit_client = client.clone();
                 let emitted = timed(&client, self, move |denoiser| {
-                    let Some(StabiliseStage::Fir(stabiliser)) = denoiser.stabilise_stage.as_mut() else {
-                        unreachable!("FIR stabiliser checked above");
+                    let Some(StabiliseStage::Active(stabiliser)) = denoiser.stabilise_stage.as_mut() else {
+                        unreachable!("active stabiliser checked above");
                     };
                     stabiliser.stabilise_next(&emit_client)
                 })?;

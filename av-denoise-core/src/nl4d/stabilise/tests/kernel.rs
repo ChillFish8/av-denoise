@@ -1,17 +1,18 @@
-use super::reference::{cpu_stabilise_fir, run_fir_gpu, synthetic_fir_ring};
-use crate::engine::align::StorageAlign;
+use super::reference::{assert_stabilise_gpu_cpu_parity, make_geom, run_stabilise_gpu, synthetic_ring};
 use crate::gpu::{GpuError, WORD_BYTES};
-use crate::motion::pass::grid::fine_motion_ctx;
 use crate::nl4d::stabilise::kernels::{
     MAX_NEIGHBOURS,
-    StabiliseFirBindings,
-    StabiliseFirGeometry,
-    launch_stabilise_fir,
+    StabiliseBindings,
+    StabiliseBlendBindings,
+    StabiliseWeightsBindings,
+    launch_stabilise,
+    launch_stabilise_blend,
+    launch_stabilise_weights,
 };
 use crate::nl4d::stabilise::{StabilizeSmoothing, StabilizeStrength};
 use crate::testing::test_gpu_client;
 
-fn build_mixed_fields(
+fn build_varied_fields(
     blocks_x: u32,
     blocks_y: u32,
     neighbours: u32,
@@ -19,26 +20,17 @@ fn build_mixed_fields(
     conf_stride: u32,
 ) -> (Vec<f32>, Vec<f32>) {
     let blocks = (blocks_x * blocks_y) as usize;
-    let mut subpixel_mv = vec![0.0_f32; neighbours as usize * mv_stride as usize];
-    let mut confidence = vec![0.0_f32; neighbours as usize * conf_stride as usize];
+    let mut subpixel_mv = vec![0.0_f32; (neighbours * mv_stride) as usize];
+    let mut confidence = vec![0.0_f32; (neighbours * conf_stride) as usize];
 
     for nb_k in 0..neighbours as usize {
         let mv_base = nb_k * mv_stride as usize;
         let conf_base = nb_k * conf_stride as usize;
-        let sign = if nb_k % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
-
         for block_idx in 0..blocks {
-            let tweak = ((block_idx % 5) as f32 - 2.0) * 0.125;
-            subpixel_mv[mv_base + block_idx * 2] = sign * (0.35 + tweak);
-            subpixel_mv[mv_base + block_idx * 2 + 1] = -sign * (0.25 + tweak * 0.5);
-            confidence[conf_base + block_idx] = match (block_idx + nb_k) % 6 {
-                0 => -1.0,
-                1 => -0.5,
-                2 => 0.15,
-                3 => 0.45,
-                4 => 0.75,
-                _ => 0.95,
-            };
+            let phase = (nb_k * 17 + block_idx * 13) as f32;
+            subpixel_mv[mv_base + block_idx * 2] = 0.65 * (phase * 0.21).sin();
+            subpixel_mv[mv_base + block_idx * 2 + 1] = 0.65 * (phase * 0.17).cos();
+            confidence[conf_base + block_idx] = -0.30 + 1.25 * ((nb_k + block_idx) % 7) as f32 / 6.0;
         }
     }
 
@@ -46,82 +38,34 @@ fn build_mixed_fields(
 }
 
 #[test]
-fn gpu_matches_cpu_reference_on_odd_dims_and_partial_edge_tiles() {
+fn gpu_matches_cpu_reference_on_odd_dims_and_tiny_planes() {
     let client = test_gpu_client();
-    let align = StorageAlign::from_gpu_client(&client);
-    let preset = StabilizeStrength::MEDIUM.preset();
-    let sigma_est = 2.0 / 255.0;
+    let cases = [(1_u32, 1_u32), (5, 7), (37, 29), (65, 51)];
 
-    for (width, height) in [(37_u32, 29_u32), (65_u32, 51_u32)] {
-        let grid = fine_motion_ctx(width, height, 0, align);
-        let neighbours = 4_u32;
-        let ring_frames = 5_u32;
-        let mv_stride = grid.mv_stride();
-        let conf_stride = grid.conf_stride();
-
-        let (subpixel_mv, confidence) =
-            build_mixed_fields(grid.blocks_x, grid.blocks_y, neighbours, mv_stride, conf_stride);
-        let neighbour_slots = [0_u32, 1, 3, 4];
-
-        for channels in [1_u32, 2_u32] {
-            let geom = StabiliseFirGeometry {
-                width,
-                height,
-                channels,
-                blocks_x: grid.blocks_x,
-                blocks_y: grid.blocks_y,
-                neighbours,
-                mv_stride,
-                conf_stride,
-                ring_frames,
-            };
-            let mut frames = synthetic_fir_ring(width, height, channels, ring_frames);
-            // Add a per-neighbour tile brightness shift so C0 fade reduction runs on partial edge tiles.
-            let frame_elems = (width * height * channels) as usize;
-            for (slot, shift) in [
-                (0_usize, -3.0 / 255.0),
-                (1, -2.5 / 255.0),
-                (3, 2.5 / 255.0),
-                (4, 3.0 / 255.0),
-            ] {
-                let start = slot * frame_elems;
-                for sample in &mut frames[start..start + frame_elems] {
-                    *sample = (*sample + shift).clamp(0.0, 1.0);
-                }
-            }
-
-            let expected = cpu_stabilise_fir(
-                &geom,
-                preset,
-                StabilizeSmoothing::OFF,
-                sigma_est,
-                2,
-                &frames,
-                &subpixel_mv,
-                &confidence,
-                &neighbour_slots,
+    for (width, height) in cases {
+        for channels in [1_u32, 2] {
+            let geom = make_geom(width, height, channels, 2);
+            let ring = synthetic_ring(width, height, channels, geom.ring_frames);
+            let (mv, conf) = build_varied_fields(
+                geom.blocks_x,
+                geom.blocks_y,
+                geom.neighbours,
+                geom.mv_stride,
+                geom.conf_stride,
             );
-            let actual = run_fir_gpu(
+            let slots = [0_u32, 1, 3, 4];
+
+            assert_stabilise_gpu_cpu_parity(
                 &client,
                 &geom,
-                preset,
+                StabilizeStrength::MEDIUM.preset(),
                 StabilizeSmoothing::OFF,
-                sigma_est,
                 2,
-                &frames,
-                &subpixel_mv,
-                &confidence,
-                &neighbour_slots,
-            );
-
-            let max_diff = expected
-                .iter()
-                .zip(actual.iter())
-                .map(|(exp, act)| (exp - act).abs())
-                .fold(0.0_f32, f32::max);
-            assert!(
-                max_diff < 1e-5,
-                "{width}x{height} c={channels} FIR odd-dim parity failed: max_abs_diff={max_diff}"
+                &ring,
+                &mv,
+                &conf,
+                &slots,
+                1e-5,
             );
         }
     }
@@ -130,547 +74,446 @@ fn gpu_matches_cpu_reference_on_odd_dims_and_partial_edge_tiles() {
 #[test]
 fn gpu_matches_cpu_reference_across_radii_r1_r2_r4_r8_and_mixed_slots() {
     let client = test_gpu_client();
-    let align = StorageAlign::from_gpu_client(&client);
-    let width = 32_u32;
-    let height = 24_u32;
-    let grid = fine_motion_ctx(width, height, 0, align);
-    let mv_stride = grid.mv_stride();
-    let conf_stride = grid.conf_stride();
-
-    let strengths = StabilizeStrength::ALL;
 
     for radius in [1_u32, 2, 4, 8] {
-        let neighbours = 2 * radius;
-        let ring_frames = 2 * radius + 1;
-        let centre_slot = radius;
-        let geom = StabiliseFirGeometry {
-            width,
-            height,
-            channels: 1,
-            blocks_x: grid.blocks_x,
-            blocks_y: grid.blocks_y,
-            neighbours,
-            mv_stride,
-            conf_stride,
-            ring_frames,
-        };
-        let frames = synthetic_fir_ring(width, height, 1, ring_frames);
-        let (subpixel_mv, confidence) =
-            build_mixed_fields(grid.blocks_x, grid.blocks_y, neighbours, mv_stride, conf_stride);
+        let geom = make_geom(35, 27, 1, radius);
+        let ring = synthetic_ring(geom.width, geom.height, geom.channels, geom.ring_frames);
+        let (mv, conf) = build_varied_fields(
+            geom.blocks_x,
+            geom.blocks_y,
+            geom.neighbours,
+            geom.mv_stride,
+            geom.conf_stride,
+        );
 
-        let full_slots: Vec<u32> = (0..ring_frames).filter(|&slot| slot != centre_slot).collect();
-        let mut sparse_slots = full_slots.clone();
-        for (idx, slot) in sparse_slots.iter_mut().enumerate() {
-            if idx % 3 == 0 {
-                *slot = u32::MAX;
-            }
-        }
+        let full_slots: Vec<u32> = (0..geom.ring_frames).filter(|&slot| slot != radius).collect();
+        let sparse_slots: Vec<u32> = full_slots
+            .iter()
+            .enumerate()
+            .map(|(idx, &slot)| if idx % 2 == 0 { slot } else { u32::MAX })
+            .collect();
 
-        for (strength_idx, strength) in strengths.iter().copied().enumerate() {
-            let preset = strength.preset();
-            let sigma_est = 1.5 / 255.0;
-            let slots = if strength_idx % 2 == 0 {
-                &full_slots
-            } else {
-                &sparse_slots
-            };
-
-            let expected = cpu_stabilise_fir(
-                &geom,
-                preset,
-                StabilizeSmoothing::OFF,
-                sigma_est,
-                centre_slot,
-                &frames,
-                &subpixel_mv,
-                &confidence,
-                slots,
-            );
-            let actual = run_fir_gpu(
+        for slots in [&full_slots, &sparse_slots] {
+            assert_stabilise_gpu_cpu_parity(
                 &client,
                 &geom,
-                preset,
+                StabilizeStrength::HIGH.preset(),
                 StabilizeSmoothing::OFF,
-                sigma_est,
-                centre_slot,
-                &frames,
-                &subpixel_mv,
-                &confidence,
+                radius,
+                &ring,
+                &mv,
+                &conf,
                 slots,
-            );
-
-            let max_diff = expected
-                .iter()
-                .zip(actual.iter())
-                .map(|(exp, act)| (exp - act).abs())
-                .fold(0.0_f32, f32::max);
-            assert!(
-                max_diff < 1e-5,
-                "R={radius} strength={strength:?} FIR parity failed: max_abs_diff={max_diff}"
+                1e-5,
             );
         }
+    }
+
+    let geom = make_geom(32, 24, 2, 2);
+    let ring = synthetic_ring(geom.width, geom.height, geom.channels, geom.ring_frames);
+    let (mv, conf) = build_varied_fields(
+        geom.blocks_x,
+        geom.blocks_y,
+        geom.neighbours,
+        geom.mv_stride,
+        geom.conf_stride,
+    );
+    let slots = [0_u32, 1, 3, 4];
+
+    for strength in StabilizeStrength::ALL {
+        assert_stabilise_gpu_cpu_parity(
+            &client,
+            &geom,
+            strength.preset(),
+            StabilizeSmoothing::OFF,
+            2,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+            1e-5,
+        );
     }
 }
 
 #[test]
 fn all_inactive_neighbour_slots_passthrough_bit_exact() {
     let client = test_gpu_client();
-    let align = StorageAlign::from_gpu_client(&client);
-    let width = 32_u32;
-    let height = 24_u32;
-    let grid = fine_motion_ctx(width, height, 0, align);
-    let neighbours = 4_u32;
-    let ring_frames = 5_u32;
-    let mv_stride = grid.mv_stride();
-    let conf_stride = grid.conf_stride();
-    let (subpixel_mv, confidence) =
-        build_mixed_fields(grid.blocks_x, grid.blocks_y, neighbours, mv_stride, conf_stride);
-    let inactive_slots = [u32::MAX; 4];
-    let preset = StabilizeStrength::VERY_HIGH.preset();
-    let sigma_est = 3.0 / 255.0;
+    let geom = make_geom(29, 23, 2, 2);
+    let ring = synthetic_ring(geom.width, geom.height, geom.channels, geom.ring_frames);
+    let (mv, conf) = build_varied_fields(
+        geom.blocks_x,
+        geom.blocks_y,
+        geom.neighbours,
+        geom.mv_stride,
+        geom.conf_stride,
+    );
+    let inactive_slots = vec![u32::MAX; geom.neighbours as usize];
+    let centre_slot = 2_u32;
 
-    for channels in [1_u32, 2_u32] {
-        let geom = StabiliseFirGeometry {
-            width,
-            height,
-            channels,
-            blocks_x: grid.blocks_x,
-            blocks_y: grid.blocks_y,
-            neighbours,
-            mv_stride,
-            conf_stride,
-            ring_frames,
-        };
-        let frames = synthetic_fir_ring(width, height, channels, ring_frames);
-        let centre_slot = 2_u32;
-        let frame_elems = (width * height * channels) as usize;
-        let centre_expected =
-            &frames[centre_slot as usize * frame_elems..(centre_slot as usize + 1) * frame_elems];
+    let gpu = run_stabilise_gpu(
+        &client,
+        &geom,
+        StabilizeStrength::VERY_HIGH.preset(),
+        StabilizeSmoothing::OFF,
+        centre_slot,
+        &ring,
+        &mv,
+        &conf,
+        &inactive_slots,
+    );
 
-        let actual = run_fir_gpu(
-            &client,
-            &geom,
-            preset,
-            StabilizeSmoothing::OFF,
-            sigma_est,
-            centre_slot,
-            &frames,
-            &subpixel_mv,
-            &confidence,
-            &inactive_slots,
-        );
+    let frame_elems = (geom.width * geom.height * geom.channels) as usize;
+    let centre_start = centre_slot as usize * frame_elems;
+    let expected = &ring[centre_start..centre_start + frame_elems];
 
-        for (idx, (&act, &exp)) in actual.iter().zip(centre_expected.iter()).enumerate() {
-            assert_eq!(
-                act.to_bits(),
-                exp.to_bits(),
-                "c={channels} inactive passthrough differed at elem {idx}: got {act}, expected {exp}"
-            );
-        }
-    }
+    assert_eq!(
+        gpu.output, expected,
+        "all-inactive neighbour slots must passthrough centre bit-identically"
+    );
+    assert!(
+        gpu.refined_mv.iter().all(|&value| value == 0.0),
+        "all-inactive neighbour slots must zero refined_mv"
+    );
+    assert!(
+        gpu.block_weights.iter().all(|&weight| weight == 0.0),
+        "all-inactive neighbour slots must zero block_weights"
+    );
 }
 
 #[test]
-fn integer_fast_path_and_catmull_rom_subpixel_match_cpu() {
+fn frac_fast_path_preserves_checkerboard_and_catmull_rom_anti_rings_step_edge() {
     let client = test_gpu_client();
-    let align = StorageAlign::from_gpu_client(&client);
     let width = 32_u32;
     let height = 32_u32;
-    let grid = fine_motion_ctx(width, height, 0, align);
-    let blocks = (grid.blocks_x * grid.blocks_y) as usize;
-    let mv_stride = grid.mv_stride();
-    let conf_stride = grid.conf_stride();
-    let neighbours = 2_u32;
-    let ring_frames = 3_u32;
-    let geom = StabiliseFirGeometry {
-        width,
-        height,
-        channels: 1,
-        blocks_x: grid.blocks_x,
-        blocks_y: grid.blocks_y,
-        neighbours,
-        mv_stride,
-        conf_stride,
-        ring_frames,
-    };
-    let preset = StabilizeStrength::VERY_HIGH.preset();
-    let sigma_est = 0.0;
+    let geom = make_geom(width, height, 1, 1);
+    let frame_elems = (width * height) as usize;
 
-    // 1-tap integer fast path: identical checkerboard across slots with |frac| < 0.05 has zero blur.
-    let mut checkerboard = Vec::with_capacity((width * height) as usize);
-    for row in 0..height {
-        for col in 0..width {
-            checkerboard.push(if (row + col) % 2 == 0 { 0.2 } else { 0.8 });
+    // 1. Sharp checkerboard with tiny fractional MV (0.03 < FRAC_FAST_PATH) -> bit-exact preservation.
+    let mut checker = vec![0.0_f32; frame_elems];
+    for py in 0..height {
+        for px in 0..width {
+            checker[(py * width + px) as usize] = if ((px + py) & 1) == 0 { 0.20 } else { 0.80 };
         }
     }
-    let mut fast_frames = Vec::with_capacity(3 * checkerboard.len());
-    for _ in 0..3 {
-        fast_frames.extend_from_slice(&checkerboard);
+    let mut ring = Vec::with_capacity(geom.ring_frames as usize * frame_elems);
+    for _ in 0..geom.ring_frames {
+        ring.extend_from_slice(&checker);
     }
-    let mut fast_mv = vec![0.0_f32; neighbours as usize * mv_stride as usize];
-    for nb_k in 0..neighbours as usize {
+
+    let blocks = (geom.blocks_x * geom.blocks_y) as usize;
+    let mut small_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    for nb_k in 0..geom.neighbours as usize {
         for block_idx in 0..blocks {
-            fast_mv[nb_k * mv_stride as usize + block_idx * 2] = 0.03;
-            fast_mv[nb_k * mv_stride as usize + block_idx * 2 + 1] = -0.02;
+            small_mv[nb_k * geom.mv_stride as usize + block_idx * 2] = 0.03;
+            small_mv[nb_k * geom.mv_stride as usize + block_idx * 2 + 1] = -0.02;
         }
     }
-    let high_conf = vec![1.0_f32; neighbours as usize * conf_stride as usize];
-    let fast_out = run_fir_gpu(
+    let conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let slots = [0_u32, 2];
+
+    let gpu_checker = run_stabilise_gpu(
         &client,
         &geom,
-        preset,
+        StabilizeStrength::VERY_HIGH.preset(),
         StabilizeSmoothing::OFF,
-        sigma_est,
         1,
-        &fast_frames,
-        &fast_mv,
-        &high_conf,
-        &[0, 2],
+        &ring,
+        &small_mv,
+        &conf,
+        &slots,
     );
     assert_eq!(
-        fast_out, checkerboard,
-        "1-tap fast path must preserve sharp checkerboard with zero rounding drift"
+        gpu_checker.output, checker,
+        "FRAC_FAST_PATH (< 0.05) must preserve sharp checkerboard bit-identically"
     );
 
-    // Catmull-Rom anti-ringing envelope clamp at half-pixel shift on a sharp step edge.
-    let mut step_nb = vec![0.2_f32; (width * height) as usize];
-    for row in 0..height {
-        for col in 16..width {
-            step_nb[(row * width + col) as usize] = 0.8;
+    // 2. Step edge [0.2, 0.8] warped by half-pixel (+0.5, 0.0) in Pass 2 must stay inside [0.2, 0.8].
+    let mut step_frame = vec![0.0_f32; frame_elems];
+    for py in 0..height {
+        for px in 0..width {
+            step_frame[(py * width + px) as usize] = if px < width / 2 { 0.20 } else { 0.80 };
         }
     }
-    let mut step_centre = vec![0.2_f32; (width * height) as usize];
-    for row in 0..height {
-        for col in 0..width {
-            let val = if col < 15 {
-                0.2
-            } else if col == 15 {
-                0.5
-            } else {
-                0.8
-            };
-            step_centre[(row * width + col) as usize] = val;
-        }
+    let mut step_ring = Vec::with_capacity(geom.ring_frames as usize * frame_elems);
+    for _ in 0..geom.ring_frames {
+        step_ring.extend_from_slice(&step_frame);
     }
-    let mut step_frames = Vec::with_capacity(3 * step_nb.len());
-    step_frames.extend_from_slice(&step_nb);
-    step_frames.extend_from_slice(&step_centre);
-    step_frames.extend_from_slice(&step_nb);
-    let mut half_mv = vec![0.0_f32; neighbours as usize * mv_stride as usize];
-    for nb_k in 0..neighbours as usize {
+
+    let mut half_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    for nb_k in 0..geom.neighbours as usize {
         for block_idx in 0..blocks {
-            half_mv[nb_k * mv_stride as usize + block_idx * 2] = 0.5;
+            half_mv[nb_k * geom.mv_stride as usize + block_idx * 2] = 0.5;
         }
     }
-    let expected = cpu_stabilise_fir(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        1,
-        &step_frames,
-        &half_mv,
-        &high_conf,
-        &[0, 2],
-    );
-    let actual = run_fir_gpu(
+    let half_weights = vec![0.45_f32; (geom.neighbours * geom.conf_stride) as usize];
+
+    let frames_buf = client.upload(&step_ring).expect("upload step ring");
+    let mv_buf = client.upload(&half_mv).expect("upload half mv");
+    let weights_buf = client.upload(&half_weights).expect("upload weights");
+    let slots_buf = client.upload(&slots).expect("upload slots");
+    let out_buf = client.alloc((frame_elems * 4) as u64).expect("alloc output");
+
+    launch_stabilise_blend(
         &client,
         &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
         1,
-        &step_frames,
-        &half_mv,
-        &high_conf,
-        &[0, 2],
-    );
-    let max_diff = expected
-        .iter()
-        .zip(actual.iter())
-        .map(|(exp, act)| (exp - act).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(
-        max_diff < 1e-5,
-        "Catmull-Rom half-pixel parity failed: max_abs_diff={max_diff}"
-    );
-    assert!(
-        actual.iter().all(|&val| (0.2 - 1e-6..=0.8 + 1e-6).contains(&val)),
-        "Catmull-Rom output must remain inside 2x2 anti-ringing bounds 0.2..=0.8"
-    );
+        StabiliseBlendBindings {
+            frames: frames_buf.whole(),
+            refined_mv: mv_buf.whole(),
+            block_weights: weights_buf.whole(),
+            neighbour_slots: slots_buf.whole(),
+            output: out_buf.whole(),
+        },
+    )
+    .expect("launch_stabilise_blend");
+
+    let step_out: Vec<f32> = client.read(&out_buf).expect("read step output");
+    for (idx, &value) in step_out.iter().enumerate() {
+        assert!(
+            (0.20 - 1e-6..=0.80 + 1e-6).contains(&value),
+            "Catmull-Rom 2x2 anti-ringing violated at pixel {idx}: got {value}"
+        );
+    }
 }
 
 #[test]
 fn ring_slot_boundary_isolation_never_bleeds_adjacent_slots() {
     let client = test_gpu_client();
-    let align = StorageAlign::from_gpu_client(&client);
-    let width = 32_u32;
+    let width = 24_u32;
     let height = 24_u32;
-    let grid = fine_motion_ctx(width, height, 0, align);
-    let blocks = (grid.blocks_x * grid.blocks_y) as usize;
-    let mv_stride = grid.mv_stride();
-    let conf_stride = grid.conf_stride();
-    let ring_frames = 5_u32;
-    let neighbours = 2_u32;
-    let geom = StabiliseFirGeometry {
-        width,
-        height,
-        channels: 1,
-        blocks_x: grid.blocks_x,
-        blocks_y: grid.blocks_y,
-        neighbours,
-        mv_stride,
-        conf_stride,
-        ring_frames,
-    };
-
+    let geom = make_geom(width, height, 1, 1);
     let frame_elems = (width * height) as usize;
-    let mut frames = vec![0.95_f32; ring_frames as usize * frame_elems];
-    // Slots 0 and ring_frames - 1 hold 0.25; adjacent slots 1 and ring_frames - 2 hold 0.95.
-    // Centre slot 2 holds 0.25 so any bleed from slots 1 or 3 into slots 0 or 4 stands out immediately.
-    for slot in [0_usize, 2, 4] {
-        let start = slot * frame_elems;
-        frames[start..start + frame_elems].fill(0.25);
-    }
 
-    let mut subpixel_mv = vec![0.0_f32; neighbours as usize * mv_stride as usize];
+    // Slot 0 = poison 0.99, Slot 1 (centre) = 0.50, Slot 2 (neighbour) = 0.50.
+    // Use outward MVs (+/-3.5, +/-64.0) targeting slot 2; none may bleed from slot 0 or slot 1.
+    let mut ring = vec![0.0_f32; geom.ring_frames as usize * frame_elems];
+    ring[0..frame_elems].fill(0.99);
+    ring[frame_elems..2 * frame_elems].fill(0.50);
+    ring[2 * frame_elems..3 * frame_elems].fill(0.50);
+
+    let blocks = (geom.blocks_x * geom.blocks_y) as usize;
+    let mut mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     for block_idx in 0..blocks {
-        // Neighbour 0 (slot 0) warps outward top-left (-3.5, -3.5) near the buffer start.
-        subpixel_mv[block_idx * 2] = -3.5;
-        subpixel_mv[block_idx * 2 + 1] = -3.5;
-        // Neighbour 1 (slot 4) warps outward bottom-right (+3.5, +3.5) near the buffer end.
-        subpixel_mv[mv_stride as usize + block_idx * 2] = 3.5;
-        subpixel_mv[mv_stride as usize + block_idx * 2 + 1] = 3.5;
+        mv[block_idx * 2] = -3.5;
+        mv[block_idx * 2 + 1] = -3.5;
+        let second = geom.mv_stride as usize + block_idx * 2;
+        mv[second] = 64.0;
+        mv[second + 1] = 64.0;
     }
-    let confidence = vec![1.0_f32; neighbours as usize * conf_stride as usize];
-    let preset = StabilizeStrength::VERY_HIGH.preset();
-    let sigma_est = 2.0 / 255.0;
+    let conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let slots = [2_u32, 2_u32];
 
-    let expected = cpu_stabilise_fir(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        2,
-        &frames,
-        &subpixel_mv,
-        &confidence,
-        &[0, 4],
-    );
-    let actual = run_fir_gpu(
+    let gpu = run_stabilise_gpu(
         &client,
         &geom,
-        preset,
+        StabilizeStrength::VERY_HIGH.preset(),
         StabilizeSmoothing::OFF,
-        sigma_est,
-        2,
-        &frames,
-        &subpixel_mv,
-        &confidence,
-        &[0, 4],
+        1,
+        &ring,
+        &mv,
+        &conf,
+        &slots,
     );
 
-    let max_diff = expected
-        .iter()
-        .zip(actual.iter())
-        .map(|(exp, act)| (exp - act).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(
-        max_diff < 1e-5,
-        "ring slot boundary isolation failed against CPU: max_abs_diff={max_diff}"
-    );
-    assert!(
-        actual.iter().all(|&val| (val - 0.25).abs() < 1e-5),
-        "outward border MVs must never bleed adjacent 0.95 ring slots"
-    );
+    for (idx, &value) in gpu.output.iter().enumerate() {
+        assert!(
+            (value - 0.50).abs() < 1e-6,
+            "outward border MV bled adjacent ring slot at pixel {idx}: got {value}"
+        );
+    }
 }
 
 #[test]
-fn launch_stabilise_fir_validates_geometry_and_handles_zero_neighbours_passthrough() {
+fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough() {
     let client = test_gpu_client();
-    let width = 16_u32;
-    let height = 16_u32;
-    let blocks_x = 4_u32;
-    let blocks_y = 4_u32;
-    let blocks = blocks_x * blocks_y;
-    let mv_stride = blocks * 2;
-    let conf_stride = blocks;
-    let ring_frames = 3_u32;
+    let geom = make_geom(16, 16, 1, 1);
+    let ring = synthetic_ring(geom.width, geom.height, geom.channels, geom.ring_frames);
+    let mv_len = (geom.neighbours * geom.mv_stride) as usize;
+    let conf_len = (geom.neighbours * geom.conf_stride) as usize;
+
+    let frames_buf = client.upload(&ring).expect("upload frames");
+    let mv_buf = client.upload(&vec![0.0_f32; mv_len]).expect("upload mv");
+    let conf_buf = client.upload(&vec![1.0_f32; conf_len]).expect("upload conf");
+    let slots_buf = client.upload(&[0_u32, 2_u32]).expect("upload slots");
+    let refined_buf = client.alloc((mv_len * 4) as u64).expect("alloc refined");
+    let weights_buf = client.alloc((conf_len * 4) as u64).expect("alloc weights");
+    let output_buf = client
+        .alloc((geom.width * geom.height * geom.channels * 4) as u64)
+        .expect("alloc output");
+    let tiny_buf = client.alloc(WORD_BYTES).expect("alloc tiny");
+
     let preset = StabilizeStrength::MEDIUM.preset();
-    let sigma_est = 1.0 / 255.0;
 
-    let frame_elems = (width * height) as usize;
-    let frames = synthetic_fir_ring(width, height, 1, ring_frames);
-    let frames_gpu = client.upload(&frames).expect("upload frames");
-    let mv_gpu = client
-        .upload(&vec![0.0_f32; (2 * mv_stride) as usize])
-        .expect("upload mv");
-    let conf_gpu = client
-        .upload(&vec![1.0_f32; (2 * conf_stride) as usize])
-        .expect("upload conf");
-    let slots_gpu = client.upload(&[0_u32, 2]).expect("upload slots");
-    let out_gpu = client
-        .alloc(u64::from(width * height) * WORD_BYTES)
-        .expect("alloc out");
-    let tiny_gpu = client.upload(&[0.0_f32]).expect("upload tiny");
-
-    let valid_geom = StabiliseFirGeometry {
-        width,
-        height,
-        channels: 1,
-        blocks_x,
-        blocks_y,
-        neighbours: 2,
-        mv_stride,
-        conf_stride,
-        ring_frames,
-    };
-
-    for bad_channels in [0_u32, 3_u32] {
-        let bad_geom = StabiliseFirGeometry {
-            channels: bad_channels,
-            ..valid_geom
-        };
-        let err = launch_stabilise_fir(
+    let mut bad_channels = geom;
+    bad_channels.channels = 3;
+    assert!(matches!(
+        launch_stabilise_weights(
             &client,
-            &bad_geom,
+            &bad_channels,
             preset,
             StabilizeSmoothing::OFF,
-            sigma_est,
-            0,
-            StabiliseFirBindings {
-                frames: frames_gpu.whole(),
-                subpixel_mv: mv_gpu.whole(),
-                confidence: conf_gpu.whole(),
-                neighbour_slots: slots_gpu.whole(),
-                output: out_gpu.whole(),
+            1,
+            StabiliseWeightsBindings {
+                frames: frames_buf.whole(),
+                subpixel_mv: mv_buf.whole(),
+                confidence: conf_buf.whole(),
+                neighbour_slots: slots_buf.whole(),
+                refined_mv: refined_buf.whole(),
+                block_weights: weights_buf.whole(),
             },
-        )
-        .expect_err("invalid channel count must return ChannelCount");
-        assert!(
-            matches!(err, GpuError::ChannelCount { .. }),
-            "expected ChannelCount for channels={bad_channels}, got {err:?}"
-        );
-    }
+        ),
+        Err(GpuError::ChannelCount { channels: 3, .. })
+    ));
 
-    let bad_geoms = [
-        StabiliseFirGeometry {
-            width: 0,
-            ..valid_geom
+    let invalid_geoms = [
+        {
+            let mut g = geom;
+            g.width = 0;
+            g
         },
-        StabiliseFirGeometry {
-            height: 0,
-            ..valid_geom
+        {
+            let mut g = geom;
+            g.height = 0;
+            g
         },
-        StabiliseFirGeometry {
-            ring_frames: 0,
-            ..valid_geom
+        {
+            let mut g = geom;
+            g.blocks_x = 0;
+            g
         },
-        StabiliseFirGeometry {
-            neighbours: MAX_NEIGHBOURS + 1,
-            ..valid_geom
+        {
+            let mut g = geom;
+            g.blocks_y = 0;
+            g
         },
-        StabiliseFirGeometry {
-            mv_stride: blocks * 2 - 1,
-            ..valid_geom
+        {
+            let mut g = geom;
+            g.ring_frames = 0;
+            g
         },
-        StabiliseFirGeometry {
-            conf_stride: blocks - 1,
-            ..valid_geom
+        {
+            let mut g = geom;
+            g.neighbours = MAX_NEIGHBOURS + 1;
+            g
+        },
+        {
+            let mut g = geom;
+            g.mv_stride = 1;
+            g
+        },
+        {
+            let mut g = geom;
+            g.conf_stride = 1;
+            g
         },
     ];
 
-    for bad_geom in bad_geoms {
-        let err = launch_stabilise_fir(
+    for bad_geom in invalid_geoms {
+        assert!(matches!(
+            launch_stabilise(
+                &client,
+                &bad_geom,
+                preset,
+                StabilizeSmoothing::OFF,
+                0,
+                StabiliseBindings {
+                    frames: frames_buf.whole(),
+                    subpixel_mv: mv_buf.whole(),
+                    confidence: conf_buf.whole(),
+                    neighbour_slots: slots_buf.whole(),
+                    refined_mv: refined_buf.whole(),
+                    block_weights: weights_buf.whole(),
+                    output: output_buf.whole(),
+                },
+            ),
+            Err(GpuError::LaunchMismatch { .. })
+        ));
+    }
+
+    assert!(matches!(
+        launch_stabilise_blend(
             &client,
-            &bad_geom,
+            &geom,
+            geom.ring_frames,
+            StabiliseBlendBindings {
+                frames: frames_buf.whole(),
+                refined_mv: refined_buf.whole(),
+                block_weights: weights_buf.whole(),
+                neighbour_slots: slots_buf.whole(),
+                output: output_buf.whole(),
+            },
+        ),
+        Err(GpuError::LaunchMismatch {
+            what: "centre_slot",
+            ..
+        })
+    ));
+
+    assert!(matches!(
+        launch_stabilise_weights(
+            &client,
+            &geom,
             preset,
             StabilizeSmoothing::OFF,
-            sigma_est,
-            0,
-            StabiliseFirBindings {
-                frames: frames_gpu.whole(),
-                subpixel_mv: mv_gpu.whole(),
-                confidence: conf_gpu.whole(),
-                neighbour_slots: slots_gpu.whole(),
-                output: out_gpu.whole(),
+            1,
+            StabiliseWeightsBindings {
+                frames: frames_buf.whole(),
+                subpixel_mv: mv_buf.whole(),
+                confidence: conf_buf.whole(),
+                neighbour_slots: slots_buf.whole(),
+                refined_mv: tiny_buf.whole(),
+                block_weights: weights_buf.whole(),
             },
-        )
-        .expect_err("invalid geometry must return LaunchMismatch");
-        assert!(
-            matches!(err, GpuError::LaunchMismatch { .. }),
-            "expected LaunchMismatch for {bad_geom:?}, got {err:?}"
-        );
-    }
+        ),
+        Err(GpuError::LaunchMismatch { .. })
+    ));
 
-    // centre_slot >= ring_frames must fail.
-    let err = launch_stabilise_fir(
+    assert!(matches!(
+        launch_stabilise_blend(
+            &client,
+            &geom,
+            1,
+            StabiliseBlendBindings {
+                frames: frames_buf.whole(),
+                refined_mv: refined_buf.whole(),
+                block_weights: weights_buf.whole(),
+                neighbour_slots: slots_buf.whole(),
+                output: tiny_buf.whole(),
+            },
+        ),
+        Err(GpuError::LaunchMismatch { .. })
+    ));
+
+    // Zero neighbours with WORD_BYTES dummy slices must passthrough centre bit-identically.
+    let zero_geom = make_geom(16, 16, 1, 0);
+    let zero_frame = synthetic_ring(16, 16, 1, 1);
+    let zero_frames_buf = client.upload(&zero_frame).expect("upload zero_frame");
+    let zero_out_buf = client
+        .alloc((zero_frame.len() * 4) as u64)
+        .expect("alloc zero_out");
+
+    launch_stabilise(
         &client,
-        &valid_geom,
+        &zero_geom,
         preset,
         StabilizeSmoothing::OFF,
-        sigma_est,
-        ring_frames,
-        StabiliseFirBindings {
-            frames: frames_gpu.whole(),
-            subpixel_mv: mv_gpu.whole(),
-            confidence: conf_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
-            output: out_gpu.whole(),
+        0,
+        StabiliseBindings {
+            frames: zero_frames_buf.whole(),
+            subpixel_mv: tiny_buf.whole(),
+            confidence: tiny_buf.whole(),
+            neighbour_slots: tiny_buf.whole(),
+            refined_mv: tiny_buf.whole(),
+            block_weights: tiny_buf.whole(),
+            output: zero_out_buf.whole(),
         },
     )
-    .expect_err("centre_slot >= ring_frames must fail");
-    assert!(matches!(err, GpuError::LaunchMismatch { .. }));
+    .expect("zero-neighbour passthrough");
 
-    // Undersized buffers must fail.
-    let err = launch_stabilise_fir(
-        &client,
-        &valid_geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        1,
-        StabiliseFirBindings {
-            frames: tiny_gpu.whole(),
-            subpixel_mv: mv_gpu.whole(),
-            confidence: conf_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
-            output: out_gpu.whole(),
-        },
-    )
-    .expect_err("undersized frames buffer must fail");
-    assert!(matches!(err, GpuError::LaunchMismatch { .. }));
-
-    // neighbours == 0 with WORD_BYTES dummy buffers succeeds as bit-exact passthrough.
-    let zero_nb_geom = StabiliseFirGeometry {
-        neighbours: 0,
-        ..valid_geom
-    };
-    let dummy_u32 = client.upload(&[u32::MAX]).expect("upload dummy u32");
-    launch_stabilise_fir(
-        &client,
-        &zero_nb_geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        1,
-        StabiliseFirBindings {
-            frames: frames_gpu.whole(),
-            subpixel_mv: tiny_gpu.whole(),
-            confidence: tiny_gpu.whole(),
-            neighbour_slots: dummy_u32.whole(),
-            output: out_gpu.whole(),
-        },
-    )
-    .expect("neighbours == 0 with WORD_BYTES dummy buffers must succeed");
-
-    let actual: Vec<f32> = client.read(&out_gpu).expect("read zero-neighbour output");
-    let expected = &frames[frame_elems..2 * frame_elems];
-    for (idx, (&act, &exp)) in actual.iter().zip(expected.iter()).enumerate() {
-        assert_eq!(
-            act.to_bits(),
-            exp.to_bits(),
-            "zero-neighbour passthrough differed at elem {idx}"
-        );
-    }
+    let zero_out: Vec<f32> = client.read(&zero_out_buf).expect("read zero_out");
+    assert_eq!(
+        zero_out, zero_frame,
+        "neighbours == 0 must passthrough centre bit-identically"
+    );
 }

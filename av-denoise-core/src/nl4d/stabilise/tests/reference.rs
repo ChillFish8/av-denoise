@@ -1,726 +1,978 @@
-use crate::gpu::{GpuClient, WORD_BYTES};
-use crate::nl4d::stabilise::kernels::{StabiliseFirBindings, StabiliseFirGeometry, launch_stabilise_fir};
+use crate::gpu::GpuClient;
+use crate::nl4d::stabilise::kernels::{StabiliseBindings, StabiliseGeometry, launch_stabilise};
 use crate::nl4d::stabilise::{StabilisePreset, StabilizeSmoothing};
 
-const FIR_TILE: u32 = 16;
-const MV_DISCONTINUITY_THRESH: f32 = 0.5;
+const BLOCK: u32 = 8;
+const STEP: u32 = 4;
+const HALF_MARGIN: i32 = 2;
+const CENTRE_TILE_SIDE: usize = 10;
+const NB_TILE_SIDE: usize = 15;
+const NB_TILE_MAX: i32 = 14;
 const FRAC_FAST_PATH: f32 = 0.05;
-const FRAC_DAMP_HI: f32 = 0.25;
-const CENTER_SPIKE_SCALE: f32 = 0.45;
-const W_PIXEL_LO_RATIO: f32 = 0.5;
-const SIGMA_TEX_LO: f32 = 2.75 / 255.0;
-const SIGMA_TEX_HI: f32 = 9.5 / 255.0;
 const CONF_HARD_OCCLUSION: f32 = -0.99;
-const FLAT_SIGMA_LO: f32 = 1.5 / 255.0;
-const FLAT_SIGMA_HI: f32 = 3.5 / 255.0;
-const FLAT_MV_LO: f32 = 2.0;
-const FLAT_MV_HI: f32 = 4.0;
-const _: () = assert!(FLAT_MV_LO > 0.0 && FLAT_MV_LO < FLAT_MV_HI);
-const VALID_NONE: u8 = 0;
-const VALID_DRIFT: u8 = 1;
-const VALID_HIGH: u8 = 2;
-const FADE_MIN_PIXELS: u32 = 16;
-const FADE_DEADZONE: f32 = 1.75 / 255.0;
-const FADE_MAX: f32 = 5.0 / 255.0;
-const FADE_DAMP_END: f32 = 9.0 / 255.0;
+const IC_ITERS: u32 = 3;
+const IC_MAX_SHIFT: f32 = 1.5;
+const IC_LAMBDA_BASE_PER_CH: f32 = 5.0e-4;
+const IC_BETA: f32 = 0.02;
+const IC_MIN_EIGEN_PER_CH: f32 = 2.0e-4;
+const IC_ANISO_RATIO: f32 = 0.05;
 
-fn classify_validity(in_bounds_warp: bool, conf: f32, conf_floor: f32, mv_mag: f32) -> u8 {
-    if in_bounds_warp && conf > CONF_HARD_OCCLUSION {
-        if conf > conf_floor {
-            VALID_HIGH
-        } else if mv_mag < FLAT_MV_HI {
-            VALID_DRIFT
-        } else {
-            VALID_NONE
+const RAISED_SINE_8: [f32; 8] = [
+    0.038_060_233,
+    0.308_658_27,
+    0.691_341_7,
+    0.961_939_75,
+    0.961_939_75,
+    0.691_341_7,
+    0.308_658_27,
+    0.038_060_233,
+];
+
+/// CPU reference outputs from Pass 1 (`nl4d_stabilise_weights`).
+#[derive(Debug, Clone)]
+pub(super) struct CpuWeightsOutput {
+    pub refined_mv: Vec<f32>,
+    pub block_weights: Vec<f32>,
+}
+
+/// GPU outputs from running Pass 1 (`weights`) followed by Pass 2 (`blend`).
+#[derive(Debug, Clone)]
+pub(super) struct GpuStabiliseOutput {
+    pub refined_mv: Vec<f32>,
+    pub block_weights: Vec<f32>,
+    pub output: Vec<f32>,
+}
+
+fn reduce_sum_64(mut buf: [f32; 64]) -> f32 {
+    let mut stride = 32_usize;
+    while stride > 0 {
+        for idx in 0..stride {
+            buf[idx] += buf[idx + stride];
         }
-    } else {
-        VALID_NONE
+        stride >>= 1;
     }
+
+    buf[0]
 }
 
 fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    t * t * (-2.0_f32).mul_add(t, 3.0)
 }
 
-fn catmull_rom_axis(frac: f32) -> (f32, f32, f32, f32) {
+fn catmull_rom_weights(frac: f32) -> (f32, f32, f32, f32) {
     let frac_sq = frac * frac;
     let frac_cu = frac_sq * frac;
     let w0 = -0.5 * frac_cu + frac_sq - 0.5 * frac;
     let w1 = 1.5 * frac_cu - 2.5 * frac_sq + 1.0;
     let w2 = -1.5 * frac_cu + 2.0 * frac_sq + 0.5 * frac;
     let w3 = 0.5 * frac_cu - 0.5 * frac_sq;
-    let w12 = w1 + w2;
-    let off12 = w2 / w12;
-    (w0, w12, w3, off12)
+    (w0, w1, w2, w3)
 }
 
-fn sample_bilinear(
-    plane: &[f32],
-    width: u32,
-    height: u32,
-    channels: u32,
-    lane: u32,
-    coord_x: f32,
-    coord_y: f32,
-) -> f32 {
-    let max_x = (width - 1) as f32;
-    let max_y = (height - 1) as f32;
-    let clamped_x = coord_x.clamp(0.0, max_x);
-    let clamped_y = coord_y.clamp(0.0, max_y);
-    let floor_x = clamped_x.floor();
-    let floor_y = clamped_y.floor();
-    let frac_x = clamped_x - floor_x;
-    let frac_y = clamped_y - floor_y;
-    let x0 = floor_x as u32;
-    let y0 = floor_y as u32;
-    let x1 = (x0 + 1).min(width - 1);
-    let y1 = (y0 + 1).min(height - 1);
+fn principal_eigenvector_2x2(h00: f32, h01: f32, h11: f32, l_max: f32) -> (f32, f32) {
+    if h00 >= h11 {
+        let vx = l_max - h11;
+        let vy = h01;
+        let norm = (vx * vx + vy * vy).sqrt();
+        if norm > 1.0e-7 {
+            return (vx / norm, vy / norm);
+        }
 
-    let width_usize = width as usize;
-    let channels_usize = channels as usize;
-    let lane_usize = lane as usize;
-    let row0 = y0 as usize * width_usize;
-    let row1 = y1 as usize * width_usize;
-    let p00 = plane[(row0 + x0 as usize) * channels_usize + lane_usize];
-    let p10 = plane[(row0 + x1 as usize) * channels_usize + lane_usize];
-    let p01 = plane[(row1 + x0 as usize) * channels_usize + lane_usize];
-    let p11 = plane[(row1 + x1 as usize) * channels_usize + lane_usize];
-
-    let top = (p10 - p00).mul_add(frac_x, p00);
-    let bottom = (p11 - p01).mul_add(frac_x, p01);
-    (bottom - top).mul_add(frac_y, top)
-}
-
-fn sample_catmull_rom(
-    plane: &[f32],
-    width: u32,
-    height: u32,
-    channels: u32,
-    lane: u32,
-    coord_x: f32,
-    coord_y: f32,
-) -> f32 {
-    let base_x = coord_x.floor();
-    let base_y = coord_y.floor();
-    let frac_x = coord_x - base_x;
-    let frac_y = coord_y - base_y;
-
-    let (w0_x, w12_x, w3_x, off12_x) = catmull_rom_axis(frac_x);
-    let (w0_y, w12_y, w3_y, off12_y) = catmull_rom_axis(frac_y);
-
-    let wt0 = w12_x * w0_y;
-    let wt1 = w0_x * w12_y;
-    let wt2 = w12_x * w12_y;
-    let wt3 = w3_x * w12_y;
-    let wt4 = w12_x * w3_y;
-
-    let tap0 = sample_bilinear(
-        plane,
-        width,
-        height,
-        channels,
-        lane,
-        base_x + off12_x,
-        base_y - 1.0,
-    );
-    let tap1 = sample_bilinear(
-        plane,
-        width,
-        height,
-        channels,
-        lane,
-        base_x - 1.0,
-        base_y + off12_y,
-    );
-    let tap2 = sample_bilinear(
-        plane,
-        width,
-        height,
-        channels,
-        lane,
-        base_x + off12_x,
-        base_y + off12_y,
-    );
-    let tap3 = sample_bilinear(
-        plane,
-        width,
-        height,
-        channels,
-        lane,
-        base_x + 2.0,
-        base_y + off12_y,
-    );
-    let tap4 = sample_bilinear(
-        plane,
-        width,
-        height,
-        channels,
-        lane,
-        base_x + off12_x,
-        base_y + 2.0,
-    );
-
-    let weight_sum = wt0 + wt1 + wt2 + wt3 + wt4;
-    let weighted = wt0 * tap0 + wt1 * tap1 + wt2 * tap2 + wt3 * tap3 + wt4 * tap4;
-    let bicubic = weighted / weight_sum;
-
-    let max_x = (width - 1) as f32;
-    let max_y = (height - 1) as f32;
-    let x0 = base_x.clamp(0.0, max_x) as u32;
-    let x1 = (base_x + 1.0).clamp(0.0, max_x) as u32;
-    let y0 = base_y.clamp(0.0, max_y) as u32;
-    let y1 = (base_y + 1.0).clamp(0.0, max_y) as u32;
-
-    let width_usize = width as usize;
-    let channels_usize = channels as usize;
-    let lane_usize = lane as usize;
-    let p00 = plane[(y0 as usize * width_usize + x0 as usize) * channels_usize + lane_usize];
-    let p10 = plane[(y0 as usize * width_usize + x1 as usize) * channels_usize + lane_usize];
-    let p01 = plane[(y1 as usize * width_usize + x0 as usize) * channels_usize + lane_usize];
-    let p11 = plane[(y1 as usize * width_usize + x1 as usize) * channels_usize + lane_usize];
-
-    let lo = p00.min(p10).min(p01.min(p11));
-    let hi = p00.max(p10).max(p01.max(p11));
-    bicubic.clamp(lo, hi).clamp(0.0, 1.0)
-}
-
-fn warp_neighbour_pixel(
-    geom: &StabiliseFirGeometry,
-    nb_plane: &[f32],
-    mv_slice: &[f32],
-    conf_slice: &[f32],
-    fx: u32,
-    fy: u32,
-) -> ([f32; 2], f32, f32, f32, bool) {
-    let gx = ((fx as f32 - 1.5) * 0.25).clamp(0.0, (geom.blocks_x - 1) as f32);
-    let gy = ((fy as f32 - 1.5) * 0.25).clamp(0.0, (geom.blocks_y - 1) as f32);
-    let bx0 = gx.floor() as u32;
-    let by0 = gy.floor() as u32;
-    let bx1 = (bx0 + 1).min(geom.blocks_x - 1);
-    let by1 = (by0 + 1).min(geom.blocks_y - 1);
-    let wx = gx - bx0 as f32;
-    let wy = gy - by0 as f32;
-
-    let idx00 = (by0 * geom.blocks_x + bx0) as usize;
-    let idx10 = (by0 * geom.blocks_x + bx1) as usize;
-    let idx01 = (by1 * geom.blocks_x + bx0) as usize;
-    let idx11 = (by1 * geom.blocks_x + bx1) as usize;
-
-    let (mv_x, mv_y, conf) = interpolate_or_snap_mv(
-        geom,
-        mv_slice,
-        conf_slice,
-        fx,
-        fy,
-        [idx00, idx10, idx01, idx11],
-        wx,
-        wy,
-    );
-
-    let mv_mag = mv_x.mul_add(mv_x, mv_y * mv_y).sqrt();
-    let sx = fx as f32 + mv_x;
-    let sy = fy as f32 + mv_y;
-    let in_bounds_warp = sx >= -0.5
-        && sx <= (geom.width - 1) as f32 + 0.5
-        && sy >= -0.5
-        && sy <= (geom.height - 1) as f32 + 0.5;
-    let rx = sx.round();
-    let ry = sy.round();
-    let frac_x = (sx - rx).abs();
-    let frac_y = (sy - ry).abs();
-    let f_frac = frac_x.max(frac_y);
-
-    let channels_usize = geom.channels as usize;
-    let mut warped = [0.0_f32; 2];
-    for lane in 0..geom.channels {
-        let lane_usize = lane as usize;
-        warped[lane_usize] = if frac_x < FRAC_FAST_PATH && frac_y < FRAC_FAST_PATH {
-            let ix = rx.clamp(0.0, (geom.width - 1) as f32) as u32;
-            let iy = ry.clamp(0.0, (geom.height - 1) as f32) as u32;
-            nb_plane[(iy * geom.width + ix) as usize * channels_usize + lane_usize]
-        } else {
-            sample_catmull_rom(nb_plane, geom.width, geom.height, geom.channels, lane, sx, sy)
-        };
+        return (1.0, 0.0);
     }
 
-    (warped, conf, f_frac, mv_mag, in_bounds_warp)
+    let vx = h01;
+    let vy = l_max - h00;
+    let norm = (vx * vx + vy * vy).sqrt();
+    if norm > 1.0e-7 {
+        return (vx / norm, vy / norm);
+    }
+
+    (0.0, 1.0)
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "CPU reference mirrors the shader inputs directly"
+    reason = "mirrors shader solve_ic_step scalar Hessian, eigenvector, and RHS arguments"
 )]
-pub(super) fn cpu_stabilise_fir(
-    geom: &StabiliseFirGeometry,
+fn solve_ic_step(
+    h00: f32,
+    h01: f32,
+    h11: f32,
+    reg: f32,
+    l_max: f32,
+    is_1d: bool,
+    eig_x: f32,
+    eig_y: f32,
+    rhs_x: f32,
+    rhs_y: f32,
+) -> (f32, f32) {
+    if l_max <= 1.0e-7 {
+        return (0.0, 0.0);
+    }
+
+    if is_1d {
+        let proj = -(rhs_x * eig_x + rhs_y * eig_y) / (l_max + reg);
+        return (proj * eig_x, proj * eig_y);
+    }
+
+    let a00 = h00 + reg;
+    let a11 = h11 + reg;
+    let det = a00 * a11 - h01 * h01;
+    if det <= 1.0e-12 {
+        return (0.0, 0.0);
+    }
+
+    let inv_det = 1.0 / det;
+    (
+        -(a11 * rhs_x - h01 * rhs_y) * inv_det,
+        -(-h01 * rhs_x + a00 * rhs_y) * inv_det,
+    )
+}
+
+fn is_center_in_bounds(center_x: f32, center_y: f32, vx: f32, vy: f32, width: u32, height: u32) -> bool {
+    let wx = center_x + vx;
+    let wy = center_y + vy;
+    (wx >= -0.5) && (wx <= (width - 1) as f32 + 0.5) && (wy >= -0.5) && (wy <= (height - 1) as f32 + 0.5)
+}
+
+fn sample_catmull_rom_grid(
+    max_x: i32,
+    max_y: i32,
+    coord_x: f32,
+    coord_y: f32,
+    load: impl Fn(usize, usize) -> f32,
+) -> f32 {
+    let rx = coord_x.round();
+    let ry = coord_y.round();
+
+    if (coord_x - rx).abs() < FRAC_FAST_PATH && (coord_y - ry).abs() < FRAC_FAST_PATH {
+        let fast_x = (rx as i32).clamp(0, max_x) as usize;
+        let fast_y = (ry as i32).clamp(0, max_y) as usize;
+        return load(fast_x, fast_y);
+    }
+
+    let bx = coord_x.floor() as i32;
+    let by = coord_y.floor() as i32;
+    let fx = coord_x - bx as f32;
+    let fy = coord_y - by as f32;
+
+    let (wx0, wx1, wx2, wx3) = catmull_rom_weights(fx);
+    let (wy0, wy1, wy2, wy3) = catmull_rom_weights(fy);
+
+    let xs = [
+        (bx - 1).clamp(0, max_x) as usize,
+        bx.clamp(0, max_x) as usize,
+        (bx + 1).clamp(0, max_x) as usize,
+        (bx + 2).clamp(0, max_x) as usize,
+    ];
+    let ys = [
+        (by - 1).clamp(0, max_y) as usize,
+        by.clamp(0, max_y) as usize,
+        (by + 1).clamp(0, max_y) as usize,
+        (by + 2).clamp(0, max_y) as usize,
+    ];
+
+    let mut rows = [0.0_f32; 4];
+    let mut inner = [0.0_f32; 4];
+    for (row_idx, &y) in ys.iter().enumerate() {
+        let p0 = load(xs[0], y);
+        let p1 = load(xs[1], y);
+        let p2 = load(xs[2], y);
+        let p3 = load(xs[3], y);
+        rows[row_idx] = wx3.mul_add(p3, wx2.mul_add(p2, wx1.mul_add(p1, wx0 * p0)));
+        if row_idx == 1 {
+            inner[0] = p1;
+            inner[1] = p2;
+        } else if row_idx == 2 {
+            inner[2] = p1;
+            inner[3] = p2;
+        }
+    }
+
+    let bicubic = wy3.mul_add(rows[3], wy2.mul_add(rows[2], wy1.mul_add(rows[1], wy0 * rows[0])));
+    let lo = inner[0].min(inner[1]).min(inner[2].min(inner[3]));
+    let hi = inner[0].max(inner[1]).max(inner[2].max(inner[3]));
+
+    bicubic.clamp(lo, hi).clamp(0.0, 1.0)
+}
+
+fn sample_catmull_rom_tile(
+    tile: &[[f32; 2]; NB_TILE_SIDE * NB_TILE_SIDE],
+    lane: usize,
+    rel_x: f32,
+    rel_y: f32,
+) -> f32 {
+    sample_catmull_rom_grid(NB_TILE_MAX, NB_TILE_MAX, rel_x, rel_y, |x, y| {
+        tile[y * NB_TILE_SIDE + x][lane]
+    })
+}
+
+fn sample_bilinear_tile(
+    tile: &[[f32; 2]; NB_TILE_SIDE * NB_TILE_SIDE],
+    lane: usize,
+    rel_x: f32,
+    rel_y: f32,
+) -> f32 {
+    let tile_max_f = NB_TILE_MAX as f32;
+    let clamped_x = rel_x.clamp(0.0, tile_max_f);
+    let clamped_y = rel_y.clamp(0.0, tile_max_f);
+    let floor_x = clamped_x.floor();
+    let floor_y = clamped_y.floor();
+    let fx = clamped_x - floor_x;
+    let fy = clamped_y - floor_y;
+
+    let x0 = (floor_x as usize).min(NB_TILE_MAX as usize);
+    let y0 = (floor_y as usize).min(NB_TILE_MAX as usize);
+    let x1 = (x0 + 1).min(NB_TILE_MAX as usize);
+    let y1 = (y0 + 1).min(NB_TILE_MAX as usize);
+
+    let row0 = y0 * NB_TILE_SIDE;
+    let row1 = y1 * NB_TILE_SIDE;
+    let p00 = tile[row0 + x0][lane];
+    let p10 = tile[row0 + x1][lane];
+    let p01 = tile[row1 + x0][lane];
+    let p11 = tile[row1 + x1][lane];
+
+    let top = (p10 - p00).mul_add(fx, p00);
+    let bottom = (p11 - p01).mul_add(fx, p01);
+
+    (bottom - top).mul_add(fy, top)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors shader sample_catmull_rom_plane arguments"
+)]
+fn sample_catmull_rom_plane(
+    plane: &[f32],
+    plane_base: usize,
+    width: u32,
+    height: u32,
+    channels: usize,
+    lane: usize,
+    coord_x: f32,
+    coord_y: f32,
+) -> f32 {
+    let w_usize = width as usize;
+    sample_catmull_rom_grid(width as i32 - 1, height as i32 - 1, coord_x, coord_y, |x, y| {
+        plane[plane_base + (y * w_usize + x) * channels + lane]
+    })
+}
+
+fn compute_block_mse_cpu(
+    nb_tile: &[[f32; 2]; NB_TILE_SIDE * NB_TILE_SIDE],
+    in_frame: &[bool; 64],
+    t_raw: &[[f32; 2]; 64],
+    channels: usize,
+    inv_valid: f32,
+    dx_rel: f32,
+    dy_rel: f32,
+) -> f32 {
+    let mut sq0 = [0.0_f32; 64];
+    let mut sq1 = [0.0_f32; 64];
+
+    for tid in 0..64 {
+        if !in_frame[tid] {
+            continue;
+        }
+
+        let u = (tid & 7) as f32;
+        let v = (tid >> 3) as f32;
+        let rel_x = (u + 3.0) + dx_rel;
+        let rel_y = (v + 3.0) + dy_rel;
+
+        let s0 = sample_catmull_rom_tile(nb_tile, 0, rel_x, rel_y);
+        let d0 = s0 - t_raw[tid][0];
+        sq0[tid] = d0 * d0;
+
+        if channels > 1 {
+            let s1 = sample_catmull_rom_tile(nb_tile, 1, rel_x, rel_y);
+            let d1 = s1 - t_raw[tid][1];
+            sq1[tid] = d1 * d1;
+        }
+    }
+
+    let mse0 = reduce_sum_64(sq0) * inv_valid;
+    if channels > 1 {
+        let mse1 = reduce_sum_64(sq1) * inv_valid;
+        mse0.max(mse1)
+    } else {
+        mse0
+    }
+}
+
+/// CPU reference implementation of Pass 1 (`nl4d_stabilise_weights`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors launch_stabilise_weights geometry, parameters, and slice inputs"
+)]
+pub(super) fn cpu_stabilise_weights(
+    geom: &StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
-    sigma_est: f32,
     centre_slot: u32,
     frames: &[f32],
     subpixel_mv: &[f32],
     confidence: &[f32],
     neighbour_slots: &[u32],
-) -> Vec<f32> {
-    let frame_elems = (geom.width * geom.height * geom.channels) as usize;
-    let centre_base = centre_slot as usize * frame_elems;
-    let centre = &frames[centre_base..centre_base + frame_elems];
+) -> CpuWeightsOutput {
+    let neighbours = geom.neighbours as usize;
+    let mv_stride = geom.mv_stride as usize;
+    let conf_stride = geom.conf_stride as usize;
+    let mut refined_mv = vec![0.0_f32; neighbours * mv_stride];
+    let mut block_weights = vec![0.0_f32; neighbours * conf_stride];
 
-    let active_neighbours = geom.neighbours as usize;
-    let has_active = neighbour_slots[..active_neighbours]
-        .iter()
-        .any(|&slot| slot != u32::MAX);
-    if !has_active {
-        return centre.to_vec();
-    }
-
-    let pixels = (geom.width * geom.height) as usize;
-    let width_i32 = geom.width as i32;
-    let height_i32 = geom.height as i32;
-    let channels_usize = geom.channels as usize;
-
-    let mut flat_w_frame = vec![0.0_f32; pixels];
-    let mut tex_factor_frame = vec![0.0_f32; pixels];
-    for py in 0..geom.height {
-        for px in 0..geom.width {
-            let mut sigma_max = 0.0_f32;
-            for lane in 0..channels_usize {
-                let mut sum = 0.0_f32;
-                for dy in -1..=1_i32 {
-                    let ny = (py as i32 + dy).clamp(0, height_i32 - 1) as u32;
-                    for dx in -1..=1_i32 {
-                        let nx = (px as i32 + dx).clamp(0, width_i32 - 1) as u32;
-                        sum += centre[(ny * geom.width + nx) as usize * channels_usize + lane];
-                    }
-                }
-                let mean = sum / 9.0;
-
-                let mut var_sum = 0.0_f32;
-                for dy in -1..=1_i32 {
-                    let ny = (py as i32 + dy).clamp(0, height_i32 - 1) as u32;
-                    for dx in -1..=1_i32 {
-                        let nx = (px as i32 + dx).clamp(0, width_i32 - 1) as u32;
-                        let val = centre[(ny * geom.width + nx) as usize * channels_usize + lane];
-                        let diff = val - mean;
-                        var_sum += diff * diff;
-                    }
-                }
-                let sigma = (var_sum / 9.0).max(0.0).sqrt();
-                sigma_max = sigma_max.max(sigma);
-            }
-            let idx = (py * geom.width + px) as usize;
-            flat_w_frame[idx] = 1.0 - smoothstep(FLAT_SIGMA_LO, FLAT_SIGMA_HI, sigma_max);
-            tex_factor_frame[idx] = smoothstep(SIGMA_TEX_LO, SIGMA_TEX_HI, sigma_max);
-        }
-    }
-
-    let mut acc = vec![[0.0_f32; 2]; pixels];
-    let mut raw_w_sum = vec![0.0_f32; pixels];
-    let mut no_detail_sum = vec![0.0_f32; pixels];
-
-    let groups_x = geom.width.div_ceil(FIR_TILE);
-    let groups_y = geom.height.div_ceil(FIR_TILE);
-    let resolved = preset.resolve(smoothing, sigma_est);
-    let th_mad = resolved.th_mad;
-    let th = th_mad.max(f32::MIN_POSITIVE);
-
-    for (nb_k, &slot) in neighbour_slots[..active_neighbours].iter().enumerate() {
-        if slot == u32::MAX {
-            continue;
-        }
-
-        let nb_base = slot as usize * frame_elems;
-        let nb_plane = &frames[nb_base..nb_base + frame_elems];
-        let mv_base = nb_k * geom.mv_stride as usize;
-        let conf_base = nb_k * geom.conf_stride as usize;
-        let mv_slice = &subpixel_mv[mv_base..mv_base + geom.mv_stride as usize];
-        let conf_slice = &confidence[conf_base..conf_base + geom.conf_stride as usize];
-
-        let mut warped_frame = vec![[0.0_f32; 2]; pixels];
-        let mut conf_frame = vec![0.0_f32; pixels];
-        let mut f_frac_frame = vec![0.0_f32; pixels];
-        let mut mv_mag_frame = vec![0.0_f32; pixels];
-        let mut in_bounds_frame = vec![false; pixels];
-        let mut valid_frame = vec![VALID_NONE; pixels];
-
-        for py in 0..geom.height {
-            for px in 0..geom.width {
-                let idx = (py * geom.width + px) as usize;
-                let (warped, conf, f_frac, mv_mag, in_bounds) =
-                    warp_neighbour_pixel(geom, nb_plane, mv_slice, conf_slice, px, py);
-                warped_frame[idx] = warped;
-                conf_frame[idx] = conf;
-                f_frac_frame[idx] = f_frac;
-                mv_mag_frame[idx] = mv_mag;
-                in_bounds_frame[idx] = in_bounds;
-                valid_frame[idx] = classify_validity(in_bounds, conf, resolved.conf_floor, mv_mag);
-            }
-        }
-
-        for wg_y in 0..groups_y {
-            for wg_x in 0..groups_x {
-                let mut fade_diff_sum = [0.0_f32; 2];
-                let mut fade_count = 0_u32;
-
-                for ly in 0..FIR_TILE {
-                    for lx in 0..FIR_TILE {
-                        let px = wg_x * FIR_TILE + lx;
-                        let py = wg_y * FIR_TILE + ly;
-                        if px >= geom.width || py >= geom.height {
-                            continue;
-                        }
-
-                        let idx = (py * geom.width + px) as usize;
-                        if valid_frame[idx] == VALID_HIGH {
-                            fade_count += 1;
-                            let pixel_idx = idx * channels_usize;
-                            for lane in 0..channels_usize {
-                                fade_diff_sum[lane] += centre[pixel_idx + lane] - warped_frame[idx][lane];
-                            }
-                        }
-                    }
-                }
-
-                let mut fade_shift = [0.0_f32; 2];
-                let mut w_fade = 1.0_f32;
-                for lane in 0..channels_usize {
-                    let delta_mu = if fade_count >= FADE_MIN_PIXELS {
-                        fade_diff_sum[lane] / fade_count as f32
-                    } else {
-                        0.0
-                    };
-                    let abs_delta = delta_mu.abs();
-                    let fade_deadzone = FADE_DEADZONE.min(th_mad);
-                    let capped_excess = (abs_delta - fade_deadzone).clamp(0.0, FADE_MAX - fade_deadzone);
-                    fade_shift[lane] = if delta_mu >= 0.0 {
-                        capped_excess
-                    } else {
-                        -capped_excess
-                    };
-
-                    let w_fade_lane = if abs_delta <= FADE_MAX {
-                        1.0_f32
-                    } else {
-                        ((FADE_DAMP_END - abs_delta) / (FADE_DAMP_END - FADE_MAX)).clamp(0.0, 1.0)
-                    };
-                    w_fade = w_fade.min(w_fade_lane);
-                }
-
-                for ly in 0..FIR_TILE {
-                    for lx in 0..FIR_TILE {
-                        let px = wg_x * FIR_TILE + lx;
-                        let py = wg_y * FIR_TILE + ly;
-                        if px >= geom.width || py >= geom.height {
-                            continue;
-                        }
-
-                        let idx = (py * geom.width + px) as usize;
-                        let pixel_idx = idx * channels_usize;
-                        let center_valid = valid_frame[idx];
-                        let mut nb_shifted = [0.0_f32; 2];
-                        let mut d_eff = 0.0_f32;
-
-                        for lane in 0..channels_usize {
-                            let current = centre[pixel_idx + lane];
-                            let shifted = (warped_frame[idx][lane] + fade_shift[lane]).clamp(0.0, 1.0);
-                            nb_shifted[lane] = shifted;
-
-                            let mut mad_sum = 0.0_f32;
-                            let mut valid_cnt = 0_u32;
-                            for dy in -2..=2_i32 {
-                                let ny = (py as i32 + dy).clamp(0, height_i32 - 1) as u32;
-                                for dx in -2..=2_i32 {
-                                    let nx = (px as i32 + dx).clamp(0, width_i32 - 1) as u32;
-                                    let nb_idx = (ny * geom.width + nx) as usize;
-                                    if center_valid != VALID_NONE && valid_frame[nb_idx] == center_valid {
-                                        let h_nb =
-                                            (warped_frame[nb_idx][lane] + fade_shift[lane]).clamp(0.0, 1.0);
-                                        let c_nb = centre[nb_idx * channels_usize + lane];
-                                        mad_sum += (h_nb - c_nb).abs();
-                                        valid_cnt += 1;
-                                    }
-                                }
-                            }
-
-                            let center_diff = (shifted - current).abs();
-                            let mad_5x5 = if valid_cnt > 0 {
-                                mad_sum / valid_cnt as f32
-                            } else {
-                                center_diff
-                            };
-                            let d_lane = mad_5x5.max(CENTER_SPIKE_SCALE * center_diff);
-                            d_eff = d_eff.max(d_lane);
-                        }
-
-                        let w_pixel =
-                            1.0 - smoothstep(W_PIXEL_LO_RATIO * th, resolved.w_pixel_hi_ratio * th, d_eff);
-                        let conf = conf_frame[idx];
-                        let w_conf_base = if in_bounds_frame[idx] && conf > resolved.conf_floor {
-                            ((conf - resolved.conf_floor)
-                                / (resolved.conf_full_weight - resolved.conf_floor).max(0.05))
-                            .clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-
-                        let w_conf = if in_bounds_frame[idx] && conf > CONF_HARD_OCCLUSION {
-                            let flat_mv_w = 1.0 - smoothstep(FLAT_MV_LO, FLAT_MV_HI, mv_mag_frame[idx]);
-                            w_conf_base.max(flat_w_frame[idx] * flat_mv_w)
-                        } else {
-                            0.0
-                        };
-
-                        let frac_factor = smoothstep(FRAC_FAST_PATH, FRAC_DAMP_HI, f_frac_frame[idx]);
-                        let w_detail =
-                            1.0 - (1.0 - resolved.detail_min_weight) * frac_factor * tex_factor_frame[idx];
-
-                        let w_no_detail = w_conf * w_pixel * w_fade;
-                        let raw_w = w_no_detail * w_detail;
-                        if raw_w > 0.0 {
-                            no_detail_sum[idx] += w_no_detail;
-                            raw_w_sum[idx] += raw_w;
-                            for lane in 0..channels_usize {
-                                acc[idx][lane] = raw_w.mul_add(nb_shifted[lane], acc[idx][lane]);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut output = vec![0.0_f32; frame_elems];
-    for idx in 0..pixels {
-        let total_blend = if raw_w_sum[idx] > 0.0 {
-            let effective_max_blend = resolved.max_blend * (raw_w_sum[idx] / no_detail_sum[idx]);
-            let natural_blend = raw_w_sum[idx] / (1.0 + raw_w_sum[idx]);
-            natural_blend.min(effective_max_blend)
-        } else {
-            0.0
+    if neighbours == 0 {
+        return CpuWeightsOutput {
+            refined_mv,
+            block_weights,
         };
+    }
 
-        let pixel_idx = idx * channels_usize;
-        for lane in 0..channels_usize {
-            let current = centre[pixel_idx + lane];
-            output[pixel_idx + lane] = if total_blend > 0.0 {
-                let nb_mean = acc[idx][lane] / raw_w_sum[idx];
-                total_blend.mul_add(nb_mean - current, current)
+    let has_active = neighbour_slots[..neighbours].iter().any(|&slot| slot != u32::MAX);
+    if !has_active {
+        return CpuWeightsOutput {
+            refined_mv,
+            block_weights,
+        };
+    }
+
+    let resolved = preset.resolve(smoothing);
+    let channels = geom.channels as usize;
+    let width = geom.width;
+    let height = geom.height;
+    let max_x = width as i32 - 1;
+    let max_y = height as i32 - 1;
+    let frame_elems = (width * height * geom.channels) as usize;
+    let centre_base = centre_slot as usize * frame_elems;
+    let th_sq = resolved.th_mad * resolved.th_mad;
+
+    for by in 0..geom.blocks_y {
+        for bx in 0..geom.blocks_x {
+            let block_idx = (by * geom.blocks_x + bx) as usize;
+            let origin_x = (bx * STEP) as i32 - HALF_MARGIN;
+            let origin_y = (by * STEP) as i32 - HALF_MARGIN;
+
+            let mut centre_tile = [[0.0_f32; 2]; CENTRE_TILE_SIDE * CENTRE_TILE_SIDE];
+            for ty in 0..CENTRE_TILE_SIDE {
+                for tx in 0..CENTRE_TILE_SIDE {
+                    let sx = (origin_x - 1 + tx as i32).clamp(0, max_x) as usize;
+                    let sy = (origin_y - 1 + ty as i32).clamp(0, max_y) as usize;
+                    let pixel = centre_base + (sy * width as usize + sx) * channels;
+                    centre_tile[ty * CENTRE_TILE_SIDE + tx][..channels]
+                        .copy_from_slice(&frames[pixel..pixel + channels]);
+                }
+            }
+
+            let mut in_frame = [false; 64];
+            let mut valid_buf = [0.0_f32; 64];
+            let mut t_raw = [[0.0_f32; 2]; 64];
+            let mut gx = [[0.0_f32; 2]; 64];
+            let mut gy = [[0.0_f32; 2]; 64];
+            let mut t0_buf = [0.0_f32; 64];
+            let mut t1_buf = [0.0_f32; 64];
+
+            for v in 0..BLOCK {
+                for u in 0..BLOCK {
+                    let tid = (v * BLOCK + u) as usize;
+                    let px = origin_x + u as i32;
+                    let py = origin_y + v as i32;
+                    let inside = px >= 0 && px < width as i32 && py >= 0 && py < height as i32;
+                    in_frame[tid] = inside;
+                    valid_buf[tid] = if inside { 1.0 } else { 0.0 };
+
+                    let tx = (u + 1) as usize;
+                    let ty = (v + 1) as usize;
+                    let row = ty * CENTRE_TILE_SIDE;
+
+                    for lane in 0..channels {
+                        let center = centre_tile[row + tx][lane];
+                        t_raw[tid][lane] = center;
+                        if inside {
+                            let left = centre_tile[row + tx - 1][lane];
+                            let right = centre_tile[row + tx + 1][lane];
+                            let up = centre_tile[row - CENTRE_TILE_SIDE + tx][lane];
+                            let down = centre_tile[row + CENTRE_TILE_SIDE + tx][lane];
+                            gx[tid][lane] = 0.5 * (right - left);
+                            gy[tid][lane] = 0.5 * (down - up);
+                        }
+                    }
+
+                    if inside {
+                        t0_buf[tid] = t_raw[tid][0];
+                        t1_buf[tid] = t_raw[tid][1];
+                    }
+                }
+            }
+
+            let inv_valid = 1.0 / reduce_sum_64(valid_buf);
+            let mean_t = [
+                reduce_sum_64(t0_buf) * inv_valid,
+                reduce_sum_64(t1_buf) * inv_valid,
+            ];
+
+            let mut t_demean = [[0.0_f32; 2]; 64];
+            let mut h00_buf = [0.0_f32; 64];
+            let mut h01_buf = [0.0_f32; 64];
+            let mut h11_buf = [0.0_f32; 64];
+
+            for tid in 0..64 {
+                for lane in 0..channels {
+                    if in_frame[tid] {
+                        t_demean[tid][lane] = t_raw[tid][lane] - mean_t[lane];
+                    }
+                    let gx_l = gx[tid][lane];
+                    let gy_l = gy[tid][lane];
+                    h00_buf[tid] += gx_l * gx_l;
+                    h01_buf[tid] += gx_l * gy_l;
+                    h11_buf[tid] += gy_l * gy_l;
+                }
+            }
+
+            let h00 = reduce_sum_64(h00_buf);
+            let h01 = reduce_sum_64(h01_buf);
+            let h11 = reduce_sum_64(h11_buf);
+            let trace = h00 + h11;
+            let diff = h00 - h11;
+            let disc = diff.mul_add(diff, 4.0 * h01 * h01).sqrt();
+            let l_max = 0.5 * (trace + disc);
+            let l_min = 0.5 * (trace - disc);
+            let is_1d = l_min < IC_ANISO_RATIO * l_max;
+            let (eig_x, eig_y) = principal_eigenvector_2x2(h00, h01, h11, l_max);
+            let ch_f = geom.channels as f32;
+            let reg = ch_f * IC_LAMBDA_BASE_PER_CH + IC_BETA * trace;
+            let min_eigen = ch_f * IC_MIN_EIGEN_PER_CH;
+
+            let cell_x0 = (bx * STEP) as f32;
+            let cell_x1 = (bx * STEP + (STEP - 1)).min(width - 1) as f32;
+            let center_x = 0.5 * (cell_x0 + cell_x1);
+
+            let cell_y0 = (by * STEP) as f32;
+            let cell_y1 = (by * STEP + (STEP - 1)).min(height - 1) as f32;
+            let center_y = 0.5 * (cell_y0 + cell_y1);
+
+            let mut raw_w_buf = vec![0.0_f32; neighbours];
+            let mut total_n = 0.0_f32;
+
+            for nb_k in 0..neighbours {
+                let slot = neighbour_slots[nb_k];
+                let mv_in = nb_k * mv_stride + block_idx * 2;
+                if slot == u32::MAX {
+                    refined_mv[mv_in] = 0.0;
+                    refined_mv[mv_in + 1] = 0.0;
+                    raw_w_buf[nb_k] = 0.0;
+                    continue;
+                }
+
+                let vx0 = subpixel_mv[mv_in];
+                let vy0 = subpixel_mv[mv_in + 1];
+                let conf = confidence[nb_k * conf_stride + block_idx];
+                let seed_valid = (conf > CONF_HARD_OCCLUSION)
+                    && is_center_in_bounds(center_x, center_y, vx0, vy0, width, height);
+
+                if !seed_valid {
+                    refined_mv[mv_in] = 0.0;
+                    refined_mv[mv_in + 1] = 0.0;
+                    raw_w_buf[nb_k] = 0.0;
+                    continue;
+                }
+
+                let ivx = vx0.floor() as i32;
+                let ivy = vy0.floor() as i32;
+                let plane_base = slot as usize * frame_elems;
+                let mut nb_tile = [[0.0_f32; 2]; NB_TILE_SIDE * NB_TILE_SIDE];
+                let anchor_x = origin_x + ivx - 3;
+                let anchor_y = origin_y + ivy - 3;
+
+                for ty in 0..NB_TILE_SIDE {
+                    for tx in 0..NB_TILE_SIDE {
+                        let sx = (anchor_x + tx as i32).clamp(0, max_x) as usize;
+                        let sy = (anchor_y + ty as i32).clamp(0, max_y) as usize;
+                        let pixel = plane_base + (sy * width as usize + sx) * channels;
+                        nb_tile[ty * NB_TILE_SIDE + tx][..channels]
+                            .copy_from_slice(&frames[pixel..pixel + channels]);
+                    }
+                }
+
+                let mse_seed = compute_block_mse_cpu(
+                    &nb_tile,
+                    &in_frame,
+                    &t_raw,
+                    channels,
+                    inv_valid,
+                    vx0 - ivx as f32,
+                    vy0 - ivy as f32,
+                );
+
+                let mut final_vx = vx0;
+                let mut final_vy = vy0;
+                let mut final_mse = mse_seed;
+
+                if l_max > min_eigen && mse_seed > 0.0 {
+                    let mut vx = vx0;
+                    let mut vy = vy0;
+
+                    for _ in 0..IC_ITERS {
+                        let dx_rel = vx - ivx as f32;
+                        let dy_rel = vy - ivy as f32;
+                        let mut w_vals = [[0.0_f32; 2]; 64];
+                        let mut w0_buf = [0.0_f32; 64];
+                        let mut w1_buf = [0.0_f32; 64];
+
+                        for tid in 0..64 {
+                            if !in_frame[tid] {
+                                continue;
+                            }
+                            let u = (tid & 7) as f32;
+                            let v = (tid >> 3) as f32;
+                            let rel_x = (u + 3.0) + dx_rel;
+                            let rel_y = (v + 3.0) + dy_rel;
+                            for (lane, val) in w_vals[tid].iter_mut().enumerate().take(channels) {
+                                *val = sample_bilinear_tile(&nb_tile, lane, rel_x, rel_y);
+                            }
+                            w0_buf[tid] = w_vals[tid][0];
+                            w1_buf[tid] = w_vals[tid][1];
+                        }
+
+                        let mean_w = [
+                            reduce_sum_64(w0_buf) * inv_valid,
+                            reduce_sum_64(w1_buf) * inv_valid,
+                        ];
+
+                        let mut bx_buf = [0.0_f32; 64];
+                        let mut by_buf = [0.0_f32; 64];
+                        for tid in 0..64 {
+                            if !in_frame[tid] {
+                                continue;
+                            }
+                            for lane in 0..channels {
+                                let res = (w_vals[tid][lane] - mean_w[lane]) - t_demean[tid][lane];
+                                bx_buf[tid] = res.mul_add(gx[tid][lane], bx_buf[tid]);
+                                by_buf[tid] = res.mul_add(gy[tid][lane], by_buf[tid]);
+                            }
+                        }
+
+                        let rhs_x = reduce_sum_64(bx_buf);
+                        let rhs_y = reduce_sum_64(by_buf);
+                        let (dvx, dvy) =
+                            solve_ic_step(h00, h01, h11, reg, l_max, is_1d, eig_x, eig_y, rhs_x, rhs_y);
+                        vx = (vx + dvx).clamp(vx0 - IC_MAX_SHIFT, vx0 + IC_MAX_SHIFT);
+                        vy = (vy + dvy).clamp(vy0 - IC_MAX_SHIFT, vy0 + IC_MAX_SHIFT);
+                    }
+
+                    let ref_in_bounds = is_center_in_bounds(center_x, center_y, vx, vy, width, height);
+                    let moved = vx != vx0 || vy != vy0;
+
+                    if ref_in_bounds && moved {
+                        let mse_ref = compute_block_mse_cpu(
+                            &nb_tile,
+                            &in_frame,
+                            &t_raw,
+                            channels,
+                            inv_valid,
+                            vx - ivx as f32,
+                            vy - ivy as f32,
+                        );
+                        if mse_ref < mse_seed {
+                            final_vx = vx;
+                            final_vy = vy;
+                            final_mse = mse_ref;
+                        }
+                    }
+                }
+
+                let w_sad = if final_mse < th_sq {
+                    (th_sq - final_mse) / (th_sq + final_mse)
+                } else {
+                    0.0
+                };
+                let w_conf = smoothstep(CONF_HARD_OCCLUSION, resolved.conf_floor, conf);
+                let raw_w = w_sad * w_conf;
+
+                refined_mv[mv_in] = final_vx;
+                refined_mv[mv_in + 1] = final_vy;
+                raw_w_buf[nb_k] = raw_w;
+                total_n += raw_w;
+            }
+
+            let cap_denom = (1.0 - resolved.max_blend).max(1.0e-6);
+            let cap = resolved.max_blend / cap_denom;
+            let scale = if total_n > cap { cap / total_n } else { 1.0 };
+            let norm = if total_n > 0.0 {
+                scale / (1.0 + total_n * scale)
             } else {
-                current
+                0.0
             };
+
+            for (nb_k, &raw_w) in raw_w_buf.iter().enumerate() {
+                block_weights[nb_k * conf_stride + block_idx] = raw_w * norm;
+            }
+        }
+    }
+
+    CpuWeightsOutput {
+        refined_mv,
+        block_weights,
+    }
+}
+
+/// CPU reference implementation of Pass 2 (`nl4d_stabilise_blend`).
+pub(super) fn cpu_stabilise_blend(
+    geom: &StabiliseGeometry,
+    centre_slot: u32,
+    frames: &[f32],
+    refined_mv: &[f32],
+    block_weights: &[f32],
+    neighbour_slots: &[u32],
+) -> Vec<f32> {
+    let channels = geom.channels as usize;
+    let width = geom.width;
+    let height = geom.height;
+    let frame_elems = (width * height * geom.channels) as usize;
+    let centre_base = centre_slot as usize * frame_elems;
+    let mut output = frames[centre_base..centre_base + frame_elems].to_vec();
+
+    let neighbours = geom.neighbours as usize;
+    if neighbours == 0 {
+        return output;
+    }
+
+    let has_active = neighbour_slots[..neighbours].iter().any(|&slot| slot != u32::MAX);
+    if !has_active {
+        return output;
+    }
+
+    let mv_stride = geom.mv_stride as usize;
+    let conf_stride = geom.conf_stride as usize;
+
+    for py in 0..height {
+        let by_hi = ((py + HALF_MARGIN as u32) >> 2) as i32;
+        let by_lo = by_hi - 1;
+
+        for px in 0..width {
+            let bx_hi = ((px + HALF_MARGIN as u32) >> 2) as i32;
+            let bx_lo = bx_hi - 1;
+            let out_pixel = (py * width + px) as usize * channels;
+            let mut current_val = [0.0_f32; 2];
+            for lane in 0..channels {
+                current_val[lane] = frames[centre_base + out_pixel + lane];
+            }
+
+            let mut delta_acc = [0.0_f32; 2];
+            let mut win_sum = 0.0_f32;
+            let mut total_weight = 0.0_f32;
+
+            for dy in 0..2 {
+                let by_i = by_lo + dy;
+                if by_i < 0 || by_i >= geom.blocks_y as i32 {
+                    continue;
+                }
+                let by = by_i as u32;
+                let v = (py as i32 - (by as i32 * STEP as i32 - HALF_MARGIN)) as usize;
+                let wy = RAISED_SINE_8[v];
+
+                for dx in 0..2 {
+                    let bx_i = bx_lo + dx;
+                    if bx_i < 0 || bx_i >= geom.blocks_x as i32 {
+                        continue;
+                    }
+                    let bx = bx_i as u32;
+                    let u = (px as i32 - (bx as i32 * STEP as i32 - HALF_MARGIN)) as usize;
+                    let spatial_w = RAISED_SINE_8[u] * wy;
+                    win_sum += spatial_w;
+
+                    let block_idx = (by * geom.blocks_x + bx) as usize;
+                    for (nb_k, &slot) in neighbour_slots[..neighbours].iter().enumerate() {
+                        if slot == u32::MAX {
+                            continue;
+                        }
+
+                        let weight = block_weights[nb_k * conf_stride + block_idx];
+                        if weight <= 0.0 {
+                            continue;
+                        }
+
+                        let mv_idx = nb_k * mv_stride + block_idx * 2;
+                        let sx = px as f32 + refined_mv[mv_idx];
+                        let sy = py as f32 + refined_mv[mv_idx + 1];
+                        let plane_base = slot as usize * frame_elems;
+                        let sw = spatial_w * weight;
+                        total_weight += sw;
+
+                        for lane in 0..channels {
+                            let nb_sample = sample_catmull_rom_plane(
+                                frames, plane_base, width, height, channels, lane, sx, sy,
+                            );
+                            delta_acc[lane] = sw.mul_add(nb_sample - current_val[lane], delta_acc[lane]);
+                        }
+                    }
+                }
+            }
+
+            let inv_win = 1.0 / win_sum;
+            for lane in 0..channels {
+                output[out_pixel + lane] = if total_weight > 0.0 {
+                    delta_acc[lane].mul_add(inv_win, current_val[lane])
+                } else {
+                    current_val[lane]
+                };
+            }
         }
     }
 
     output
 }
 
+/// CPU reference implementation of both MDegrain passes (`weights` + `blend`).
 #[expect(
     clippy::too_many_arguments,
-    reason = "test helper uploads inputs, dispatches nl4d_stabilise_fir, and reads output"
+    reason = "mirrors launch_stabilise geometry, parameters, and slice inputs"
 )]
-pub(super) fn run_fir_gpu(
-    client: &GpuClient,
-    geom: &StabiliseFirGeometry,
+pub(super) fn cpu_stabilise(
+    geom: &StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
-    sigma_est: f32,
     centre_slot: u32,
     frames: &[f32],
     subpixel_mv: &[f32],
     confidence: &[f32],
     neighbour_slots: &[u32],
-) -> Vec<f32> {
-    let frames_gpu = client.upload(frames).expect("upload frames ring");
+) -> (CpuWeightsOutput, Vec<f32>) {
+    let weights = cpu_stabilise_weights(
+        geom,
+        preset,
+        smoothing,
+        centre_slot,
+        frames,
+        subpixel_mv,
+        confidence,
+        neighbour_slots,
+    );
+    let output = cpu_stabilise_blend(
+        geom,
+        centre_slot,
+        frames,
+        &weights.refined_mv,
+        &weights.block_weights,
+        neighbour_slots,
+    );
 
-    let mv_gpu = if subpixel_mv.is_empty() {
-        client.upload(&[0.0_f32]).expect("upload dummy mv")
+    (weights, output)
+}
+
+/// Uploads inputs, runs both GPU MDegrain passes, and reads back `refined_mv`, `block_weights`, and `output`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors launch_stabilise inputs for GPU test execution"
+)]
+pub(super) fn run_stabilise_gpu(
+    client: &GpuClient,
+    geom: &StabiliseGeometry,
+    preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
+    centre_slot: u32,
+    frames: &[f32],
+    subpixel_mv: &[f32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+) -> GpuStabiliseOutput {
+    let frame_elems = (geom.width * geom.height * geom.channels) as usize;
+    let mv_len = (geom.neighbours * geom.mv_stride).max(1) as usize;
+    let conf_len = (geom.neighbours * geom.conf_stride).max(1) as usize;
+
+    let frames_buf = client.upload(frames).expect("upload frames");
+    let mv_upload = if subpixel_mv.is_empty() {
+        &[0.0_f32][..]
     } else {
-        client.upload(subpixel_mv).expect("upload subpixel_mv")
+        subpixel_mv
+    };
+    let conf_upload = if confidence.is_empty() {
+        &[0.0_f32][..]
+    } else {
+        confidence
+    };
+    let slots_upload = if neighbour_slots.is_empty() {
+        &[u32::MAX][..]
+    } else {
+        neighbour_slots
     };
 
-    let conf_gpu = if confidence.is_empty() {
-        client.upload(&[0.0_f32]).expect("upload dummy confidence")
-    } else {
-        client.upload(confidence).expect("upload confidence")
-    };
+    let mv_buf = client.upload(mv_upload).expect("upload subpixel_mv");
+    let conf_buf = client.upload(conf_upload).expect("upload confidence");
+    let slots_buf = client.upload(slots_upload).expect("upload neighbour_slots");
+    let refined_mv_buf = client.alloc((mv_len * 4) as u64).expect("alloc refined_mv");
+    let block_weights_buf = client.alloc((conf_len * 4) as u64).expect("alloc block_weights");
+    let output_buf = client.alloc((frame_elems * 4) as u64).expect("alloc output");
 
-    let slots_gpu = if neighbour_slots.is_empty() {
-        client.upload(&[u32::MAX]).expect("upload dummy slots")
-    } else {
-        client.upload(neighbour_slots).expect("upload neighbour_slots")
-    };
-    let out_gpu = client
-        .alloc(u64::from(geom.width * geom.height * geom.channels) * WORD_BYTES)
-        .expect("alloc fir output");
-
-    launch_stabilise_fir(
+    launch_stabilise(
         client,
         geom,
         preset,
         smoothing,
-        sigma_est,
         centre_slot,
-        StabiliseFirBindings {
-            frames: frames_gpu.whole(),
-            subpixel_mv: mv_gpu.whole(),
-            confidence: conf_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
-            output: out_gpu.whole(),
+        StabiliseBindings {
+            frames: frames_buf.whole(),
+            subpixel_mv: mv_buf.whole(),
+            confidence: conf_buf.whole(),
+            neighbour_slots: slots_buf.whole(),
+            refined_mv: refined_mv_buf.whole(),
+            block_weights: block_weights_buf.whole(),
+            output: output_buf.whole(),
         },
     )
-    .expect("launch_stabilise_fir");
+    .expect("launch_stabilise");
 
-    client.read(&out_gpu).expect("read fir output")
+    let refined_mv = if geom.neighbours == 0 {
+        Vec::new()
+    } else {
+        client.read(&refined_mv_buf).expect("read refined_mv")
+    };
+    let block_weights = if geom.neighbours == 0 {
+        Vec::new()
+    } else {
+        client.read(&block_weights_buf).expect("read block_weights")
+    };
+    let output = client.read(&output_buf).expect("read output");
+
+    GpuStabiliseOutput {
+        refined_mv,
+        block_weights,
+        output,
+    }
 }
 
-pub(super) fn synthetic_fir_ring(width: u32, height: u32, channels: u32, ring_frames: u32) -> Vec<f32> {
+/// Asserts that GPU `refined_mv`, `block_weights`, and `output` all match the CPU reference within `tol`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors launch_stabilise inputs plus parity tolerance"
+)]
+pub(super) fn assert_stabilise_gpu_cpu_parity(
+    client: &GpuClient,
+    geom: &StabiliseGeometry,
+    preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
+    centre_slot: u32,
+    frames: &[f32],
+    subpixel_mv: &[f32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+    tol: f32,
+) {
+    let (cpu_weights, cpu_out) = cpu_stabilise(
+        geom,
+        preset,
+        smoothing,
+        centre_slot,
+        frames,
+        subpixel_mv,
+        confidence,
+        neighbour_slots,
+    );
+    let gpu = run_stabilise_gpu(
+        client,
+        geom,
+        preset,
+        smoothing,
+        centre_slot,
+        frames,
+        subpixel_mv,
+        confidence,
+        neighbour_slots,
+    );
+
+    assert_eq!(
+        gpu.refined_mv.len(),
+        cpu_weights.refined_mv.len(),
+        "refined_mv length"
+    );
+    let max_mv_diff = gpu
+        .refined_mv
+        .iter()
+        .zip(cpu_weights.refined_mv.iter())
+        .map(|(actual, expected)| (actual - expected).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_mv_diff < tol,
+        "refined_mv GPU-vs-CPU parity exceeded {tol}: max_abs_diff={max_mv_diff}"
+    );
+
+    assert_eq!(
+        gpu.block_weights.len(),
+        cpu_weights.block_weights.len(),
+        "block_weights length"
+    );
+    let max_w_diff = gpu
+        .block_weights
+        .iter()
+        .zip(cpu_weights.block_weights.iter())
+        .map(|(actual, expected)| (actual - expected).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_w_diff < tol,
+        "block_weights GPU-vs-CPU parity exceeded {tol}: max_abs_diff={max_w_diff}"
+    );
+
+    assert_eq!(gpu.output.len(), cpu_out.len(), "output length");
+    let max_out_diff = gpu
+        .output
+        .iter()
+        .zip(cpu_out.iter())
+        .map(|(actual, expected)| (actual - expected).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_out_diff < tol,
+        "output GPU-vs-CPU parity exceeded {tol}: max_abs_diff={max_out_diff}"
+    );
+}
+
+/// Builds a tightly packed [StabiliseGeometry] for unit tests.
+pub(super) fn make_geom(width: u32, height: u32, channels: u32, radius: u32) -> StabiliseGeometry {
+    let blocks_x = width.div_ceil(STEP).max(1);
+    let blocks_y = height.div_ceil(STEP).max(1);
+    let blocks = blocks_x * blocks_y;
+    let neighbours = 2 * radius;
+    let ring_frames = 2 * radius + 1;
+
+    StabiliseGeometry {
+        width,
+        height,
+        channels,
+        blocks_x,
+        blocks_y,
+        neighbours,
+        mv_stride: blocks * 2,
+        conf_stride: blocks,
+        ring_frames,
+    }
+}
+
+/// Generates a deterministic multi-frame textured synthetic ring in `0.0..=1.0`.
+pub(super) fn synthetic_ring(width: u32, height: u32, channels: u32, ring_frames: u32) -> Vec<f32> {
     let frame_elems = (width * height * channels) as usize;
-    let mut ring = Vec::with_capacity(ring_frames as usize * frame_elems);
+    let mut ring = vec![0.0_f32; ring_frames as usize * frame_elems];
+
     for slot in 0..ring_frames {
-        let phase = 0.25 + slot as f32 * 0.03;
-        let delta = ((slot as f32) - (ring_frames as f32 * 0.5)) * 0.0025;
-        for row in 0..height {
-            for col in 0..width {
-                let fx = col as f32 / width as f32;
-                let fy = row as f32 / height as f32;
-                for lane in 0..channels {
-                    let lane_offset = lane as f32 * 0.19;
-                    let base = 0.5
-                        + 0.22 * (fx * std::f32::consts::TAU + phase + lane_offset).sin()
-                        + 0.14 * (fy * 3.0 * std::f32::consts::PI - phase * 0.4).cos();
-                    let jitter =
-                        delta * (((col * 17 + row * 31 + lane * 13 + slot * 7) % 11) as f32 / 10.0 - 0.5);
-                    ring.push((base + jitter).clamp(0.0, 1.0));
+        let base = slot as usize * frame_elems;
+        let phase = slot as f32 * 0.17;
+        for py in 0..height {
+            for px in 0..width {
+                let x = px as f32;
+                let y = py as f32;
+                let pixel = base + ((py * width + px) * channels) as usize;
+                let wave0 = 0.50
+                    + 0.18 * (x * 0.23 + phase).sin() * (y * 0.19 - phase * 0.5).cos()
+                    + 0.04 * ((px ^ py) as f32 * 0.11).sin();
+                ring[pixel] = wave0.clamp(0.05, 0.95);
+                if channels > 1 {
+                    let wave1 = 0.50 + 0.14 * (x * 0.17 - phase * 0.7).cos() * (y * 0.27 + phase).sin()
+                        - 0.03 * ((px + 3 * py) as f32 * 0.07).cos();
+                    ring[pixel + 1] = wave1.clamp(0.05, 0.95);
                 }
             }
         }
     }
 
     ring
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "parity assertion helper forwards all kernel inputs to CPU and GPU paths"
-)]
-pub(super) fn assert_fir_gpu_cpu_parity(
-    geom: &StabiliseFirGeometry,
-    preset: StabilisePreset,
-    smoothing: StabilizeSmoothing,
-    sigma_est: f32,
-    centre_slot: u32,
-    frames: &[f32],
-    subpixel_mv: &[f32],
-    confidence: &[f32],
-    neighbour_slots: &[u32],
-    label: &str,
-) -> Vec<f32> {
-    let client = crate::testing::test_gpu_client();
-    let expected = cpu_stabilise_fir(
-        geom,
-        preset,
-        smoothing,
-        sigma_est,
-        centre_slot,
-        frames,
-        subpixel_mv,
-        confidence,
-        neighbour_slots,
-    );
-    let actual = run_fir_gpu(
-        &client,
-        geom,
-        preset,
-        smoothing,
-        sigma_est,
-        centre_slot,
-        frames,
-        subpixel_mv,
-        confidence,
-        neighbour_slots,
-    );
-
-    let max_diff = expected
-        .iter()
-        .zip(actual.iter())
-        .map(|(exp, act)| (exp - act).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(
-        max_diff < 1e-5,
-        "{label}: GPU/CPU parity failed (max_abs_diff={max_diff})"
-    );
-    actual
-}
-
-pub(super) fn make_fir_geom(width: u32, height: u32, channels: u32, radius: u32) -> StabiliseFirGeometry {
-    let client = crate::testing::test_gpu_client();
-    let align = crate::engine::align::StorageAlign::from_gpu_client(&client);
-    let grid = crate::motion::pass::grid::fine_motion_ctx(width, height, 0, align);
-    StabiliseFirGeometry {
-        width,
-        height,
-        channels,
-        blocks_x: grid.blocks_x,
-        blocks_y: grid.blocks_y,
-        neighbours: 2 * radius,
-        mv_stride: grid.mv_stride(),
-        conf_stride: grid.conf_stride(),
-        ring_frames: 2 * radius + 1,
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test reference helper for bilinear MV interpolation with discontinuity snap"
-)]
-fn interpolate_or_snap_mv(
-    geom: &StabiliseFirGeometry,
-    mv_slice: &[f32],
-    conf_slice: &[f32],
-    fx: u32,
-    fy: u32,
-    corner_indices: [usize; 4],
-    wx: f32,
-    wy: f32,
-) -> (f32, f32, f32) {
-    let [idx00, idx10, idx01, idx11] = corner_indices;
-    let vx00 = mv_slice[idx00 * 2];
-    let vy00 = mv_slice[idx00 * 2 + 1];
-    let vx10 = mv_slice[idx10 * 2];
-    let vy10 = mv_slice[idx10 * 2 + 1];
-    let vx01 = mv_slice[idx01 * 2];
-    let vy01 = mv_slice[idx01 * 2 + 1];
-    let vx11 = mv_slice[idx11 * 2];
-    let vy11 = mv_slice[idx11 * 2 + 1];
-
-    let span_x = vx00.max(vx10).max(vx01.max(vx11)) - vx00.min(vx10).min(vx01.min(vx11));
-    let span_y = vy00.max(vy10).max(vy01.max(vy11)) - vy00.min(vy10).min(vy01.min(vy11));
-    if span_x > MV_DISCONTINUITY_THRESH || span_y > MV_DISCONTINUITY_THRESH {
-        let nbx = (fx >> 2).min(geom.blocks_x - 1);
-        let nby = (fy >> 2).min(geom.blocks_y - 1);
-        let nb_idx = (nby * geom.blocks_x + nbx) as usize;
-        return (mv_slice[nb_idx * 2], mv_slice[nb_idx * 2 + 1], conf_slice[nb_idx]);
-    }
-
-    let top_x = (vx10 - vx00).mul_add(wx, vx00);
-    let bot_x = (vx11 - vx01).mul_add(wx, vx01);
-    let mv_x = (bot_x - top_x).mul_add(wy, top_x);
-    let top_y = (vy10 - vy00).mul_add(wx, vy00);
-    let bot_y = (vy11 - vy01).mul_add(wx, vy01);
-    let mv_y = (bot_y - top_y).mul_add(wy, top_y);
-    let c00 = conf_slice[idx00];
-    let c10 = conf_slice[idx10];
-    let c01 = conf_slice[idx01];
-    let c11 = conf_slice[idx11];
-    let all_valid = c00 > CONF_HARD_OCCLUSION
-        && c10 > CONF_HARD_OCCLUSION
-        && c01 > CONF_HARD_OCCLUSION
-        && c11 > CONF_HARD_OCCLUSION;
-    let min_conf = if all_valid {
-        c00.min(c10).min(c01.min(c11))
-    } else {
-        -1.0
-    };
-
-    (mv_x, mv_y, min_conf)
 }
