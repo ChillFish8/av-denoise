@@ -1,6 +1,6 @@
 +++
 title = "NLMeans"
-description = "Complete parameter reference for the `av-denoise nlmeans` CLI subcommand and vsavd.Nlm classic non-local means VapourSynth filter."
+description = "Complete parameter reference for the av-denoise nlmeans CLI subcommand and vsavd.Nlm classic non-local means VapourSynth filter."
 weight = 3
 sort_by = "weight"
 +++

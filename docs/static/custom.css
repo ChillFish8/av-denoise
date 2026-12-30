@@ -30,3 +30,9 @@ table td:last-child {
 .toc-overlay__print {
   display: none !important;
 }
+
+/* Keep page/section descriptions for SEO/OG metadata and section listings only */
+.article__description,
+.section-page__description {
+  display: none;
+}

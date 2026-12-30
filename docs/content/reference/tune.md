@@ -1,6 +1,6 @@
 +++
 title = "Tune"
-description = "Parameter reference for the `av-denoise tune` subcommand to pre-tune GPU kernels, inspect stored rankings, or clear cached tuning results."
+description = "Parameter reference for the av-denoise tune subcommand to pre-tune GPU kernels, inspect stored rankings, or clear cached tuning results."
 weight = 7
 sort_by = "weight"
 +++

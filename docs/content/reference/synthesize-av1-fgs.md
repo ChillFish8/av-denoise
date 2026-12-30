@@ -1,6 +1,6 @@
 +++
 title = "Synthesize AV1 FGS"
-description = "Parameter reference for `av-denoise synthesize av1-fgs` to generate standalone filmgrn1 AV1 Film Grain Synthesis tables from .avds files."
+description = "Parameter reference for av-denoise synthesize av1-fgs to generate standalone filmgrn1 AV1 Film Grain Synthesis tables from .avds files."
 weight = 5
 sort_by = "weight"
 +++
