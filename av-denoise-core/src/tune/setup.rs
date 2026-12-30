@@ -14,10 +14,10 @@ use av_gpu_client::tune::{
     TuneStore,
     TuningConfig,
     TuningMode,
-    priority_for,
     resolve_with_catalog,
 };
 
+use super::priority::priority_for;
 use super::profile_key::profile_key;
 use super::sites::{candidate_known, site_catalog};
 use crate::engine::{Engine, EngineSpec};

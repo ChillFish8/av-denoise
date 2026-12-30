@@ -95,7 +95,7 @@ pub use self::plan::{KernelPlan, PipelineProfile};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::precompile::Precompile;
 pub use self::precompile::Precompiled;
-pub use self::priority::{Basis, PriorityTable, SitePriority, family_order, priority_for, skipped};
+pub use self::priority::{Basis, PriorityTable, SitePriority, family_order, skipped};
 pub use self::report::format_report;
 pub use self::result::{
     CandidateRecord,

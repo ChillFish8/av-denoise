@@ -7,10 +7,10 @@ use super::device::{DeviceIdentity, DeviceLimits, DeviceProfile};
 use super::fidelity::FidelityClass;
 use super::key::SiteKey;
 use super::ledger::{LedgerChoice, Observed, TuneLedger};
-use super::legality::{DeviceClass, Legality};
+use super::legality::Legality;
 use super::plan::{KernelPlan, PipelineProfile};
 use super::precompile::tune_site_with_ledger;
-use super::priority::{PriorityTable, priority_for};
+use super::priority::PriorityTable;
 use super::result::SiteRanking;
 use super::search::{SearchMode, SiteSearch, first_timed};
 use super::site::{SiteCandidate, VariantSite, legal_candidates};
@@ -85,6 +85,9 @@ impl KernelSelector {
 
     /// Builds a selector from `store`, invalidating any site whose shader hash differs from
     /// `current_hashes`.
+    ///
+    /// Uses [PriorityTable::neutral] by default. Callers can supply a device-specific table
+    /// with [KernelSelector::with_priority].
     pub fn from_store(
         client: &GpuClient,
         store: &TuneStore,
@@ -99,8 +102,7 @@ impl KernelSelector {
             limits,
         };
         let legality = Legality::for_device(&device);
-        let class = DeviceClass::of(&identity);
-        let priority = priority_for(class, &identity.backend);
+        let priority = PriorityTable::neutral();
         let stored = store.load_for_hashes(&identity, current_hashes);
         let plan = stored.kernel_plan(deterministic);
         let profile = stored.profile_for(profile_key, deterministic);
@@ -136,6 +138,12 @@ impl KernelSelector {
         self
     }
 
+    /// Sets the device priority table used when tuning through an attached ledger.
+    pub fn with_priority(mut self, priority: &'static PriorityTable) -> Self {
+        self.priority = priority;
+        self
+    }
+
     pub fn client(&self) -> &GpuClient {
         &self.client
     }
@@ -162,6 +170,10 @@ impl KernelSelector {
 
     pub fn ledger(&self) -> Option<&Arc<TuneLedger>> {
         self.ledger.as_ref()
+    }
+
+    pub fn priority(&self) -> &'static PriorityTable {
+        self.priority
     }
 
     /// Launches the chosen candidate of `site` on its real outputs.
