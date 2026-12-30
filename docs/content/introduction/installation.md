@@ -1,5 +1,6 @@
 +++
 title = "Installation"
+description = "Install av-denoise statically linked CLI binaries, the vsavd VapourSynth plugin, or build from source on Linux, Windows, and macOS."
 weight = 1
 sort_by = "weight"
 +++

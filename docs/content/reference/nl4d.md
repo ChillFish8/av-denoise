@@ -1,5 +1,6 @@
 +++
 title = "NL4D"
+description = "Complete parameter reference for the `av-denoise nl4d` CLI subcommand and vsavd.Nl4d VapourSynth video denoising filter."
 weight = 1
 sort_by = "weight"
 +++

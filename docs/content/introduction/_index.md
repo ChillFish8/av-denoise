@@ -1,5 +1,6 @@
 +++
 title = "Introduction"
+description = "Overview of av-denoise, a GPU-accelerated video denoiser for CLI, VapourSynth, and Rust featuring NL4D, NLMeans-HQ, and NLMeans."
 weight = 1
 sort_by = "weight"
 +++

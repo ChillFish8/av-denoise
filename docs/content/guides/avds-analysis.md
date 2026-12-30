@@ -1,5 +1,6 @@
 +++
 title = "Analyzing grain with AVDS"
+description = "Inspect per-frame film grain strength and temporal persistence from .avds files using synthesize report or Parquet query tools."
 weight = 2
 sort_by = "weight"
 +++

@@ -1,5 +1,6 @@
 +++
 title = "Basic Usage"
+description = "Quick start guide for denoising video with NL4D, NLMeans-HQ, and NLMeans using the av-denoise CLI or VapourSynth plugin."
 weight = 2
 sort_by = "weight"
 +++

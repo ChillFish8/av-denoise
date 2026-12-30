@@ -1,5 +1,6 @@
 +++
 title = "Configuration"
+description = "Configure the av-denoise shader and auto-tuning cache directory, environment variables, and shared runtime settings."
 weight = 3
 sort_by = "weight"
 +++

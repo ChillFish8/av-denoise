@@ -1,5 +1,6 @@
 +++
 title = "Synthesize Report"
+description = "Parameter reference and JSON Lines output schema for `av-denoise synthesize report`, which exports per-frame grain metrics from .avds files."
 weight = 6
 sort_by = "weight"
 +++

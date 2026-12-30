@@ -1,5 +1,6 @@
 +++
 title = "Generating AV1 FGS tables"
+description = "Step-by-step guide to denoising with NL4D, exporting grain measurements to an .avds file, and applying AV1 Film Grain Synthesis."
 weight = 1
 sort_by = "weight"
 +++

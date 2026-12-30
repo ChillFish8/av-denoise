@@ -1,5 +1,6 @@
 +++
 title = "Synthesize AV1 Apply"
+description = "Parameter reference for `av-denoise synthesize av1-apply` to inject closed-loop AV1 Film Grain Synthesis directly into an .ivf bitstream."
 weight = 4
 sort_by = "weight"
 +++

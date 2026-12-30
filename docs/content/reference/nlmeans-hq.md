@@ -1,5 +1,6 @@
 +++
 title = "NLMeans-HQ"
+description = "Complete parameter reference for the `av-denoise nlmeans-hq` CLI subcommand and `vsavd.NlmHQ` VapourSynth denoising filter."
 weight = 2
 sort_by = "weight"
 +++

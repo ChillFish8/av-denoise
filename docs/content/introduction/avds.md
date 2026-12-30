@@ -1,5 +1,6 @@
 +++
 title = "AVDS Files"
+description = "Learn how .avds Parquet files store per-frame grain statistics exported by NL4D for AV1 Film Grain Synthesis and noise analysis."
 weight = 4
 sort_by = "weight"
 +++
