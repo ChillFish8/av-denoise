@@ -136,72 +136,10 @@ ffmpeg -i grained.ivf -i my-video.mkv -map 0:v -map 1:a? -map 1:s? -c copy final
 
 ## Tuning grain synthesis options
 
-The following options are shared by `synthesize av1-fgs` and `synthesize av1-apply --avds`.
+To adjust grain intensity, target planes, fine noise filtering, static grain detection, or closed-loop refinement
+passes, see the full parameter references:
 
-### Strength
-
-_Defaults to `1.0`_<br/>
-_Supports values between `0` and `4`._
-
-Scales the synthesized grain intensity relative to the source. `1.0` matches the measured source grain. Use a lower
-value (such as `0.7` or `0.8`) if your encode already retained some grain or you prefer a cleaner look.
-
-```shell
-av-denoise synthesize av1-apply -i encoded.ivf --avds grain.avds -o grained.ivf --strength 0.85
-```
-
-### Planes
-
-_Defaults to `luma,chroma`_<br/>
-_Supports `luma` or `luma,chroma`._
-
-Controls which planes receive synthesized grain. Chroma grain requires 4:2:0 video with chroma measured during
-denoising. Otherwise, only luma receives grain.
-
-```shell
-av-denoise synthesize av1-apply -i encoded.ivf --avds grain.avds -o grained.ivf --planes luma
-```
-
-### Fine Noise Floor
-
-_Defaults to `0`_<br/>
-_Supports values between `0` and `1`._
-
-Controls how much uncorrelated white scan noise is stripped from the fitted grain texture. `0` reproduces the measured
-texture faithfully. Values around `0.3` to `0.5` can soften harsh high-frequency scanner noise on coarse film scans
-while keeping the measured grain strength.
-
-```shell
-av-denoise synthesize av1-apply -i encoded.ivf \
-  --avds grain.avds \
-  -o grained.ivf \
-  --fine-noise-floor 0.3
-```
-
-### Static Grain Control
-
-By default, `av-denoise` automatically detects scenes where the source grain stays frozen from frame to frame (such as
-static title cards or frozen grain overlays) and holds one grain pattern across those frames.
-
-- `--static`: Treats the entire clip as static grain.
-- `--no-static`: Disables automatic static grain detection so only explicitly named scenes or frames are static.
-- `--static-scenes`: Comma-separated scene numbers or inclusive `first:last` ranges (using the scene numbers printed by
-  `synthesize report`).
-- `--static-frames`: Comma-separated output frame numbers or inclusive `first:last` ranges (0-indexed).
-
-```shell
-av-denoise synthesize av1-apply \
-  -i encoded.ivf \
-  --avds grain.avds \
-  -o grained.ivf \
-  --no-static \
-  --static-scenes 0,12:15
-```
-
-### Closed-Loop Refinement Options (`av1-apply --avds`)
-
-- `--passes`: Maximum number of closed-loop refinement passes (`0` skips closed-loop refinement and applies the
-  initial open-loop fit directly, still using GPU seed vetting when available with CPU fallback).
-- `--window-frames`: Number of frames sampled per unconverged scene or segment (`8` to `48`).
-- `--tolerance`: Relative luma sigma convergence tolerance (`0.01` to `0.5`).
-- `--temp-dir`: Directory for temporary pass `.ivf` files (defaults to the system temporary directory).
+- [**`synthesize av1-apply` reference**](/reference/synthesize-av1-apply): All options for direct bitstream grain
+  application and closed-loop refinement.
+- [**`synthesize av1-fgs` reference**](/reference/synthesize-av1-fgs): All options for generating standalone `filmgrn1`
+  tables.

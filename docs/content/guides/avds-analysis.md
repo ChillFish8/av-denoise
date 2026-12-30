@@ -24,14 +24,14 @@ Each line in `report.jsonl` has the following structure:
 
 ### Report fields
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `frame` | `integer` | 0-based output frame index. |
-| `scene` | `integer` | 0-based scene index in frame order. Matches the scene numbers accepted by `--static-scenes` in `synthesize av1-fgs` and `synthesize av1-apply`. |
-| `cells` | `integer` | Number of `8x8` cells contributing to the frame's reading across its neighbouring frame pairs. |
-| `strength` | `number \| null` | Luma grain standard deviation on an 8-bit `0` to `255` code scale (`null` when unmeasured or zero). |
-| `strength_cb`, `strength_cr` | `number \| null` | Chroma grain standard deviations on the same 8-bit scale when chroma was denoised (`null` otherwise). |
-| `persistence` | `(number \| null)[8]` | Share of grain unchanged from 1 to 8 frames away (`0` to `1`, or `null` when a lag has too few cells or no grain). Values close to `0` indicate normal random film grain. High values across multiple lags indicate static or frozen grain. |
+| Field                        | Type                  | Description                                                                                                                                                                                                                                 |
+|------------------------------|-----------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `frame`                      | `integer`             | 0-based output frame index.                                                                                                                                                                                                                 |
+| `scene`                      | `integer`             | 0-based scene index in frame order. Matches the scene numbers accepted by `--static-scenes` in `synthesize av1-fgs` and `synthesize av1-apply`.                                                                                             |
+| `cells`                      | `integer`             | Number of `8x8` cells contributing to the frame's reading across its neighbouring frame pairs.                                                                                                                                              |
+| `strength`                   | `number \| null`      | Luma grain standard deviation on an 8-bit `0` to `255` code scale (`null` when unmeasured or zero).                                                                                                                                         |
+| `strength_cb`, `strength_cr` | `number \| null`      | Chroma grain standard deviations on the same 8-bit scale when chroma was denoised (`null` otherwise).                                                                                                                                       |
+| `persistence`                | `(number \| null)[8]` | Share of grain unchanged from 1 to 8 frames away (`0` to `1`, or `null` when a lag has too few cells or no grain). Values close to `0` indicate normal random film grain. High values across multiple lags indicate static or frozen grain. |
 
 ### Quick inspection with `jq`
 
