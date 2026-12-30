@@ -41,6 +41,7 @@ use av_denoise::{FrameGrain, TuningMode, open_client};
 use clap::parser::ValueSource;
 
 use super::Args;
+use super::common::{parse_tuning_mode, parse_workers};
 use crate::pipeline::StagedFile;
 
 /// Builds grain outputs from a grain data file.
@@ -148,11 +149,11 @@ pub struct GrainFitArgs {
 #[derive(Debug, clap::Args)]
 pub struct Av1FgsArgs {
     /// The grain data file written by `--export-avds`.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short, long, value_name = "PATH")]
     pub input: PathBuf,
 
     /// Where to write the `filmgrn1` table.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short, long, value_name = "PATH")]
     pub output: PathBuf,
 
     #[command(flatten)]
@@ -310,14 +311,14 @@ impl ExplicitGlobalFlags {
 #[derive(Debug, clap::Args)]
 pub struct ReportArgs {
     /// The grain data file written by `--export-avds`.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short, long, value_name = "PATH")]
     pub input: PathBuf,
 
     /// Where to write the report, one JSON line per frame.
     ///
     /// Each line holds the source's luma grain strength, the Cb and Cr strengths when chroma was
     /// denoised, and how much grain stays unchanged from 1 to 8 frames either side of the frame.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short, long, value_name = "PATH")]
     pub output: PathBuf,
 }
 
@@ -598,21 +599,6 @@ fn parse_tolerance(text: &str) -> Result<f64, String> {
     }
 
     Ok(tol)
-}
-
-fn parse_workers(text: &str) -> Result<usize, String> {
-    let workers: usize = text
-        .parse()
-        .map_err(|_| format!("{text} is not a whole number"))?;
-    if workers == 0 {
-        return Err("--workers must be at least 1".to_owned());
-    }
-
-    Ok(workers)
-}
-
-fn parse_tuning_mode(raw: &str) -> Result<TuningMode, String> {
-    raw.parse()
 }
 
 fn parse_fps(text: &str) -> Result<(u64, u64), String> {
