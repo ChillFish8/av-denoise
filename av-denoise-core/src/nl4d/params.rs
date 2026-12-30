@@ -75,7 +75,7 @@ pub struct Nl4dParams {
     pub grain_data: bool,
     /// Post-denoising temporal stabilization strength, or `None` when disabled.
     pub stabilize: Option<StabilizeStrength>,
-    /// Smoothing level (`0..=10`) relaxing Flow-FIR detail protection when stabilization is enabled.
+    /// Smoothing level (`0..=10`) relaxing temporal stabilization thresholds when stabilization is enabled.
     pub stabilize_smoothing: StabilizeSmoothing,
     /// Enables optional downward-safe `32x32` Empirical-Bayes local refinement of the scene noise
     /// map to reduce denoising on verified clean CG overlays without ever raising sigma above the

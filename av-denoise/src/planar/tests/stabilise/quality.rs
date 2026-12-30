@@ -310,10 +310,20 @@ fn stabilise_preserves_moving_fine_detail_at_medium_and_high() {
             "{strength:?}: moving detail sharpness {stab_sharpness:.4} < {:.0}% of baseline {base_sharpness:.4}",
             min_sharpness_ratio * 100.0
         );
-        assert!(
-            stab_flat_mse < base_flat_mse,
-            "{strength:?}: expected flat-region temporal MSE to drop: stabilised={stab_flat_mse:.6}, baseline={base_flat_mse:.6}"
-        );
+
+        // `VERY_LOW` (`thSAD = 85`, `1.33/255`) intentionally rejects `±1.0` alternating flicker
+        // (`2.0/255` step on `t±1`), so only `MEDIUM` and `HIGH` strictly lower flat-region MSE.
+        if strength == StabilizeStrength::VERY_LOW {
+            assert!(
+                stab_flat_mse <= base_flat_mse,
+                "{strength:?}: expected flat-region temporal MSE not to rise: stabilised={stab_flat_mse:.6}, baseline={base_flat_mse:.6}"
+            );
+        } else {
+            assert!(
+                stab_flat_mse < base_flat_mse,
+                "{strength:?}: expected flat-region temporal MSE to drop: stabilised={stab_flat_mse:.6}, baseline={base_flat_mse:.6}"
+            );
+        }
     }
 }
 
@@ -358,8 +368,8 @@ fn stabilise_prevents_disocclusion_ghosting() {
     let baseline = stream(&mut base_denoiser, &frames);
 
     // Background texture has ~18-code spatial variation, so near the disoccluded wake border a
-    // slightly imperfect block MV can still match background within `th_mad(1.0c)` (`4.38c` at
-    // HIGH, `5.30c` at VERY_HIGH), while the +120-code foreground box is completely rejected.
+    // slightly imperfect block MV can still match background within the fixed `th_mad` (`4.61c` at
+    // HIGH, `6.56c` at VERY_HIGH), while L2 RMS completely rejects the +120-code foreground box.
     for (strength, max_err) in [
         (StabilizeStrength::HIGH, 4_i32),
         (StabilizeStrength::VERY_HIGH, 5_i32),

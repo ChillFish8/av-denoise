@@ -221,14 +221,14 @@ pub struct Nl4dArgs {
     )]
     pub stabilize_strength: Option<CliStabilizeStrength>,
 
-    /// Smoothing level relaxing temporal stabilization detail protection.
+    /// Smoothing level relaxing temporal stabilization thresholds.
     ///
     /// Accepts `off`, an integer from `0` to `10`, or a named preset alias (`verylow` = 2,
     /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). `off` / `0` (default) keeps
-    /// sharp Flow-FIR detail protection. Higher values trade modest sub-pixel softness for
-    /// deeper residual-grain cleanup on moving textures while keeping cut, occlusion, flash,
-    /// parallax, and moving-edge protection intact. Requires `--stabilize-strength` when
-    /// enabled (`1..=10` or a named alias other than `off`).
+    /// the preset stabilization thresholds unchanged. Higher values relax the block error and
+    /// confidence thresholds for deeper residual-grain cleanup on moving textures while keeping
+    /// cut, occlusion, flash, parallax, and moving-edge protection intact. Requires
+    /// `--stabilize-strength` when enabled (`1..=10` or a named alias other than `off`).
     #[arg(
         long,
         alias = "stabilise-smoothing",

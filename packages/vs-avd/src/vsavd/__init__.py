@@ -291,11 +291,11 @@ def Nl4d(
         stabilize_strength: Post-denoising temporal stabilization strength. Accepts `"off"`,
             an integer in `1..=10` (or its string form `"1"`..`"10"`), or a named alias
             (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to `"off"`.
-        stabilize_smoothing: Smoothing level relaxing Flow-FIR detail protection toward
-            confidence-weighted temporal averaging. Accepts `"off"`, an integer in `0..=10`
-            (or its string form `"0"`..`"10"`), or a named alias (`"verylow"`, `"low"`,
-            `"medium"`, `"high"`, `"veryhigh"`). `"off"` / `0` (default) preserves sharp
-            Flow-FIR detail protection. Requires `stabilize_strength` when non-zero.
+        stabilize_smoothing: Smoothing level relaxing temporal stabilization thresholds for
+            deeper residual-grain cleanup. Accepts `"off"`, an integer in `0..=10` (or its string
+            form `"0"`..`"10"`), or a named alias (`"verylow"`, `"low"`, `"medium"`, `"high"`,
+            `"veryhigh"`). `"off"` / `0` (default) keeps the preset stabilization thresholds
+            unchanged. Requires `stabilize_strength` when non-zero.
         luma_stabilize_strength: Replaces `stabilize_strength` for the luma plane only.
             Accepts `"off"`, an integer in `1..=10` (or `"1"`..`"10"`), or a named alias.
         chroma_stabilize_strength: Replaces `stabilize_strength` for the chroma planes only.

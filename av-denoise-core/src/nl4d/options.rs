@@ -55,7 +55,7 @@ pub struct Nl4dOptions {
     pub temporal_radius: u32,
     /// Post-denoising temporal stabilization strength, or `None` when disabled.
     pub stabilize: Option<StabilizeStrength>,
-    /// Smoothing level (`0..=10`) relaxing Flow-FIR detail protection when stabilization is enabled.
+    /// Smoothing level (`0..=10`) relaxing temporal stabilization thresholds when stabilization is enabled.
     pub stabilize_smoothing: StabilizeSmoothing,
 }
 

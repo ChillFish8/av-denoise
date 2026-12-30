@@ -13,7 +13,7 @@ pub(crate) fn delay_ring_buffer_sizes(width: u32, height: u32, channels: u32) ->
 }
 
 /// Holds `R + 1` normalised denoised frames so an unstabilised pass emits in exact `+R`
-/// lockstep with a stabilised sibling pass without running `nl4d_stabilise_fir`.
+/// lockstep with a stabilised sibling pass without running the temporal stabiliser passes.
 pub(crate) struct DenoisedDelayRing {
     slots: Vec<GpuBuffer>,
     frame_bytes: u64,
