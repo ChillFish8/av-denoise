@@ -88,7 +88,7 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
 
     // Off-centre clip start at frame 0: FrameFront supplies [1, 2, 3, 4], where lags +3 and +4 are
     // out of radius (> 2) and must be filtered to u32::MAX, while duplicate neighbours are deduplicated.
-    // Also test short stream N=3 (frames 0, 1, 2) with per-slot saved_sigma isolation.
+    // Also test short stream N=3 (frames 0, 1, 2).
     let f0 = vec![0.40_f32; frame_elems];
     let f1 = vec![0.40_f32 + 0.5 / 255.0; frame_elems];
     let f2 = vec![0.40_f32 + 1.0 / 255.0; frame_elems];

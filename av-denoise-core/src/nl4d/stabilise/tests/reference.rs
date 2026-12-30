@@ -245,7 +245,7 @@ fn sample_bilinear_tile(
     clippy::too_many_arguments,
     reason = "mirrors shader sample_catmull_rom_plane arguments"
 )]
-fn sample_catmull_rom_plane(
+pub(super) fn sample_catmull_rom_plane(
     plane: &[f32],
     plane_base: usize,
     width: u32,

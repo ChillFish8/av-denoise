@@ -189,7 +189,7 @@ fn frac_fast_path_preserves_checkerboard_and_catmull_rom_anti_rings_step_edge() 
     let geom = make_geom(width, height, 1, 1);
     let frame_elems = (width * height) as usize;
 
-    // 1. Sharp checkerboard with tiny fractional MV (0.03 < FRAC_FAST_PATH) -> bit-exact preservation.
+    // Sharp checkerboard with tiny fractional MV (0.03 < FRAC_FAST_PATH) -> bit-exact preservation.
     let mut checker = vec![0.0_f32; frame_elems];
     for py in 0..height {
         for px in 0..width {
@@ -228,7 +228,7 @@ fn frac_fast_path_preserves_checkerboard_and_catmull_rom_anti_rings_step_edge() 
         "FRAC_FAST_PATH (< 0.05) must preserve sharp checkerboard bit-identically"
     );
 
-    // 2. Step edge [0.2, 0.8] warped by half-pixel (+0.5, 0.0) in Pass 2 must stay inside [0.2, 0.8].
+    // Step edge [0.2, 0.8] warped by half-pixel (+0.5, 0.0) in Pass 2 must stay inside [0.2, 0.8].
     let mut step_frame = vec![0.0_f32; frame_elems];
     for py in 0..height {
         for px in 0..width {
