@@ -225,9 +225,9 @@ pub struct Nl4dArgs {
     ///
     /// Accepts `off`, an integer from `0` to `10`, or a named preset alias (`verylow` = 2,
     /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). `off` / `0` (default) keeps
-    /// the preset stabilization thresholds unchanged. Higher values relax the block error and
-    /// confidence thresholds for deeper residual-grain cleanup on moving textures while keeping
-    /// cut, occlusion, flash, parallax, and moving-edge protection intact. Requires
+    /// the preset stabilization threshold unchanged. Higher values relax the block error
+    /// threshold for deeper residual-grain cleanup on moving textures while keeping cut,
+    /// occlusion, flash, parallax, and moving-edge protection intact. Requires
     /// `--stabilize-strength` when enabled (`1..=10` or a named alias other than `off`).
     #[arg(
         long,

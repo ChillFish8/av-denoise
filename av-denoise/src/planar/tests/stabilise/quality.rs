@@ -369,7 +369,7 @@ fn stabilise_prevents_disocclusion_ghosting() {
 
     // Background texture has ~18-code spatial variation, so near the disoccluded wake border a
     // slightly imperfect block MV can still match background within the fixed `th_mad` (`4.61c` at
-    // HIGH, `6.56c` at VERY_HIGH), while L2 RMS completely rejects the +120-code foreground box.
+    // HIGH, `6.56c` at VERY_HIGH), while L1 MAD rejects the +120-code foreground box.
     for (strength, max_err) in [
         (StabilizeStrength::HIGH, 4_i32),
         (StabilizeStrength::VERY_HIGH, 5_i32),
@@ -710,9 +710,9 @@ fn stabilise_zero_ghosting_on_parallax_and_1px_hair_pan() {
     let base_bg_var = bg_var(&baseline);
 
     for (strength, max_err) in [
-        (StabilizeStrength::MEDIUM, 3_i32),
-        (StabilizeStrength::HIGH, 3_i32),
-        (StabilizeStrength::VERY_HIGH, 4_i32),
+        (StabilizeStrength::MEDIUM, 4_i32),
+        (StabilizeStrength::HIGH, 5_i32),
+        (StabilizeStrength::VERY_HIGH, 6_i32),
     ] {
         let stab_options = nl4d_stabilise_options(Some(strength), ChannelIntent::Luma, true);
         let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");

@@ -208,8 +208,8 @@ fn buffer_sizes_tracks_writer_subpixel_and_lockstep_delay_ring() {
         "stabiliser denoised ring",
         "stabiliser saved vectors",
         "stabiliser saved confidence",
-        "stabiliser refined vectors",
         "stabiliser block weights",
+        "stabiliser output",
     ] {
         assert!(
             !counts_buffer(&lockstep_delay, forbidden),

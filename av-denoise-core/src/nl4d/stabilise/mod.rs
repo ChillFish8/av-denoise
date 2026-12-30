@@ -162,78 +162,31 @@ mod preset_tests {
     #[test]
     fn mdegrain_presets_match_spec_table() {
         let expected = [
-            (StabilizeStrength::ALL[0], 60.0_f32 / 16_320.0, 0.30_f32, 0.40_f32),
-            (StabilizeStrength::ALL[1], 85.0_f32 / 16_320.0, 0.40_f32, 0.36_f32),
-            (
-                StabilizeStrength::ALL[2],
-                110.0_f32 / 16_320.0,
-                0.50_f32,
-                0.32_f32,
-            ),
-            (
-                StabilizeStrength::ALL[3],
-                140.0_f32 / 16_320.0,
-                0.60_f32,
-                0.28_f32,
-            ),
-            (
-                StabilizeStrength::ALL[4],
-                170.0_f32 / 16_320.0,
-                0.70_f32,
-                0.25_f32,
-            ),
-            (
-                StabilizeStrength::ALL[5],
-                200.0_f32 / 16_320.0,
-                0.78_f32,
-                0.22_f32,
-            ),
-            (
-                StabilizeStrength::ALL[6],
-                245.0_f32 / 16_320.0,
-                0.82_f32,
-                0.19_f32,
-            ),
-            (
-                StabilizeStrength::ALL[7],
-                295.0_f32 / 16_320.0,
-                0.85_f32,
-                0.16_f32,
-            ),
-            (
-                StabilizeStrength::ALL[8],
-                355.0_f32 / 16_320.0,
-                0.88_f32,
-                0.13_f32,
-            ),
-            (
-                StabilizeStrength::ALL[9],
-                420.0_f32 / 16_320.0,
-                0.90_f32,
-                0.10_f32,
-            ),
+            (StabilizeStrength::ALL[0], 60.0_f32 / 16_320.0, 0.30_f32),
+            (StabilizeStrength::ALL[1], 85.0_f32 / 16_320.0, 0.40_f32),
+            (StabilizeStrength::ALL[2], 110.0_f32 / 16_320.0, 0.50_f32),
+            (StabilizeStrength::ALL[3], 140.0_f32 / 16_320.0, 0.60_f32),
+            (StabilizeStrength::ALL[4], 170.0_f32 / 16_320.0, 0.70_f32),
+            (StabilizeStrength::ALL[5], 200.0_f32 / 16_320.0, 0.78_f32),
+            (StabilizeStrength::ALL[6], 245.0_f32 / 16_320.0, 0.82_f32),
+            (StabilizeStrength::ALL[7], 295.0_f32 / 16_320.0, 0.85_f32),
+            (StabilizeStrength::ALL[8], 355.0_f32 / 16_320.0, 0.88_f32),
+            (StabilizeStrength::ALL[9], 420.0_f32 / 16_320.0, 0.90_f32),
         ];
 
         let mut prev_th_mad = 0.0_f32;
         let mut prev_blend = 0.0_f32;
-        let mut prev_conf = 1.0_f32;
 
-        for (strength, th_mad, max_blend, conf_floor) in expected {
+        for (strength, th_mad, max_blend) in expected {
             let preset = strength.preset();
             assert_eq!(preset.th_mad, th_mad, "{strength:?} th_mad");
             assert_eq!(preset.max_blend, max_blend, "{strength:?} max_blend");
-            assert_eq!(preset.conf_floor, conf_floor, "{strength:?} conf_floor");
 
             assert!(preset.th_mad > prev_th_mad, "{strength:?} th_mad monotonic");
             assert!(preset.max_blend > prev_blend, "{strength:?} max_blend monotonic");
-            assert!(
-                preset.conf_floor < prev_conf,
-                "{strength:?} conf_floor decreasing"
-            );
 
             prev_th_mad = preset.th_mad;
             prev_blend = preset.max_blend;
-            prev_conf = preset.conf_floor;
         }
     }
 
@@ -386,11 +339,6 @@ mod preset_tests {
                 preset.max_blend.to_bits(),
                 "{strength:?} max_blend bits"
             );
-            assert_eq!(
-                resolved.conf_floor.to_bits(),
-                preset.conf_floor.to_bits(),
-                "{strength:?} conf_floor bits"
-            );
         }
 
         for strength in StabilizeStrength::ALL {
@@ -405,10 +353,6 @@ mod preset_tests {
                     pair[0].th_mad < pair[1].th_mad,
                     "{strength:?} th_mad not strictly increasing"
                 );
-                assert!(
-                    pair[0].conf_floor > pair[1].conf_floor,
-                    "{strength:?} conf_floor not strictly decreasing"
-                );
                 assert_eq!(
                     pair[0].max_blend.to_bits(),
                     pair[1].max_blend.to_bits(),
@@ -422,16 +366,6 @@ mod preset_tests {
                 "{strength:?} th_mad at smoothing=10: got {}, want {}",
                 max_resolved.th_mad,
                 preset.th_mad * 1.80
-            );
-            assert!(
-                (max_resolved.conf_floor - preset.conf_floor * 0.50).abs() < 1e-6,
-                "{strength:?} conf_floor at smoothing=10: got {}, want {}",
-                max_resolved.conf_floor,
-                preset.conf_floor * 0.50
-            );
-            assert!(
-                max_resolved.conf_floor >= 0.05,
-                "{strength:?} conf_floor at smoothing=10 must stay >= 0.05"
             );
             assert!(
                 max_resolved.th_mad <= 756.0 / 16_320.0 + 1e-6,

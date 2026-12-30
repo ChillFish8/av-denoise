@@ -29,7 +29,6 @@ pub(crate) fn stabilise_buffer_sizes(
         ("stabiliser denoised ring", ring_elems),
         ("stabiliser saved vectors", saved_vectors),
         ("stabiliser saved confidence", saved_confidence),
-        ("stabiliser refined vectors", mv_words),
         ("stabiliser block weights", conf_words),
         ("stabiliser output", frame_elems),
     ]
@@ -47,7 +46,6 @@ pub(crate) struct Stabiliser {
     frames: GpuBuffer,
     vectors: GpuBuffer,
     confidence: GpuBuffer,
-    refined_mv: GpuBuffer,
     block_weights: GpuBuffer,
     neighbour_slots: GpuBuffer,
     outputs: [GpuBuffer; 2],
@@ -100,7 +98,6 @@ impl Stabiliser {
         let frames = client.alloc((u64::from(ring_frames) * frame_bytes).max(WORD_BYTES))?;
         let vectors = client.alloc((u64::from(ring_frames) * mv_set_bytes).max(WORD_BYTES))?;
         let confidence = client.alloc((u64::from(ring_frames) * conf_set_bytes).max(WORD_BYTES))?;
-        let refined_mv = client.alloc(mv_set_bytes.max(WORD_BYTES))?;
         let block_weights = client.alloc(conf_set_bytes.max(WORD_BYTES))?;
         let neighbour_slots = client.alloc(slots_bytes)?;
         let output_0 = client.alloc(frame_bytes.max(WORD_BYTES))?;
@@ -117,7 +114,6 @@ impl Stabiliser {
             frames,
             vectors,
             confidence,
-            refined_mv,
             block_weights,
             neighbour_slots,
             outputs: [output_0, output_1],
@@ -277,12 +273,6 @@ impl Stabiliser {
             self.confidence.range(0, WORD_BYTES)
         };
 
-        let refined_mv_range = if self.geom.neighbours > 0 {
-            self.refined_mv.range(0, self.mv_set_bytes)
-        } else {
-            self.refined_mv.range(0, WORD_BYTES)
-        };
-
         let weights_range = if self.geom.neighbours > 0 {
             self.block_weights.range(0, self.conf_set_bytes)
         } else {
@@ -307,7 +297,6 @@ impl Stabiliser {
                 subpixel_mv: mv_range,
                 confidence: conf_range,
                 neighbour_slots: slots_range,
-                refined_mv: refined_mv_range,
                 block_weights: weights_range,
                 output: self.outputs[out_slot].whole(),
             },

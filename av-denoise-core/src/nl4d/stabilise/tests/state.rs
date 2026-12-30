@@ -14,7 +14,7 @@ use crate::nl4d::stabilise::{
 use crate::testing::test_gpu_client;
 
 #[test]
-fn stabilise_buffer_sizes_lists_all_six_buffers_and_stays_u32_indexable() {
+fn stabilise_buffer_sizes_lists_all_five_buffers_and_stays_u32_indexable() {
     let client = test_gpu_client();
     let align = StorageAlign::from_gpu_client(&client);
 
@@ -29,7 +29,6 @@ fn stabilise_buffer_sizes_lists_all_six_buffers_and_stays_u32_indexable() {
                 "stabiliser denoised ring",
                 "stabiliser saved vectors",
                 "stabiliser saved confidence",
-                "stabiliser refined vectors",
                 "stabiliser block weights",
                 "stabiliser output",
             ],

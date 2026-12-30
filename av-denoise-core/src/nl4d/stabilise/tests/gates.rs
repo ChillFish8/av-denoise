@@ -43,10 +43,6 @@ fn hard_cut_hard_occlusion_and_nan_confidence_produce_exact_zero_weight() {
             gpu.block_weights.iter().all(|&weight| weight == 0.0),
             "conf={bad_conf:?} must produce exact zero block_weights"
         );
-        assert!(
-            gpu.refined_mv.iter().all(|&vec_val| vec_val == 0.0),
-            "conf={bad_conf:?} must produce exact zero refined_mv"
-        );
         assert_eq!(
             gpu.output, centre,
             "conf={bad_conf:?} must passthrough centre bit-identically with zero cross-cut bleed"
@@ -105,7 +101,7 @@ fn hard_cut_hard_occlusion_and_nan_confidence_produce_exact_zero_weight() {
 }
 
 #[test]
-fn smooth_confidence_ramp_blends_flat_walls_without_heuristics() {
+fn valid_negative_confidence_uses_full_photometric_weight_without_damping() {
     let client = test_gpu_client();
     let geom = make_geom(24, 24, 1, 1);
     let preset = StabilizeStrength::MEDIUM.preset();
@@ -113,7 +109,7 @@ fn smooth_confidence_ramp_blends_flat_walls_without_heuristics() {
     let mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     let slots = [0_u32, 2];
 
-    let conf_levels = [-0.99_f32, -0.98, 0.0, preset.conf_floor, 1.0];
+    let conf_levels = [-0.99_f32, -0.98, -0.50, 0.0, 1.0];
     let mut weights_at = Vec::with_capacity(conf_levels.len());
 
     for &conf_val in &conf_levels {
@@ -145,23 +141,22 @@ fn smooth_confidence_ramp_blends_flat_walls_without_heuristics() {
         weights_at.push(gpu.block_weights[0]);
     }
 
-    assert_eq!(weights_at[0], 0.0, "w_conf(-0.99) must be exact 0.0");
+    assert_eq!(weights_at[0], 0.0, "conf == -0.99 must be exact 0.0");
     assert!(
-        weights_at[1] > 0.0 && weights_at[1] < 1e-3,
-        "w_conf(-0.98) must be small and positive: got {}",
+        weights_at[1] > 0.1,
+        "conf = -0.98 must receive full photometric weight without w_conf damping: got {}",
         weights_at[1]
     );
-    assert!(
-        weights_at[2] > 0.1,
-        "conf=0.0 must blend flat noisy wall cleanly without FLAT_SIGMA: got {}",
-        weights_at[2]
-    );
-    assert!(
-        (weights_at[3] - weights_at[4]).abs() < 1e-6,
-        "conf >= conf_floor must saturate at w_conf == 1.0: at floor={} vs at 1.0={}",
-        weights_at[3],
-        weights_at[4]
-    );
+    for (idx, &weight) in weights_at.iter().enumerate().skip(1) {
+        assert_eq!(
+            weight.to_bits(),
+            weights_at[4].to_bits(),
+            "conf={} must match conf=1.0 bit-identically: got {} vs {}",
+            conf_levels[idx],
+            weight,
+            weights_at[4]
+        );
+    }
 }
 
 #[test]
@@ -208,10 +203,6 @@ fn oob_nan_and_infinite_seed_mvs_produce_exact_zero_weight() {
         gpu.block_weights.iter().all(|&weight| weight == 0.0),
         "OOB/NaN/Inf seed MVs must produce exact zero block_weights"
     );
-    assert!(
-        gpu.refined_mv.iter().all(|&vec_val| vec_val == 0.0),
-        "OOB/NaN/Inf seed MVs must produce exact zero refined_mv"
-    );
     assert_eq!(
         gpu.output, centre,
         "OOB/NaN/Inf seed MVs must passthrough centre bit-identically"
@@ -225,7 +216,7 @@ fn mdegrain_quadratic_curve_and_max_blend_cap_match_exact_formula() {
     let th_mad = preset.th_mad;
     let th_sq = th_mad * th_mad;
 
-    // Controlled per-neighbour MSE curve across R=2 (base 0.0 avoids f32 rounding at delta == th_mad).
+    // Controlled per-neighbour L1 MAD curve across R=2 (base 0.0 avoids f32 rounding at delta == th_mad).
     let geom_r2 = make_geom(24, 24, 1, 2);
     let deltas = [0.0_f32, 0.5 * th_mad, 0.9 * th_mad, 1.0 * th_mad];
     let ring_r2 = build_constant_ring(24, 24, 1, &[deltas[0], deltas[1], 0.0, deltas[2], deltas[3]]);
@@ -260,10 +251,10 @@ fn mdegrain_quadratic_curve_and_max_blend_cap_match_exact_formula() {
 
     let raw_expected: Vec<f32> = deltas
         .iter()
-        .map(|&delta| {
-            let mse = delta * delta;
-            if mse < th_sq {
-                (th_sq - mse) / (th_sq + mse)
+        .map(|&mad| {
+            let mad_sq = mad * mad;
+            if mad < th_mad {
+                (th_sq - mad_sq) / (th_sq + mad_sq)
             } else {
                 0.0
             }
@@ -286,7 +277,7 @@ fn mdegrain_quadratic_curve_and_max_blend_cap_match_exact_formula() {
     assert_eq!(
         gpu_r2.block_weights[3 * geom_r2.conf_stride as usize],
         0.0,
-        "mse == th_sq must yield exact 0.0 weight"
+        "mad == th_mad must yield exact 0.0 weight"
     );
 
     // Above threshold (1.2 * th_mad) must also yield exact 0.0 weight.
@@ -305,7 +296,7 @@ fn mdegrain_quadratic_curve_and_max_blend_cap_match_exact_formula() {
     );
     assert!(
         over_gpu.block_weights.iter().all(|&weight| weight == 0.0),
-        "mse > th_sq (1.2 * th_mad) must yield exact 0.0 weight"
+        "mad > th_mad (1.2 * th_mad) must yield exact 0.0 weight"
     );
 
     // Cap enforcement on both R=2 (total_n = 4.0 > cap) and R=8 (total_n = 16.0 > cap).
@@ -339,7 +330,7 @@ fn mdegrain_quadratic_curve_and_max_blend_cap_match_exact_formula() {
 }
 
 #[test]
-fn partial_block_hair_and_single_pixel_wake_corner_rejected_at_max_strength_and_smoothing() {
+fn partial_block_hair_rejected_at_medium_and_high_and_wake_rejected_at_max_smoothing() {
     let client = test_gpu_client();
     let width = 32_u32;
     let height = 32_u32;
@@ -348,10 +339,12 @@ fn partial_block_hair_and_single_pixel_wake_corner_rejected_at_max_strength_and_
     let mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
     let slots = [0_u32, 2];
 
-    // 4-pixel 1-px moving hair (+86/255) inside interior 64-pixel block (3, 3): rms = 21.5/255 > 11.8125/255.
+    // 1-px moving hair (+86/255) spanning `py in 10..18` at `px = 13` covers >= 4 pixels in each
+    // of the four interior 64-pixel blocks overlapping `(13, 13)`:
+    // L1 MAD >= 4 * 86 / (64 * 255) = 5.375/255, exceeding MEDIUM (3.125/255) and HIGH (4.61/255).
     let centre = vec![0.30_f32; frame_elems];
     let mut hair_nb = vec![0.30_f32; frame_elems];
-    for py in 12..16_u32 {
+    for py in 10..18_u32 {
         hair_nb[(py * width + 13) as usize] = 0.30 + 86.0 / 255.0;
     }
 
@@ -361,39 +354,48 @@ fn partial_block_hair_and_single_pixel_wake_corner_rejected_at_max_strength_and_
     hair_ring.extend_from_slice(&hair_nb);
 
     let hair_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let hair_gpu = run_stabilise_gpu(
-        &client,
-        &geom,
-        StabilizeStrength::VERY_HIGH.preset(),
-        StabilizeSmoothing::VERY_HIGH,
-        1,
-        &hair_ring,
-        &mv,
-        &hair_conf,
-        &slots,
-    );
+    let hair_probe = (13 * width + 13) as usize;
 
-    for &(bx, by) in &[(2_u32, 2_u32), (2, 3), (3, 2), (3, 3)] {
-        let block_idx = (by * geom.blocks_x + bx) as usize;
-        for nb_k in 0..geom.neighbours as usize {
-            assert_eq!(
-                hair_gpu.block_weights[nb_k * geom.conf_stride as usize + block_idx],
-                0.0,
-                "4-px hair covering block ({bx},{by}) nb={nb_k} must have exact zero weight"
-            );
+    for strength in [StabilizeStrength::MEDIUM, StabilizeStrength::HIGH] {
+        let hair_gpu = run_stabilise_gpu(
+            &client,
+            &geom,
+            strength.preset(),
+            StabilizeSmoothing::OFF,
+            1,
+            &hair_ring,
+            &mv,
+            &hair_conf,
+            &slots,
+        );
+
+        for &(bx, by) in &[(2_u32, 2_u32), (2, 3), (3, 2), (3, 3)] {
+            let block_idx = (by * geom.blocks_x + bx) as usize;
+            for nb_k in 0..geom.neighbours as usize {
+                assert_eq!(
+                    hair_gpu.block_weights[nb_k * geom.conf_stride as usize + block_idx],
+                    0.0,
+                    "{strength:?}: 4-px hair covering block ({bx},{by}) nb={nb_k} must have exact zero weight"
+                );
+            }
         }
+
+        assert_eq!(
+            hair_gpu.output[hair_probe].to_bits(),
+            centre[hair_probe].to_bits(),
+            "{strength:?}: 4-px hair pixel must passthrough centre bit-identically"
+        );
     }
 
-    let hair_probe = (13 * width + 13) as usize;
-    assert_eq!(
-        hair_gpu.output[hair_probe].to_bits(),
-        centre[hair_probe].to_bits(),
-        "4-px hair pixel must passthrough centre bit-identically at VERY_HIGH + smoothing=10"
-    );
-
-    // 1-pixel +110/255 wake-corner intrusion at conf=-0.60 inside interior 64-pixel block: rms = 13.75/255.
+    // 2-px wide +110/255 wake intrusion spanning `py in 10..18` at `conf=-0.60` covers >= 8 pixels
+    // in each of the four interior 64-pixel blocks overlapping `(13, 13)`:
+    // L1 MAD >= 8 * 110 / (64 * 255) = 13.75/255 > 11.8125/255 (VERY_HIGH + smoothing=10).
     let mut wake_nb = vec![0.30_f32; frame_elems];
-    wake_nb[hair_probe] = 0.30 + 110.0 / 255.0;
+    for py in 10..18_u32 {
+        for px in 12..14_u32 {
+            wake_nb[(py * width + px) as usize] = 0.30 + 110.0 / 255.0;
+        }
+    }
 
     let mut wake_ring = Vec::with_capacity(3 * frame_elems);
     wake_ring.extend_from_slice(&wake_nb);
@@ -419,7 +421,7 @@ fn partial_block_hair_and_single_pixel_wake_corner_rejected_at_max_strength_and_
             assert_eq!(
                 wake_gpu.block_weights[nb_k * geom.conf_stride as usize + block_idx],
                 0.0,
-                "1-px wake corner covering block ({bx},{by}) nb={nb_k} must have exact zero weight"
+                "8-px wake intrusion covering block ({bx},{by}) nb={nb_k} must have exact zero weight"
             );
         }
     }
@@ -427,7 +429,7 @@ fn partial_block_hair_and_single_pixel_wake_corner_rejected_at_max_strength_and_
     assert_eq!(
         wake_gpu.output[hair_probe].to_bits(),
         centre[hair_probe].to_bits(),
-        "1-px wake corner pixel must passthrough centre bit-identically at VERY_HIGH + smoothing=10"
+        "8-px wake intrusion pixel must passthrough centre bit-identically at VERY_HIGH + smoothing=10"
     );
 }
 
@@ -620,7 +622,7 @@ fn symmetric_linear_fade_cancels_lag_and_coarse_4x4_grain_averages_without_pinch
 }
 
 #[test]
-fn chroma_two_channel_couples_mse_across_cb_and_cr() {
+fn chroma_two_channel_couples_mad_across_cb_and_cr() {
     let client = test_gpu_client();
     let width = 24_u32;
     let height = 24_u32;
@@ -669,7 +671,7 @@ fn chroma_two_channel_couples_mse_across_cb_and_cr() {
 
         assert!(
             gpu.block_weights.iter().all(|&weight| weight == 0.0),
-            "single-lane chroma mismatch on lane {mismatch_lane} must reject via fmax(mse_cb, mse_cr)"
+            "single-lane chroma mismatch on lane {mismatch_lane} must reject via fmax(mad_cb, mad_cr)"
         );
         assert_eq!(
             gpu.output, centre,

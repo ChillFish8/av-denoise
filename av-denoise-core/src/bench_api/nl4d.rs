@@ -234,8 +234,6 @@ pub struct StabiliseBenchBuffers<'a> {
     pub confidence: &'a GpuBuffer,
     /// Ring slot indices for each neighbour (`2 * temporal_radius` words).
     pub neighbour_slots: &'a GpuBuffer,
-    /// Refined sub-pixel motion fields written by Pass 1 and read by Pass 2.
-    pub refined_mv: &'a GpuBuffer,
     /// Normalized block weights written by Pass 1 and read by Pass 2.
     pub block_weights: &'a GpuBuffer,
     /// Stabilised output plane.
@@ -257,7 +255,6 @@ pub fn stabilise_weights(
         subpixel_mv: buffers.subpixel_mv.whole(),
         confidence: buffers.confidence.whole(),
         neighbour_slots: buffers.neighbour_slots.whole(),
-        refined_mv: buffers.refined_mv.whole(),
         block_weights: buffers.block_weights.whole(),
     };
 
@@ -273,7 +270,7 @@ pub fn stabilise_blend(
     let geom = plane.geometry();
     let bindings = StabiliseBlendBindings {
         frames: buffers.frames.whole(),
-        refined_mv: buffers.refined_mv.whole(),
+        subpixel_mv: buffers.subpixel_mv.whole(),
         block_weights: buffers.block_weights.whole(),
         neighbour_slots: buffers.neighbour_slots.whole(),
         output: buffers.output.whole(),
@@ -297,7 +294,6 @@ pub fn stabilise(
         subpixel_mv: buffers.subpixel_mv.whole(),
         confidence: buffers.confidence.whole(),
         neighbour_slots: buffers.neighbour_slots.whole(),
-        refined_mv: buffers.refined_mv.whole(),
         block_weights: buffers.block_weights.whole(),
         output: buffers.output.whole(),
     };

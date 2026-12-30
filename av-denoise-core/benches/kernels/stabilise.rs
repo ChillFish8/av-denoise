@@ -26,7 +26,6 @@ struct OwnedBenchBuffers {
     subpixel_mv: GpuBuffer,
     confidence: GpuBuffer,
     neighbour_slots: GpuBuffer,
-    refined_mv: GpuBuffer,
     block_weights: GpuBuffer,
     output: GpuBuffer,
 }
@@ -38,7 +37,6 @@ impl OwnedBenchBuffers {
             subpixel_mv: &self.subpixel_mv,
             confidence: &self.confidence,
             neighbour_slots: &self.neighbour_slots,
-            refined_mv: &self.refined_mv,
             block_weights: &self.block_weights,
             output: &self.output,
         }
@@ -89,7 +87,6 @@ fn build_bench_buffers(
     let subpixel_mv = gpu.upload(&mv_host)?;
     let confidence = gpu.upload(&conf_host)?;
     let neighbour_slots = gpu.upload(&slots_host)?;
-    let refined_mv = gpu.alloc((neighbours * blocks * 2) as u64 * 4)?;
     let block_weights = gpu.alloc((neighbours * blocks) as u64 * 4)?;
     let output = gpu.alloc(u64::from(width * height * channels) * 4)?;
 
@@ -99,7 +96,6 @@ fn build_bench_buffers(
         subpixel_mv,
         confidence,
         neighbour_slots,
-        refined_mv,
         block_weights,
         output,
     })

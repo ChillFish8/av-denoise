@@ -282,61 +282,21 @@ fn resolve_params_rejects_smoothing_without_stabilize() {
 #[test]
 fn stabilize_strength_presets_match_spec() {
     let expected = [
-        (StabilizeStrength::ALL[0], 60.0_f32 / 16_320.0, 0.30_f32, 0.40_f32),
-        (StabilizeStrength::ALL[1], 85.0_f32 / 16_320.0, 0.40_f32, 0.36_f32),
-        (
-            StabilizeStrength::ALL[2],
-            110.0_f32 / 16_320.0,
-            0.50_f32,
-            0.32_f32,
-        ),
-        (
-            StabilizeStrength::ALL[3],
-            140.0_f32 / 16_320.0,
-            0.60_f32,
-            0.28_f32,
-        ),
-        (
-            StabilizeStrength::ALL[4],
-            170.0_f32 / 16_320.0,
-            0.70_f32,
-            0.25_f32,
-        ),
-        (
-            StabilizeStrength::ALL[5],
-            200.0_f32 / 16_320.0,
-            0.78_f32,
-            0.22_f32,
-        ),
-        (
-            StabilizeStrength::ALL[6],
-            245.0_f32 / 16_320.0,
-            0.82_f32,
-            0.19_f32,
-        ),
-        (
-            StabilizeStrength::ALL[7],
-            295.0_f32 / 16_320.0,
-            0.85_f32,
-            0.16_f32,
-        ),
-        (
-            StabilizeStrength::ALL[8],
-            355.0_f32 / 16_320.0,
-            0.88_f32,
-            0.13_f32,
-        ),
-        (
-            StabilizeStrength::ALL[9],
-            420.0_f32 / 16_320.0,
-            0.90_f32,
-            0.10_f32,
-        ),
+        (StabilizeStrength::ALL[0], 60.0_f32 / 16_320.0, 0.30_f32),
+        (StabilizeStrength::ALL[1], 85.0_f32 / 16_320.0, 0.40_f32),
+        (StabilizeStrength::ALL[2], 110.0_f32 / 16_320.0, 0.50_f32),
+        (StabilizeStrength::ALL[3], 140.0_f32 / 16_320.0, 0.60_f32),
+        (StabilizeStrength::ALL[4], 170.0_f32 / 16_320.0, 0.70_f32),
+        (StabilizeStrength::ALL[5], 200.0_f32 / 16_320.0, 0.78_f32),
+        (StabilizeStrength::ALL[6], 245.0_f32 / 16_320.0, 0.82_f32),
+        (StabilizeStrength::ALL[7], 295.0_f32 / 16_320.0, 0.85_f32),
+        (StabilizeStrength::ALL[8], 355.0_f32 / 16_320.0, 0.88_f32),
+        (StabilizeStrength::ALL[9], 420.0_f32 / 16_320.0, 0.90_f32),
     ];
 
     let presets: Vec<_> = expected
         .iter()
-        .map(|&(strength, th_mad, max_blend, conf_floor)| {
+        .map(|&(strength, th_mad, max_blend)| {
             let preset = strength.preset();
             assert!(
                 (preset.th_mad - th_mad).abs() < f32::EPSILON,
@@ -348,11 +308,6 @@ fn stabilize_strength_presets_match_spec() {
                 "{strength:?} max_blend: got {}, want {max_blend}",
                 preset.max_blend
             );
-            assert!(
-                (preset.conf_floor - conf_floor).abs() < f32::EPSILON,
-                "{strength:?} conf_floor: got {}, want {conf_floor}",
-                preset.conf_floor
-            );
             preset
         })
         .collect();
@@ -360,6 +315,5 @@ fn stabilize_strength_presets_match_spec() {
     for pair in presets.windows(2) {
         assert!(pair[0].th_mad < pair[1].th_mad);
         assert!(pair[0].max_blend < pair[1].max_blend);
-        assert!(pair[0].conf_floor > pair[1].conf_floor);
     }
 }

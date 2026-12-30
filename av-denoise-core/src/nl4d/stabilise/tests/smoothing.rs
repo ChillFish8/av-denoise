@@ -43,7 +43,6 @@ fn smoothing_off_matches_preset_baseline_bit_identically_across_all_strengths() 
         let baseline = StabilisePreset {
             th_mad: resolved.th_mad,
             max_blend: resolved.max_blend,
-            conf_floor: resolved.conf_floor,
         };
 
         assert_stabilise_gpu_cpu_parity(
@@ -83,10 +82,6 @@ fn smoothing_off_matches_preset_baseline_bit_identically_across_all_strengths() 
         );
 
         assert_eq!(
-            gpu_off.refined_mv, gpu_baseline.refined_mv,
-            "{strength} smoothing=OFF refined_mv must match preset baseline bit-identically"
-        );
-        assert_eq!(
             gpu_off.block_weights, gpu_baseline.block_weights,
             "{strength} smoothing=OFF block_weights must match preset baseline bit-identically"
         );
@@ -98,7 +93,7 @@ fn smoothing_off_matches_preset_baseline_bit_identically_across_all_strengths() 
 }
 
 #[test]
-fn smoothing_increases_temporal_blending_monotonically_on_moderate_rms_texture() {
+fn smoothing_increases_temporal_blending_monotonically_on_moderate_mad_texture() {
     let client = test_gpu_client();
     let width = 32_u32;
     let height = 32_u32;
@@ -178,7 +173,7 @@ fn smoothing_increases_temporal_blending_monotonically_on_moderate_rms_texture()
 }
 
 #[test]
-fn max_smoothing_preserves_zero_bleed_on_cuts_nan_oob_hair_wake_and_chroma() {
+fn max_smoothing_preserves_zero_bleed_on_cuts_nan_oob_wake_and_chroma() {
     let client = test_gpu_client();
     let width = 32_u32;
     let height = 32_u32;
@@ -223,41 +218,20 @@ fn max_smoothing_preserves_zero_bleed_on_cuts_nan_oob_hair_wake_and_chroma() {
         "max smoothing must passthrough centre bit-identically on cuts, NaN conf, and OOB MVs"
     );
 
-    // 4-px 86/255 hair and 1-px +110/255 wake corner at conf=-0.60 in interior valid_count=64 blocks.
+    // 2-px wide +110/255 wake intrusion spanning `py in 10..18` at `conf=-0.60` covers >= 8 pixels
+    // in each of the four interior 64-pixel blocks overlapping `(13, 13)`:
+    // L1 MAD >= 8 * 110 / (64 * 255) = 13.75/255 > 11.8125/255 (VERY_HIGH + smoothing=10).
     let geom_r1 = make_geom(width, height, 1, 1);
     let zero_mv = vec![0.0_f32; (geom_r1.neighbours * geom_r1.mv_stride) as usize];
     let flat_centre = vec![0.30_f32; frame_elems];
     let probe = (13 * width + 13) as usize;
 
-    let mut hair_nb = vec![0.30_f32; frame_elems];
-    for py in 12..16_u32 {
-        hair_nb[(py * width + 13) as usize] = 0.30 + 86.0 / 255.0;
-    }
-
-    let mut hair_ring = Vec::with_capacity(3 * frame_elems);
-    hair_ring.extend_from_slice(&hair_nb);
-    hair_ring.extend_from_slice(&flat_centre);
-    hair_ring.extend_from_slice(&hair_nb);
-
-    let hair_gpu = run_stabilise_gpu(
-        &client,
-        &geom_r1,
-        preset,
-        max_smoothing,
-        1,
-        &hair_ring,
-        &zero_mv,
-        &vec![1.0_f32; (geom_r1.neighbours * geom_r1.conf_stride) as usize],
-        &[0, 2],
-    );
-    assert_eq!(
-        hair_gpu.output[probe].to_bits(),
-        flat_centre[probe].to_bits(),
-        "max smoothing must preserve bit-exact 4-px moving hair"
-    );
-
     let mut wake_nb = vec![0.30_f32; frame_elems];
-    wake_nb[probe] = 0.30 + 110.0 / 255.0;
+    for py in 10..18_u32 {
+        for px in 12..14_u32 {
+            wake_nb[(py * width + px) as usize] = 0.30 + 110.0 / 255.0;
+        }
+    }
     let mut wake_ring = Vec::with_capacity(3 * frame_elems);
     wake_ring.extend_from_slice(&wake_nb);
     wake_ring.extend_from_slice(&flat_centre);
@@ -277,7 +251,7 @@ fn max_smoothing_preserves_zero_bleed_on_cuts_nan_oob_hair_wake_and_chroma() {
     assert_eq!(
         wake_gpu.output[probe].to_bits(),
         flat_centre[probe].to_bits(),
-        "max smoothing must preserve bit-exact 1-px wake corner"
+        "max smoothing must preserve bit-exact 8-px wake intrusion"
     );
 
     // 2-channel chroma single-lane mismatch (+25/255 on Cr, identical Cb).

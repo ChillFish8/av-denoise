@@ -172,10 +172,6 @@ fn all_inactive_neighbour_slots_passthrough_bit_exact() {
         "all-inactive neighbour slots must passthrough centre bit-identically"
     );
     assert!(
-        gpu.refined_mv.iter().all(|&value| value == 0.0),
-        "all-inactive neighbour slots must zero refined_mv"
-    );
-    assert!(
         gpu.block_weights.iter().all(|&weight| weight == 0.0),
         "all-inactive neighbour slots must zero block_weights"
     );
@@ -260,7 +256,7 @@ fn frac_fast_path_preserves_checkerboard_and_catmull_rom_anti_rings_step_edge() 
         1,
         StabiliseBlendBindings {
             frames: frames_buf.whole(),
-            refined_mv: mv_buf.whole(),
+            subpixel_mv: mv_buf.whole(),
             block_weights: weights_buf.whole(),
             neighbour_slots: slots_buf.whole(),
             output: out_buf.whole(),
@@ -336,7 +332,6 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
     let mv_buf = client.upload(&vec![0.0_f32; mv_len]).expect("upload mv");
     let conf_buf = client.upload(&vec![1.0_f32; conf_len]).expect("upload conf");
     let slots_buf = client.upload(&[0_u32, 2_u32]).expect("upload slots");
-    let refined_buf = client.alloc((mv_len * 4) as u64).expect("alloc refined");
     let weights_buf = client.alloc((conf_len * 4) as u64).expect("alloc weights");
     let output_buf = client
         .alloc((geom.width * geom.height * geom.channels * 4) as u64)
@@ -359,7 +354,6 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
                 subpixel_mv: mv_buf.whole(),
                 confidence: conf_buf.whole(),
                 neighbour_slots: slots_buf.whole(),
-                refined_mv: refined_buf.whole(),
                 block_weights: weights_buf.whole(),
             },
         ),
@@ -422,7 +416,6 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
                     subpixel_mv: mv_buf.whole(),
                     confidence: conf_buf.whole(),
                     neighbour_slots: slots_buf.whole(),
-                    refined_mv: refined_buf.whole(),
                     block_weights: weights_buf.whole(),
                     output: output_buf.whole(),
                 },
@@ -438,7 +431,7 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             geom.ring_frames,
             StabiliseBlendBindings {
                 frames: frames_buf.whole(),
-                refined_mv: refined_buf.whole(),
+                subpixel_mv: mv_buf.whole(),
                 block_weights: weights_buf.whole(),
                 neighbour_slots: slots_buf.whole(),
                 output: output_buf.whole(),
@@ -462,8 +455,7 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
                 subpixel_mv: mv_buf.whole(),
                 confidence: conf_buf.whole(),
                 neighbour_slots: slots_buf.whole(),
-                refined_mv: tiny_buf.whole(),
-                block_weights: weights_buf.whole(),
+                block_weights: tiny_buf.whole(),
             },
         ),
         Err(GpuError::LaunchMismatch { .. })
@@ -476,7 +468,7 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             1,
             StabiliseBlendBindings {
                 frames: frames_buf.whole(),
-                refined_mv: refined_buf.whole(),
+                subpixel_mv: mv_buf.whole(),
                 block_weights: weights_buf.whole(),
                 neighbour_slots: slots_buf.whole(),
                 output: tiny_buf.whole(),
@@ -504,7 +496,6 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             subpixel_mv: tiny_buf.whole(),
             confidence: tiny_buf.whole(),
             neighbour_slots: tiny_buf.whole(),
-            refined_mv: tiny_buf.whole(),
             block_weights: tiny_buf.whole(),
             output: zero_out_buf.whole(),
         },

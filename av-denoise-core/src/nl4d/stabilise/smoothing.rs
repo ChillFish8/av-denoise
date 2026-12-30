@@ -6,9 +6,9 @@ use crate::error::Error;
 
 /// Smoothing level (`0..=10`) relaxing MDegrain temporal stabilization thresholds.
 ///
-/// `0` keeps the preset `th_mad` and `conf_floor` values unchanged. Higher values progressively
-/// expand `th_mad` and lower `conf_floor` for deeper residual-grain cleanup on moving textured
-/// regions while keeping cut, occlusion, flash, parallax, and moving-edge protection intact.
+/// `0` keeps the preset `th_mad` value unchanged. Higher values progressively expand `th_mad`
+/// for deeper residual-grain cleanup on moving textured regions while keeping cut, occlusion,
+/// flash, parallax, and moving-edge protection intact.
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StabilizeSmoothing(u8);
 

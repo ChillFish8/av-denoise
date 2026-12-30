@@ -12,7 +12,7 @@ const WEIGHTS_BLOCK: u32 = 8;
 /// Workgroup side for [NL4D_STABILISE_BLEND].
 const BLEND_TILE: u32 = 16;
 
-const WEIGHTS_SLOTS: u32 = 6;
+const WEIGHTS_SLOTS: u32 = 5;
 const BLEND_SLOTS: u32 = 5;
 const SPEC_COUNT: usize = 8;
 
@@ -27,7 +27,7 @@ const _: () = assert!(
 );
 const _: () = assert!(
     NL4D_STABILISE_WEIGHTS.binding_slots() == WEIGHTS_SLOTS,
-    "nl4d_stabilise_weights binds six storage buffers"
+    "nl4d_stabilise_weights binds five storage buffers"
 );
 const _: () = assert!(
     NL4D_STABILISE_WEIGHTS.spec_ids.len() == SPEC_COUNT,
@@ -71,7 +71,6 @@ struct StabiliseWeightsPush {
     centre_slot: u32,
     th_mad: f32,
     max_blend: f32,
-    conf_floor: f32,
 }
 
 #[repr(C)]
@@ -100,14 +99,13 @@ pub(crate) struct StabiliseWeightsBindings<'a> {
     pub subpixel_mv: BufferRange<'a>,
     pub confidence: BufferRange<'a>,
     pub neighbour_slots: BufferRange<'a>,
-    pub refined_mv: BufferRange<'a>,
     pub block_weights: BufferRange<'a>,
 }
 
 /// Buffer bindings for [launch_stabilise_blend].
 pub(crate) struct StabiliseBlendBindings<'a> {
     pub frames: BufferRange<'a>,
-    pub refined_mv: BufferRange<'a>,
+    pub subpixel_mv: BufferRange<'a>,
     pub block_weights: BufferRange<'a>,
     pub neighbour_slots: BufferRange<'a>,
     pub output: BufferRange<'a>,
@@ -119,7 +117,6 @@ pub(crate) struct StabiliseBindings<'a> {
     pub subpixel_mv: BufferRange<'a>,
     pub confidence: BufferRange<'a>,
     pub neighbour_slots: BufferRange<'a>,
-    pub refined_mv: BufferRange<'a>,
     pub block_weights: BufferRange<'a>,
     pub output: BufferRange<'a>,
 }
@@ -237,7 +234,7 @@ fn stabilise_spec_values(kernel: &KernelEntry, geom: &StabiliseGeometry) -> Vec<
     )
 }
 
-/// Dispatches [NL4D_STABILISE_WEIGHTS] to refine sub-pixel vectors and compute block weights.
+/// Dispatches [NL4D_STABILISE_WEIGHTS] to compute normalized L1-MAD block weights.
 pub(crate) fn launch_stabilise_weights(
     client: &GpuClient,
     geom: &StabiliseGeometry,
@@ -275,12 +272,6 @@ pub(crate) fn launch_stabilise_weights(
     )?;
     check_bytes(
         kernel.name,
-        "refined_mv bytes",
-        sizes.mv_bytes,
-        bindings.refined_mv,
-    )?;
-    check_bytes(
-        kernel.name,
         "block_weights bytes",
         sizes.conf_bytes,
         bindings.block_weights,
@@ -292,7 +283,6 @@ pub(crate) fn launch_stabilise_weights(
         centre_slot,
         th_mad: resolved.th_mad,
         max_blend: resolved.max_blend,
-        conf_floor: resolved.conf_floor,
     };
     let groups = [geom.blocks_x, geom.blocks_y, 1];
     let binding_slice = [
@@ -300,7 +290,6 @@ pub(crate) fn launch_stabilise_weights(
         bindings.subpixel_mv,
         bindings.confidence,
         bindings.neighbour_slots,
-        bindings.refined_mv,
         bindings.block_weights,
     ];
     let launch = Launch {
@@ -332,9 +321,9 @@ pub(crate) fn launch_stabilise_blend(
     )?;
     check_bytes(
         kernel.name,
-        "refined_mv bytes",
+        "subpixel_mv bytes",
         sizes.mv_bytes,
-        bindings.refined_mv,
+        bindings.subpixel_mv,
     )?;
     check_bytes(
         kernel.name,
@@ -359,7 +348,7 @@ pub(crate) fn launch_stabilise_blend(
     ];
     let binding_slice = [
         bindings.frames,
-        bindings.refined_mv,
+        bindings.subpixel_mv,
         bindings.block_weights,
         bindings.neighbour_slots,
         bindings.output,
@@ -395,7 +384,6 @@ pub(crate) fn launch_stabilise(
             subpixel_mv: bindings.subpixel_mv,
             confidence: bindings.confidence,
             neighbour_slots: bindings.neighbour_slots,
-            refined_mv: bindings.refined_mv,
             block_weights: bindings.block_weights,
         },
     )?;
@@ -406,7 +394,7 @@ pub(crate) fn launch_stabilise(
         centre_slot,
         StabiliseBlendBindings {
             frames: bindings.frames,
-            refined_mv: bindings.refined_mv,
+            subpixel_mv: bindings.subpixel_mv,
             block_weights: bindings.block_weights,
             neighbour_slots: bindings.neighbour_slots,
             output: bindings.output,
