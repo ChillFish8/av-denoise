@@ -66,12 +66,14 @@ fn read_words(client: &GpuClient, buffer: &GpuBuffer) -> Vec<i32> {
 fn chroma_motion(shared: bool) -> ChromaMotion {
     let client = make_client();
     let chroma_ctx = chroma_ctx(&client);
+    let window_slots = LumaMotionRing::window_slots_for(TEMPORAL_RADIUS, 0);
     let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
     let ring = LumaMotionRing::new(
         &client,
         &chroma_ctx,
         TEMPORAL_RADIUS,
         FOUR_TWO_ZERO,
+        window_slots,
         reading_slots,
         false,
     )
@@ -168,12 +170,14 @@ fn nlmeans_chroma_uses_luma_vectors() {
 fn subpixel_plumbing_populates_ring_view_for_own_pass_and_guides_only_writer() {
     let client = make_client();
     let chroma_ctx = chroma_ctx(&client);
+    let window_slots = LumaMotionRing::window_slots_for(TEMPORAL_RADIUS, 0);
     let reading_slots = lookahead_frames(TEMPORAL_RADIUS);
     let ring = LumaMotionRing::new(
         &client,
         &chroma_ctx,
         TEMPORAL_RADIUS,
         FOUR_TWO_ZERO,
+        window_slots,
         reading_slots,
         true,
     )

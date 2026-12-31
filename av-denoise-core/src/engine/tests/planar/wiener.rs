@@ -256,3 +256,41 @@ fn chroma_wiener_only_without_grain_or_stabilise_allocates_subpixel_ring_and_res
         }
     }
 }
+
+#[test]
+fn short_and_tail_scenes_with_wiener_and_stabilise_preserve_luma_motion_ring() {
+    let gpu = client();
+    let geom = geometry(ChromaLayout::Yuv420);
+    let max_clip = pan_planes(20);
+
+    let cases: &[(u32, &[usize])] = &[
+        (2, &[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+        (1, &[4, 5, 7]),
+    ];
+
+    for &(radius, lengths) in cases {
+        let opts = nl4d_pass_opts(
+            radius,
+            None,
+            Some(WienerStrength::MEDIUM),
+            Some(StabilizeStrength::MEDIUM),
+            false,
+        );
+        let spec = EngineSpec::Nl4d {
+            luma: Some(opts),
+            chroma: Some(opts),
+            geometry: geom,
+        };
+        let mut engine = build(&gpu, &spec).expect("build planar engine");
+
+        for &len in lengths {
+            let clip = &max_clip[..len];
+            let outputs = drive(&mut engine, &gpu, clip, 0, true);
+            assert_eq!(
+                outputs.len(),
+                len,
+                "radius {radius} clip length {len} must emit every frame"
+            );
+        }
+    }
+}

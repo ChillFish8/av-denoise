@@ -354,6 +354,17 @@ fn pass_measures_colour(pass: &PassSpec) -> bool {
     }
 }
 
+pub(super) fn lockstep_post_stages_for(spec: &EngineSpec) -> u8 {
+    match spec {
+        EngineSpec::Nl4d { luma, chroma, .. } => {
+            let luma_stages = luma.map_or(0, |opts| opts.post_stage_count());
+            let chroma_stages = chroma.map_or(0, |opts| opts.post_stage_count());
+            luma_stages.max(chroma_stages)
+        },
+        EngineSpec::Nlmeans { .. } => 0,
+    }
+}
+
 pub(crate) fn build_luma_motion_ring(
     client: &GpuClient,
     spec: &EngineSpec,
@@ -379,13 +390,23 @@ pub(crate) fn build_luma_motion_ring(
     let align = StorageAlign::from_gpu_client(client);
     let grid = fine_motion_ctx(chroma_geometry.width, chroma_geometry.height, 0, align);
     let subsampling = spec.geometry().chroma.subsampling();
+    let lockstep_post_stages = lockstep_post_stages_for(spec);
+    let window_slots = LumaMotionRing::window_slots_for(radius, lockstep_post_stages);
     let reading_slots = lookahead_frames(radius);
     let subpixel = matches!(
         chroma_pass,
         PassSpec::Nl4d { options, .. }
             if options.grain_data || options.wiener.is_some() || options.stabilize.is_some()
     );
-    let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots, subpixel)?;
+    let ring = LumaMotionRing::new(
+        client,
+        &grid,
+        radius,
+        subsampling,
+        window_slots,
+        reading_slots,
+        subpixel,
+    )?;
 
     Ok(Some(ring))
 }

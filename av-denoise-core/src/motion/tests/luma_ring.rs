@@ -18,7 +18,7 @@ fn ring() -> LumaMotionRing {
         shift_y: 1,
     };
 
-    let ring = LumaMotionRing::new(&client, &chroma, RADIUS, subsampling, READING_SLOTS, false);
+    let ring = LumaMotionRing::new(&client, &chroma, RADIUS, subsampling, SLOTS, READING_SLOTS, false);
     ring.expect("luma motion ring allocates")
 }
 
@@ -86,8 +86,16 @@ fn subpixel_luma_ring_maps_uniform_yuv420_without_truncation() {
     };
     let neighbours = 2 * RADIUS;
 
-    let ring = LumaMotionRing::new(&client, &chroma_grid, RADIUS, subsampling, READING_SLOTS, true)
-        .expect("subpixel luma motion ring allocates");
+    let ring = LumaMotionRing::new(
+        &client,
+        &chroma_grid,
+        RADIUS,
+        subsampling,
+        SLOTS,
+        READING_SLOTS,
+        true,
+    )
+    .expect("subpixel luma motion ring allocates");
 
     let luma_blocks = (luma_grid.blocks_x * luma_grid.blocks_y) as usize;
     let luma_stride = luma_grid.mv_stride() as usize;
@@ -129,5 +137,37 @@ fn subpixel_luma_ring_maps_uniform_yuv420_without_truncation() {
             assert_eq!(chroma_subpixel[index], 0.5);
             assert_eq!(chroma_subpixel[index + 1], 0.25);
         }
+    }
+}
+
+#[test]
+fn window_slots_for_scales_with_lockstep_post_stages() {
+    assert_eq!(LumaMotionRing::window_slots_for(2, 0), 5);
+    assert_eq!(LumaMotionRing::window_slots_for(2, 1), 5);
+    assert_eq!(LumaMotionRing::window_slots_for(2, 2), 7);
+    assert_eq!(LumaMotionRing::window_slots_for(1, 0), 3);
+    assert_eq!(LumaMotionRing::window_slots_for(1, 1), 3);
+    assert_eq!(LumaMotionRing::window_slots_for(1, 2), 4);
+
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let chroma = fine_motion_ctx(64, 48, 0, align);
+    let subsampling = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
+    let slots = LumaMotionRing::window_slots_for(RADIUS, 2);
+    let ring = LumaMotionRing::new(&client, &chroma, RADIUS, subsampling, slots, READING_SLOTS, false)
+        .expect("luma motion ring allocates");
+    assert_eq!(ring.window_slots(), slots as usize);
+
+    for frame in 0..slots {
+        ring.window_slot(frame);
+    }
+    for frame in 0..slots {
+        assert!(
+            ring.read_window(frame).is_some(),
+            "frame {frame} must still be present across {slots} slots"
+        );
     }
 }

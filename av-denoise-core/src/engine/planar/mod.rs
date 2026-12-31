@@ -6,7 +6,7 @@ use std::fmt::Debug;
 pub(crate) use self::pass::{FramePass, build_colour_blocks, build_luma_motion_ring, build_pass};
 #[cfg(not(test))]
 use self::pass::{FramePass, build_colour_blocks, build_luma_motion_ring, build_pass};
-use self::pass::{PlaneGroup, StagedFrame, check_planes, guide_pass_for};
+use self::pass::{PlaneGroup, StagedFrame, check_planes, guide_pass_for, lockstep_post_stages_for};
 use super::passthrough::PassthroughRing;
 use super::{
     ChromaLayout,
@@ -83,14 +83,7 @@ impl PlanarEngine {
         let guide = guide_pass_for(spec);
         let guides_only = guide.is_some();
         let chroma_assisted = luma_motion_ring.is_some() && geometry.chroma != ChromaLayout::Gray;
-        let lockstep_post_stages = match spec {
-            EngineSpec::Nl4d { luma, chroma, .. } => {
-                let luma_stages = luma.map_or(0, |opts| opts.post_stage_count());
-                let chroma_stages = chroma.map_or(0, |opts| opts.post_stage_count());
-                luma_stages.max(chroma_stages)
-            },
-            EngineSpec::Nlmeans { .. } => 0,
-        };
+        let lockstep_post_stages = lockstep_post_stages_for(spec);
         let luma_pass = luma
             .or(guide)
             .map(|pass| {

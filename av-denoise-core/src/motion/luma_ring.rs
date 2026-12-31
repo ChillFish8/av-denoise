@@ -176,8 +176,14 @@ impl fmt::Debug for LumaMotionRing {
 }
 
 impl LumaMotionRing {
+    /// Window slots required so the luma pass never overwrites a frame's fields before the chroma
+    /// pass reads them during lockstep tail flushing.
+    pub(crate) const fn window_slots_for(temporal_radius: u32, lockstep_post_stages: u8) -> u32 {
+        (2 + lockstep_post_stages.saturating_sub(1) as u32) * temporal_radius + 1
+    }
+
     /// A ring on the chroma motion pass `grid` over a window `temporal_radius` either side, with
-    /// `reading_slots` reading slots.
+    /// `window_slots` window slots and `reading_slots` reading slots.
     ///
     /// When `subpixel` is true, allocates a `2R`-neighbour sub-pixel motion field ring.
     pub(crate) fn new(
@@ -185,10 +191,16 @@ impl LumaMotionRing {
         grid: &MotionCtx,
         temporal_radius: u32,
         subsampling: Subsampling,
+        window_slots: u32,
         reading_slots: u32,
         subpixel: bool,
     ) -> Result<Self, GpuError> {
-        let slots = 2 * temporal_radius + 1;
+        let min_slots = 2 * temporal_radius + 1;
+        debug_assert!(
+            window_slots >= min_slots,
+            "window_slots ({window_slots}) must be at least 2R + 1 ({min_slots})"
+        );
+        let slots = window_slots.max(min_slots);
         let neighbours = u64::from(2 * temporal_radius);
         let field_bytes = (neighbours * grid.mv_field_bytes_per_neighbour()).max(WORD_BYTES);
         let confidence_bytes = (neighbours * grid.confidence_bytes_per_neighbour()).max(WORD_BYTES);
@@ -228,6 +240,12 @@ impl LumaMotionRing {
     /// Whether this ring allocates and maps `2R`-neighbour sub-pixel motion fields.
     pub(crate) fn has_subpixel(&self) -> bool {
         self.subpixel_fields.is_some()
+    }
+
+    /// Number of window slots in this ring.
+    #[cfg(test)]
+    pub(crate) fn window_slots(&self) -> usize {
+        self.fields.len()
     }
 
     /// The chroma subsampling of the ring.

@@ -110,9 +110,18 @@ fn run_mixed_patch_clip(luma_pan: f32, chroma_pan: f32) -> ClipMeasurement {
     let align = StorageAlign::from_gpu_client(&client);
     let radius = chroma_params.temporal_radius;
     let grid = fine_motion_ctx(GRID_CHROMA_WIDTH, GRID_CHROMA_HEIGHT, 0, align);
+    let window_slots = LumaMotionRing::window_slots_for(radius, 0);
     let reading_slots = lookahead_frames(radius);
-    let ring = LumaMotionRing::new(&client, &grid, radius, FOUR_TWO_ZERO, reading_slots, true)
-        .expect("luma motion ring");
+    let ring = LumaMotionRing::new(
+        &client,
+        &grid,
+        radius,
+        FOUR_TWO_ZERO,
+        window_slots,
+        reading_slots,
+        true,
+    )
+    .expect("luma motion ring");
     let (luma_motion, chroma_motion) = SharedMotion::pair(Some(ring));
 
     let mut luma = Nl4dDenoiser::new(&client, luma_params, GRID_WIDTH, GRID_HEIGHT).expect("luma pass");
