@@ -157,6 +157,9 @@ fn raw_params(
     luma_stabilize_smoothing: Option<&[u8]>,
     chroma_stabilize_smoothing: Option<&[u8]>,
     avds: Option<&[u8]>,
+    wiener_strength: Option<&[u8]>,
+    luma_wiener_strength: Option<&[u8]>,
+    chroma_wiener_strength: Option<&[u8]>,
 ) -> Result<RawParams, Error> {
     Ok(RawParams {
         strength,
@@ -185,6 +188,9 @@ fn raw_params(
         chroma_sigma_scale,
         luma_lambda_ht_scale,
         chroma_lambda_ht_scale,
+        wiener_strength: opt_string(wiener_strength, "wiener_strength")?,
+        luma_wiener_strength: opt_string(luma_wiener_strength, "luma_wiener_strength")?,
+        chroma_wiener_strength: opt_string(chroma_wiener_strength, "chroma_wiener_strength")?,
         stabilize_strength: opt_string(stabilize_strength, "stabilize_strength")?,
         stabilize_smoothing: opt_string(stabilize_smoothing, "stabilize_smoothing")?,
         luma_stabilize_strength: opt_string(luma_stabilize_strength, "luma_stabilize_strength")?,
@@ -243,6 +249,9 @@ make_filter_function! {
             None,
             tune,
             deterministic,
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -329,6 +338,9 @@ make_filter_function! {
             None,
             None,
             None,
+            None,
+            None,
+            None,
         )?;
         let filter = Denoise::create(api, core, clip, AlgorithmKind::NlmeansHq, &raw)?;
         let boxed: Box<dyn Filter<'core> + 'core> = Box::new(filter);
@@ -381,6 +393,9 @@ make_filter_function! {
         luma_stabilize_smoothing: Option<&[u8]>,
         chroma_stabilize_smoothing: Option<&[u8]>,
         avds: Option<&[u8]>,
+        wiener_strength: Option<&[u8]>,
+        luma_wiener_strength: Option<&[u8]>,
+        chroma_wiener_strength: Option<&[u8]>,
     ) -> Result<Option<Box<dyn Filter<'core> + 'core>>, Error> {
         let raw = raw_params(
             None,
@@ -416,6 +431,9 @@ make_filter_function! {
             luma_stabilize_smoothing,
             chroma_stabilize_smoothing,
             avds,
+            wiener_strength,
+            luma_wiener_strength,
+            chroma_wiener_strength,
         )?;
         let filter = Denoise::create(api, core, clip, AlgorithmKind::Nl4d, &raw)?;
         let boxed: Box<dyn Filter<'core> + 'core> = Box::new(filter);

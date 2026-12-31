@@ -17,6 +17,9 @@ from vsavd._types import (
     StabilizeStrengthLevel,
     StabilizeStrengthName,
     StabilizeStrengthNumericStr,
+    WienerStrengthLevel,
+    WienerStrengthName,
+    WienerStrengthNumericStr,
 )
 
 core = vs.core
@@ -374,3 +377,70 @@ def test_nl4d_avds_rejects_invalid_configs(tmp_path):
 
     with pytest.raises(vs.Error):
         NlmHQ(src, avds=str(tmp_path / "nlmhq.avds"))
+
+
+@pytest.mark.gpu
+def test_every_wiener_strength_literal_is_accepted():
+    src = synthetic_clip()
+    for value in (
+        *get_args(WienerStrengthName),
+        *get_args(WienerStrengthLevel),
+        *get_args(WienerStrengthNumericStr),
+    ):
+        Nl4d(src, wiener_strength=value).get_frame(0)
+
+
+@pytest.mark.gpu
+def test_wiener_strength_alias_matches_numeric_level_bit_identical():
+    src = synthetic_clip()
+    f_alias = Nl4d(src, wiener_strength="medium", deterministic=True).get_frame(3)
+    f_num = Nl4d(src, wiener_strength=6, deterministic=True).get_frame(3)
+    for plane in (0, 1, 2):
+        assert f_alias[plane].tolist() == f_num[plane].tolist()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("value", [0, 11, -1, "0", "11", "extreme"])
+def test_nl4d_rejects_invalid_wiener_strength(value):
+    src = synthetic_clip()
+    with pytest.raises(vs.Error, match="wiener_strength"):
+        Nl4d(src, wiener_strength=value).get_frame(0)
+
+
+@pytest.mark.gpu
+def test_nl4d_per_plane_wiener_renders_and_isolates_planes():
+    src = synthetic_clip()
+    f_off = Nl4d(src, deterministic=True).get_frame(3)
+    f_six = Nl4d(src, wiener_strength=6, deterministic=True).get_frame(3)
+    f_eight = Nl4d(src, wiener_strength=8, deterministic=True).get_frame(3)
+
+    f_luma_only = Nl4d(
+        src,
+        luma_wiener_strength=6,
+        chroma_wiener_strength="off",
+        deterministic=True,
+    ).get_frame(3)
+    assert f_luma_only[0].tolist() == f_six[0].tolist()
+    assert f_luma_only[1].tolist() == f_off[1].tolist()
+    assert f_luma_only[2].tolist() == f_off[2].tolist()
+
+    f_chroma_only = Nl4d(
+        src,
+        chroma_wiener_strength=8,
+        deterministic=True,
+    ).get_frame(3)
+    assert f_chroma_only[0].tolist() == f_off[0].tolist()
+    assert f_chroma_only[1].tolist() == f_eight[1].tolist()
+    assert f_chroma_only[2].tolist() == f_eight[2].tolist()
+
+    three_stage = Nl4d(src, wiener_strength=6, stabilize_strength=4, deterministic=True)
+    _assert_shape_preserved(three_stage, src)
+
+
+@pytest.mark.gpu
+def test_nl4d_per_plane_wiener_rejects_unused_channel_mode():
+    src = synthetic_clip()
+    with pytest.raises(vs.Error, match="chroma_wiener_strength"):
+        Nl4d(src, channel_mode="luma", chroma_wiener_strength=4).get_frame(0)
+    with pytest.raises(vs.Error, match="luma_wiener_strength"):
+        Nl4d(src, channel_mode="chroma", luma_wiener_strength=4).get_frame(0)

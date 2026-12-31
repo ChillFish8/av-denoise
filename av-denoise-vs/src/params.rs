@@ -23,6 +23,7 @@ use av_denoise::{
     parse_prefilter,
     parse_stabilize_smoothing,
     parse_stabilize_strength,
+    parse_wiener_strength,
 };
 use vapoursynth::format::{ColorFamily, SampleType};
 use vapoursynth::prelude::Property;
@@ -214,6 +215,9 @@ pub struct RawParams {
     pub chroma_sigma_scale: Option<f64>,
     pub luma_lambda_ht_scale: Option<f64>,
     pub chroma_lambda_ht_scale: Option<f64>,
+    pub wiener_strength: Option<String>,
+    pub luma_wiener_strength: Option<String>,
+    pub chroma_wiener_strength: Option<String>,
     pub stabilize_strength: Option<String>,
     pub stabilize_smoothing: Option<String>,
     pub luma_stabilize_strength: Option<String>,
@@ -270,6 +274,9 @@ fn reject_mismatched_params(raw: &RawParams, algorithm_kind: AlgorithmKind) -> R
         ("spatial_radius", raw.spatial_radius.is_some()),
         ("frame_spectrum", raw.frame_spectrum.is_some()),
         ("pooled_threshold", raw.pooled_threshold.is_some()),
+        ("wiener_strength", raw.wiener_strength.is_some()),
+        ("luma_wiener_strength", raw.luma_wiener_strength.is_some()),
+        ("chroma_wiener_strength", raw.chroma_wiener_strength.is_some()),
         ("stabilize_strength", raw.stabilize_strength.is_some()),
         ("stabilize_smoothing", raw.stabilize_smoothing.is_some()),
         ("luma_stabilize_strength", raw.luma_stabilize_strength.is_some()),
@@ -319,6 +326,7 @@ fn reject_unused_plane_params(raw: &RawParams, intent: ChannelIntent) -> Result<
         ("luma_strength", raw.luma_strength.is_some()),
         ("luma_sigma_scale", raw.luma_sigma_scale.is_some()),
         ("luma_lambda_ht_scale", raw.luma_lambda_ht_scale.is_some()),
+        ("luma_wiener_strength", raw.luma_wiener_strength.is_some()),
         ("luma_stabilize_strength", raw.luma_stabilize_strength.is_some()),
         ("luma_stabilize_smoothing", raw.luma_stabilize_smoothing.is_some()),
     ];
@@ -326,6 +334,7 @@ fn reject_unused_plane_params(raw: &RawParams, intent: ChannelIntent) -> Result<
         ("chroma_strength", raw.chroma_strength.is_some()),
         ("chroma_sigma_scale", raw.chroma_sigma_scale.is_some()),
         ("chroma_lambda_ht_scale", raw.chroma_lambda_ht_scale.is_some()),
+        ("chroma_wiener_strength", raw.chroma_wiener_strength.is_some()),
         (
             "chroma_stabilize_strength",
             raw.chroma_stabilize_strength.is_some(),
@@ -433,6 +442,16 @@ pub fn plane_options_from(
     };
     let deterministic = raw.deterministic.unwrap_or(false);
 
+    let luma_wiener = raw
+        .luma_wiener_strength
+        .as_deref()
+        .map(parse_wiener_strength)
+        .transpose()?;
+    let chroma_wiener = raw
+        .chroma_wiener_strength
+        .as_deref()
+        .map(parse_wiener_strength)
+        .transpose()?;
     let luma_stabilize = raw
         .luma_stabilize_strength
         .as_deref()
@@ -468,8 +487,8 @@ pub fn plane_options_from(
         chroma_sigma_scale: raw.chroma_sigma_scale.map(|value| value as f32),
         luma_lambda_ht_scale: raw.luma_lambda_ht_scale.map(|value| value as f32),
         chroma_lambda_ht_scale: raw.chroma_lambda_ht_scale.map(|value| value as f32),
-        luma_wiener: None,
-        chroma_wiener: None,
+        luma_wiener,
+        chroma_wiener,
         luma_stabilize,
         chroma_stabilize,
         luma_stabilize_smoothing,
@@ -565,6 +584,11 @@ fn build_nlmeans_algorithm(
 fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
     let sigma = parse_sigma(raw.sigma)?;
 
+    let wiener = match raw.wiener_strength.as_deref() {
+        None => Nl4dOptions::default().wiener,
+        Some(name) => parse_wiener_strength(name)?,
+    };
+
     let stabilize = match raw.stabilize_strength.as_deref() {
         None => None,
         Some(name) => parse_stabilize_strength(name)?,
@@ -598,6 +622,7 @@ fn build_nl4d_algorithm(raw: &RawParams) -> anyhow::Result<Algorithm> {
             Some(enabled) => enabled,
             None => Nl4dOptions::default().pooled_threshold,
         },
+        wiener,
         stabilize,
         stabilize_smoothing,
         grain_data: raw.avds.is_some(),
