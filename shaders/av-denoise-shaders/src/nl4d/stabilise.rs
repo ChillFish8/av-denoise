@@ -17,16 +17,16 @@ use crate::helpers::{
 use crate::shared::ic::{IC_RED_LEN, reduce_sum_64_x1, reduce_sum_64_x2};
 
 /// Side of one overlapping MDegrain block in pixels.
-const BLOCK: u32 = 8;
+pub(super) const BLOCK: u32 = 8;
 
 /// Pixels between neighbouring blocks along each axis (half-block overlap, matching FlowPass L1).
-const STEP: u32 = 4;
+pub(super) const STEP: u32 = 4;
 
 /// Offset from L1 cell origin `(bx * 4, by * 4)` to concentric 8x8 block origin `(bx * 4 - 2, by * 4 - 2)`.
-const HALF_MARGIN: i32 = 2;
+pub(super) const HALF_MARGIN: i32 = 2;
 
 /// Maximum supported neighbour count (`2 * MAX_TEMPORAL_RADIUS`).
-const MAX_NEIGHBOURS: usize = 16;
+pub(super) const MAX_NEIGHBOURS: usize = 16;
 
 const WEIGHTS_SHARED_WORDS: usize = IC_RED_LEN + MAX_NEIGHBOURS;
 const WEIGHTS_SHARED_BYTES: usize = WEIGHTS_SHARED_WORDS * core::mem::size_of::<u32>();
@@ -36,10 +36,10 @@ const _: () = assert!(WEIGHTS_SHARED_BYTES <= 16_384);
 const FRAC_FAST_PATH: f32 = 0.05;
 
 /// Hard occlusion and cut cutoff matching `FlowPass`.
-const CONF_HARD_OCCLUSION: f32 = -0.99;
+pub(super) const CONF_HARD_OCCLUSION: f32 = -0.99;
 
 /// Raised-sine `sin^2(pi * (u + 0.5) / 8)` 1D window with exact partition of unity.
-const RAISED_SINE_8: [f32; 8] = [
+pub(super) const RAISED_SINE_8: [f32; 8] = [
     0.038_060_233,
     0.308_658_27,
     0.691_341_7,
@@ -91,7 +91,7 @@ fn catmull_rom_weights(frac: f32) -> (f32, f32, f32, f32) {
     reason = "samples one channel of a ring-buffered plane with exact 16-tap Catmull-Rom"
 )]
 #[inline(always)]
-fn sample_catmull_rom_plane(
+pub(super) fn sample_catmull_rom_plane(
     plane: &[f32],
     plane_base: u32,
     width: u32,
@@ -163,7 +163,14 @@ fn sample_catmull_rom_plane(
 }
 
 #[inline(always)]
-fn is_center_in_bounds(center_x: f32, center_y: f32, vx: f32, vy: f32, width: u32, height: u32) -> bool {
+pub(super) fn is_center_in_bounds(
+    center_x: f32,
+    center_y: f32,
+    vx: f32,
+    vy: f32,
+    width: u32,
+    height: u32,
+) -> bool {
     let wx = center_x + vx;
     let wy = center_y + vy;
     (wx >= -0.5) & (wx <= (width - 1) as f32 + 0.5) & (wy >= -0.5) & (wy <= (height - 1) as f32 + 0.5)

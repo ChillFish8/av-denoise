@@ -1,0 +1,470 @@
+use spirv_std::glam::UVec3;
+use spirv_std::spirv;
+
+use super::stabilise::{
+    BLOCK,
+    CONF_HARD_OCCLUSION,
+    HALF_MARGIN,
+    RAISED_SINE_8,
+    STEP,
+    is_center_in_bounds,
+    sample_catmull_rom_plane,
+};
+use crate::helpers::{clamp_fast, ffma, fmax, read_unchecked, sclamp, sync_cube, unroll, write_unchecked};
+use crate::shared::dct8::DCT8_BASIS;
+use crate::shared::ic::{IC_RED_LEN, reduce_sum_64_x1, reduce_sum_64_x2};
+
+/// Stride-9 padded 8x8 DCT workgroup tile length (`8 * 9 = 72` words) to avoid bank conflicts.
+const DCT_TILE_LEN: usize = 8 * 9;
+
+/// Stride between consecutive rows in a padded 8x8 DCT workgroup tile.
+const DCT_TILE_STRIDE: u32 = 9;
+
+/// Total workgroup shared memory words used by [nl4d_wiener_filter].
+const WIENER_SHARED_WORDS: usize = DCT_TILE_LEN * 2 + IC_RED_LEN;
+
+/// Total workgroup shared memory bytes used by [nl4d_wiener_filter] (`1,344 B`).
+const WIENER_SHARED_BYTES: usize = WIENER_SHARED_WORDS * core::mem::size_of::<u32>();
+const _: () = assert!(WIENER_SHARED_BYTES == 1_344);
+const _: () = assert!(WIENER_SHARED_BYTES <= 16_384);
+
+/// 1D spatial frequency noise-scale weights for 8x8 DCT-II coefficients (`f = 0..8`).
+const SPATIAL_SCALE_8: [f32; 8] = [
+    2.828_427,
+    2.343_334_2,
+    1.932_871,
+    1.597_037_4,
+    1.335_833_6,
+    1.149_259_4,
+    1.037_314_8,
+    1.000_000_0,
+];
+
+/// Push constants for [nl4d_wiener_filter].
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct WienerFilterParams {
+    /// Ring slot of the centre frame in `frames`.
+    pub centre_slot: u32,
+    /// Block L2 RMS error gate threshold in normalized `0.0..=1.0` units.
+    pub th_gate: f32,
+    /// Base frequency-domain noise standard deviation for Wiener shrinkage.
+    pub sigma_ac: f32,
+    /// Maximum temporal-AC residual damping factor in `0.0..=1.0`.
+    pub ac_damp: f32,
+}
+
+/// Push constants for [nl4d_wiener_overlap].
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct WienerOverlapParams {
+    /// Ring slot of the centre frame in `frames`.
+    pub centre_slot: u32,
+}
+
+#[inline(always)]
+fn zero_filtered_block(filtered_blocks: &mut [f32], block_idx: u32, tid: u32, channels: u32) {
+    let out_base = (block_idx * 64 + tid) * channels;
+    unroll!(LANE in 0..2 => {
+        if LANE < channels {
+            write_unchecked(filtered_blocks, out_base + LANE, 0.0);
+        }
+    });
+}
+
+#[inline(always)]
+fn dct2d_fwd_tile(
+    u: u32,
+    v: u32,
+    value: f32,
+    tile_a: &mut [f32; DCT_TILE_LEN],
+    tile_b: &mut [f32; DCT_TILE_LEN],
+) -> f32 {
+    write_unchecked(tile_a, v * DCT_TILE_STRIDE + u, value);
+    sync_cube();
+
+    let mut row_sum = 0.0_f32;
+    let row_base = v * DCT_TILE_STRIDE;
+    let u_basis = u * BLOCK;
+    unroll!(K in 0..8 => {
+        let basis = read_unchecked(&DCT8_BASIS, u_basis + K);
+        let sample = read_unchecked(tile_a, row_base + K);
+        row_sum = ffma(basis, sample, row_sum);
+    });
+    write_unchecked(tile_b, row_base + u, row_sum);
+    sync_cube();
+
+    let mut col_sum = 0.0_f32;
+    let v_basis = v * BLOCK;
+    unroll!(K in 0..8 => {
+        let basis = read_unchecked(&DCT8_BASIS, v_basis + K);
+        let sample = read_unchecked(tile_b, K * DCT_TILE_STRIDE + u);
+        col_sum = ffma(basis, sample, col_sum);
+    });
+    sync_cube();
+
+    col_sum
+}
+
+#[inline(always)]
+fn dct2d_inv_tile(
+    u: u32,
+    v: u32,
+    coeff: f32,
+    tile_a: &mut [f32; DCT_TILE_LEN],
+    tile_b: &mut [f32; DCT_TILE_LEN],
+) -> f32 {
+    write_unchecked(tile_a, v * DCT_TILE_STRIDE + u, coeff);
+    sync_cube();
+
+    let mut row_sum = 0.0_f32;
+    let row_base = v * DCT_TILE_STRIDE;
+    unroll!(K in 0..8 => {
+        let basis = read_unchecked(&DCT8_BASIS, K * BLOCK + u);
+        let sample = read_unchecked(tile_a, row_base + K);
+        row_sum = ffma(basis, sample, row_sum);
+    });
+    write_unchecked(tile_b, row_base + u, row_sum);
+    sync_cube();
+
+    let mut col_sum = 0.0_f32;
+    unroll!(K in 0..8 => {
+        let basis = read_unchecked(&DCT8_BASIS, K * BLOCK + v);
+        let sample = read_unchecked(tile_b, K * DCT_TILE_STRIDE + u);
+        col_sum = ffma(basis, sample, col_sum);
+    });
+    sync_cube();
+
+    col_sum
+}
+
+/// Computes frequency-domain residual Wiener deltas for each overlapping 8x8 block.
+#[spirv(compute(threads(8, 8)))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a binding, workgroup shared buffer, builtin, or spec constant"
+)]
+pub fn nl4d_wiener_filter(
+    #[spirv(local_invocation_id)] local_id: UVec3,
+    #[spirv(workgroup_id)] group_id: UVec3,
+    #[spirv(push_constant)] params: &WienerFilterParams,
+    #[spirv(spec_constant(id = 0))] width: u32,
+    #[spirv(spec_constant(id = 1))] height: u32,
+    #[spirv(spec_constant(id = 2))] channels: u32,
+    #[spirv(spec_constant(id = 3))] blocks_x: u32,
+    #[spirv(spec_constant(id = 4))] blocks_y: u32,
+    #[spirv(spec_constant(id = 5))] neighbours: u32,
+    #[spirv(spec_constant(id = 6))] mv_stride: u32,
+    #[spirv(spec_constant(id = 7))] conf_stride: u32,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] frames: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] subpixel_mv: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] confidence: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] neighbour_slots: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] filtered_blocks: &mut [f32],
+    #[spirv(workgroup)] dct_tile_a: &mut [f32; DCT_TILE_LEN],
+    #[spirv(workgroup)] dct_tile_b: &mut [f32; DCT_TILE_LEN],
+    #[spirv(workgroup)] red_buf: &mut [f32; IC_RED_LEN],
+) {
+    let bx = group_id.x;
+    let by = group_id.y;
+    if (bx >= blocks_x) | (by >= blocks_y) | (neighbours == 0) {
+        return;
+    }
+
+    let u = local_id.x;
+    let v = local_id.y;
+    let tid = v * BLOCK + u;
+    let block_idx = by * blocks_x + bx;
+
+    let mut has_active = false;
+    let mut scan_k = 0_u32;
+    while scan_k < neighbours {
+        if read_unchecked(neighbour_slots, scan_k) != u32::MAX {
+            has_active = true;
+        }
+        scan_k += 1;
+    }
+
+    if !has_active {
+        zero_filtered_block(filtered_blocks, block_idx, tid, channels);
+        return;
+    }
+
+    let frame_elems = width * height * channels;
+    let centre_base = params.centre_slot * frame_elems;
+    let origin_x = (bx * STEP) as i32 - HALF_MARGIN;
+    let origin_y = (by * STEP) as i32 - HALF_MARGIN;
+
+    let px = origin_x + u as i32;
+    let py = origin_y + v as i32;
+    let in_frame = (px >= 0) & (px < width as i32) & (py >= 0) & (py < height as i32);
+
+    let cpx = sclamp(px, 0, width as i32 - 1) as u32;
+    let cpy = sclamp(py, 0, height as i32 - 1) as u32;
+
+    let valid_count = reduce_sum_64_x1(tid, if in_frame { 1.0 } else { 0.0 }, red_buf);
+    let inv_valid = 1.0 / valid_count;
+
+    let mut t_raw = [0.0_f32; 2];
+    let centre_pixel = centre_base + (cpy * width + cpx) * channels;
+    unroll!(LANE in 0..2 => {
+        if LANE < channels {
+            let sample = read_unchecked(frames, centre_pixel + LANE);
+            write_unchecked(&mut t_raw, LANE, sample);
+        }
+    });
+
+    let cell_x0 = (bx * STEP) as f32;
+    let cell_x1 = ((bx * STEP + (STEP - 1)).min(width - 1)) as f32;
+    let center_x = 0.5 * (cell_x0 + cell_x1);
+
+    let cell_y0 = (by * STEP) as f32;
+    let cell_y1 = ((by * STEP + (STEP - 1)).min(height - 1)) as f32;
+    let center_y = 0.5 * (cell_y0 + cell_y1);
+
+    let th_sq = params.th_gate * params.th_gate;
+    let mut g_sum = 0.0_f32;
+    let mut g_sq_sum = 0.0_f32;
+    let mut res_acc = [0.0_f32; 2];
+    let mut nb_k = 0_u32;
+
+    while nb_k < neighbours {
+        let slot = read_unchecked(neighbour_slots, nb_k);
+        if slot == u32::MAX {
+            nb_k += 1;
+            continue;
+        }
+
+        let mv_in = nb_k * mv_stride + block_idx * 2;
+        let vx0 = read_unchecked(subpixel_mv, mv_in);
+        let vy0 = read_unchecked(subpixel_mv, mv_in + 1);
+        let conf = read_unchecked(confidence, nb_k * conf_stride + block_idx);
+
+        let seed_in_bounds = is_center_in_bounds(center_x, center_y, vx0, vy0, width, height);
+        let seed_valid = (conf > CONF_HARD_OCCLUSION) & seed_in_bounds;
+
+        if !seed_valid {
+            nb_k += 1;
+            continue;
+        }
+
+        let plane_base = slot * frame_elems;
+        let sx = cpx as f32 + vx0;
+        let sy = cpy as f32 + vy0;
+        let mut diff_val = [0.0_f32; 2];
+        let mut sq_diff = [0.0_f32; 2];
+
+        unroll!(LANE in 0..2 => {
+            if LANE < channels {
+                let sample = sample_catmull_rom_plane(
+                    frames,
+                    plane_base,
+                    width,
+                    height,
+                    channels,
+                    LANE,
+                    sx,
+                    sy,
+                );
+                let diff = sample - read_unchecked(&t_raw, LANE);
+                write_unchecked(&mut diff_val, LANE, diff);
+                if in_frame {
+                    write_unchecked(&mut sq_diff, LANE, diff * diff);
+                }
+            }
+        });
+
+        let (sum0, sum1) = reduce_sum_64_x2(
+            tid,
+            read_unchecked(&sq_diff, 0),
+            read_unchecked(&sq_diff, 1),
+            red_buf,
+        );
+
+        let mse = if channels > 1 {
+            fmax(sum0 * inv_valid, sum1 * inv_valid)
+        } else {
+            sum0 * inv_valid
+        };
+
+        let g_n = if mse < th_sq {
+            let ratio = mse / th_sq;
+            1.0 - ratio * ratio
+        } else {
+            0.0
+        };
+
+        if g_n > 0.0 {
+            g_sum += g_n;
+            g_sq_sum = ffma(g_n, g_n, g_sq_sum);
+
+            unroll!(LANE in 0..2 => {
+                if LANE < channels {
+                    let prev = read_unchecked(&res_acc, LANE);
+                    let diff = read_unchecked(&diff_val, LANE);
+                    write_unchecked(&mut res_acc, LANE, ffma(g_n, diff, prev));
+                }
+            });
+        }
+
+        nb_k += 1;
+    }
+
+    if g_sum == 0.0 {
+        zero_filtered_block(filtered_blocks, block_idx, tid, channels);
+        return;
+    }
+
+    let inv_w = 1.0 / (1.0 + g_sum);
+    let mut spec_bar = [0.0_f32; 2];
+
+    unroll!(LANE in 0..2 => {
+        if LANE < channels {
+            let d_bar = read_unchecked(&res_acc, LANE) * inv_w;
+            let coeff = dct2d_fwd_tile(u, v, d_bar, dct_tile_a, dct_tile_b);
+            write_unchecked(&mut spec_bar, LANE, coeff);
+        }
+    });
+
+    let var_scale = ffma(g_sum, g_sum, g_sq_sum) * (inv_w * inv_w);
+    let sig_eff = params.sigma_ac * read_unchecked(&SPATIAL_SCALE_8, u) * read_unchecked(&SPATIAL_SCALE_8, v);
+    let sig_sq = var_scale * (sig_eff * sig_eff);
+
+    let spec_0 = read_unchecked(&spec_bar, 0);
+    let energy = if channels > 1 {
+        let spec_1 = read_unchecked(&spec_bar, 1);
+        0.5 * ffma(spec_0, spec_0, spec_1 * spec_1)
+    } else {
+        spec_0 * spec_0
+    };
+
+    let wiener_w = if energy > sig_sq {
+        (energy - sig_sq) / energy
+    } else {
+        0.0
+    };
+    let alpha = params.ac_damp * (1.0 - wiener_w);
+    let out_base = (block_idx * 64 + tid) * channels;
+
+    unroll!(LANE in 0..2 => {
+        if LANE < channels {
+            let delta_dct = alpha * read_unchecked(&spec_bar, LANE);
+            let delta_px = dct2d_inv_tile(u, v, delta_dct, dct_tile_a, dct_tile_b);
+            write_unchecked(filtered_blocks, out_base + LANE, delta_px);
+        }
+    });
+}
+
+/// Reconstructs Wiener-filtered pixels via raised-sine 8x8 overlap-add with zero warping.
+#[spirv(compute(threads(16, 16)))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument is a binding, builtin, push constant, or spec constant"
+)]
+pub fn nl4d_wiener_overlap(
+    #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(push_constant)] params: &WienerOverlapParams,
+    #[spirv(spec_constant(id = 0))] width: u32,
+    #[spirv(spec_constant(id = 1))] height: u32,
+    #[spirv(spec_constant(id = 2))] channels: u32,
+    #[spirv(spec_constant(id = 3))] blocks_x: u32,
+    #[spirv(spec_constant(id = 4))] blocks_y: u32,
+    #[spirv(spec_constant(id = 5))] neighbours: u32,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] frames: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] filtered_blocks: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] neighbour_slots: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] output: &mut [f32],
+) {
+    let px = global_id.x;
+    let py = global_id.y;
+    if (px >= width) | (py >= height) {
+        return;
+    }
+
+    let frame_elems = width * height * channels;
+    let centre_base = params.centre_slot * frame_elems;
+    let out_pixel = (py * width + px) * channels;
+    let mut current_val = [0.0_f32; 2];
+
+    unroll!(LANE in 0..2 => {
+        if LANE < channels {
+            let sample = read_unchecked(frames, centre_base + out_pixel + LANE);
+            write_unchecked(&mut current_val, LANE, sample);
+        }
+    });
+
+    let mut has_active = false;
+    let mut scan_k = 0_u32;
+    while scan_k < neighbours {
+        if read_unchecked(neighbour_slots, scan_k) != u32::MAX {
+            has_active = true;
+        }
+        scan_k += 1;
+    }
+
+    if !has_active {
+        unroll!(LANE in 0..2 => {
+            if LANE < channels {
+                write_unchecked(output, out_pixel + LANE, read_unchecked(&current_val, LANE));
+            }
+        });
+
+        return;
+    }
+
+    let bx_hi = ((px + HALF_MARGIN as u32) >> 2) as i32;
+    let bx_lo = bx_hi - 1;
+    let by_hi = ((py + HALF_MARGIN as u32) >> 2) as i32;
+    let by_lo = by_hi - 1;
+
+    let mut delta_acc = [0.0_f32; 2];
+    let mut has_delta = [0_u32; 2];
+    let mut win_sum = 0.0_f32;
+
+    unroll!(DY in 0..2 => {
+        let by_i = by_lo + DY as i32;
+        if (by_i >= 0) & (by_i < blocks_y as i32) {
+            let by = by_i as u32;
+            let v = (py as i32 - (by as i32 * STEP as i32 - HALF_MARGIN)) as u32;
+            let wy = read_unchecked(&RAISED_SINE_8, v);
+
+            unroll!(DX in 0..2 => {
+                let bx_i = bx_lo + DX as i32;
+                if (bx_i >= 0) & (bx_i < blocks_x as i32) {
+                    let bx = bx_i as u32;
+                    let u = (px as i32 - (bx as i32 * STEP as i32 - HALF_MARGIN)) as u32;
+                    let spatial_w = read_unchecked(&RAISED_SINE_8, u) * wy;
+                    win_sum += spatial_w;
+
+                    let block_idx = by * blocks_x + bx;
+                    let tid = v * BLOCK + u;
+                    let blk_base = (block_idx * 64 + tid) * channels;
+
+                    unroll!(LANE in 0..2 => {
+                        if LANE < channels {
+                            let delta = read_unchecked(filtered_blocks, blk_base + LANE);
+                            if delta != 0.0 {
+                                write_unchecked(&mut has_delta, LANE, 1);
+                                let prev = read_unchecked(&delta_acc, LANE);
+                                write_unchecked(&mut delta_acc, LANE, ffma(spatial_w, delta, prev));
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    });
+
+    let inv_win = 1.0 / win_sum;
+    unroll!(LANE in 0..2 => {
+        if LANE < channels {
+            let current = read_unchecked(&current_val, LANE);
+            let out_val = if read_unchecked(&has_delta, LANE) != 0 {
+                clamp_fast(ffma(read_unchecked(&delta_acc, LANE), inv_win, current), 0.0, 1.0)
+            } else {
+                current
+            };
+            write_unchecked(output, out_pixel + LANE, out_val);
+        }
+    });
+}

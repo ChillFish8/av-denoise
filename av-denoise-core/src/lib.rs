@@ -113,8 +113,10 @@ pub use self::nl4d::{
     Nl4dOptions,
     StabilizeSmoothing,
     StabilizeStrength,
+    WienerStrength,
     parse_stabilize_smoothing,
     parse_stabilize_strength,
+    parse_wiener_strength,
     validate_stabilize_options,
 };
 pub use self::nlmeans::{

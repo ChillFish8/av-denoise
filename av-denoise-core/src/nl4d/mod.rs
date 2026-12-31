@@ -15,6 +15,7 @@ pub(crate) mod harness;
 mod options;
 pub(crate) mod params;
 pub(crate) mod stabilise;
+pub(crate) mod wiener;
 
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 mod tests;
@@ -39,3 +40,4 @@ pub use self::stabilise::{
     parse_stabilize_strength,
     validate_stabilize_options,
 };
+pub use self::wiener::{WienerStrength, parse_wiener_strength};
