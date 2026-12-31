@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{AccumClear, Nl4dDenoiser, StabiliseStage, accumulator_lens};
+use super::{AccumClear, Nl4dDenoiser, accumulator_lens};
 use crate::collab::aggregate::CollabAccumulators;
 use crate::collab::geometry::{ref_count, refs_along};
 use crate::collab::{CollabClientExt, grid_frames};
@@ -9,6 +9,7 @@ use crate::front::RingView;
 use crate::gpu::GpuBuffer;
 use crate::grain::export::LastFields;
 use crate::nl4d::nl4d_pool_ratio;
+use crate::nl4d::post_stage::PostPipeline;
 use crate::noise::grain_autocov::launch_grain_autocov;
 use crate::noise::history::ReadingHistory;
 use crate::tune::sites::{
@@ -60,7 +61,7 @@ impl Nl4dDenoiser {
         let neighbour_slots = view.neighbour_slots_buf.clone();
 
         let centre_frame = self.front.slot_frame(centre_slot);
-        if let Some(StabiliseStage::Active(stabiliser)) = self.stabilise_stage.as_mut() {
+        if let Some(PostPipeline::Active(pipeline)) = self.post_pipeline.as_mut() {
             let neighbour_frames: Vec<u32> = view
                 .neighbour_slots
                 .iter()
@@ -69,8 +70,8 @@ impl Nl4dDenoiser {
             let subpixel_mv = view
                 .subpixel_mv
                 .as_ref()
-                .expect("stabilisation enables subpixel motion fields");
-            stabiliser.save_fields(
+                .expect("active post-stage enables subpixel motion fields");
+            pipeline.save_fields(
                 &client,
                 centre_frame,
                 subpixel_mv,

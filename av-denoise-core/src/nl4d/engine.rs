@@ -17,16 +17,13 @@ use crate::options::ChannelMode;
 use crate::tune::{EngineKernels, KernelSelector};
 
 /// The frames an engine at `temporal_radius` holds with a noise look-ahead `lookahead` deep.
-fn held_frames(temporal_radius: u32, lookahead: usize, stabilise: bool) -> usize {
-    let radius = temporal_radius as usize;
-    let extra = if stabilise { radius } else { 0 };
-
-    2 * radius + lookahead + extra
+fn held_frames(temporal_radius: u32, lookahead: usize, post_stages: u8) -> usize {
+    (2 + post_stages as usize) * temporal_radius as usize + lookahead
 }
 
 /// The window span read before and after a target frame during seeks.
-fn window_span_for_params(temporal_radius: u32, lookahead: usize, stabilise: bool) -> WindowSpan {
-    let held = held_frames(temporal_radius, lookahead, stabilise);
+fn window_span_for_params(temporal_radius: u32, lookahead: usize, post_stages: u8) -> WindowSpan {
+    let held = held_frames(temporal_radius, lookahead, post_stages);
 
     WindowSpan {
         behind: held,
@@ -67,11 +64,11 @@ pub(crate) struct Nl4d {
     client: GpuClient,
     geometry: PassGeometry,
     temporal_radius: u32,
-    stabilised_latency: bool,
+    post_stages: u8,
     /// Regions finished but not yet emitted, oldest first.
     pending: VecDeque<CompletedRegion>,
-    /// Stabilised frames ready to emit during streaming.
-    stabilised_ready: usize,
+    /// Post-staged frames ready to emit during streaming.
+    post_ready: usize,
     /// Stream tail frames still to emit after a finish.
     tail_remaining: usize,
     /// Pushes since the last stream start, used to mark a context-led stream as a continuation.
@@ -92,7 +89,7 @@ impl Nl4d {
         geometry: PassGeometry,
     ) -> Result<Self, Error> {
         let kernels = EngineKernels::default();
-        Self::with_kernels(client, options, geometry, kernels, None, false, false, false)
+        Self::with_kernels(client, options, geometry, kernels, None, false, false, 0)
     }
 
     /// Builds the engine with each launch site's candidate picked from `kernels`.
@@ -108,7 +105,7 @@ impl Nl4d {
         motion: Option<SharedMotion>,
         guides_only: bool,
         chroma_assisted: bool,
-        lockstep_stabilise: bool,
+        lockstep_post_stages: u8,
     ) -> Result<Self, Error> {
         if geometry.width < PATCH_SIZE || geometry.height < PATCH_SIZE {
             let message = format!(
@@ -134,7 +131,7 @@ impl Nl4d {
             writes_subpixel_motion,
             chroma_assisted,
             guides_only,
-            lockstep_stabilise,
+            lockstep_post_stages,
         };
         let sizes = buffer_sizes(client, &params, geometry.width, geometry.height, size_flags);
         let indexable = check_u32_indexable(&sizes);
@@ -148,7 +145,7 @@ impl Nl4d {
             geometry.height,
             selector,
             guides_only,
-            lockstep_stabilise,
+            lockstep_post_stages,
         )?;
         inner.set_full_range(geometry.full_range);
         inner.set_chroma_assisted(chroma_assisted);
@@ -157,14 +154,16 @@ impl Nl4d {
             inner.set_shared_motion(motion)?;
         }
 
+        let post_stages = options.post_stage_count().max(lockstep_post_stages);
+
         Ok(Self {
             inner,
             client: client.clone(),
             geometry,
             temporal_radius: options.temporal_radius,
-            stabilised_latency: options.stabilize.is_some() || lockstep_stabilise,
+            post_stages,
             pending: VecDeque::new(),
-            stabilised_ready: 0,
+            post_ready: 0,
             tail_remaining: 0,
             pushes: 0,
             pushed: false,
@@ -182,7 +181,7 @@ impl Nl4d {
     }
 
     fn check_nothing_pending(&self) -> Result<(), Error> {
-        if !self.pending.is_empty() || self.stabilised_ready > 0 || self.tail_remaining > 0 {
+        if !self.pending.is_empty() || self.post_ready > 0 || self.tail_remaining > 0 {
             return Err(Error::OutputsPending);
         }
 
@@ -208,7 +207,7 @@ impl Nl4d {
 
     fn restart_stream(&mut self) {
         self.inner.reset_stream();
-        self.stabilised_ready = 0;
+        self.post_ready = 0;
         self.tail_remaining = 0;
         self.pushes = 0;
         self.pushed = false;
@@ -252,7 +251,7 @@ impl Nl4d {
         let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
         let lookahead = lookahead_depth_for(&front_params);
 
-        held_frames(options.temporal_radius, lookahead, options.stabilize.is_some())
+        held_frames(options.temporal_radius, lookahead, options.post_stage_count())
     }
 
     /// The frames before and after a target frame an engine built from `options` reads.
@@ -261,16 +260,16 @@ impl Nl4d {
         let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
         let lookahead = lookahead_depth_for(&front_params);
 
-        window_span_for_params(options.temporal_radius, lookahead, options.stabilize.is_some())
+        window_span_for_params(options.temporal_radius, lookahead, options.post_stage_count())
     }
 
-    /// The base `2R + L` window span without the `+R` stabilisation latency.
+    /// The base `2R + L` window span without post-NL4D stage latency.
     pub(crate) fn base_window_span_for(options: &Nl4dOptions, channels: ChannelMode) -> WindowSpan {
         let hq = hq_params(options);
         let front_params = FrontParams::new(channels, options.temporal_radius, Some(hq));
         let lookahead = lookahead_depth_for(&front_params);
 
-        window_span_for_params(options.temporal_radius, lookahead, false)
+        window_span_for_params(options.temporal_radius, lookahead, 0)
     }
 
     /// Whether an engine built from `options` reads the block means of each frame's colour.
@@ -316,19 +315,19 @@ impl Nl4d {
         self.pushes += 1;
 
         if let Some(region) = region {
-            if self.stabilised_latency {
-                let ingested = self.inner.ingest_stabilised_region(region);
+            if self.post_stages > 0 {
+                let ingested = self.inner.ingest_post_region(region);
                 self.guard(ingested)?;
-                if self.inner.can_emit_stabilised() {
-                    self.stabilised_ready += 1;
+                if self.inner.can_emit_post() {
+                    self.post_ready += 1;
                 }
             } else {
                 self.pending.push_back(region);
             }
         }
 
-        Ok(if self.stabilised_latency {
-            self.stabilised_ready
+        Ok(if self.post_stages > 0 {
+            self.post_ready
         } else {
             self.pending.len()
         })
@@ -357,8 +356,8 @@ impl Nl4d {
             .push_planes_with_chroma(planes, self.geometry.input, chroma);
         self.guard(pushed)?;
 
-        if self.stabilised_latency {
-            let primed = self.inner.prime_stabiliser_pass();
+        if self.post_stages > 0 {
+            let primed = self.inner.prime_post_pass();
             self.guard(primed)?;
         }
 
@@ -371,13 +370,13 @@ impl Nl4d {
         self.check_usable()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.output)?;
 
-        if self.stabilised_latency {
-            let emitted = if self.stabilised_ready > 0 {
-                self.stabilised_ready -= 1;
-                let step = self.inner.emit_stabilised_next();
+        if self.post_stages > 0 {
+            let emitted = if self.post_ready > 0 {
+                self.post_ready -= 1;
+                let step = self.inner.emit_post_next();
                 self.guard(step)?
             } else if self.tail_remaining > 0 {
-                let step = self.inner.step_stabilised_tail();
+                let step = self.inner.step_post_tail();
                 self.guard(step)?
             } else {
                 None
@@ -461,13 +460,13 @@ impl Nl4d {
     pub(crate) fn window_span(&self) -> WindowSpan {
         let lookahead = self.inner.lookahead_depth();
 
-        window_span_for_params(self.temporal_radius, lookahead, self.stabilised_latency)
+        window_span_for_params(self.temporal_radius, lookahead, self.post_stages)
     }
 
     pub(crate) fn max_held_frames(&self) -> usize {
         let lookahead = self.inner.lookahead_depth();
 
-        held_frames(self.temporal_radius, lookahead, self.stabilised_latency)
+        held_frames(self.temporal_radius, lookahead, self.post_stages)
     }
 
     pub(crate) fn drain_grain_chunks(&mut self) -> Result<Vec<GrainChunk>, Error> {

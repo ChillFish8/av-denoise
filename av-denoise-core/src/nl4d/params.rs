@@ -1,5 +1,5 @@
 use super::stabilise::validate_stabilize_options_msg;
-use super::{StabilizeSmoothing, StabilizeStrength};
+use super::{StabilizeSmoothing, StabilizeStrength, WienerStrength};
 use crate::collab::MAX_TEMPORAL_RADIUS;
 use crate::options::{ChannelMode, HqParams};
 
@@ -73,6 +73,8 @@ pub struct Nl4dParams {
     /// changes the output. Measured chunks stay on the GPU until drained, so callers drain after
     /// each flush.
     pub grain_data: bool,
+    /// Post-denoising frequency-domain residual Wiener strength, or `None` when disabled.
+    pub wiener: Option<WienerStrength>,
     /// Post-denoising temporal stabilization strength, or `None` when disabled.
     pub stabilize: Option<StabilizeStrength>,
     /// Smoothing level (`0..=10`) relaxing temporal stabilization thresholds when stabilization is enabled.
@@ -96,6 +98,7 @@ impl Default for Nl4dParams {
             frame_spectrum: true,
             pooled_threshold: true,
             grain_data: false,
+            wiener: None,
             stabilize: None,
             stabilize_smoothing: StabilizeSmoothing::OFF,
             local_eb_map: false,
@@ -104,6 +107,12 @@ impl Default for Nl4dParams {
 }
 
 impl Nl4dParams {
+    /// Number of active post-NL4D temporal stages (`0`, `1`, or `2`).
+    #[cfg(any(feature = "vulkan", feature = "metal"))]
+    pub(crate) fn post_stage_count(&self) -> u8 {
+        u8::from(self.wiener.is_some()) + u8::from(self.stabilize.is_some())
+    }
+
     /// Rejects a configuration that would fail to launch or fail the front end's checks on submit.
     pub fn validate(&self) -> Result<(), String> {
         let hq_valid = self.hq.validate();

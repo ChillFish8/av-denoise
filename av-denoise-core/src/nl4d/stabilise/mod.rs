@@ -8,7 +8,7 @@ mod smoothing;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod state;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
 use std::str::FromStr;
@@ -19,8 +19,10 @@ pub(crate) use self::delay::{DenoisedDelayRing, delay_ring_buffer_sizes};
 pub(crate) use self::preset::StabilisePreset;
 pub(crate) use self::smoothing::validate_stabilize_options_msg;
 pub use self::smoothing::{StabilizeSmoothing, parse_stabilize_smoothing, validate_stabilize_options};
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) use self::state::{Stabiliser, stabilise_buffer_sizes};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::state::{StabiliserCore, stabiliser_core_buffer_sizes};
 use crate::error::Error;
 
 /// Strength level (`1..=10`) for post-denoising temporal stabilization.

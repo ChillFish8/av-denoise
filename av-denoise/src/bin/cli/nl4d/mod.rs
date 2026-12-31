@@ -372,6 +372,7 @@ impl Nl4dArgs {
             frame_spectrum: defaults.frame_spectrum && !self.no_frame_spectrum,
             pooled_threshold: defaults.pooled_threshold && !self.no_pooled_threshold,
             grain_data: exports_avds,
+            wiener: None,
             stabilize,
             stabilize_smoothing,
         };
@@ -394,6 +395,8 @@ impl Nl4dArgs {
             chroma_sigma_scale: self.chroma_sigma_scale,
             luma_lambda_ht_scale: self.luma_lambda_ht_scale,
             chroma_lambda_ht_scale: self.chroma_lambda_ht_scale,
+            luma_wiener: None,
+            chroma_wiener: None,
             luma_stabilize: self.luma_stabilize_strength.map(|value| value.0),
             chroma_stabilize: self.chroma_stabilize_strength.map(|value| value.0),
             luma_stabilize_smoothing: self.luma_stabilize_smoothing,

@@ -67,6 +67,8 @@ fn plane_options(accelerators: &[Accelerator], device: &Device) -> PlaneOptions 
         chroma_sigma_scale: None,
         luma_lambda_ht_scale: None,
         chroma_lambda_ht_scale: None,
+        luma_wiener: None,
+        chroma_wiener: None,
         luma_stabilize: None,
         chroma_stabilize: None,
         luma_stabilize_smoothing: None,

@@ -32,7 +32,7 @@ fn temporal_dc_invariance_static_integer_and_subpixel_panning_hair() {
     let base_val = 0.25_f32;
     let hair_amp = 110.0 / 255.0;
 
-    // 1. Static 1-px vertical hair: exact 0-ULP passthrough.
+    // Static 1-px vertical hair: exact 0-ULP passthrough.
     let mut static_frame = vec![base_val; frame_elems];
     for py in 0..height as usize {
         static_frame[py * width as usize + 16] = base_val + hair_amp;
@@ -60,7 +60,7 @@ fn temporal_dc_invariance_static_integer_and_subpixel_panning_hair() {
         );
     }
 
-    // 2. Integer-panning (+1 px/frame) 1-px vertical hair with exact MVs: 0-ULP passthrough.
+    // Integer-panning (+1 px/frame) 1-px vertical hair with exact MVs: 0-ULP passthrough.
     let mut pan_ring = vec![base_val; 5 * frame_elems];
     for slot in 0..5_usize {
         let hair_x = 14 + slot;
@@ -96,7 +96,7 @@ fn temporal_dc_invariance_static_integer_and_subpixel_panning_hair() {
         );
     }
 
-    // 3. Sub-pixel panning (+0.5 px/frame) 1-px hair at HIGH retains >= 90% contrast.
+    // Sub-pixel panning (+0.5 px/frame) 1-px hair at HIGH retains >= 90% contrast.
     let mut sub_ring = vec![base_val; 5 * frame_elems];
     for slot in 0..5_usize {
         let center = 15.0 + 0.5 * slot as f32;
@@ -181,9 +181,8 @@ fn strict_contractiveness_and_zero_r8_dilution() {
     }
 
     let mut ring8 = vec![base + 5.0 * preset.th_gate; 17 * frame_elems];
-    ring8[8 * frame_elems..9 * frame_elems].fill(base + spike);
-    // Immediate neighbours t-1 (slot 7) and t+1 (slot 9) hold pure `base`, so diff = -spike -> g ~ 1.
-    // Use tiny spike so g_n = 1 - (spike/th_gate)^4 ~ 1.0 and Wiener w == 0.0.
+    // Immediate neighbours t-1 (slot 7) and t+1 (slot 9) hold pure `base`, so diff = -tiny_spike -> g ~ 1.
+    // Use tiny spike so g_n = 1 - (tiny_spike/th_gate)^4 ~ 1.0 and Wiener w == 0.0.
     let tiny_spike = 0.05 * preset.th_gate;
     ring8[8 * frame_elems..9 * frame_elems].fill(base + tiny_spike);
     ring8[7 * frame_elems..8 * frame_elems].fill(base);
@@ -406,7 +405,7 @@ fn cut_occlusion_nan_oob_hair_and_wake_safety_yield_bit_exact_passthrough() {
     let blocks = (geom.blocks_x * geom.blocks_y) as usize;
     let base = 0.30_f32;
 
-    // 1. Confidence in {-1.0, -0.99, NaN} must reject bit-exactly.
+    // Confidence in {-1.0, -0.99, NaN} must reject bit-exactly.
     for bad_conf in [-1.0_f32, -0.99, f32::NAN] {
         let mut ring = vec![base + 0.005; 3 * frame_elems];
         ring[frame_elems..2 * frame_elems].fill(base);
@@ -420,7 +419,7 @@ fn cut_occlusion_nan_oob_hair_and_wake_safety_yield_bit_exact_passthrough() {
         );
     }
 
-    // 2. OOB / Inf / NaN MVs must reject bit-exactly.
+    // OOB / Inf / NaN MVs must reject bit-exactly.
     for bad_mv in [1000.0_f32, -1000.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
         let mut ring = vec![base + 0.005; 3 * frame_elems];
         ring[frame_elems..2 * frame_elems].fill(base);
@@ -434,7 +433,7 @@ fn cut_occlusion_nan_oob_hair_and_wake_safety_yield_bit_exact_passthrough() {
         );
     }
 
-    // 3. Isolated 1-px +110/255 hair tip, 4-px partial-block moving hair, and 2-px wake
+    // Isolated 1-px +110/255 hair tip, 4-px partial-block moving hair, and 2-px wake
     // inside block (bx=4, by=4 -> origin (14, 14), pixels [14..22, 14..22]) must exceed th_gate
     // at VERY_HIGH (8.20/255) and yield exact 0.0 delta in that block.
     let zero_mv = vec![0.0_f32; (2 * geom.mv_stride) as usize];
@@ -484,7 +483,7 @@ fn chroma_coupling_rejects_both_lanes_preserves_hue_and_is_swap_symmetric() {
     let high_conf = vec![1.0_f32; (2 * geom.conf_stride) as usize];
     let slots = vec![0_u32, 2];
 
-    // 1. Single-lane Cr mismatch (+25/255) rejects BOTH Cb and Cr bit-exactly via fmax(mse_cb, mse_cr).
+    // Single-lane Cr mismatch (+25/255) rejects BOTH Cb and Cr bit-exactly via fmax(mse_cb, mse_cr).
     let mut ring = vec![0.50_f32; 3 * frame_elems];
     for idx in 0..(width * height) as usize {
         // Centre has small Cb perturbation (+2/255) that would normally be filtered,
@@ -504,7 +503,7 @@ fn chroma_coupling_rejects_both_lanes_preserves_hue_and_is_swap_symmetric() {
         );
     }
 
-    // 2. Joint chroma Wiener preserves exact hue ratio and is swap-symmetric under (Cb <-> Cr).
+    // Joint chroma Wiener preserves exact hue ratio and is swap-symmetric under (Cb <-> Cr).
     let mut hue_ring = vec![0.50_f32; 3 * frame_elems];
     let cb_amp = 2.5 / 255.0;
     let cr_amp = 1.0 / 255.0;

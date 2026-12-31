@@ -18,3 +18,4 @@ mod pooled;
 mod search_ring;
 mod stabilise;
 mod timing;
+mod wiener;

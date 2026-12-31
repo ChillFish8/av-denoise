@@ -5,6 +5,7 @@ use crate::nl4d::{
     Nl4dParams,
     StabilizeSmoothing,
     StabilizeStrength,
+    WienerStrength,
     nl4d_default_lambda_ht,
     nl4d_pool_ratio,
     resolve_params,
@@ -316,4 +317,51 @@ fn stabilize_strength_presets_match_spec() {
         assert!(pair[0].th_mad < pair[1].th_mad);
         assert!(pair[0].max_blend < pair[1].max_blend);
     }
+}
+
+#[test]
+fn wiener_defaults_propagation_post_stage_count_and_smoothing_rejection() {
+    let defaults = Nl4dOptions::default();
+    assert_eq!(defaults.wiener, None);
+    assert_eq!(Nl4dParams::default().wiener, None);
+    assert_eq!(defaults.post_stage_count(), 0);
+
+    let wiener_only = Nl4dOptions {
+        wiener: Some(WienerStrength::HIGH),
+        ..Nl4dOptions::default()
+    };
+    assert_eq!(wiener_only.post_stage_count(), 1);
+    for channels in ALL_CHANNELS {
+        let params = resolve_params(&wiener_only, channels).expect("resolve wiener_only");
+        assert_eq!(params.wiener, Some(WienerStrength::HIGH), "channels {channels:?}");
+        assert_eq!(params.post_stage_count(), 1);
+    }
+
+    let stabilise_only = Nl4dOptions {
+        stabilize: Some(StabilizeStrength::LOW),
+        ..Nl4dOptions::default()
+    };
+    assert_eq!(stabilise_only.post_stage_count(), 1);
+
+    let both = Nl4dOptions {
+        wiener: Some(WienerStrength::MEDIUM),
+        stabilize: Some(StabilizeStrength::LOW),
+        ..Nl4dOptions::default()
+    };
+    assert_eq!(both.post_stage_count(), 2);
+
+    // Anti-Goal #2: wiener enabled does NOT satisfy stabilize_smoothing requirement.
+    let bad_smoothing = Nl4dOptions {
+        wiener: Some(WienerStrength::MEDIUM),
+        stabilize: None,
+        stabilize_smoothing: StabilizeSmoothing::new(5).expect("level 5"),
+        ..Nl4dOptions::default()
+    };
+    let Err(Error::InvalidOptions(message)) = resolve_params(&bad_smoothing, ChannelMode::Luma) else {
+        panic!("wiener + stabilize_smoothing without stabilize must be rejected");
+    };
+    assert!(
+        message.contains("stabilize_smoothing") && message.contains("stabilize_strength"),
+        "got message: {message}"
+    );
 }

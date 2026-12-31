@@ -1,26 +1,10 @@
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into PostPipeline and Nl4dDenoiser in Task 2")
-)]
 pub(crate) mod fields;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into PostPipeline and Nl4dDenoiser in Task 2")
-)]
 pub(crate) mod kernels;
 #[cfg(any(test, feature = "vulkan", feature = "metal"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into PostPipeline and Nl4dDenoiser in Task 2")
-)]
 mod preset;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into PostPipeline and Nl4dDenoiser in Task 2")
-)]
 mod state;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) mod tests;
@@ -29,18 +13,10 @@ use std::fmt;
 use std::str::FromStr;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "wired into PostPipeline and Nl4dDenoiser in Task 2")
-)]
 pub(crate) use self::fields::{SavedFieldRing, saved_field_ring_buffer_sizes};
 #[cfg(any(test, feature = "vulkan", feature = "metal"))]
 pub(crate) use self::preset::WienerPreset;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "wired into PostPipeline and Nl4dDenoiser in Task 2")
-)]
 pub(crate) use self::state::{WienerStage, wiener_buffer_sizes};
 use crate::error::Error;
 

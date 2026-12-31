@@ -2,14 +2,12 @@ mod collab_pass;
 mod grain;
 mod stabilise;
 
-use std::collections::VecDeque;
-
 use self::grain::{grain_buffer_sizes, grain_planes};
-use self::stabilise::StabilisedTail;
+use self::stabilise::PostTail;
 #[cfg(any(test, feature = "bench-api"))]
 use super::params::MotionSnapshot;
 use super::params::Nl4dParams;
-use super::stabilise::{DenoisedDelayRing, Stabiliser, delay_ring_buffer_sizes, stabilise_buffer_sizes};
+use super::post_stage::{PostPipeline, build_post_pipeline, post_stage_buffer_sizes};
 use crate::collab::aggregate::{CollabAccumulators, CollabFrame};
 use crate::collab::constants::{
     MEMBER_WORDS,
@@ -73,16 +71,6 @@ enum StreamStart {
     Continuation,
 }
 
-/// Post-denoising temporal stage for a pass running at stabilised `+R` latency.
-pub(super) enum StabiliseStage {
-    /// Runs the MDegrain temporal stabiliser with saved motion and confidence rings.
-    Active(Box<Stabiliser>),
-    /// Delays unstabilised denoised frames by `+R` for lockstep with a stabilised sibling pass.
-    Delay(DenoisedDelayRing),
-    /// Delays stream frame ids by `+R` for a `guides_only` pass without GPU frame storage.
-    GuidesDelay(VecDeque<u32>),
-}
-
 /// Pass-level allocation flags passed to [buffer_sizes].
 #[derive(Debug, Default, Copy, Clone)]
 pub(crate) struct BufferSizeFlags {
@@ -90,7 +78,7 @@ pub(crate) struct BufferSizeFlags {
     pub(crate) writes_subpixel_motion: bool,
     pub(crate) chroma_assisted: bool,
     pub(crate) guides_only: bool,
-    pub(crate) lockstep_stabilise: bool,
+    pub(crate) lockstep_post_stages: u8,
 }
 
 /// Groups similar 8x8 patches across a motion-compensated window and denoises each group jointly
@@ -144,10 +132,10 @@ pub struct Nl4dDenoiser {
     pub(super) last_fields: Option<LastFields>,
     /// Present only with grain data enabled.
     grain: Option<GrainExport>,
-    /// Post-denoising temporal stage when this pass or its sibling runs at stabilised `+R` latency.
-    pub(super) stabilise_stage: Option<StabiliseStage>,
-    /// Incremental tail drain state when stabilisation latency is active.
-    stabilised_tail: Option<StabilisedTail>,
+    /// Post-denoising pipeline when this pass or its sibling runs 1 or 2 post-NL4D stages.
+    pub(super) post_pipeline: Option<PostPipeline>,
+    /// Incremental tail drain state when post-NL4D latency is active.
+    post_tail: Option<PostTail>,
     /// Whether passes run only the front's motion and noise machinery and scatter nothing.
     pub(super) guides_only: bool,
 }
@@ -173,28 +161,28 @@ pub(crate) fn buffer_sizes(
     );
     let mut buffers = front.buffers;
 
-    let needs_subpixel = ((!flags.guides_only && (params.grain_data || params.stabilize.is_some()))
+    let needs_subpixel = ((!flags.guides_only
+        && (params.grain_data || params.wiener.is_some() || params.stabilize.is_some()))
         || flags.writes_subpixel_motion)
         && !flags.reads_luma_motion
         && params.temporal_radius > 0;
+    let align = StorageAlign::from_gpu_client(client);
     if needs_subpixel {
-        let align = StorageAlign::from_gpu_client(client);
         let grid = fine_motion_ctx(width, height, 0, align);
         let neighbours = 2 * u64::from(params.temporal_radius);
         let subpixel = neighbours.checked_mul(u64::from(grid.mv_stride()));
         buffers.push(("gathered subpixel motion field", subpixel));
     }
 
-    if !flags.guides_only && params.stabilize.is_some() {
-        let align = StorageAlign::from_gpu_client(client);
-        let grid = fine_motion_ctx(width, height, 0, align);
-        let stabiliser_buffers =
-            stabilise_buffer_sizes(width, height, channels.count(), params.temporal_radius, &grid);
-        buffers.extend(stabiliser_buffers);
-    } else if !flags.guides_only && flags.lockstep_stabilise {
-        let delay_buffers = delay_ring_buffer_sizes(width, height, channels.count());
-        buffers.extend(delay_buffers);
-    }
+    let post_grid = fine_motion_ctx(width, height, 0, align);
+    buffers.extend(post_stage_buffer_sizes(
+        params,
+        width,
+        height,
+        flags.guides_only,
+        flags.lockstep_post_stages,
+        &post_grid,
+    ));
 
     buffers.extend(grain_buffer_sizes(client, params, width, height));
 
@@ -209,50 +197,6 @@ fn nan_cell_map(client: &GpuClient, width: u32, height: u32, channels: u32) -> R
     client.upload(&cells)
 }
 
-/// Allocates the post-denoising temporal stage for a pass when stabilisation latency is active.
-fn build_stabilise_stage(
-    front: &FrameFront,
-    params: &Nl4dParams,
-    width: u32,
-    height: u32,
-    guides_only: bool,
-    lockstep_stabilise: bool,
-) -> Result<Option<StabiliseStage>, GpuError> {
-    let ring_frames = 1 + 2 * params.temporal_radius;
-    if guides_only {
-        if params.stabilize.is_some() || lockstep_stabilise {
-            let queue = VecDeque::with_capacity(ring_frames as usize);
-            return Ok(Some(StabiliseStage::GuidesDelay(queue)));
-        }
-
-        return Ok(None);
-    }
-
-    let client = front.client();
-    let channel_count = params.channels.count();
-    if let Some(strength) = params.stabilize {
-        let motion_ctx = front.grouping_ctx();
-        let state = Stabiliser::new(
-            client,
-            strength,
-            params.stabilize_smoothing,
-            width,
-            height,
-            channel_count,
-            params.temporal_radius,
-            motion_ctx,
-        )?;
-        return Ok(Some(StabiliseStage::Active(Box::new(state))));
-    }
-
-    if lockstep_stabilise {
-        let delay = DenoisedDelayRing::new(client, width, height, channel_count, params.temporal_radius)?;
-        return Ok(Some(StabiliseStage::Delay(delay)));
-    }
-
-    Ok(None)
-}
-
 impl DeviceTimed for Nl4dDenoiser {
     fn device_timer(&mut self) -> &mut DeviceTimer {
         self.front.device_timer()
@@ -264,7 +208,7 @@ impl Nl4dDenoiser {
     #[cfg(any(test, feature = "bench-api"))]
     pub fn new(client: &GpuClient, params: Nl4dParams, width: u32, height: u32) -> Result<Self, Error> {
         let kernels = KernelSelector::baseline(client);
-        Self::with_kernels(client, params, width, height, kernels, false, false)
+        Self::with_kernels(client, params, width, height, kernels, false, 0)
     }
 
     /// Builds the denoiser with each launch site's candidate picked through `kernels`.
@@ -275,7 +219,7 @@ impl Nl4dDenoiser {
         height: u32,
         kernels: KernelSelector,
         guides_only: bool,
-        lockstep_stabilise: bool,
+        lockstep_post_stages: u8,
     ) -> Result<Self, Error> {
         params.validate().map_err(Error::InvalidOptions)?;
 
@@ -392,12 +336,12 @@ impl Nl4dDenoiser {
             None
         };
 
-        if !guides_only && (params.grain_data || params.stabilize.is_some()) {
+        if !guides_only && (params.grain_data || params.wiener.is_some() || params.stabilize.is_some()) {
             front.set_subpixel_fields(true)?;
         }
 
-        let stabilise_stage =
-            build_stabilise_stage(&front, &params, width, height, guides_only, lockstep_stabilise)?;
+        let post_pipeline =
+            build_post_pipeline(&front, &params, width, height, guides_only, lockstep_post_stages)?;
 
         let accum_scale = cross_frame_accum_scale(params.spatial_radius, params.temporal_radius);
 
@@ -433,8 +377,8 @@ impl Nl4dDenoiser {
             stream_start: StreamStart::SceneStart,
             last_fields: None,
             grain,
-            stabilise_stage,
-            stabilised_tail: None,
+            post_pipeline,
+            post_tail: None,
             guides_only,
         })
     }
@@ -609,7 +553,7 @@ impl Nl4dDenoiser {
         let drained = (completed - already_completed) as usize;
         let tail = self.tail_region_count(released + held, passes);
 
-        drained + tail + self.stabiliser_pending_len()
+        drained + tail + self.post_pending_len()
     }
 
     fn drained_pass_count(&self, released: usize, held: usize) -> u32 {
@@ -697,14 +641,14 @@ impl Nl4dDenoiser {
             grain.reset_stream();
         }
 
-        match self.stabilise_stage.as_mut() {
-            Some(StabiliseStage::Active(stabiliser)) => stabiliser.reset(),
-            Some(StabiliseStage::Delay(delay)) => delay.reset(),
-            Some(StabiliseStage::GuidesDelay(queue)) => queue.clear(),
+        match self.post_pipeline.as_mut() {
+            Some(PostPipeline::Active(pipeline)) => pipeline.reset(),
+            Some(PostPipeline::Delay(delay)) => delay.reset(),
+            Some(PostPipeline::GuidesDelay { queue, .. }) => queue.clear(),
             None => {},
         }
 
-        self.stabilised_tail = None;
+        self.post_tail = None;
     }
 
     /// Reads the motion field and confidence the last pass gave the collaborative kernel.

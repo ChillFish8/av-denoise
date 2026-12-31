@@ -501,7 +501,7 @@ fn guides_only_stabilise_lockstep_streaming_and_seek() {
         None,
         false,
         false,
-        false,
+        0,
     )
     .expect("build real");
     let mut guides = Nl4d::with_kernels(
@@ -512,7 +512,7 @@ fn guides_only_stabilise_lockstep_streaming_and_seek() {
         None,
         true,
         false,
-        false,
+        0,
     )
     .expect("build guides_only");
 

@@ -403,7 +403,7 @@ pub(super) fn cpu_stabilise_blend(
     clippy::too_many_arguments,
     reason = "mirrors launch_stabilise geometry, parameters, and slice inputs"
 )]
-pub(super) fn cpu_stabilise(
+pub(crate) fn cpu_stabilise(
     geom: &StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,

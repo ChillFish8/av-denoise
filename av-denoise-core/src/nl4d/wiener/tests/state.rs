@@ -90,7 +90,7 @@ fn wiener_stage_off_centre_dedup_single_frame_priming_and_reset() {
     let zero_mv_gpu = client.upload(&zero_mv).expect("upload mv");
     let high_conf_gpu = client.upload(&high_conf).expect("upload conf");
 
-    // 1. Single-frame stream: bit-exact passthrough.
+    // Single-frame stream: bit-exact passthrough.
     let single_frame: Vec<f32> = (0..frame_elems).map(|idx| (idx % 251) as f32 / 255.0).collect();
     let single_gpu = client.upload(&single_frame).expect("upload single");
     fields
@@ -113,13 +113,13 @@ fn wiener_stage_off_centre_dedup_single_frame_priming_and_reset() {
         );
     }
 
-    // 2. Reset clears state cleanly.
+    // Reset clears state cleanly.
     stage.reset();
     fields.reset();
     assert_eq!(stage.pending_len(), 0);
     assert!(stage.wiener_next(&client, &fields).expect("empty next").is_none());
 
-    // 3. Priming populates ring without queueing, and off-centre deduplication filters duplicates/out-of-radius.
+    // Priming populates ring without queueing, and off-centre deduplication filters duplicates/out-of-radius.
     let f0 = vec![0.40_f32; frame_elems];
     let f1 = vec![0.40_f32 + 0.5 / 255.0; frame_elems];
     let f2 = vec![0.40_f32 + 1.0 / 255.0; frame_elems];

@@ -382,7 +382,8 @@ pub(crate) fn build_luma_motion_ring(
     let reading_slots = lookahead_frames(radius);
     let subpixel = matches!(
         chroma_pass,
-        PassSpec::Nl4d { options, .. } if options.grain_data || options.stabilize.is_some()
+        PassSpec::Nl4d { options, .. }
+            if options.grain_data || options.wiener.is_some() || options.stabilize.is_some()
     );
     let ring = LumaMotionRing::new(client, &grid, radius, subsampling, reading_slots, subpixel)?;
 
@@ -414,7 +415,7 @@ pub(crate) fn build_pass(
     motion: Option<SharedMotion>,
     guides_only: bool,
     chroma_assisted: bool,
-    lockstep_stabilise: bool,
+    lockstep_post_stages: u8,
 ) -> Result<FramePass, Error> {
     match *pass {
         PassSpec::Nlmeans { algorithm, geometry } => {
@@ -438,7 +439,7 @@ pub(crate) fn build_pass(
                 motion,
                 guides_only,
                 chroma_assisted,
-                lockstep_stabilise,
+                lockstep_post_stages,
             )?;
             Ok(FramePass::Nl4d(Box::new(engine)))
         },

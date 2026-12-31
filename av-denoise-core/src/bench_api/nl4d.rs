@@ -21,7 +21,16 @@ use crate::nl4d::stabilise::kernels::{
     launch_stabilise_blend,
     launch_stabilise_weights,
 };
-use crate::nl4d::{StabilizeSmoothing, StabilizeStrength};
+use crate::nl4d::wiener::kernels::{
+    WienerBindings,
+    WienerFilterBindings,
+    WienerGeometry,
+    WienerOverlapBindings,
+    launch_wiener,
+    launch_wiener_filter,
+    launch_wiener_overlap,
+};
+use crate::nl4d::{StabilizeSmoothing, StabilizeStrength, WienerStrength};
 
 /// The plane a benched grain kernel runs on.
 #[derive(Debug, Clone, Copy)]
@@ -299,4 +308,112 @@ pub fn stabilise(
     };
 
     launch_stabilise(client, &geom, preset, smoothing, plane.temporal_radius, bindings)
+}
+
+/// The plane a benched frequency-domain Wiener kernel runs on.
+#[derive(Debug, Clone, Copy)]
+pub struct WienerBenchPlane {
+    /// The plane width in pixels.
+    pub width: u32,
+    /// The plane height in pixels.
+    pub height: u32,
+    /// Interleaved samples per pixel.
+    pub channels: u32,
+    /// Fine motion grid columns.
+    pub blocks_x: u32,
+    /// Fine motion grid rows.
+    pub blocks_y: u32,
+    /// Symmetric temporal radius (`neighbours = 2 * temporal_radius`, `ring_frames = 2 * temporal_radius + 1`).
+    pub temporal_radius: u32,
+}
+
+impl WienerBenchPlane {
+    fn geometry(&self) -> WienerGeometry {
+        let blocks = self.blocks_x * self.blocks_y;
+        WienerGeometry {
+            width: self.width,
+            height: self.height,
+            channels: self.channels,
+            blocks_x: self.blocks_x,
+            blocks_y: self.blocks_y,
+            neighbours: 2 * self.temporal_radius,
+            mv_stride: blocks * 2,
+            conf_stride: blocks,
+            ring_frames: 2 * self.temporal_radius + 1,
+        }
+    }
+}
+
+/// The buffers a benched frequency-domain Wiener kernel reads and writes.
+pub struct WienerBenchBuffers<'a> {
+    /// Denoised frame ring holding `2 * temporal_radius + 1` frames.
+    pub frames: &'a GpuBuffer,
+    /// Tightly packed sub-pixel motion fields (`2 * temporal_radius` neighbours).
+    pub subpixel_mv: &'a GpuBuffer,
+    /// Tightly packed forward-backward confidence planes (`2 * temporal_radius` neighbours).
+    pub confidence: &'a GpuBuffer,
+    /// Ring slot indices for each neighbour (`2 * temporal_radius` words).
+    pub neighbour_slots: &'a GpuBuffer,
+    /// Per-block Wiener deltas written by Pass 1 and read by Pass 2.
+    pub filtered_blocks: &'a GpuBuffer,
+    /// Wiener-filtered output plane.
+    pub output: &'a GpuBuffer,
+}
+
+/// Dispatches Pass 1 (`nl4d_wiener_filter`) for benchmarking.
+pub fn wiener_filter(
+    client: &GpuClient,
+    plane: &WienerBenchPlane,
+    strength: WienerStrength,
+    buffers: &WienerBenchBuffers<'_>,
+) -> Result<(), GpuError> {
+    let geom = plane.geometry();
+    let preset = strength.preset();
+    let bindings = WienerFilterBindings {
+        frames: buffers.frames.whole(),
+        subpixel_mv: buffers.subpixel_mv.whole(),
+        confidence: buffers.confidence.whole(),
+        neighbour_slots: buffers.neighbour_slots.whole(),
+        filtered_blocks: buffers.filtered_blocks.whole(),
+    };
+
+    launch_wiener_filter(client, &geom, preset, plane.temporal_radius, bindings)
+}
+
+/// Dispatches Pass 2 (`nl4d_wiener_overlap`) for benchmarking.
+pub fn wiener_overlap(
+    client: &GpuClient,
+    plane: &WienerBenchPlane,
+    buffers: &WienerBenchBuffers<'_>,
+) -> Result<(), GpuError> {
+    let geom = plane.geometry();
+    let bindings = WienerOverlapBindings {
+        frames: buffers.frames.whole(),
+        filtered_blocks: buffers.filtered_blocks.whole(),
+        neighbour_slots: buffers.neighbour_slots.whole(),
+        output: buffers.output.whole(),
+    };
+
+    launch_wiener_overlap(client, &geom, plane.temporal_radius, bindings)
+}
+
+/// Dispatches both frequency-domain Wiener passes (`filter` + `overlap`) for benchmarking.
+pub fn wiener(
+    client: &GpuClient,
+    plane: &WienerBenchPlane,
+    strength: WienerStrength,
+    buffers: &WienerBenchBuffers<'_>,
+) -> Result<(), GpuError> {
+    let geom = plane.geometry();
+    let preset = strength.preset();
+    let bindings = WienerBindings {
+        frames: buffers.frames.whole(),
+        subpixel_mv: buffers.subpixel_mv.whole(),
+        confidence: buffers.confidence.whole(),
+        neighbour_slots: buffers.neighbour_slots.whole(),
+        filtered_blocks: buffers.filtered_blocks.whole(),
+        output: buffers.output.whole(),
+    };
+
+    launch_wiener(client, &geom, preset, plane.temporal_radius, bindings)
 }

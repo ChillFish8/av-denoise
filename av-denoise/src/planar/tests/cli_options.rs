@@ -41,6 +41,8 @@ fn base_options(
         chroma_sigma_scale: None,
         luma_lambda_ht_scale: None,
         chroma_lambda_ht_scale: None,
+        luma_wiener: None,
+        chroma_wiener: None,
         luma_stabilize: None,
         chroma_stabilize: None,
         luma_stabilize_smoothing: None,
@@ -227,6 +229,8 @@ fn nl4d_options(luma_lambda_ht: Option<f32>, chroma_lambda_ht: Option<f32>) -> P
         chroma_sigma_scale: None,
         luma_lambda_ht_scale: None,
         chroma_lambda_ht_scale: None,
+        luma_wiener: None,
+        chroma_wiener: None,
         luma_stabilize: None,
         chroma_stabilize: None,
         luma_stabilize_smoothing: None,
@@ -477,5 +481,58 @@ fn per_plane_stabilize_truth_table_through_plane_options_and_max_held_frames() {
             Err(DenoiserError::Engine(av_denoise_core::Error::InvalidOptions(_)))
         ),
         "HostDenoiser::create must fail fast with InvalidOptions before NoAcceleratorAvailable"
+    );
+}
+
+#[test]
+fn luma_and_chroma_wiener_overrides_inherit_force_off_and_override() {
+    use av_denoise_core::WienerStrength;
+
+    let frame_layout = layout();
+
+    let base = PlaneOptions {
+        mode: DenoisingMode::Temporal { radius: 2 },
+        algorithm: Algorithm::Nl4d(Nl4dOptions::default()),
+        ..nl4d_options(None, None)
+    };
+    let inherited = PlaneOptions {
+        mode: DenoisingMode::Temporal { radius: 2 },
+        algorithm: Algorithm::Nl4d(Nl4dOptions {
+            wiener: Some(WienerStrength::MEDIUM),
+            ..Nl4dOptions::default()
+        }),
+        ..nl4d_options(None, None)
+    };
+    let (luma, chroma) = nl4d_planes(&inherited);
+    assert_eq!(luma.wiener, Some(WienerStrength::MEDIUM));
+    assert_eq!(chroma.wiener, Some(WienerStrength::MEDIUM));
+    assert_eq!(
+        inherited.max_held_frames(frame_layout),
+        base.max_held_frames(frame_layout) + 2,
+        "shared wiener must report 3R + L held frames"
+    );
+
+    let asymmetric = PlaneOptions {
+        mode: DenoisingMode::Temporal { radius: 2 },
+        algorithm: Algorithm::Nl4d(Nl4dOptions {
+            wiener: Some(WienerStrength::MEDIUM),
+            stabilize: Some(StabilizeStrength::LOW),
+            ..Nl4dOptions::default()
+        }),
+        luma_wiener: Some(None),
+        chroma_wiener: Some(Some(WienerStrength::VERY_HIGH)),
+        ..nl4d_options(None, None)
+    };
+    let (luma, chroma) = nl4d_planes(&asymmetric);
+    assert_eq!(luma.wiener, None, "Some(None) forces luma wiener off");
+    assert_eq!(
+        chroma.wiener,
+        Some(WienerStrength::VERY_HIGH),
+        "Some(Some(s)) overrides chroma wiener"
+    );
+    assert_eq!(
+        asymmetric.max_held_frames(frame_layout),
+        base.max_held_frames(frame_layout) + 4,
+        "2-stage chroma must report 4R + L held frames"
     );
 }

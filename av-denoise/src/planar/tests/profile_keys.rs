@@ -20,6 +20,8 @@ fn the_planar_host_runs_the_spec_its_options_predict() {
         chroma_sigma_scale: None,
         luma_lambda_ht_scale: None,
         chroma_lambda_ht_scale: None,
+        luma_wiener: None,
+        chroma_wiener: None,
         luma_stabilize: None,
         chroma_stabilize: None,
         luma_stabilize_smoothing: None,

@@ -1,4 +1,4 @@
-use super::{Nl4dParams, StabilizeSmoothing, StabilizeStrength, validate_stabilize_options};
+use super::{Nl4dParams, StabilizeSmoothing, StabilizeStrength, WienerStrength, validate_stabilize_options};
 use crate::error::Error;
 use crate::options::{ChannelMode, HqParams};
 
@@ -53,10 +53,19 @@ pub struct Nl4dOptions {
     pub grain_data: bool,
     /// How many frames on each side of the centre frame the temporal window reaches, in `1..=8`.
     pub temporal_radius: u32,
+    /// Post-denoising frequency-domain residual Wiener strength, or `None` when disabled.
+    pub wiener: Option<WienerStrength>,
     /// Post-denoising temporal stabilization strength, or `None` when disabled.
     pub stabilize: Option<StabilizeStrength>,
     /// Smoothing level (`0..=10`) relaxing temporal stabilization thresholds when stabilization is enabled.
     pub stabilize_smoothing: StabilizeSmoothing,
+}
+
+impl Nl4dOptions {
+    /// Number of active post-NL4D temporal stages (`0`, `1`, or `2`).
+    pub(crate) fn post_stage_count(&self) -> u8 {
+        u8::from(self.wiener.is_some()) + u8::from(self.stabilize.is_some())
+    }
 }
 
 impl Default for Nl4dOptions {
@@ -77,6 +86,7 @@ impl Default for Nl4dOptions {
             pooled_threshold: defaults.pooled_threshold,
             grain_data: defaults.grain_data,
             temporal_radius: 2,
+            wiener: defaults.wiener,
             stabilize: defaults.stabilize,
             stabilize_smoothing: defaults.stabilize_smoothing,
         }
@@ -157,6 +167,7 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         frame_spectrum: options.frame_spectrum,
         pooled_threshold: options.pooled_threshold,
         grain_data: options.grain_data,
+        wiener: options.wiener,
         stabilize: options.stabilize,
         stabilize_smoothing: options.stabilize_smoothing,
         local_eb_map: false,

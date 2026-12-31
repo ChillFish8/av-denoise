@@ -5,9 +5,10 @@ use super::{StabilisePreset, StabilizeSmoothing, StabilizeStrength};
 use crate::engine::BufferSize;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
+use crate::nl4d::wiener::SavedFieldRing;
 
-/// Computes the element counts of every geometry-sized GPU buffer [Stabiliser::new] allocates.
-pub(crate) fn stabilise_buffer_sizes(
+/// Computes the element counts of every geometry-sized GPU buffer [StabiliserCore::new] allocates.
+pub(crate) fn stabiliser_core_buffer_sizes(
     width: u32,
     height: u32,
     channels: u32,
@@ -20,44 +21,36 @@ pub(crate) fn stabilise_buffer_sizes(
         .checked_mul(u64::from(height))
         .and_then(|pixels| pixels.checked_mul(u64::from(channels)));
     let ring_elems = frame_elems.and_then(|elems| elems.checked_mul(ring_frames));
-    let mv_words = neighbours.checked_mul(u64::from(grid.mv_stride()));
-    let saved_vectors = mv_words.and_then(|words| words.checked_mul(ring_frames));
     let conf_words = neighbours.checked_mul(u64::from(grid.conf_stride()));
-    let saved_confidence = conf_words.and_then(|words| words.checked_mul(ring_frames));
 
     vec![
         ("stabiliser denoised ring", ring_elems),
-        ("stabiliser saved vectors", saved_vectors),
-        ("stabiliser saved confidence", saved_confidence),
         ("stabiliser block weights", conf_words),
         ("stabiliser output", frame_elems),
     ]
 }
 
-/// Manages the `2R + 1` denoised-frame ring and saved flow fields for MDegrain stabilisation.
-pub(crate) struct Stabiliser {
+/// Manages the `2R + 1` denoised-frame ring and scratch buffers for MDegrain stabilisation while
+/// borrowing immutable flow fields from a shared [SavedFieldRing].
+pub(crate) struct StabiliserCore {
     geom: StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
     temporal_radius: u32,
     frame_bytes: u64,
-    mv_set_bytes: u64,
     conf_set_bytes: u64,
     frames: GpuBuffer,
-    vectors: GpuBuffer,
-    confidence: GpuBuffer,
     block_weights: GpuBuffer,
     neighbour_slots: GpuBuffer,
     outputs: [GpuBuffer; 2],
     next_output_slot: usize,
-    saved_neighbour_frames: Vec<Vec<Option<u32>>>,
     ready_frames: VecDeque<u32>,
     resident_range: Option<(u32, u32)>,
 }
 
-impl Stabiliser {
-    /// Allocates the `2R + 1` denoised ring, saved motion/confidence rings, scratch buffers, and
-    /// ping-pong outputs.
+impl StabiliserCore {
+    /// Allocates the `2R + 1` denoised ring, block-weights scratch buffer, neighbour slot buffer,
+    /// and ping-pong outputs.
     #[expect(
         clippy::too_many_arguments,
         reason = "takes GPU client, stabilisation strength/smoothing, plane geometry, and motion grid"
@@ -91,13 +84,10 @@ impl Stabiliser {
         let preset = strength.preset();
 
         let frame_bytes = u64::from(width) * u64::from(height) * u64::from(channels) * WORD_BYTES;
-        let mv_set_bytes = u64::from(neighbours) * u64::from(mv_stride) * WORD_BYTES;
         let conf_set_bytes = u64::from(neighbours) * u64::from(conf_stride) * WORD_BYTES;
         let slots_bytes = (u64::from(neighbours) * WORD_BYTES).max(WORD_BYTES);
 
         let frames = client.alloc((u64::from(ring_frames) * frame_bytes).max(WORD_BYTES))?;
-        let vectors = client.alloc((u64::from(ring_frames) * mv_set_bytes).max(WORD_BYTES))?;
-        let confidence = client.alloc((u64::from(ring_frames) * conf_set_bytes).max(WORD_BYTES))?;
         let block_weights = client.alloc(conf_set_bytes.max(WORD_BYTES))?;
         let neighbour_slots = client.alloc(slots_bytes)?;
         let output_0 = client.alloc(frame_bytes.max(WORD_BYTES))?;
@@ -109,60 +99,15 @@ impl Stabiliser {
             smoothing,
             temporal_radius,
             frame_bytes,
-            mv_set_bytes,
             conf_set_bytes,
             frames,
-            vectors,
-            confidence,
             block_weights,
             neighbour_slots,
             outputs: [output_0, output_1],
             next_output_slot: 0,
-            saved_neighbour_frames: vec![vec![None; neighbours as usize]; ring_frames as usize],
             ready_frames: VecDeque::with_capacity(ring_frames as usize),
             resident_range: None,
         })
-    }
-
-    /// Saves the centre frame's composed sub-pixel flow fields, confidence planes, and deduplicated
-    /// in-radius neighbour stream frame IDs into `stream_frame % ring_frames`.
-    pub(crate) fn save_fields(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        subpixel_mv: &GpuBuffer,
-        confidence: &GpuBuffer,
-        neighbour_frames: &[u32],
-    ) -> Result<(), GpuError> {
-        let slot = (stream_frame % self.geom.ring_frames) as usize;
-
-        let entry = &mut self.saved_neighbour_frames[slot];
-        entry.fill(None);
-        for (nb_idx, &nb_frame) in neighbour_frames.iter().take(entry.len()).enumerate() {
-            let in_radius =
-                nb_frame != stream_frame && nb_frame.abs_diff(stream_frame) <= self.temporal_radius;
-            let unique = !entry[..nb_idx].contains(&Some(nb_frame));
-            if in_radius && unique {
-                entry[nb_idx] = Some(nb_frame);
-            }
-        }
-
-        if self.geom.neighbours > 0 {
-            let slot_u64 = slot as u64;
-            let mv_src = subpixel_mv.range(0, self.mv_set_bytes);
-            let mv_dst = self
-                .vectors
-                .range(slot_u64 * self.mv_set_bytes, self.mv_set_bytes);
-            client.copy_range(mv_src, mv_dst)?;
-
-            let conf_src = confidence.range(0, self.conf_set_bytes);
-            let conf_dst = self
-                .confidence
-                .range(slot_u64 * self.conf_set_bytes, self.conf_set_bytes);
-            client.copy_range(conf_src, conf_dst)?;
-        }
-
-        Ok(())
     }
 
     /// Copies one denoised frame into the `2R + 1` ring and queues it for stabilised emission.
@@ -226,18 +171,19 @@ impl Stabiliser {
     pub(crate) fn stabilise_next(
         &mut self,
         client: &GpuClient,
+        fields: &SavedFieldRing,
     ) -> Result<Option<(u32, GpuBuffer)>, GpuError> {
         let Some(stream_frame) = self.ready_frames.pop_front() else {
             return Ok(None);
         };
 
         let centre_slot = stream_frame % self.geom.ring_frames;
-        let slot_usize = centre_slot as usize;
         let neighbours = self.geom.neighbours as usize;
         let mut slots = [u32::MAX; MAX_NEIGHBOURS as usize];
 
         if let Some((min_res, max_res)) = self.resident_range {
-            for (nb_idx, entry) in self.saved_neighbour_frames[slot_usize]
+            for (nb_idx, entry) in fields
+                .neighbour_frames(stream_frame)
                 .iter()
                 .take(neighbours)
                 .enumerate()
@@ -257,21 +203,6 @@ impl Stabiliser {
 
         let out_slot = self.next_output_slot;
         self.next_output_slot = 1 - out_slot;
-
-        let slot_u64 = u64::from(centre_slot);
-        let mv_range = if self.geom.neighbours > 0 {
-            self.vectors
-                .range(slot_u64 * self.mv_set_bytes, self.mv_set_bytes)
-        } else {
-            self.vectors.range(0, WORD_BYTES)
-        };
-
-        let conf_range = if self.geom.neighbours > 0 {
-            self.confidence
-                .range(slot_u64 * self.conf_set_bytes, self.conf_set_bytes)
-        } else {
-            self.confidence.range(0, WORD_BYTES)
-        };
 
         let weights_range = if self.geom.neighbours > 0 {
             self.block_weights.range(0, self.conf_set_bytes)
@@ -294,8 +225,8 @@ impl Stabiliser {
             centre_slot,
             StabiliseBindings {
                 frames: self.frames.whole(),
-                subpixel_mv: mv_range,
-                confidence: conf_range,
+                subpixel_mv: fields.mv_range(stream_frame),
+                confidence: fields.conf_range(stream_frame),
                 neighbour_slots: slots_range,
                 block_weights: weights_range,
                 output: self.outputs[out_slot].whole(),
@@ -310,8 +241,115 @@ impl Stabiliser {
         self.ready_frames.clear();
         self.resident_range = None;
         self.next_output_slot = 0;
-        for entry in &mut self.saved_neighbour_frames {
-            entry.fill(None);
-        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn stabilise_buffer_sizes(
+    width: u32,
+    height: u32,
+    channels: u32,
+    temporal_radius: u32,
+    grid: &MotionCtx,
+) -> Vec<BufferSize> {
+    let field_ring_frames = 2 * temporal_radius + 1;
+    let core = stabiliser_core_buffer_sizes(width, height, channels, temporal_radius, grid);
+    let fields = crate::nl4d::wiener::saved_field_ring_buffer_sizes(
+        temporal_radius,
+        field_ring_frames,
+        grid,
+        "stabiliser saved vectors",
+        "stabiliser saved confidence",
+    );
+
+    vec![core[0], fields[0], fields[1], core[1], core[2]]
+}
+
+#[cfg(test)]
+pub(crate) struct Stabiliser {
+    core: StabiliserCore,
+    fields: SavedFieldRing,
+}
+
+#[cfg(test)]
+impl Stabiliser {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes GPU client, stabilisation strength/smoothing, plane geometry, and motion grid"
+    )]
+    pub(crate) fn new(
+        client: &GpuClient,
+        strength: StabilizeStrength,
+        smoothing: StabilizeSmoothing,
+        width: u32,
+        height: u32,
+        channels: u32,
+        temporal_radius: u32,
+        grid: &MotionCtx,
+    ) -> Result<Self, GpuError> {
+        let field_ring_frames = 2 * temporal_radius + 1;
+        let core = StabiliserCore::new(
+            client,
+            strength,
+            smoothing,
+            width,
+            height,
+            channels,
+            temporal_radius,
+            grid,
+        )?;
+        let fields = SavedFieldRing::new(client, temporal_radius, field_ring_frames, grid)?;
+
+        Ok(Self { core, fields })
+    }
+
+    pub(crate) fn save_fields(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        subpixel_mv: &GpuBuffer,
+        confidence: &GpuBuffer,
+        neighbour_frames: &[u32],
+    ) -> Result<(), GpuError> {
+        self.fields
+            .save_fields(client, stream_frame, subpixel_mv, confidence, neighbour_frames)
+    }
+
+    pub(crate) fn push_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        self.core.push_denoised(client, stream_frame, frame)
+    }
+
+    pub(crate) fn push_priming_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        self.core.push_priming_denoised(client, stream_frame, frame)
+    }
+
+    pub(crate) fn can_emit(&self) -> bool {
+        self.core.can_emit()
+    }
+
+    pub(crate) fn pending_len(&self) -> usize {
+        self.core.pending_len()
+    }
+
+    pub(crate) fn stabilise_next(
+        &mut self,
+        client: &GpuClient,
+    ) -> Result<Option<(u32, GpuBuffer)>, GpuError> {
+        self.core.stabilise_next(client, &self.fields)
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.core.reset();
+        self.fields.reset();
     }
 }

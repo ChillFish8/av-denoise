@@ -14,6 +14,8 @@ pub(crate) mod engine;
 pub(crate) mod harness;
 mod options;
 pub(crate) mod params;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) mod post_stage;
 pub(crate) mod stabilise;
 pub(crate) mod wiener;
 
