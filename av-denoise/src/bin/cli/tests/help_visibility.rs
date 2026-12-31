@@ -24,13 +24,16 @@ const NL4D_VISIBLE_FLAGS: &[&str] = &[
     "chroma-lambda-ht-scale",
     "chroma-stabilize-smoothing",
     "chroma-stabilize-strength",
+    "chroma-wiener-strength",
     "export-avds",
     "lambda-ht-scale",
     "luma-lambda-ht-scale",
     "luma-stabilize-smoothing",
     "luma-stabilize-strength",
+    "luma-wiener-strength",
     "stabilize-smoothing",
     "stabilize-strength",
+    "wiener-strength",
 ];
 
 const NL4D_HIDDEN_FLAGS: &[&str] = &[
