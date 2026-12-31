@@ -94,7 +94,7 @@ fn wiener_stage_off_centre_dedup_single_frame_priming_and_reset() {
     let single_frame: Vec<f32> = (0..frame_elems).map(|idx| (idx % 251) as f32 / 255.0).collect();
     let single_gpu = client.upload(&single_frame).expect("upload single");
     fields
-        .save_fields(&client, 0, &zero_mv_gpu, &high_conf_gpu, &[0, 0, 0, 0])
+        .save_fields(&client, 0, &zero_mv_gpu, &high_conf_gpu, &[0, 0, 0, 0], 0.0)
         .expect("save single");
     stage.push_denoised(&client, 0, &single_gpu).expect("push single");
     assert!(!stage.can_emit());
@@ -133,7 +133,7 @@ fn wiener_stage_off_centre_dedup_single_frame_priming_and_reset() {
     assert_eq!(stage.pending_len(), 0, "priming must not queue for emission");
 
     fields
-        .save_fields(&client, 1, &zero_mv_gpu, &high_conf_gpu, &[0, 0, 2, 4])
+        .save_fields(&client, 1, &zero_mv_gpu, &high_conf_gpu, &[0, 0, 2, 4], 0.0)
         .expect("save f1");
     assert_eq!(fields.neighbour_frames(1), &[Some(0), None, Some(2), None]);
 
@@ -254,6 +254,7 @@ fn wiener_stage_long_ring_wrap_matches_cpu_for_2r_plus_1_and_3r_plus_1_field_rin
                     &mv_gpu,
                     &conf_gpu,
                     &all_nb_ids[frame_idx as usize],
+                    0.0,
                 )
                 .expect("save fields");
             stage
@@ -321,6 +322,83 @@ fn wiener_stage_long_ring_wrap_matches_cpu_for_2r_plus_1_and_3r_plus_1_field_rin
                     "field_ring_frames={field_ring_frames} frame={frame_id} px={px_idx}: got={got}, want={want}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn saved_field_ring_stores_clamps_wraps_and_resets_scene_sigma() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let radius = 2_u32;
+    let neighbours = 2 * radius;
+    let grid = fine_motion_ctx(20, 16, radius, align);
+
+    let zero_mv = client
+        .upload(&vec![0.0_f32; (neighbours * grid.mv_stride()) as usize])
+        .expect("upload mv");
+    let high_conf = client
+        .upload(&vec![1.0_f32; (neighbours * grid.conf_stride()) as usize])
+        .expect("upload conf");
+
+    for field_ring_frames in [2 * radius + 1, 3 * radius + 1] {
+        let mut fields = SavedFieldRing::new(&client, radius, field_ring_frames, &grid).expect("fields");
+
+        for slot in 0..field_ring_frames {
+            assert_eq!(
+                fields.scene_sigma(slot).to_bits(),
+                0.0_f32.to_bits(),
+                "initial sigma must be zero"
+            );
+        }
+
+        let total_frames = 2 * field_ring_frames + 3;
+        for frame_idx in 0..total_frames {
+            let sigma = (frame_idx as f32 + 1.0) / 255.0;
+            fields
+                .save_fields(&client, frame_idx, &zero_mv, &high_conf, &[0, 0, 0, 0], sigma)
+                .expect("save sigma");
+            assert_eq!(
+                fields.scene_sigma(frame_idx).to_bits(),
+                sigma.to_bits(),
+                "field_ring_frames={field_ring_frames} frame={frame_idx} stored sigma"
+            );
+        }
+
+        for frame_idx in (total_frames - field_ring_frames)..total_frames {
+            let expected = (frame_idx as f32 + 1.0) / 255.0;
+            assert_eq!(
+                fields.scene_sigma(frame_idx).to_bits(),
+                expected.to_bits(),
+                "field_ring_frames={field_ring_frames} wrapped frame={frame_idx}"
+            );
+        }
+
+        let sanitize_cases = [
+            (0_u32, f32::NAN, 0.0_f32),
+            (1, f32::INFINITY, 0.0),
+            (2, f32::NEG_INFINITY, 0.0),
+            (3, -0.5, 0.0),
+            (4, 1.5, 1.0),
+        ];
+        for (frame_idx, raw_sigma, expected) in sanitize_cases {
+            fields
+                .save_fields(&client, frame_idx, &zero_mv, &high_conf, &[0, 0, 0, 0], raw_sigma)
+                .expect("save sanitized sigma");
+            assert_eq!(
+                fields.scene_sigma(frame_idx).to_bits(),
+                expected.to_bits(),
+                "field_ring_frames={field_ring_frames} raw={raw_sigma} sanitized"
+            );
+        }
+
+        fields.reset();
+        for slot in 0..field_ring_frames {
+            assert_eq!(
+                fields.scene_sigma(slot).to_bits(),
+                0.0_f32.to_bits(),
+                "field_ring_frames={field_ring_frames} reset slot={slot}"
+            );
         }
     }
 }

@@ -267,7 +267,15 @@ pub fn stabilise_weights(
         block_weights: buffers.block_weights.whole(),
     };
 
-    launch_stabilise_weights(client, &geom, preset, smoothing, plane.temporal_radius, bindings)
+    launch_stabilise_weights(
+        client,
+        &geom,
+        preset,
+        smoothing,
+        0.0,
+        plane.temporal_radius,
+        bindings,
+    )
 }
 
 /// Dispatches Pass 2 (`nl4d_stabilise_blend`) for benchmarking.
@@ -307,7 +315,15 @@ pub fn stabilise(
         output: buffers.output.whole(),
     };
 
-    launch_stabilise(client, &geom, preset, smoothing, plane.temporal_radius, bindings)
+    launch_stabilise(
+        client,
+        &geom,
+        preset,
+        smoothing,
+        0.0,
+        plane.temporal_radius,
+        bindings,
+    )
 }
 
 /// The plane a benched frequency-domain Wiener kernel runs on.

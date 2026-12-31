@@ -140,9 +140,16 @@ impl ActivePostPipeline {
         subpixel_mv: &GpuBuffer,
         confidence: &GpuBuffer,
         neighbour_frames: &[u32],
+        scene_sigma: f32,
     ) -> Result<(), GpuError> {
-        self.fields
-            .save_fields(client, stream_frame, subpixel_mv, confidence, neighbour_frames)
+        self.fields.save_fields(
+            client,
+            stream_frame,
+            subpixel_mv,
+            confidence,
+            neighbour_frames,
+            scene_sigma,
+        )
     }
 
     /// Copies one priming frame into Stage 1's ring without queueing or touching Stage 2.

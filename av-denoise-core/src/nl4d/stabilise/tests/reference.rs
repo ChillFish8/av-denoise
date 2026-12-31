@@ -140,10 +140,11 @@ pub(super) fn sample_catmull_rom_plane(
     clippy::too_many_arguments,
     reason = "mirrors launch_stabilise_weights geometry, parameters, and slice inputs"
 )]
-pub(super) fn cpu_stabilise_weights(
+fn cpu_stabilise_weights_with_sigma(
     geom: &StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
+    scene_sigma: f32,
     centre_slot: u32,
     frames: &[f32],
     subpixel_mv: &[f32],
@@ -164,7 +165,7 @@ pub(super) fn cpu_stabilise_weights(
         return block_weights;
     }
 
-    let resolved = preset.resolve(smoothing);
+    let resolved = preset.resolve_with_sigma(smoothing, scene_sigma);
     let channels = geom.channels as usize;
     let width = geom.width;
     let height = geom.height;
@@ -398,25 +399,27 @@ pub(super) fn cpu_stabilise_blend(
     output
 }
 
-/// CPU reference implementation of both MDegrain passes (`weights` + `blend`).
+/// CPU reference implementation of both MDegrain passes (`weights` + `blend`) with `scene_sigma`.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors launch_stabilise geometry, parameters, and slice inputs"
 )]
-pub(crate) fn cpu_stabilise(
+fn cpu_stabilise_with_sigma(
     geom: &StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
+    scene_sigma: f32,
     centre_slot: u32,
     frames: &[f32],
     subpixel_mv: &[f32],
     confidence: &[f32],
     neighbour_slots: &[u32],
 ) -> (Vec<f32>, Vec<f32>) {
-    let block_weights = cpu_stabilise_weights(
+    let block_weights = cpu_stabilise_weights_with_sigma(
         geom,
         preset,
         smoothing,
+        scene_sigma,
         centre_slot,
         frames,
         subpixel_mv,
@@ -435,16 +438,45 @@ pub(crate) fn cpu_stabilise(
     (block_weights, output)
 }
 
-/// Uploads inputs, runs both GPU MDegrain passes, and reads back `block_weights` and `output`.
+/// CPU reference implementation of both MDegrain passes (`weights` + `blend`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors launch_stabilise geometry, parameters, and slice inputs"
+)]
+pub(crate) fn cpu_stabilise(
+    geom: &StabiliseGeometry,
+    preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
+    centre_slot: u32,
+    frames: &[f32],
+    subpixel_mv: &[f32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+) -> (Vec<f32>, Vec<f32>) {
+    cpu_stabilise_with_sigma(
+        geom,
+        preset,
+        smoothing,
+        0.0,
+        centre_slot,
+        frames,
+        subpixel_mv,
+        confidence,
+        neighbour_slots,
+    )
+}
+
+/// Uploads inputs, runs both GPU MDegrain passes with `scene_sigma`, and reads back outputs.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors launch_stabilise inputs for GPU test execution"
 )]
-pub(super) fn run_stabilise_gpu(
+pub(super) fn run_stabilise_gpu_with_sigma(
     client: &GpuClient,
     geom: &StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
+    scene_sigma: f32,
     centre_slot: u32,
     frames: &[f32],
     subpixel_mv: &[f32],
@@ -482,6 +514,7 @@ pub(super) fn run_stabilise_gpu(
         geom,
         preset,
         smoothing,
+        scene_sigma,
         centre_slot,
         StabiliseBindings {
             frames: frames_buf.whole(),
@@ -507,12 +540,12 @@ pub(super) fn run_stabilise_gpu(
     }
 }
 
-/// Asserts that GPU `block_weights` and `output` match the CPU reference within `tol`.
+/// Uploads inputs, runs both GPU MDegrain passes, and reads back `block_weights` and `output`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "mirrors launch_stabilise inputs plus parity tolerance"
+    reason = "mirrors launch_stabilise inputs for GPU test execution"
 )]
-pub(super) fn assert_stabilise_gpu_cpu_parity(
+pub(super) fn run_stabilise_gpu(
     client: &GpuClient,
     geom: &StabiliseGeometry,
     preset: StabilisePreset,
@@ -522,23 +555,56 @@ pub(super) fn assert_stabilise_gpu_cpu_parity(
     subpixel_mv: &[f32],
     confidence: &[f32],
     neighbour_slots: &[u32],
-    tol: f32,
-) {
-    let (cpu_weights, cpu_out) = cpu_stabilise(
+) -> GpuStabiliseOutput {
+    run_stabilise_gpu_with_sigma(
+        client,
         geom,
         preset,
         smoothing,
+        0.0,
+        centre_slot,
+        frames,
+        subpixel_mv,
+        confidence,
+        neighbour_slots,
+    )
+}
+
+/// Asserts that GPU `block_weights` and `output` match the CPU reference within `tol`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors launch_stabilise inputs plus parity tolerance"
+)]
+pub(super) fn assert_stabilise_gpu_cpu_parity_with_sigma(
+    client: &GpuClient,
+    geom: &StabiliseGeometry,
+    preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
+    scene_sigma: f32,
+    centre_slot: u32,
+    frames: &[f32],
+    subpixel_mv: &[f32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+    tol: f32,
+) {
+    let (cpu_weights, cpu_out) = cpu_stabilise_with_sigma(
+        geom,
+        preset,
+        smoothing,
+        scene_sigma,
         centre_slot,
         frames,
         subpixel_mv,
         confidence,
         neighbour_slots,
     );
-    let gpu = run_stabilise_gpu(
+    let gpu = run_stabilise_gpu_with_sigma(
         client,
         geom,
         preset,
         smoothing,
+        scene_sigma,
         centre_slot,
         frames,
         subpixel_mv,
@@ -568,6 +634,38 @@ pub(super) fn assert_stabilise_gpu_cpu_parity(
     assert!(
         max_out_diff < tol,
         "output GPU-vs-CPU parity exceeded {tol}: max_abs_diff={max_out_diff}"
+    );
+}
+
+/// Asserts that GPU `block_weights` and `output` match the CPU reference within `tol`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors launch_stabilise inputs plus parity tolerance"
+)]
+pub(super) fn assert_stabilise_gpu_cpu_parity(
+    client: &GpuClient,
+    geom: &StabiliseGeometry,
+    preset: StabilisePreset,
+    smoothing: StabilizeSmoothing,
+    centre_slot: u32,
+    frames: &[f32],
+    subpixel_mv: &[f32],
+    confidence: &[f32],
+    neighbour_slots: &[u32],
+    tol: f32,
+) {
+    assert_stabilise_gpu_cpu_parity_with_sigma(
+        client,
+        geom,
+        preset,
+        smoothing,
+        0.0,
+        centre_slot,
+        frames,
+        subpixel_mv,
+        confidence,
+        neighbour_slots,
+        tol,
     );
 }
 

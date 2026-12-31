@@ -240,6 +240,7 @@ pub(crate) fn launch_stabilise_weights(
     geom: &StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
+    scene_sigma: f32,
     centre_slot: u32,
     bindings: StabiliseWeightsBindings<'_>,
 ) -> Result<(), GpuError> {
@@ -278,7 +279,7 @@ pub(crate) fn launch_stabilise_weights(
     )?;
 
     let spec = stabilise_spec_values(kernel, geom);
-    let resolved = preset.resolve(smoothing);
+    let resolved = preset.resolve_with_sigma(smoothing, scene_sigma);
     let push = StabiliseWeightsPush {
         centre_slot,
         th_mad: resolved.th_mad,
@@ -370,6 +371,7 @@ pub(crate) fn launch_stabilise(
     geom: &StabiliseGeometry,
     preset: StabilisePreset,
     smoothing: StabilizeSmoothing,
+    scene_sigma: f32,
     centre_slot: u32,
     bindings: StabiliseBindings<'_>,
 ) -> Result<(), GpuError> {
@@ -378,6 +380,7 @@ pub(crate) fn launch_stabilise(
         geom,
         preset,
         smoothing,
+        scene_sigma,
         centre_slot,
         StabiliseWeightsBindings {
             frames: bindings.frames,

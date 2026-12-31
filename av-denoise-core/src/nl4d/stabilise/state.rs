@@ -217,11 +217,14 @@ impl StabiliserCore {
             self.neighbour_slots.range(0, WORD_BYTES)
         };
 
+        let scene_sigma = fields.scene_sigma(stream_frame);
+
         launch_stabilise(
             client,
             &self.geom,
             self.preset,
             self.smoothing,
+            scene_sigma,
             centre_slot,
             StabiliseBindings {
                 frames: self.frames.whole(),
@@ -310,9 +313,16 @@ impl Stabiliser {
         subpixel_mv: &GpuBuffer,
         confidence: &GpuBuffer,
         neighbour_frames: &[u32],
+        scene_sigma: f32,
     ) -> Result<(), GpuError> {
-        self.fields
-            .save_fields(client, stream_frame, subpixel_mv, confidence, neighbour_frames)
+        self.fields.save_fields(
+            client,
+            stream_frame,
+            subpixel_mv,
+            confidence,
+            neighbour_frames,
+            scene_sigma,
+        )
     }
 
     pub(crate) fn push_denoised(

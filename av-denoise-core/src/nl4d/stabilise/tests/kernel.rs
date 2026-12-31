@@ -348,6 +348,7 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             &bad_channels,
             preset,
             StabilizeSmoothing::OFF,
+            0.0,
             1,
             StabiliseWeightsBindings {
                 frames: frames_buf.whole(),
@@ -410,6 +411,7 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
                 &bad_geom,
                 preset,
                 StabilizeSmoothing::OFF,
+                0.0,
                 0,
                 StabiliseBindings {
                     frames: frames_buf.whole(),
@@ -449,6 +451,7 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             &geom,
             preset,
             StabilizeSmoothing::OFF,
+            0.0,
             1,
             StabiliseWeightsBindings {
                 frames: frames_buf.whole(),
@@ -490,6 +493,7 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
         &zero_geom,
         preset,
         StabilizeSmoothing::OFF,
+        0.0,
         0,
         StabiliseBindings {
             frames: zero_frames_buf.whole(),

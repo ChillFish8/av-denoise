@@ -346,6 +346,7 @@ fn three_stage_ring_wrap_preserves_saved_fields_over_4r_frames() {
                         &mv_gpu,
                         &conf_gpu,
                         &all_nb_ids[pass_frame as usize],
+                        0.0,
                     )
                     .expect("save_fields");
             }

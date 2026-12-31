@@ -3,6 +3,16 @@ use super::{StabilizeSmoothing, StabilizeStrength};
 /// Multiplicative `th_mad` expansion added at smoothing 10 (`1.0x -> 1.8x`).
 const SMOOTH_TH_MAD_GAIN: f32 = 0.80;
 
+/// Normalised scene-sigma floor (`2.0 / 255.0`) below which `th_mad` stays bit-exact to `resolve`.
+const SIGMA_TH_MAD_FLOOR: f32 = 2.0 / 255.0;
+
+/// Maximum excess normalised scene sigma (`12.0 / 255.0`, saturating at `14.0 / 255.0`)
+/// contributing to `th_mad` expansion so extreme grain never defeats wake or hair rejection.
+const SIGMA_TH_MAD_EXCESS_CAP: f32 = 12.0 / 255.0;
+
+/// Multiplier converting `max_blend`-weighted excess scene sigma into the quadrature `th_mad` term.
+const SIGMA_TH_MAD_GAIN: f32 = 0.80;
+
 /// Resolved gate parameters pushed into `nl4d_stabilise_weights`.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub(crate) struct ResolvedStabiliseParams {
@@ -31,6 +41,27 @@ impl StabilisePreset {
         ResolvedStabiliseParams {
             th_mad: self.th_mad * (1.0 + SMOOTH_TH_MAD_GAIN * smooth),
             max_blend: self.max_blend,
+        }
+    }
+
+    /// Resolves `th_mad` and `max_blend` for `smoothing` and per-frame `scene_sigma`.
+    pub(crate) fn resolve_with_sigma(
+        self,
+        smoothing: StabilizeSmoothing,
+        scene_sigma: f32,
+    ) -> ResolvedStabiliseParams {
+        let resolved = self.resolve(smoothing);
+        if !scene_sigma.is_finite() || scene_sigma <= SIGMA_TH_MAD_FLOOR {
+            return resolved;
+        }
+
+        let excess = (scene_sigma - SIGMA_TH_MAD_FLOOR).min(SIGMA_TH_MAD_EXCESS_CAP);
+        let noise_mad = SIGMA_TH_MAD_GAIN * self.max_blend * excess;
+        let th_mad = (resolved.th_mad * resolved.th_mad + noise_mad * noise_mad).sqrt();
+
+        ResolvedStabiliseParams {
+            th_mad,
+            max_blend: resolved.max_blend,
         }
     }
 }

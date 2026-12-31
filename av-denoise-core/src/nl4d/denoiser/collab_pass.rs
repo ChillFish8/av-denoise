@@ -5,13 +5,15 @@ use crate::collab::aggregate::CollabAccumulators;
 use crate::collab::geometry::{ref_count, refs_along};
 use crate::collab::{CollabClientExt, grid_frames};
 use crate::engine::timing::timed;
-use crate::front::RingView;
+use crate::front::{FrameFront, RingView};
 use crate::gpu::GpuBuffer;
 use crate::grain::export::LastFields;
 use crate::nl4d::nl4d_pool_ratio;
 use crate::nl4d::post_stage::PostPipeline;
+use crate::nl4d::wiener::fields::sanitize_sigma;
 use crate::noise::grain_autocov::launch_grain_autocov;
 use crate::noise::history::ReadingHistory;
+use crate::options::ChannelMode;
 use crate::tune::sites::{
     CollabFilterSite,
     CollabInputs,
@@ -39,6 +41,17 @@ struct FusedPass {
 /// Whether a pass over `channels` channels corrects its centre distances for grain.
 fn grain_matching(channels: u32, history: Option<&ReadingHistory>) -> bool {
     channels == 1 && history.is_some()
+}
+
+fn pass_scene_sigma(front: &FrameFront, channels: ChannelMode) -> f32 {
+    let Some([ch0, ch1]) = front.scene().and_then(|scene| scene.last_persist_sigmas()) else {
+        return sanitize_sigma(front.pinned_sigma().unwrap_or(0.0));
+    };
+
+    match channels {
+        ChannelMode::Luma => sanitize_sigma(ch0),
+        ChannelMode::Chroma => sanitize_sigma(ch0).max(sanitize_sigma(ch1)),
+    }
 }
 
 impl Nl4dDenoiser {
@@ -71,12 +84,14 @@ impl Nl4dDenoiser {
                 .subpixel_mv
                 .as_ref()
                 .expect("active post-stage enables subpixel motion fields");
+            let scene_sigma = pass_scene_sigma(&self.front, self.channels);
             pipeline.save_fields(
                 &client,
                 centre_frame,
                 subpixel_mv,
                 &view.confidence,
                 &neighbour_frames,
+                scene_sigma,
             )?;
         }
 

@@ -23,6 +23,11 @@ pub(crate) fn saved_field_ring_buffer_sizes(
     ]
 }
 
+/// Clamps finite sigma values into `0.0..=1.0`, mapping non-finite inputs to `0.0`.
+pub(crate) fn sanitize_sigma(raw: f32) -> f32 {
+    if raw.is_finite() { raw.clamp(0.0, 1.0) } else { 0.0 }
+}
+
 /// Shared ring of immutable sub-pixel flow fields, confidence planes, and neighbour frame IDs.
 ///
 /// Indexed modulo `field_ring_frames` (`2R + 1` for one active post-stage, `3R + 1` for two).
@@ -35,6 +40,7 @@ pub(crate) struct SavedFieldRing {
     vectors: GpuBuffer,
     confidence: GpuBuffer,
     saved_neighbour_frames: Vec<Vec<Option<u32>>>,
+    saved_sigmas: Vec<f32>,
 }
 
 impl SavedFieldRing {
@@ -67,11 +73,12 @@ impl SavedFieldRing {
             vectors,
             confidence,
             saved_neighbour_frames: vec![vec![None; neighbours as usize]; field_ring_frames as usize],
+            saved_sigmas: vec![0.0_f32; field_ring_frames as usize],
         })
     }
 
-    /// Saves one frame's sub-pixel flow fields, confidence planes, and deduplicated in-radius
-    /// neighbour stream frame IDs into `stream_frame % field_ring_frames`.
+    /// Saves one frame's sub-pixel flow fields, confidence planes, deduplicated in-radius
+    /// neighbour stream frame IDs, and normalised scene sigma into `stream_frame % field_ring_frames`.
     pub(crate) fn save_fields(
         &mut self,
         client: &GpuClient,
@@ -79,8 +86,10 @@ impl SavedFieldRing {
         subpixel_mv: &GpuBuffer,
         confidence: &GpuBuffer,
         neighbour_frames: &[u32],
+        scene_sigma: f32,
     ) -> Result<(), GpuError> {
         let slot = (stream_frame % self.field_ring_frames) as usize;
+        self.saved_sigmas[slot] = sanitize_sigma(scene_sigma);
 
         let entry = &mut self.saved_neighbour_frames[slot];
         entry.fill(None);
@@ -117,6 +126,12 @@ impl SavedFieldRing {
         &self.saved_neighbour_frames[slot]
     }
 
+    /// Returns the normalised per-frame scene sigma (`0.0..=1.0`) saved for `stream_frame`.
+    pub(crate) fn scene_sigma(&self, stream_frame: u32) -> f32 {
+        let slot = (stream_frame % self.field_ring_frames) as usize;
+        self.saved_sigmas[slot]
+    }
+
     /// Returns the saved sub-pixel motion vector buffer range for `stream_frame`.
     pub(crate) fn mv_range(&self, stream_frame: u32) -> BufferRange<'_> {
         if self.neighbours == 0 {
@@ -143,6 +158,8 @@ impl SavedFieldRing {
         for entry in &mut self.saved_neighbour_frames {
             entry.fill(None);
         }
+
+        self.saved_sigmas.fill(0.0);
     }
 }
 

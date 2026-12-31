@@ -97,13 +97,13 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
 
     // Frame 0 with off-centre [1, 2, 3, 4] and duplicate 1: only slots 1 and 2 are in-radius & unique.
     stabiliser
-        .save_fields(&client, 0, &zero_mv, &high_conf, &[1, 1, 2, 3])
+        .save_fields(&client, 0, &zero_mv, &high_conf, &[1, 1, 2, 3], 0.0)
         .expect("save frame 0");
     stabiliser
-        .save_fields(&client, 1, &zero_mv, &high_conf, &[0, 2, 2, 2])
+        .save_fields(&client, 1, &zero_mv, &high_conf, &[0, 2, 2, 2], 0.0)
         .expect("save frame 1");
     stabiliser
-        .save_fields(&client, 2, &zero_mv, &high_conf, &[0, 1, 2, 2])
+        .save_fields(&client, 2, &zero_mv, &high_conf, &[0, 1, 2, 2], 0.0)
         .expect("save frame 2");
 
     stabiliser.push_denoised(&client, 0, &f0_gpu).expect("push f0");
@@ -168,7 +168,7 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
     // 1-frame clip (only frame 1 pushed, all neighbours absent/self) -> bit-exact passthrough.
     stabiliser.reset();
     stabiliser
-        .save_fields(&client, 0, &zero_mv, &high_conf, &[0, 0, 0, 0])
+        .save_fields(&client, 0, &zero_mv, &high_conf, &[0, 0, 0, 0], 0.0)
         .expect("save single");
     stabiliser
         .push_denoised(&client, 0, &f0_gpu)
@@ -249,7 +249,7 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
         for t in 0..total_frames {
             let nbs = make_nbs(t);
             stabiliser
-                .save_fields(&client, t as u32, &mv_gpu, &conf_gpu, &nbs)
+                .save_fields(&client, t as u32, &mv_gpu, &conf_gpu, &nbs, 0.0)
                 .expect("save_fields");
 
             if t >= r {
@@ -399,13 +399,13 @@ fn stabiliser_state_forwards_nonzero_smoothing_to_mdegrain_kernels() {
         .expect("build stabiliser");
 
         stabiliser
-            .save_fields(&client, 0, &mv_gpu, &conf_gpu, &[1, 1])
+            .save_fields(&client, 0, &mv_gpu, &conf_gpu, &[1, 1], 0.0)
             .expect("save frame 0");
         stabiliser
-            .save_fields(&client, 1, &mv_gpu, &conf_gpu, &[0, 2])
+            .save_fields(&client, 1, &mv_gpu, &conf_gpu, &[0, 2], 0.0)
             .expect("save frame 1");
         stabiliser
-            .save_fields(&client, 2, &mv_gpu, &conf_gpu, &[1, 1])
+            .save_fields(&client, 2, &mv_gpu, &conf_gpu, &[1, 1], 0.0)
             .expect("save frame 2");
 
         stabiliser.push_denoised(&client, 0, &nb_gpu).expect("push 0");

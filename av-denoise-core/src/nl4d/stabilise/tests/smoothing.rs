@@ -1,4 +1,11 @@
-use super::reference::{assert_stabilise_gpu_cpu_parity, make_geom, run_stabilise_gpu, synthetic_ring};
+use super::reference::{
+    assert_stabilise_gpu_cpu_parity,
+    assert_stabilise_gpu_cpu_parity_with_sigma,
+    make_geom,
+    run_stabilise_gpu,
+    run_stabilise_gpu_with_sigma,
+    synthetic_ring,
+};
 use crate::nl4d::stabilise::{StabilisePreset, StabilizeSmoothing, StabilizeStrength};
 use crate::testing::test_gpu_client;
 
@@ -286,5 +293,181 @@ fn max_smoothing_preserves_zero_bleed_on_cuts_nan_oob_wake_and_chroma() {
     assert_eq!(
         chroma_gpu.output, chroma_centre,
         "max smoothing must keep chroma bit-exact on single-lane mismatch"
+    );
+}
+
+#[test]
+fn sigma_scaled_th_mad_matches_cpu_reference_and_activates_on_heavy_shimmer() {
+    let client = test_gpu_client();
+
+    // Part A: GPU/CPU parity on a 2-channel textured 32x24 R=2 clip at scene_sigma = 10/255.
+    let parity_geom = make_geom(32, 24, 2, 2);
+    let parity_ring = synthetic_ring(
+        parity_geom.width,
+        parity_geom.height,
+        parity_geom.channels,
+        parity_geom.ring_frames,
+    );
+    let parity_blocks = (parity_geom.blocks_x * parity_geom.blocks_y) as usize;
+    let mut parity_mv = vec![0.0_f32; (parity_geom.neighbours * parity_geom.mv_stride) as usize];
+    let mut parity_conf = vec![0.0_f32; (parity_geom.neighbours * parity_geom.conf_stride) as usize];
+    for nb_k in 0..parity_geom.neighbours as usize {
+        for block_idx in 0..parity_blocks {
+            let phase = (nb_k * 13 + block_idx * 9) as f32;
+            parity_mv[nb_k * parity_geom.mv_stride as usize + block_idx * 2] = 0.50 * (phase * 0.17).sin();
+            parity_mv[nb_k * parity_geom.mv_stride as usize + block_idx * 2 + 1] =
+                0.50 * (phase * 0.21).cos();
+            parity_conf[nb_k * parity_geom.conf_stride as usize + block_idx] =
+                -0.15 + 1.10 * ((nb_k + block_idx) % 6) as f32 / 5.0;
+        }
+    }
+
+    let parity_slots = [0_u32, 1, 3, 4];
+    let sigma_10 = 10.0 / 255.0;
+
+    for strength in [
+        StabilizeStrength::VERY_LOW,
+        StabilizeStrength::MEDIUM,
+        StabilizeStrength::VERY_HIGH,
+    ] {
+        for smoothing in [StabilizeSmoothing::OFF, StabilizeSmoothing::MEDIUM] {
+            assert_stabilise_gpu_cpu_parity_with_sigma(
+                &client,
+                &parity_geom,
+                strength.preset(),
+                smoothing,
+                sigma_10,
+                2,
+                &parity_ring,
+                &parity_mv,
+                &parity_conf,
+                &parity_slots,
+                1e-5,
+            );
+        }
+    }
+
+    // Part B: Heavy-shimmer activation (+/-4.5/255 > static MEDIUM 3.125/255, < sigma-10 MEDIUM 5.89/255).
+    let width = 32_u32;
+    let height = 32_u32;
+    let shimmer_geom = make_geom(width, height, 1, 2);
+    let frame_elems = (width * height) as usize;
+    let clean = vec![0.50_f32; frame_elems];
+    let mut noisy_centre = vec![0.0_f32; frame_elems];
+    let shimmer_delta = 4.5 / 255.0;
+    for (idx, &clean_val) in clean.iter().enumerate() {
+        let sign = if ((idx + idx / width as usize) & 1) == 0 {
+            1.0_f32
+        } else {
+            -1.0_f32
+        };
+        noisy_centre[idx] = clean_val + sign * shimmer_delta;
+    }
+
+    let mut shimmer_ring = Vec::with_capacity(5 * frame_elems);
+    shimmer_ring.extend_from_slice(&clean);
+    shimmer_ring.extend_from_slice(&clean);
+    shimmer_ring.extend_from_slice(&noisy_centre);
+    shimmer_ring.extend_from_slice(&clean);
+    shimmer_ring.extend_from_slice(&clean);
+
+    let shimmer_mv = vec![0.0_f32; (shimmer_geom.neighbours * shimmer_geom.mv_stride) as usize];
+    let shimmer_conf = vec![1.0_f32; (shimmer_geom.neighbours * shimmer_geom.conf_stride) as usize];
+    let medium_preset = StabilizeStrength::MEDIUM.preset();
+
+    let static_gpu = run_stabilise_gpu_with_sigma(
+        &client,
+        &shimmer_geom,
+        medium_preset,
+        StabilizeSmoothing::OFF,
+        0.0,
+        2,
+        &shimmer_ring,
+        &shimmer_mv,
+        &shimmer_conf,
+        &parity_slots,
+    );
+    assert!(
+        static_gpu.block_weights.iter().all(|&weight| weight == 0.0),
+        "static MEDIUM must reject 4.5/255 shimmer"
+    );
+    assert_eq!(
+        static_gpu.output, noisy_centre,
+        "static MEDIUM must passthrough noisy centre bit-identically on 4.5/255 shimmer"
+    );
+
+    assert_stabilise_gpu_cpu_parity_with_sigma(
+        &client,
+        &shimmer_geom,
+        medium_preset,
+        StabilizeSmoothing::OFF,
+        sigma_10,
+        2,
+        &shimmer_ring,
+        &shimmer_mv,
+        &shimmer_conf,
+        &parity_slots,
+        1e-5,
+    );
+    let scaled_gpu = run_stabilise_gpu_with_sigma(
+        &client,
+        &shimmer_geom,
+        medium_preset,
+        StabilizeSmoothing::OFF,
+        sigma_10,
+        2,
+        &shimmer_ring,
+        &shimmer_mv,
+        &shimmer_conf,
+        &parity_slots,
+    );
+    let scaled_weight_sum: f32 = scaled_gpu.block_weights.iter().copied().sum();
+    assert!(
+        scaled_weight_sum > 0.0,
+        "sigma-10 MEDIUM must activate on 4.5/255 shimmer"
+    );
+
+    let noisy_mse = mean_squared_error(&noisy_centre, &clean);
+    let scaled_mse = mean_squared_error(&scaled_gpu.output, &clean);
+    assert!(
+        scaled_mse < noisy_mse,
+        "sigma-10 MEDIUM must reduce MSE on 4.5/255 shimmer: scaled={scaled_mse}, noisy={noisy_mse}"
+    );
+
+    // Part C: 2-px wake safety under heavy grain (sigma=12/255, VERY_HIGH + OFF => th_mad=9.74/255 < 13.75/255).
+    let wake_geom = make_geom(width, height, 1, 1);
+    let wake_mv = vec![0.0_f32; (wake_geom.neighbours * wake_geom.mv_stride) as usize];
+    let wake_conf = vec![-0.60_f32; (wake_geom.neighbours * wake_geom.conf_stride) as usize];
+    let flat_centre = vec![0.30_f32; frame_elems];
+    let probe = (13 * width + 13) as usize;
+
+    let mut wake_nb = vec![0.30_f32; frame_elems];
+    for py in 10..18_u32 {
+        for px in 12..14_u32 {
+            wake_nb[(py * width + px) as usize] = 0.30 + 110.0 / 255.0;
+        }
+    }
+
+    let mut wake_ring = Vec::with_capacity(3 * frame_elems);
+    wake_ring.extend_from_slice(&wake_nb);
+    wake_ring.extend_from_slice(&flat_centre);
+    wake_ring.extend_from_slice(&wake_nb);
+
+    let wake_gpu = run_stabilise_gpu_with_sigma(
+        &client,
+        &wake_geom,
+        StabilizeStrength::VERY_HIGH.preset(),
+        StabilizeSmoothing::OFF,
+        12.0 / 255.0,
+        1,
+        &wake_ring,
+        &wake_mv,
+        &wake_conf,
+        &[0, 2],
+    );
+    assert_eq!(
+        wake_gpu.output[probe].to_bits(),
+        flat_centre[probe].to_bits(),
+        "VERY_HIGH + OFF under sigma=12/255 must preserve bit-exact 2-px wake intrusion"
     );
 }

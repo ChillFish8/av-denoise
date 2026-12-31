@@ -375,4 +375,123 @@ mod preset_tests {
             );
         }
     }
+
+    #[test]
+    fn resolve_with_sigma_is_bit_exact_at_or_below_floor_and_non_finite() {
+        let floor_or_non_finite = [
+            f32::NAN,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            -1.0_f32,
+            0.0_f32,
+            1.0 / 255.0,
+            2.0 / 255.0,
+        ];
+
+        for strength in StabilizeStrength::ALL {
+            let preset = strength.preset();
+            for smoothing in StabilizeSmoothing::ALL {
+                let baseline = preset.resolve(smoothing);
+                for scene_sigma in floor_or_non_finite {
+                    let resolved = preset.resolve_with_sigma(smoothing, scene_sigma);
+                    assert_eq!(
+                        resolved.th_mad.to_bits(),
+                        baseline.th_mad.to_bits(),
+                        "{strength:?} smoothing={smoothing:?} sigma={scene_sigma} th_mad bits"
+                    );
+                    assert_eq!(
+                        resolved.max_blend.to_bits(),
+                        baseline.max_blend.to_bits(),
+                        "{strength:?} smoothing={smoothing:?} sigma={scene_sigma} max_blend bits"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_with_sigma_is_strictly_monotonic_across_all_strengths_and_smoothings() {
+        let sigma_codes = [0.0_f32, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 25.0, 255.0];
+
+        for codes in sigma_codes {
+            let scene_sigma = codes / 255.0;
+
+            for smoothing in StabilizeSmoothing::ALL {
+                let across_strength: Vec<_> = StabilizeStrength::ALL
+                    .into_iter()
+                    .map(|strength| strength.preset().resolve_with_sigma(smoothing, scene_sigma))
+                    .collect();
+
+                for pair in across_strength.windows(2) {
+                    assert!(
+                        pair[0].th_mad < pair[1].th_mad,
+                        "sigma={codes}/255 smoothing={smoothing:?} th_mad not strictly increasing across strength: {} >= {}",
+                        pair[0].th_mad,
+                        pair[1].th_mad
+                    );
+                }
+            }
+
+            for strength in StabilizeStrength::ALL {
+                let preset = strength.preset();
+                let across_smoothing: Vec<_> = StabilizeSmoothing::ALL
+                    .into_iter()
+                    .map(|smoothing| preset.resolve_with_sigma(smoothing, scene_sigma))
+                    .collect();
+
+                for pair in across_smoothing.windows(2) {
+                    assert!(
+                        pair[0].th_mad < pair[1].th_mad,
+                        "sigma={codes}/255 {strength:?} th_mad not strictly increasing across smoothing: {} >= {}",
+                        pair[0].th_mad,
+                        pair[1].th_mad
+                    );
+                    assert_eq!(
+                        pair[0].max_blend.to_bits(),
+                        pair[1].max_blend.to_bits(),
+                        "sigma={codes}/255 {strength:?} max_blend must be invariant across smoothing"
+                    );
+                }
+            }
+        }
+
+        for strength in StabilizeStrength::ALL {
+            let preset = strength.preset();
+            for smoothing in StabilizeSmoothing::ALL {
+                let at_cap = preset.resolve_with_sigma(smoothing, 14.0 / 255.0);
+                let at_max = preset.resolve_with_sigma(smoothing, 255.0 / 255.0);
+                assert_eq!(
+                    at_cap.th_mad.to_bits(),
+                    at_max.th_mad.to_bits(),
+                    "{strength:?} smoothing={smoothing:?} must saturate at 14/255"
+                );
+            }
+        }
+
+        let medium_sigma8 = StabilizeStrength::MEDIUM
+            .preset()
+            .resolve_with_sigma(StabilizeSmoothing::OFF, 8.0 / 255.0);
+        let medium_sigma12 = StabilizeStrength::MEDIUM
+            .preset()
+            .resolve_with_sigma(StabilizeSmoothing::OFF, 12.0 / 255.0);
+        assert!(
+            (4.8 / 255.0..=7.2 / 255.0).contains(&medium_sigma8.th_mad),
+            "MEDIUM sigma=8/255 th_mad out of range: {}",
+            medium_sigma8.th_mad * 255.0
+        );
+        assert!(
+            (4.8 / 255.0..=7.2 / 255.0).contains(&medium_sigma12.th_mad),
+            "MEDIUM sigma=12/255 th_mad out of range: {}",
+            medium_sigma12.th_mad * 255.0
+        );
+
+        let vh_saturated = StabilizeStrength::VERY_HIGH
+            .preset()
+            .resolve_with_sigma(StabilizeSmoothing::VERY_HIGH, 255.0 / 255.0);
+        assert!(
+            vh_saturated.th_mad <= 15.0 / 255.0,
+            "VERY_HIGH + VERY_HIGH saturated th_mad must stay <= 15/255: got {}",
+            vh_saturated.th_mad * 255.0
+        );
+    }
 }
