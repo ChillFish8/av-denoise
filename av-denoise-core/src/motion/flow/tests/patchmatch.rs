@@ -1,4 +1,4 @@
-use super::{gaussian_noise, rich_still};
+use super::{gaussian_noise, gently_shaded_wall, rich_still};
 use crate::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::gpu::shader_index::{
@@ -695,4 +695,73 @@ fn patchmatch_chroma_and_shape_entries_have_exact_binding_slots_and_luma_slm() {
         "chroma PatchMatch accuracy {:.1}% < 95%",
         100.0 * chroma_good as f32 / total as f32
     );
+}
+
+#[test]
+fn patchmatch_and_l0_stay_anchored_on_moderate_grain_static_wall() {
+    let (width, height) = (256_u32, 192_u32);
+    let sigma = 3.5 / 255.0;
+    let layout = GuideLayout::new(width, height);
+    let (l1_w, l1_h) = (layout.l1().width, layout.l1().height);
+
+    let cases: [(&str, Vec<f32>, f32, f32, u32); 2] = [
+        (
+            "flat mid-gray 0.50",
+            vec![0.50_f32; (width * height) as usize],
+            0.05,
+            0.01,
+            700,
+        ),
+        (
+            "gently shaded wall",
+            gently_shaded_wall(width, height),
+            0.15,
+            0.03,
+            710,
+        ),
+    ];
+
+    for (label, base, max_mean_mag, max_gt_half, seed) in cases {
+        let noise0 = gaussian_noise((width * height) as usize, sigma, seed);
+        let noise1 = gaussian_noise((width * height) as usize, sigma, seed + 1);
+        let frame0: Vec<f32> = base
+            .iter()
+            .zip(noise0)
+            .map(|(&pixel, noise)| (pixel + noise).clamp(0.0, 1.0))
+            .collect();
+        let frame1: Vec<f32> = base
+            .iter()
+            .zip(noise1)
+            .map(|(&pixel, noise)| (pixel + noise).clamp(0.0, 1.0))
+            .collect();
+        let (fwd, _) = run_pair_pm(&frame0, &frame1, width, height, 1);
+
+        let mut mag_sum = 0.0_f32;
+        let mut gt_half = 0_usize;
+        let mut total = 0_usize;
+        for by in 3..(l1_h - 3) {
+            for bx in 3..(l1_w - 3) {
+                let idx = (by * l1_w + bx) as usize;
+                let mag = fwd[idx][0].hypot(fwd[idx][1]);
+                mag_sum += mag;
+                if mag > 0.5 {
+                    gt_half += 1;
+                }
+                total += 1;
+            }
+        }
+
+        let mean_mag = mag_sum / total as f32;
+        let gt_half_share = gt_half as f32 / total as f32;
+        assert!(
+            mean_mag < max_mean_mag,
+            "{label}: Stage 2 mean|mv| = {mean_mag:.4} >= {max_mean_mag}"
+        );
+        assert!(
+            gt_half_share < max_gt_half,
+            "{label}: Stage 2 >0.5 px share = {:.2}% >= {:.1}%",
+            gt_half_share * 100.0,
+            max_gt_half * 100.0
+        );
+    }
 }
