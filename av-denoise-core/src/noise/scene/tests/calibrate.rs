@@ -785,9 +785,110 @@ fn calibrator_retains_entries_across_window_plus_lookahead() {
         "frame 0 calm sigma {frame0_calm:.3} should reflect frame 0 (~2.0), not evicted"
     );
 
-    let alpha0 = calibrator.alpha_spatial_in_window(0, 0, 1.0);
+    let alpha0 = calibrator.alpha_spatial_in_window(0, 0, || 1.0);
     assert!(
         alpha0.is_finite() && alpha0 > 0.0,
         "frame 0 alpha_spatial {alpha0} should remain valid"
     );
+}
+
+#[test]
+fn alpha_spatial_in_window_skips_fallback_when_calibrated() {
+    let mut calibrator = SpatialCalibrator::new();
+    let calls = std::cell::Cell::new(0_usize);
+    let cold_alpha = calibrator.alpha_spatial_in_window(0, 8, || {
+        calls.set(calls.get() + 1);
+        2.5
+    });
+    assert_eq!(calls.get(), 1, "cold start must invoke fallback exactly once");
+    assert_eq!(
+        cold_alpha.to_bits(),
+        cold_start_alpha(2.5).to_bits(),
+        "cold start must return cold_start_alpha(fallback_r_coarse)"
+    );
+
+    let mut noise = Noise::new(909);
+    let variance = 4.0_f64;
+    let calm_frame: Vec<CellSample> = (0..2_000)
+        .map(|_| {
+            let luma = noise.uniform(22.0, 228.0);
+            let mut sample = plain_sample(variance * chi2_sample(&mut noise, 142.0), luma);
+            sample.spatial_mid = (variance * chi2_sample(&mut noise, 18.0)) as f32;
+            sample.spatial_fine = (variance * chi2_sample(&mut noise, 40.0)) as f32;
+            sample.looks = 5.0;
+            sample.conf_mean = 1.0;
+            sample
+        })
+        .collect();
+    calibrator.observe_frame(0, &calm_frame, LIMITS, false);
+
+    let calibrated_alpha = calibrator.alpha_spatial_in_window(0, 8, || {
+        panic!("fallback must not run when calibrated entries exist in window")
+    });
+    assert!(
+        calibrated_alpha.is_finite() && calibrated_alpha > 0.0,
+        "calibrated alpha_spatial must be finite and positive, got {calibrated_alpha}"
+    );
+}
+
+#[test]
+fn observe_frame_scratch_reuse_matches_fresh_calibrator_bit_exact() {
+    let mut noise = Noise::new(1013);
+    let make_frame = |noise: &mut Noise, sigma: f64, motion: f32, conf: f32| -> Vec<CellSample> {
+        let variance = sigma * sigma;
+        (0..1_500)
+            .map(|_| {
+                let luma = noise.uniform(22.0, 228.0);
+                let mut sample = plain_sample(variance * chi2_sample(noise, 142.0), luma);
+                sample.spatial_mid = (variance * chi2_sample(noise, 18.0)) as f32;
+                sample.spatial_fine = (variance * chi2_sample(noise, 40.0)) as f32;
+                sample.looks = 5.0;
+                sample.motion = motion;
+                sample.conf_mean = conf;
+                sample
+            })
+            .collect()
+    };
+
+    let frames = [
+        (0_u64, make_frame(&mut noise, 2.0, 0.0, 1.0), false),
+        (1_u64, make_frame(&mut noise, 3.0, 4.0, 0.2), false),
+        (2_u64, make_frame(&mut noise, 2.5, 0.1, 0.9), false),
+        (3_u64, make_frame(&mut noise, 4.0, 0.0, 1.0), true),
+    ];
+
+    let mut reused = SpatialCalibrator::new();
+    for (frame, samples, cut) in &frames {
+        reused.observe_frame(*frame, samples, LIMITS, *cut);
+    }
+    let cap_before_reset = reused.scratch_capacity_for_test();
+    assert!(
+        cap_before_reset > 0,
+        "reused calibrator must retain non-zero scratch capacity after observations"
+    );
+
+    reused.reset();
+    assert_eq!(
+        reused.scratch_capacity_for_test(),
+        cap_before_reset,
+        "reset() must retain scratch capacity without reallocating"
+    );
+
+    let mut fresh = SpatialCalibrator::new();
+    for (frame, samples, cut) in &frames {
+        reused.observe_frame(*frame, samples, LIMITS, *cut);
+        fresh.observe_frame(*frame, samples, LIMITS, *cut);
+
+        let reused_alpha = reused.alpha_spatial_in_window(0, *frame, || 1.0);
+        let fresh_alpha = fresh.alpha_spatial_in_window(0, *frame, || 1.0);
+        assert_eq!(
+            reused_alpha.to_bits(),
+            fresh_alpha.to_bits(),
+            "alpha_spatial mismatch at frame {frame}"
+        );
+
+        let reused_calm = reused.calm_sigma_in_window(0, *frame).map(f64::to_bits);
+        let fresh_calm = fresh.calm_sigma_in_window(0, *frame).map(f64::to_bits);
+        assert_eq!(reused_calm, fresh_calm, "calm_sigma mismatch at frame {frame}");
+    }
 }

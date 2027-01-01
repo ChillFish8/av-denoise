@@ -227,11 +227,12 @@ impl SceneReading {
 
         let mut snapshots = Vec::with_capacity(self.cells.len());
         for (channel, history) in self.cells.iter().enumerate() {
-            let fallback_r_coarse = history
-                .sampled_arc(centre)
-                .map_or(1.0, |samples| estimate_r_coarse(&samples, self.limits));
             let alpha_spatial =
-                self.calibrators[channel].alpha_spatial_in_window(scene_first, scene_last, fallback_r_coarse);
+                self.calibrators[channel].alpha_spatial_in_window(scene_first, scene_last, || {
+                    history
+                        .sampled_arc(centre)
+                        .map_or(1.0, |samples| estimate_r_coarse(&samples, self.limits))
+                });
             let scene_calm_sigma = self.calibrators[channel].calm_sigma_in_window(scene_first, scene_last);
             snapshots.push(CalibrationSnapshot {
                 alpha_spatial,

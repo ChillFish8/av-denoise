@@ -173,6 +173,9 @@ pub(crate) struct SceneReading {
     prefetch_hits: u64,
     prefetch_misses: u64,
     stale_prefetch_discards: u64,
+    lifetime_prefetch_hits: u64,
+    lifetime_prefetch_misses: u64,
+    lifetime_stale_prefetch_discards: u64,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -257,6 +260,9 @@ impl SceneReading {
             prefetch_hits: 0,
             prefetch_misses: 0,
             stale_prefetch_discards: 0,
+            lifetime_prefetch_hits: 0,
+            lifetime_prefetch_misses: 0,
+            lifetime_stale_prefetch_discards: 0,
         })
     }
 
@@ -342,6 +348,9 @@ impl SceneReading {
             calibrator.reset();
         }
 
+        self.lifetime_prefetch_hits += self.prefetch_hits;
+        self.lifetime_prefetch_misses += self.prefetch_misses;
+        self.lifetime_stale_prefetch_discards += self.stale_prefetch_discards;
         self.prefetch_hits = 0;
         self.prefetch_misses = 0;
         self.stale_prefetch_discards = 0;
@@ -681,13 +690,16 @@ impl Drop for SceneReading {
     fn drop(&mut self) {
         self.join_prefetched();
 
-        let total = self.prefetch_hits + self.prefetch_misses + self.stale_prefetch_discards;
+        let prefetch_hits = self.lifetime_prefetch_hits + self.prefetch_hits;
+        let prefetch_misses = self.lifetime_prefetch_misses + self.prefetch_misses;
+        let stale_prefetch_discards = self.lifetime_stale_prefetch_discards + self.stale_prefetch_discards;
+        let total = prefetch_hits + prefetch_misses + stale_prefetch_discards;
         if total > 0 {
             tracing::debug!(
                 channels = self.shape.channels,
-                prefetch_hits = self.prefetch_hits,
-                prefetch_misses = self.prefetch_misses,
-                stale_prefetch_discards = self.stale_prefetch_discards,
+                prefetch_hits,
+                prefetch_misses,
+                stale_prefetch_discards,
                 "scene fit prefetch summary"
             );
         }
@@ -724,6 +736,10 @@ impl SceneReading {
 
     pub(crate) fn prefetch_hits_for_test(&self) -> u64 {
         self.prefetch_hits
+    }
+
+    pub(crate) fn lifetime_prefetch_hits_for_test(&self) -> u64 {
+        self.lifetime_prefetch_hits + self.prefetch_hits
     }
 
     pub(crate) fn stale_prefetch_discards_for_test(&self) -> u64 {

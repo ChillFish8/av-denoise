@@ -1107,3 +1107,66 @@ fn chroma_prefetch_reuses_persistent_worker_threads() {
         "expected 0 stale prefetch discards"
     );
 }
+
+#[test]
+fn scene_reading_reset_preserves_lifetime_prefetch_totals() {
+    use crate::noise::scene::cells::cell_fields::{
+        CONF_MEAN,
+        FIELDS,
+        LEVEL,
+        LOOKS,
+        LUMA,
+        LUMA_MAX,
+        LUMA_MIN,
+        MOTION,
+        SPATIAL_FINE,
+        SPATIAL_MID,
+    };
+
+    let gpu = test_gpu_client();
+    let shape = test_shape();
+    let mut scene = SceneReading::new(&gpu, shape).expect("gpu scene reading");
+    let readings_len = crate::noise::scene::cells::cell_readings_len(shape.width, shape.height);
+    let mut readings = vec![0.0_f32; readings_len];
+    let (cells, _) = readings.as_chunks_mut::<{ FIELDS as usize }>();
+    for (idx, cell) in cells.iter_mut().enumerate() {
+        let luma = 30.0 + (idx % 190) as f32;
+        cell[LEVEL as usize] = 4.0;
+        cell[SPATIAL_MID as usize] = 4.0;
+        cell[SPATIAL_FINE as usize] = 4.0;
+        cell[MOTION as usize] = 0.0;
+        cell[CONF_MEAN as usize] = 1.0;
+        cell[LUMA as usize] = luma;
+        cell[LUMA_MIN as usize] = luma - 1.0;
+        cell[LUMA_MAX as usize] = luma + 1.0;
+        cell[LOOKS as usize] = 5.0;
+    }
+
+    let total_frames = u64::from(NOISE_WINDOW_RADIUS) + 4;
+    for frame in 0..total_frames {
+        let cut = (frame > 0).then_some(false);
+        scene
+            .record_for_test(&gpu, frame, &readings, cut)
+            .expect("record frame");
+    }
+
+    let newest = total_frames - 1;
+    let _ = scene.fit_centre(&gpu, 0, newest).expect("fit centre 0");
+    let _ = scene.fit_centre(&gpu, 1, newest).expect("fit centre 1");
+    let _ = scene.fit_centre(&gpu, 2, newest).expect("fit centre 2");
+
+    let hits_before = scene.prefetch_hits_for_test();
+    assert!(hits_before >= 2, "expected >= 2 hits, got {hits_before}");
+
+    scene.reset();
+    assert_eq!(
+        scene.prefetch_hits_for_test(),
+        0,
+        "reset() must zero per-scene prefetch hits"
+    );
+    assert_eq!(
+        scene.lifetime_prefetch_hits_for_test(),
+        hits_before,
+        "reset() must preserve lifetime prefetch hits"
+    );
+}
