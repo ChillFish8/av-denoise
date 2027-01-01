@@ -427,3 +427,55 @@ fn flow_l0_refine_verify_candidate_tolerates_src_mad_threshold_boundary() {
         "src_mad_threshold_boundary_128x96",
     );
 }
+
+#[test]
+fn flow_l0_refine_verify_candidate_handles_out_of_tile_med_and_zero_wins() {
+    let client = test_gpu_client();
+    let (width, height) = (128_u32, 96_u32);
+    let base = textured_frame(width, height);
+    let shifted_full = bilinear_shift(&base, width, height, 4.0, -4.0);
+
+    // Top half shifts by (4, -4); bottom half is static (0, 0).
+    let mut frame1 = base.clone();
+    let split_row = (height / 2) as usize;
+    let split_idx = split_row * width as usize;
+    frame1[..split_idx].copy_from_slice(&shifted_full[..split_idx]);
+
+    let l1_half_y = height.div_ceil(4) / 2;
+    let l1_half_x = width.div_ceil(4) / 2;
+    let init_flow = |bx: u32, by: u32, sign: f32| -> [f32; 3] {
+        if by >= l1_half_y {
+            // Static bottom half with large outlier anchor/med forces (0, 0) win + tile reload.
+            [8.0 * sign, 8.0 * sign, 0.25]
+        } else if bx < l1_half_x {
+            // Top-left checkerboard outliers (12, -12) surrounded by true med (4, -4) force >3 px reload.
+            if (bx + by).is_multiple_of(2) {
+                [12.0 * sign, -12.0 * sign, 0.25]
+            } else {
+                [4.0 * sign, -4.0 * sign, 0.25]
+            }
+        } else {
+            // Top-right small offset (6, -2) surrounded by true med (4, -4) tests <=3 px in-tile med hit.
+            if (bx + by).is_multiple_of(2) {
+                [6.0 * sign, -2.0 * sign, 0.25]
+            } else {
+                [4.0 * sign, -4.0 * sign, 0.25]
+            }
+        }
+    };
+
+    let fixture = L0RefineFixture::new(
+        &client,
+        width,
+        height,
+        &base,
+        &frame1,
+        |bx, by| init_flow(bx, by, 1.0),
+        |bx, by| init_flow(bx, by, -1.0),
+    );
+    assert_all_legal_l0_candidates_pass(
+        &client,
+        &fixture.site(&client),
+        "out_of_tile_med_and_zero_wins_128x96",
+    );
+}

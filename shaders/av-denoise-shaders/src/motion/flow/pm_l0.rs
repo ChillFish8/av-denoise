@@ -665,6 +665,44 @@ macro_rules! eval_l0_sub_global {
     }};
 }
 
+/// Evaluates one candidate from the per-subgroup 20x20 shared target tile using precomputed `base_off`.
+macro_rules! eval_l0_sub_tile {
+    (
+        $sub_w:literal,
+        $k_count:literal,
+        $lane:ident,
+        $tile:ident,
+        $tile_base_offset:ident,
+        $base_off:ident,
+        $sv_d:ident,
+        $rel_dx:expr,
+        $rel_dy:expr
+    ) => {{
+        let rel_base = $tile_base_offset + ($rel_dy) * CURR_TILE_SIDE + ($rel_dx);
+        let mut dst_vals = [0.0_f32; $k_count];
+        let mut dst_part = 0.0_f32;
+        unroll!(STEP in 0..$k_count => {
+            let p = $lane + STEP * $sub_w;
+            if STEP + 1 < $k_count || p < PATCH_PIXELS {
+                let sample = read_unchecked($tile, rel_base + $base_off[STEP as usize]);
+                dst_vals[STEP as usize] = sample;
+                dst_part += sample;
+            }
+        });
+
+        let dst_mean = plane_sum(dst_part) * INV_PATCH_PIXELS;
+        let mut sad_part = 0.0_f32;
+        unroll!(STEP in 0..$k_count => {
+            let p = $lane + STEP * $sub_w;
+            if STEP + 1 < $k_count || p < PATCH_PIXELS {
+                sad_part += ($sv_d[STEP as usize] - dst_vals[STEP as usize] + dst_mean).abs();
+            }
+        });
+
+        plane_sum(sad_part) * INV_PATCH_PIXELS
+    }};
+}
+
 /// Defines a subgroup-cooperative `flow_pm_l0_int_refine` entry point with cooperative `prev_l0`
 /// strip-tiling and per-subgroup 20x20 target tiles.
 macro_rules! define_l0_refine_subgroup {
@@ -819,8 +857,32 @@ macro_rules! define_l0_refine_subgroup {
                 origin_y: (by * 4) as i32 - 5,
             };
 
-            let anchor_sad = eval_l0_sub_global!(
-                $sub_w, $k_count, lane, ctx, prev_l0, curr_l0, sv_d, priors.anchor_x, priors.anchor_y
+            let mut base_off = [0_u32; $k_count];
+            unroll!(STEP in 0..$k_count => {
+                let p = lane + STEP * $sub_w;
+                if STEP + 1 < $k_count || p < PATCH_PIXELS {
+                    base_off[STEP as usize] = (p / PATCH_SIDE) * CURR_TILE_SIDE + (p % PATCH_SIDE);
+                }
+            });
+
+            let tile_base_offset = sub_id * CURR_TILE_LEN;
+            let tile_cx = priors.anchor_x;
+            let tile_cy = priors.anchor_y;
+            load_curr_tile_20x20(
+                tile,
+                tile_base_offset,
+                lane,
+                $sub_w,
+                ctx,
+                prev_l0,
+                curr_l0,
+                ctx.origin_x + tile_cx - 3,
+                ctx.origin_y + tile_cy - 3,
+            );
+            sync_plane();
+
+            let anchor_sad = eval_l0_sub_tile!(
+                $sub_w, $k_count, lane, tile, tile_base_offset, base_off, sv_d, 3_u32, 3_u32
             );
             let mut best_vx = priors.anchor_x;
             let mut best_vy = priors.anchor_y;
@@ -828,9 +890,25 @@ macro_rules! define_l0_refine_subgroup {
             let mut best_score = score_l0_candidate(anchor_sad, best_vx, best_vy, priors);
 
             if priors.med_x != best_vx || priors.med_y != best_vy {
-                let med_sad = eval_l0_sub_global!(
-                    $sub_w, $k_count, lane, ctx, prev_l0, curr_l0, sv_d, priors.med_x, priors.med_y
-                );
+                let med_dx = priors.med_x - tile_cx;
+                let med_dy = priors.med_y - tile_cy;
+                let med_sad = if med_dx.abs() <= 3 && med_dy.abs() <= 3 {
+                    eval_l0_sub_tile!(
+                        $sub_w,
+                        $k_count,
+                        lane,
+                        tile,
+                        tile_base_offset,
+                        base_off,
+                        sv_d,
+                        (med_dx + 3) as u32,
+                        (med_dy + 3) as u32
+                    )
+                } else {
+                    eval_l0_sub_global!(
+                        $sub_w, $k_count, lane, ctx, prev_l0, curr_l0, sv_d, priors.med_x, priors.med_y
+                    )
+                };
                 let med_score = score_l0_candidate(med_sad, priors.med_x, priors.med_y, priors);
                 if med_score < best_score {
                     best_score = med_score;
@@ -841,9 +919,25 @@ macro_rules! define_l0_refine_subgroup {
             }
 
             if (priors.anchor_x != 0 || priors.anchor_y != 0) && (priors.med_x != 0 || priors.med_y != 0) {
-                let zero_sad = eval_l0_sub_global!(
-                    $sub_w, $k_count, lane, ctx, prev_l0, curr_l0, sv_d, 0, 0
-                );
+                let zero_dx = -tile_cx;
+                let zero_dy = -tile_cy;
+                let zero_sad = if zero_dx.abs() <= 3 && zero_dy.abs() <= 3 {
+                    eval_l0_sub_tile!(
+                        $sub_w,
+                        $k_count,
+                        lane,
+                        tile,
+                        tile_base_offset,
+                        base_off,
+                        sv_d,
+                        (zero_dx + 3) as u32,
+                        (zero_dy + 3) as u32
+                    )
+                } else {
+                    eval_l0_sub_global!(
+                        $sub_w, $k_count, lane, ctx, prev_l0, curr_l0, sv_d, 0, 0
+                    )
+                };
                 let zero_score = score_l0_candidate(zero_sad, 0, 0, priors);
                 if zero_score < best_score {
                     best_score = zero_score;
@@ -853,21 +947,25 @@ macro_rules! define_l0_refine_subgroup {
                 }
             }
 
-            let cx0 = best_vx;
-            let cy0 = best_vy;
-            let tile_base_offset = sub_id * CURR_TILE_LEN;
-            load_curr_tile_20x20(
-                tile,
-                tile_base_offset,
-                lane,
-                $sub_w,
-                ctx,
-                prev_l0,
-                curr_l0,
-                ctx.origin_x + cx0 - 3,
-                ctx.origin_y + cy0 - 3,
-            );
-            sync_plane();
+            let mut cx0 = tile_cx;
+            let mut cy0 = tile_cy;
+            if best_vx != tile_cx || best_vy != tile_cy {
+                cx0 = best_vx;
+                cy0 = best_vy;
+                sync_plane();
+                load_curr_tile_20x20(
+                    tile,
+                    tile_base_offset,
+                    lane,
+                    $sub_w,
+                    ctx,
+                    prev_l0,
+                    curr_l0,
+                    ctx.origin_x + cx0 - 3,
+                    ctx.origin_y + cy0 - 3,
+                );
+                sync_plane();
+            }
 
             let mut step = 2_i32;
             while step >= 1 {
@@ -882,33 +980,9 @@ macro_rules! define_l0_refine_subgroup {
                             let cand_y = cy + oy;
                             let rel_dx = (cand_x - cx0 + 3) as u32;
                             let rel_dy = (cand_y - cy0 + 3) as u32;
-
-                            let mut dst_vals = [0.0_f32; $k_count];
-                            let mut dst_part = 0.0_f32;
-                            unroll!(STEP in 0..$k_count => {
-                                let p = lane + STEP * $sub_w;
-                                if STEP + 1 < $k_count || p < PATCH_PIXELS {
-                                    let row = p / PATCH_SIDE;
-                                    let col = p % PATCH_SIDE;
-                                    let sample = read_unchecked(
-                                        tile,
-                                        tile_base_offset + (row + rel_dy) * CURR_TILE_SIDE + (col + rel_dx),
-                                    );
-                                    dst_vals[STEP as usize] = sample;
-                                    dst_part += sample;
-                                }
-                            });
-
-                            let dst_mean = plane_sum(dst_part) * INV_PATCH_PIXELS;
-                            let mut sad_part = 0.0_f32;
-                            unroll!(STEP in 0..$k_count => {
-                                let p = lane + STEP * $sub_w;
-                                if STEP + 1 < $k_count || p < PATCH_PIXELS {
-                                    sad_part += (sv_d[STEP as usize] - dst_vals[STEP as usize] + dst_mean).abs();
-                                }
-                            });
-
-                            let cand_sad = plane_sum(sad_part) * INV_PATCH_PIXELS;
+                            let cand_sad = eval_l0_sub_tile!(
+                                $sub_w, $k_count, lane, tile, tile_base_offset, base_off, sv_d, rel_dx, rel_dy
+                            );
                             let cand_score = score_l0_candidate(cand_sad, cand_x, cand_y, priors);
                             if cand_score < best_score {
                                 best_score = cand_score;
