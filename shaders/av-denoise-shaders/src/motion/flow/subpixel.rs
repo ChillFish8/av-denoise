@@ -44,6 +44,20 @@ const CURR_TILE_LEN: u32 = CURR_TILE_SIDE * CURR_TILE_SIDE;
 /// Maximum valid coordinate index inside the 19x19 target tile.
 const CURR_TILE_MAX: u32 = CURR_TILE_SIDE - 1;
 
+/// Quadratic noise Tikhonov damping factor (`eps_noise = IC_EPS_NOISE_SCALE * sigma_l1^2 + 1e-6`).
+#[cfg(target_arch = "spirv")]
+const IC_EPS_NOISE_SCALE: f32 = 384.0;
+
+/// Minimum `L1` noise sigma above which Garrote sub-pixel shrinkage engages, calibrated to
+/// `sigma_l1 = 0.18 * sigma_0`.
+#[cfg(target_arch = "spirv")]
+const IC_SIGMA_FLOOR: f32 = 0.0020;
+
+/// Cramér-Rao multiplier converting `excess_sigma / sqrt(curvature + 1e-6)` into a Garrote
+/// threshold.
+#[cfg(target_arch = "spirv")]
+const IC_SHRINK_SCALE: f32 = 2.5;
+
 /// Push constants for `flow_ic_subpixel` and its subgroup variants.
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -323,7 +337,7 @@ pub fn flow_ic_subpixel(
     } else {
         sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
     };
-    let eps_noise = 384.0 * sigma_l1 * sigma_l1 + 1.0e-6;
+    let eps_noise = ic_eps_noise(sigma_l1);
     let trace = h00 + h11;
     let reg = eps_noise + push.ic_beta * trace;
 
@@ -393,8 +407,8 @@ pub fn flow_ic_subpixel(
     }
 
     if local_idx == 0 {
-        let out_vx = shrink_ic_flow(base_vx, vx, sigma_l1, h00, reg);
-        let out_vy = shrink_ic_flow(base_vy, vy, sigma_l1, h11, reg);
+        let (out_vx, out_vy) =
+            shrink_ic_flow_pair(base_vx, base_vy, vx, vy, sigma_l1, h00, h11, l_max, is_1d, eig_x, eig_y);
         write_unchecked(out_flows, flow_idx, out_vx);
         write_unchecked(out_flows, flow_idx + 1, out_vy);
         write_unchecked(out_flows, flow_idx + 2, prev_cost);
@@ -560,7 +574,7 @@ macro_rules! define_ic_subpixel_subgroup {
                 } else {
                     sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
                 };
-                let eps_noise = 384.0 * sigma_l1 * sigma_l1 + 1.0e-6;
+                let eps_noise = ic_eps_noise(sigma_l1);
                 let trace = h00 + h11;
                 reg = eps_noise + push.ic_beta * trace;
 
@@ -633,8 +647,9 @@ macro_rules! define_ic_subpixel_subgroup {
             }
 
             if lane == 0 {
-                let out_vx = shrink_ic_flow(base_vx, vx, sigma_l1, h00, reg);
-                let out_vy = shrink_ic_flow(base_vy, vy, sigma_l1, h11, reg);
+                let (out_vx, out_vy) = shrink_ic_flow_pair(
+                    base_vx, base_vy, vx, vy, sigma_l1, h00, h11, l_max, is_1d, eig_x, eig_y,
+                );
                 let prev_cost = read_unchecked(in_flows, flow_idx + 2);
                 write_unchecked(out_flows, flow_idx, out_vx);
                 write_unchecked(out_flows, flow_idx + 1, out_vy);
@@ -678,20 +693,69 @@ define_ic_subpixel_subgroup!(
     tile_words = 5776
 );
 
-/// Applies non-negative Garrote shrinkage to a noisy IC sub-pixel update using a Cramér-Rao floor.
+/// Computes the noise-scaled Tikhonov damping term for the 16x16 IC-GN normal equations.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
-fn shrink_ic_flow(base: f32, refined: f32, sigma_l1: f32, h_diag: f32, reg: f32) -> f32 {
-    let excess_sigma = fmax(sigma_l1 - 0.0035, 0.0);
+fn ic_eps_noise(sigma_l1: f32) -> f32 {
+    IC_EPS_NOISE_SCALE * sigma_l1 * sigma_l1 + 1.0e-6
+}
+
+/// Applies non-negative Garrote shrinkage to a scalar update `delta` with threshold `thresh`.
+#[cfg(target_arch = "spirv")]
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn garrote_shrink(delta: f32, thresh: f32) -> f32 {
+    if delta.abs() <= thresh {
+        0.0
+    } else {
+        delta - (thresh * thresh) / delta
+    }
+}
+
+/// Applies Cramér-Rao Garrote shrinkage to a noisy IC sub-pixel update pair `(vx, vy)`.
+///
+/// For 1D aperture blocks (`is_1d`), shrinks the scalar projection along `(eig_x, eig_y)` using
+/// principal curvature `l_max` so slanted 1D edges never rotate off-normal; for 2D blocks,
+/// shrinks `vx` and `vy` independently using `h00` and `h11`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "takes base/refined flow pair, local sigma, Hessian diagonals, and 1D eigen-basis"
+)]
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn shrink_ic_flow_pair(
+    base_vx: f32,
+    base_vy: f32,
+    vx: f32,
+    vy: f32,
+    sigma_l1: f32,
+    h00: f32,
+    h11: f32,
+    l_max: f32,
+    is_1d: bool,
+    eig_x: f32,
+    eig_y: f32,
+) -> (f32, f32) {
+    let excess_sigma = fmax(sigma_l1 - IC_SIGMA_FLOOR, 0.0);
     if excess_sigma == 0.0 {
-        return refined;
+        return (vx, vy);
     }
 
-    let thresh = 4.5 * excess_sigma / fsqrt(h_diag + reg);
-    let delta = refined - base;
-    if delta.abs() <= thresh {
-        base
-    } else {
-        base + (delta - (thresh * thresh) / delta)
+    let dx = vx - base_vx;
+    let dy = vy - base_vy;
+    if is_1d {
+        let proj = dx * eig_x + dy * eig_y;
+        let thresh = IC_SHRINK_SCALE * excess_sigma / fsqrt(l_max + 1.0e-6);
+        let shrunk = garrote_shrink(proj, thresh);
+
+        return (base_vx + shrunk * eig_x, base_vy + shrunk * eig_y);
     }
+
+    let thresh_x = IC_SHRINK_SCALE * excess_sigma / fsqrt(h00 + 1.0e-6);
+    let thresh_y = IC_SHRINK_SCALE * excess_sigma / fsqrt(h11 + 1.0e-6);
+
+    (
+        base_vx + garrote_shrink(dx, thresh_x),
+        base_vy + garrote_shrink(dy, thresh_y),
+    )
 }

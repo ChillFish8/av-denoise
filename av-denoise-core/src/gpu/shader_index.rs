@@ -2780,7 +2780,7 @@ pub(crate) const FLOW_GUIDE_PREFILTER: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x32781fa0d7ba2898,
+    source_hash: 0x11a75491833336d9,
 };
 
 pub(crate) const FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST: KernelEntry = KernelEntry {
@@ -2805,7 +2805,7 @@ pub(crate) const FLOW_GUIDE_PREFILTER_WG16X16_SUBHIST: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x8a245ec62832256e,
+    source_hash: 0x0fe59992c443e0e9,
 };
 
 pub(crate) const FLOW_GUIDE_PREFILTER_WG16X16_SUBL1: KernelEntry = KernelEntry {
@@ -2830,7 +2830,7 @@ pub(crate) const FLOW_GUIDE_PREFILTER_WG16X16_SUBL1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa0f805b88e2ec6e7,
+    source_hash: 0xdf926fa304a39575,
 };
 
 pub(crate) const FLOW_GUIDE_PREFILTER_WG16X8: KernelEntry = KernelEntry {
@@ -2855,7 +2855,7 @@ pub(crate) const FLOW_GUIDE_PREFILTER_WG16X8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x50f359f9694b425a,
+    source_hash: 0x88bcb3d93838491b,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL: KernelEntry = KernelEntry {
@@ -2880,7 +2880,7 @@ pub(crate) const FLOW_IC_SUBPIXEL: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x9209a172af50e5e3,
+    source_hash: 0x3b77c54fa56a6734,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL_SUB16_B16: KernelEntry = KernelEntry {
@@ -2905,7 +2905,7 @@ pub(crate) const FLOW_IC_SUBPIXEL_SUB16_B16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(16),
     needs_f16: false,
-    source_hash: 0x335ab8b4789406f9,
+    source_hash: 0x4fed8931e8b488ea,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL_SUB16_B8: KernelEntry = KernelEntry {
@@ -2930,7 +2930,7 @@ pub(crate) const FLOW_IC_SUBPIXEL_SUB16_B8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(16),
     needs_f16: false,
-    source_hash: 0x61b41bac500c3227,
+    source_hash: 0x37930fc49ccdd345,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL_SUB32_B4: KernelEntry = KernelEntry {
@@ -2955,7 +2955,7 @@ pub(crate) const FLOW_IC_SUBPIXEL_SUB32_B4: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xd74214fc8be1432b,
+    source_hash: 0x60f6a599272c8a10,
 };
 
 pub(crate) const FLOW_IC_SUBPIXEL_SUB32_B8: KernelEntry = KernelEntry {
@@ -2980,7 +2980,7 @@ pub(crate) const FLOW_IC_SUBPIXEL_SUB32_B8: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xd898bf72bf3bba4d,
+    source_hash: 0xdcd149e88ccd5328,
 };
 
 pub(crate) const FLOW_PM_INIT_COARSE: KernelEntry = KernelEntry {
@@ -3050,12 +3050,12 @@ pub(crate) const FLOW_PM_INIT_LEVEL: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 7],
     writable_bindings: 0x00000080,
-    push_bytes: 64,
+    push_bytes: 68,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc24436e1d0d75a59,
+    source_hash: 0x81384fa114a7feff,
 };
 
 pub(crate) const FLOW_PM_INIT_LEVEL_CHROMA: KernelEntry = KernelEntry {
@@ -3075,12 +3075,12 @@ pub(crate) const FLOW_PM_INIT_LEVEL_CHROMA: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x00000080,
-    push_bytes: 64,
+    push_bytes: 68,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x1361901637445041,
+    source_hash: 0x903091a19a30035e,
 };
 
 pub(crate) const FLOW_PM_L0_INT_REFINE: KernelEntry = KernelEntry {
@@ -3225,12 +3225,12 @@ pub(crate) const FLOW_PM_PROPAGATE: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
-    push_bytes: 48,
+    push_bytes: 52,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x974a3ad9efd77296,
+    source_hash: 0x3da395ea17e115e2,
 };
 
 pub(crate) const FLOW_PM_PROPAGATE_32X8: KernelEntry = KernelEntry {
@@ -3250,12 +3250,12 @@ pub(crate) const FLOW_PM_PROPAGATE_32X8: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
-    push_bytes: 48,
+    push_bytes: 52,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb29f18e5be196d0b,
+    source_hash: 0xcc11bf34e6156307,
 };
 
 pub(crate) const FLOW_PM_PROPAGATE_32X8_CHROMA: KernelEntry = KernelEntry {
@@ -3275,12 +3275,12 @@ pub(crate) const FLOW_PM_PROPAGATE_32X8_CHROMA: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x00000020,
-    push_bytes: 48,
+    push_bytes: 52,
     workgroup: [32, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x39820e2a6dd7d3af,
+    source_hash: 0xf599d3779cd5dc9d,
 };
 
 pub(crate) const FLOW_PM_PROPAGATE_8X8: KernelEntry = KernelEntry {
@@ -3300,12 +3300,12 @@ pub(crate) const FLOW_PM_PROPAGATE_8X8: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
-    push_bytes: 48,
+    push_bytes: 52,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xa1ea0b5a4c89bb10,
+    source_hash: 0x40eea80293847244,
 };
 
 pub(crate) const FLOW_PM_PROPAGATE_8X8_CHROMA: KernelEntry = KernelEntry {
@@ -3325,12 +3325,12 @@ pub(crate) const FLOW_PM_PROPAGATE_8X8_CHROMA: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x00000020,
-    push_bytes: 48,
+    push_bytes: 52,
     workgroup: [8, 8, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb5cc16eaf1d5386f,
+    source_hash: 0xd8497a6b12eabbe1,
 };
 
 pub(crate) const FLOW_PM_PROPAGATE_CHROMA: KernelEntry = KernelEntry {
@@ -3350,12 +3350,12 @@ pub(crate) const FLOW_PM_PROPAGATE_CHROMA: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x00000020,
-    push_bytes: 48,
+    push_bytes: 52,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2aa8f86c2e660c97,
+    source_hash: 0x56bffaa34da8b249,
 };
 
 pub(crate) const FLOW_PM_REFINE: KernelEntry = KernelEntry {
@@ -3375,12 +3375,12 @@ pub(crate) const FLOW_PM_REFINE: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5],
     writable_bindings: 0x00000020,
-    push_bytes: 48,
+    push_bytes: 52,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xc1686ef611fa5a90,
+    source_hash: 0x134f2fe57850834a,
 };
 
 pub(crate) const FLOW_PM_REFINE_CHROMA: KernelEntry = KernelEntry {
@@ -3400,12 +3400,12 @@ pub(crate) const FLOW_PM_REFINE_CHROMA: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
     writable_bindings: 0x00000020,
-    push_bytes: 48,
+    push_bytes: 52,
     workgroup: [16, 16, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xe96a34a659057691,
+    source_hash: 0xf669b69eed66a3fe,
 };
 
 pub(crate) const FLOW_REPEAT_DECIDE: KernelEntry = KernelEntry {
