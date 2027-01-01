@@ -784,3 +784,53 @@ fn guide_prefilter_shader_entries_exist_with_expected_geometry_and_bindings() {
         );
     }
 }
+
+#[test]
+fn l0_unorm16_preserves_super_white_perceptual_luma_above_one() {
+    let client = test_gpu_client();
+    let (width, height) = (64_u32, 64_u32);
+    let layout = GuideLayout::new(width, height);
+    let ring = GuideRing::new(&client, &layout, false).expect("alloc guide ring");
+    let placeholder = client.alloc(4).expect("alloc placeholder");
+
+    let mut plane = vec![0.0_f32; (width * height) as usize];
+    for row in 0..height {
+        for col in 0..width {
+            plane[(row * width + col) as usize] = if col < 32 { 1.0 } else { 1.5 };
+        }
+    }
+
+    let input = client.upload(&plane).expect("upload super-white plane");
+    build_guide_frame(
+        &client,
+        &input,
+        0,
+        None,
+        &layout,
+        &ring,
+        ChromaInput::None,
+        &placeholder,
+        CENSUS_TAU_MIN,
+        CENSUS_TAU_SCALE,
+    )
+    .expect("build super-white guide");
+
+    let l0_packed: Vec<u32> = client.read(&ring.slot(0).l0).expect("read super-white L0");
+    let l0 = crate::motion::flow::guide::unpack_l0_unorm16x2_host(&l0_packed, width, height);
+    let left = l0[(32 * width + 16) as usize];
+    let right = l0[(32 * width + 48) as usize];
+    let expected_right = (1.0 + 16.0 * 1.5_f32).ln() / 17.0_f32.ln();
+
+    assert!(
+        (left - 1.0).abs() < 1.0e-3,
+        "raw 1.0 should map to perceptual 1.0, got {left:.6}"
+    );
+    assert!(
+        (right - expected_right).abs() < 1.0e-3,
+        "raw 1.5 should map to perceptual {expected_right:.6} without clipping, got {right:.6}"
+    );
+    assert!(
+        right > left + 0.1,
+        "super-white edge must survive L0 unorm16x2 packing: left={left:.6}, right={right:.6}"
+    );
+}

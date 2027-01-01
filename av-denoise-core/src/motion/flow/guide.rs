@@ -129,12 +129,19 @@ impl GuideLayout {
     }
 }
 
-/// Packs an `f32` `width x height` `L0` plane into `unorm16x2` words (`width.div_ceil(2) * height`).
+/// Upper bound of perceptual `L0` luma encoded into `unorm16x2`, matching `L0_UNORM16_MAX` in
+/// the flow shaders.
+#[cfg(any(test, feature = "vulkan", feature = "metal"))]
+const L0_UNORM16_MAX: f32 = 2.0;
+
+/// Packs an `f32` `width x height` `L0` plane in `0.0..=2.0` into `unorm16x2` words
+/// (`width.div_ceil(2) * height`).
 #[cfg(test)]
 pub(crate) fn pack_l0_unorm16x2_host(plane: &[f32], width: u32, height: u32) -> Vec<u32> {
     let row_words = width.div_ceil(2) as usize;
     let width_usize = width as usize;
     let height_usize = height as usize;
+    let scale = 65_535.0 / L0_UNORM16_MAX;
     let mut packed = vec![0_u32; row_words * height_usize];
 
     for row in 0..height_usize {
@@ -146,8 +153,8 @@ pub(crate) fn pack_l0_unorm16x2_host(plane: &[f32], width: u32, height: u32) -> 
             } else {
                 0.0_f32
             };
-            let lo = (even.clamp(0.0, 1.0) * 65_535.0 + 0.5) as u32;
-            let hi = (odd.clamp(0.0, 1.0) * 65_535.0 + 0.5) as u32;
+            let lo = (even.clamp(0.0, L0_UNORM16_MAX) * scale + 0.5) as u32;
+            let hi = (odd.clamp(0.0, L0_UNORM16_MAX) * scale + 0.5) as u32;
             packed[row * row_words + word_col] = lo | (hi << 16);
         }
     }
@@ -155,19 +162,20 @@ pub(crate) fn pack_l0_unorm16x2_host(plane: &[f32], width: u32, height: u32) -> 
     packed
 }
 
-/// Unpacks a `unorm16x2`-packed `L0` buffer into `width * height` `f32` samples.
+/// Unpacks a `unorm16x2`-packed `L0` buffer into `width * height` `f32` samples in `0.0..=2.0`.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) fn unpack_l0_unorm16x2_host(packed: &[u32], width: u32, height: u32) -> Vec<f32> {
     let row_words = width.div_ceil(2) as usize;
     let width_usize = width as usize;
     let height_usize = height as usize;
+    let inv_scale = L0_UNORM16_MAX / 65_535.0;
     let mut out = vec![0.0_f32; width_usize * height_usize];
 
     for row in 0..height_usize {
         for col in 0..width_usize {
             let word = packed[row * row_words + (col >> 1)];
             let half = (word >> ((col & 1) * 16)) & 0xFFFF;
-            out[row * width_usize + col] = half as f32 * (1.0 / 65_535.0);
+            out[row * width_usize + col] = half as f32 * inv_scale;
         }
     }
 
