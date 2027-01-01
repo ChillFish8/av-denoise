@@ -1,5 +1,6 @@
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
@@ -37,6 +38,7 @@ pub(super) struct Core {
     pub(super) readback: ReadbackPool,
     pub(super) timestamps: Timestamps,
     pub(super) async_timestamps: AsyncTimestamps,
+    pub(super) last_completed: AtomicU64,
     pub(super) state: Mutex<State>,
     pub(super) shared: Arc<Shared>,
 }
@@ -96,6 +98,7 @@ impl Core {
             readback: ReadbackPool::new(),
             timestamps: Timestamps::new(),
             async_timestamps: AsyncTimestamps::new(),
+            last_completed: AtomicU64::new(0),
             state: Mutex::new(state),
             shared: Arc::clone(shared),
         };
@@ -176,6 +179,18 @@ impl Core {
         Ok(state.submitted)
     }
 
+    /// Queries the latest completed timeline value from the device and caches it.
+    pub(super) fn completed(&self) -> Result<u64, GpuError> {
+        let value = self.queues.completed(&self.device.device)?;
+        self.last_completed.fetch_max(value, Ordering::Relaxed);
+        Ok(value)
+    }
+
+    /// Returns the most recently observed completed timeline value without a device query.
+    pub(super) fn cached_completed(&self) -> u64 {
+        self.last_completed.load(Ordering::Relaxed)
+    }
+
     /// Blocks until the GPU reaches `value`, submitting it first if it is still open.
     pub(super) fn wait_for(&self, value: u64) -> Result<(), GpuError> {
         if value == 0 {
@@ -189,7 +204,9 @@ impl Core {
             }
         }
 
-        self.queues.wait(&self.device.device, value)
+        self.queues.wait(&self.device.device, value)?;
+        self.last_completed.fetch_max(value, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Waits until the GPU is done with `slot`, then grows it to `bytes` if its capacity is smaller.
@@ -280,9 +297,13 @@ impl Core {
             return Ok(());
         }
 
-        let device = &self.device.device;
-        let completed = self.queues.completed(device)?;
+        let completed = self.completed()?;
+        if !state.retired.iter().any(|retired| retired.last_use <= completed) {
+            return Ok(());
+        }
 
+        let device = &self.device.device;
+        let mut memory = lock(&self.memory);
         let mut index = 0;
         while index < state.retired.len() {
             if state.retired[index].last_use > completed {
@@ -292,7 +313,6 @@ impl Core {
 
             let retired = state.retired.swap_remove(index);
             let bytes = retired.memory.size();
-            let mut memory = lock(&self.memory);
             retired.memory.destroy(device, &mut memory.allocator);
             memory.fit.untrack_heap(retired.heap, bytes);
         }

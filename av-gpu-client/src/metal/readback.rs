@@ -10,7 +10,7 @@ use super::{Core, MetalBackend, MetalBuffer, State, lock};
 use crate::{BoundRange, GpuError};
 
 /// Slots in the readback pool.
-const READ_SLOTS: usize = 8;
+const READ_SLOTS: usize = 16;
 
 /// The largest slot kept for later reads. A bigger one is freed once its read finishes.
 const MAX_KEPT_SLOT_BYTES: u64 = 64 << 20;
@@ -62,10 +62,15 @@ pub(crate) struct MetalPendingBatch {
 }
 
 impl MetalPendingBatch {
-    /// Whether the readback blit has finished on the GPU without blocking.
+    /// Whether the readback blit has finished on the GPU without blocking or flushing.
     pub(crate) fn is_ready(&self) -> Result<bool, GpuError> {
         if self.fence_value == 0 {
             return Ok(true);
+        }
+
+        let submitted = lock(&self.core.state).submitted;
+        if submitted < self.fence_value {
+            return Ok(false);
         }
 
         let completed = self.core.completed_fence_value()?;
@@ -75,6 +80,13 @@ impl MetalPendingBatch {
     /// Waits for the readback blit and runs `reader` over every packed slice in order.
     pub(crate) fn finish_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, GpuError> {
         if self.fence_value > 0 {
+            {
+                let mut state = lock(&self.core.state);
+                if state.submitted < self.fence_value {
+                    self.core.flush(&mut state)?;
+                }
+            }
+
             self.core.wait(self.fence_value)?;
             self.core.reclaim()?;
         }
@@ -205,6 +217,22 @@ impl MetalBackend {
         &self,
         ranges: &[BoundRange<'_, MetalBuffer>],
     ) -> Result<MetalPendingBatch, GpuError> {
+        self.read_async_batch_inner(ranges, true)
+    }
+
+    /// Queues a batched blit of `ranges` into one staging buffer without flushing.
+    pub(crate) fn read_async_batch_deferred(
+        &self,
+        ranges: &[BoundRange<'_, MetalBuffer>],
+    ) -> Result<MetalPendingBatch, GpuError> {
+        self.read_async_batch_inner(ranges, false)
+    }
+
+    fn read_async_batch_inner(
+        &self,
+        ranges: &[BoundRange<'_, MetalBuffer>],
+        flush_now: bool,
+    ) -> Result<MetalPendingBatch, GpuError> {
         let mut slices = Vec::with_capacity(ranges.len());
         let mut total_bytes: u64 = 0;
         let mut has_copy = false;
@@ -249,7 +277,11 @@ impl MetalBackend {
             let mut state = lock(&self.core.state);
             self.core
                 .record_read_batch(&mut state, ranges, &pending.slices, total_bytes, slot)?;
-            let value = self.core.flush(&mut state)?;
+            let value = if flush_now {
+                self.core.flush(&mut state)?
+            } else {
+                state.last_use()
+            };
             slot.last_use = value;
             pending.fence_value = value;
         }

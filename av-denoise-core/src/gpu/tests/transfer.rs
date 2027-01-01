@@ -14,7 +14,7 @@ use crate::testing::test_gpu_client;
 const RING_SLOTS: usize = crate::gpu::vulkan::RING_SLOTS;
 /// Concurrent reader slots exercised by ring-exhaustion and batch tests.
 #[cfg(all(not(feature = "vulkan"), feature = "metal"))]
-const RING_SLOTS: usize = 8;
+const RING_SLOTS: usize = 16;
 
 /// How long a test waits on another thread before calling it stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(30);
@@ -682,4 +682,63 @@ fn pooled_upload_grows_only_its_own_slot() {
         transfer_bytes < 8 * 1024 * 1024,
         "pooled slots ratcheted to global largest upload: {transfer_bytes} bytes"
     );
+}
+
+#[test]
+fn deferred_readbacks_batch_into_single_submit_on_flush() {
+    let client = test_gpu_client();
+
+    let words_a = hashed_words(2048);
+    let words_b = hashed_words(2048)
+        .into_iter()
+        .map(|w| w.wrapping_add(1))
+        .collect::<Vec<_>>();
+    let words_c = hashed_words(2048)
+        .into_iter()
+        .map(|w| w.wrapping_add(2))
+        .collect::<Vec<_>>();
+
+    let src_a = client.upload(&words_a).unwrap();
+    let src_b = client.upload(&words_b).unwrap();
+    let src_c = client.upload(&words_c).unwrap();
+    let dst_a = client.alloc(src_a.bytes()).unwrap();
+    let dst_b = client.alloc(src_b.bytes()).unwrap();
+    let dst_c = client.alloc(src_c.bytes()).unwrap();
+    client.sync().unwrap();
+
+    client.copy(&src_a, &dst_a).unwrap();
+    let pending_a = client.read_async_batch_deferred(&[dst_a.whole()]).unwrap();
+    client.copy(&src_b, &dst_b).unwrap();
+    let pending_b = client.read_async_batch_deferred(&[dst_b.whole()]).unwrap();
+    client.copy(&src_c, &dst_c).unwrap();
+    let pending_c = client.read_async_batch_deferred(&[dst_c.whole()]).unwrap();
+
+    assert!(
+        !pending_a.is_ready().unwrap(),
+        "deferred readback A must not flush during is_ready()"
+    );
+    assert!(
+        !pending_b.is_ready().unwrap(),
+        "deferred readback B must not flush during is_ready()"
+    );
+    assert!(
+        !pending_c.is_ready().unwrap(),
+        "deferred readback C must not flush during is_ready()"
+    );
+
+    client.flush().unwrap();
+
+    let read_a = pending_a
+        .finish_with(|slices| bytemuck::cast_slice::<u8, u32>(slices[0]).to_vec())
+        .unwrap();
+    let read_b = pending_b
+        .finish_with(|slices| bytemuck::cast_slice::<u8, u32>(slices[0]).to_vec())
+        .unwrap();
+    let read_c = pending_c
+        .finish_with(|slices| bytemuck::cast_slice::<u8, u32>(slices[0]).to_vec())
+        .unwrap();
+
+    assert_eq!(read_a, words_a);
+    assert_eq!(read_b, words_b);
+    assert_eq!(read_c, words_c);
 }

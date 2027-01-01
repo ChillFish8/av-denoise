@@ -9,7 +9,7 @@ use super::memory::BufferMemory;
 use crate::GpuError;
 
 /// Pooled slots in the readback ring.
-pub const RING_SLOTS: usize = 8;
+pub const RING_SLOTS: usize = 16;
 
 /// Slots in the upload staging ring.
 pub(super) const STAGING_SLOTS: usize = 12;
@@ -86,13 +86,29 @@ impl Ring {
         })
     }
 
-    /// Locks a free slot, or waits for the next one in turn when every slot is held.
-    pub fn next_slot(&self) -> MutexGuard<'_, Slot> {
+    /// Locks an unlocked slot whose `last_use <= completed` if available, falling back to any
+    /// free slot or the next slot in turn.
+    pub fn next_slot_preferring(&self, completed: u64) -> MutexGuard<'_, Slot> {
+        let turn = self.next.fetch_add(1, Ordering::Relaxed);
+
+        let completed_slot = (0..STAGING_SLOTS).find_map(|offset| {
+            let index = (turn + offset) % STAGING_SLOTS;
+            let slot = match self.slots[index].try_lock() {
+                Ok(slot) => slot,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return None,
+            };
+
+            (slot.last_use <= completed).then_some(slot)
+        });
+        if let Some(slot) = completed_slot {
+            return slot;
+        }
+
         if let Some(slot) = self.try_free_slot() {
             return slot;
         }
 
-        let turn = self.next.fetch_add(1, Ordering::Relaxed);
         let index = turn % STAGING_SLOTS;
         lock(&self.slots[index])
     }

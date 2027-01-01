@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use crate::vulkan::VulkanBackend;
-use crate::vulkan::transfer::{STAGING_SLOTS, Slot};
+use crate::vulkan::transfer::{RING_SLOTS, STAGING_SLOTS, Slot};
 use crate::{Device, GpuClient, OpenOptions};
 
 fn test_device() -> Device {
@@ -82,4 +82,64 @@ fn upload_and_readback_growing_small_buffers() {
 
     let read_16: Vec<u32> = client.read(&buf_16).expect("read 16 bytes");
     assert_eq!(read_16, data_16);
+}
+
+#[test]
+fn deferred_readback_is_ready_does_not_flush_and_finish_auto_flushes() {
+    let device = test_device();
+    let client = GpuClient::open(device).expect("open gpu client");
+
+    let expected: Vec<u32> = (0..1024_u32).map(|i| i.wrapping_mul(0x9E37_79B9)).collect();
+    let source = client.upload(&expected).expect("upload source");
+    let target = client.alloc(source.bytes()).expect("alloc target");
+    client.copy(&source, &target).expect("queue copy");
+
+    let pending = client
+        .read_async_batch_deferred(&[target.whole()])
+        .expect("queue deferred readback");
+
+    assert!(
+        !pending.is_ready().expect("poll is_ready"),
+        "is_ready() must return false without flushing an unsubmitted deferred readback"
+    );
+
+    let read_words = pending
+        .finish_with(|slices| bytemuck::cast_slice::<u8, u32>(slices[0]).to_vec())
+        .expect("finish_with must auto-flush without deadlocking");
+
+    assert_eq!(read_words, expected);
+}
+
+#[test]
+fn readback_pool_holds_sixteen_concurrent_batches() {
+    assert_eq!(RING_SLOTS, 16, "readback ring must hold 16 pooled slots");
+
+    let device = test_device();
+    let client = GpuClient::open(device).expect("open gpu client");
+
+    let payloads: Vec<Vec<u32>> = (0..12_u32)
+        .map(|batch_idx| (0..256_u32).map(|i| (batch_idx << 16) | i).collect())
+        .collect();
+    let buffers: Vec<_> = payloads
+        .iter()
+        .map(|words| client.upload(words).expect("upload payload"))
+        .collect();
+
+    let pendings: Vec<_> = buffers
+        .iter()
+        .map(|buffer| {
+            client
+                .read_async_batch_deferred(&[buffer.whole()])
+                .expect("queue deferred readback")
+        })
+        .collect();
+
+    client.flush().expect("flush batched deferred readbacks");
+
+    for (pending, expected) in pendings.into_iter().zip(&payloads) {
+        let actual = pending
+            .finish_with(|slices| bytemuck::cast_slice::<u8, u32>(slices[0]).to_vec())
+            .expect("finish deferred readback");
+        assert_eq!(&actual, expected);
+    }
 }

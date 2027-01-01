@@ -3,6 +3,7 @@ use std::sync::Arc;
 use ash::vk;
 
 use super::core::Core;
+use super::lock;
 use super::memory::BufferMemory;
 use super::transfer::Slot;
 use crate::{GpuError, Placement};
@@ -58,21 +59,25 @@ pub(crate) struct VulkanPendingBatch {
 }
 
 impl VulkanPendingBatch {
-    /// Whether the readback copy has finished on the GPU without blocking.
+    /// Whether the readback copy has finished on the GPU without blocking or flushing.
     pub(crate) fn is_ready(&self) -> Result<bool, GpuError> {
         if self.timeline_value == 0 {
             return Ok(true);
         }
 
-        let completed = self.core.queues.completed(&self.core.device.device)?;
+        let submitted = lock(&self.core.state).submitted;
+        if submitted < self.timeline_value {
+            return Ok(false);
+        }
+
+        let completed = self.core.completed()?;
         Ok(completed >= self.timeline_value)
     }
 
     /// Waits for the readback copy and runs `reader` over every packed slice in order.
     pub(crate) fn finish_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, GpuError> {
         if self.timeline_value > 0 {
-            let device = &self.core.device.device;
-            self.core.queues.wait(device, self.timeline_value)?;
+            self.core.wait_for(self.timeline_value)?;
             self.core.reclaim()?;
         }
 

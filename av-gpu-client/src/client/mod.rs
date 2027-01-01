@@ -529,6 +529,25 @@ impl GpuClient {
 
     /// Queues and flushes one batched async readback covering every window in `ranges`.
     pub fn read_async_batch(&self, ranges: &[BufferRange<'_>]) -> Result<PendingBatchRead, GpuError> {
+        self.read_async_batch_inner(ranges, true)
+    }
+
+    /// Queues one batched async readback covering every window in `ranges` without flushing.
+    ///
+    /// [PendingBatchRead::is_ready] returns `Ok(false)` without flushing while the copy remains
+    /// unsubmitted. [PendingBatchRead::finish_with] flushes automatically before waiting if needed.
+    pub fn read_async_batch_deferred(
+        &self,
+        ranges: &[BufferRange<'_>],
+    ) -> Result<PendingBatchRead, GpuError> {
+        self.read_async_batch_inner(ranges, false)
+    }
+
+    fn read_async_batch_inner(
+        &self,
+        ranges: &[BufferRange<'_>],
+        flush_now: bool,
+    ) -> Result<PendingBatchRead, GpuError> {
         for range in ranges {
             range.check_read()?;
         }
@@ -537,16 +556,36 @@ impl GpuClient {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan(vulkan) => {
                 let bound = bind_ranges_vulkan(ranges)?;
-                PendingBatchInner::Vulkan(vulkan.read_async_batch(&bound)?)
+                let pending = if flush_now {
+                    vulkan.read_async_batch(&bound)?
+                } else {
+                    vulkan.read_async_batch_deferred(&bound)?
+                };
+                PendingBatchInner::Vulkan(pending)
             },
             #[cfg(feature = "metal")]
             Backend::Metal(metal) => {
                 let bound = bind_ranges_metal(ranges)?;
-                PendingBatchInner::Metal(metal.read_async_batch(&bound)?)
+                let pending = if flush_now {
+                    metal.read_async_batch(&bound)?
+                } else {
+                    metal.read_async_batch_deferred(&bound)?
+                };
+                PendingBatchInner::Metal(pending)
             },
         };
 
         Ok(PendingBatchRead { inner })
+    }
+
+    /// Submits any queued commands to the GPU without waiting for them to finish.
+    pub fn flush(&self) -> Result<(), GpuError> {
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => vulkan.flush(),
+            #[cfg(feature = "metal")]
+            Backend::Metal(metal) => metal.flush(),
+        }
     }
 
     /// Queues a copy of `source` into `target`. Both must be the same size.

@@ -186,7 +186,10 @@ impl VulkanBackend {
             return recorded;
         }
 
-        let mut slot = self.core.staging.next_slot();
+        let mut slot = self
+            .core
+            .staging
+            .next_slot_preferring(self.core.cached_completed());
         self.record_upload(&mut slot, target, data)
     }
 
@@ -470,6 +473,22 @@ impl VulkanBackend {
         &self,
         ranges: &[BoundRange<'_, VulkanBuffer>],
     ) -> Result<VulkanPendingBatch, GpuError> {
+        self.read_async_batch_inner(ranges, true)
+    }
+
+    /// Queues a single batched copy of `ranges` into one staging buffer without flushing.
+    pub(crate) fn read_async_batch_deferred(
+        &self,
+        ranges: &[BoundRange<'_, VulkanBuffer>],
+    ) -> Result<VulkanPendingBatch, GpuError> {
+        self.read_async_batch_inner(ranges, false)
+    }
+
+    fn read_async_batch_inner(
+        &self,
+        ranges: &[BoundRange<'_, VulkanBuffer>],
+        flush_now: bool,
+    ) -> Result<VulkanPendingBatch, GpuError> {
         let mut slices = Vec::with_capacity(ranges.len());
         let mut reads = Vec::with_capacity(ranges.len());
         let mut total_bytes: u64 = 0;
@@ -544,10 +563,19 @@ impl VulkanBackend {
             )?;
             slot.last_use = last_use;
             pending.timeline_value = last_use;
-            self.core.flush(&mut state)?;
+            if flush_now {
+                self.core.flush(&mut state)?;
+            }
         }
 
         Ok(pending)
+    }
+
+    /// Submits any open command buffer without waiting for it to finish.
+    pub(crate) fn flush(&self) -> Result<(), GpuError> {
+        let mut state = lock(&self.core.state);
+        self.core.flush(&mut state)?;
+        Ok(())
     }
 
     /// Submits everything queued and waits for the GPU to finish it.

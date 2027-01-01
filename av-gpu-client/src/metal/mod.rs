@@ -500,6 +500,13 @@ impl MetalBackend {
         self.core.pipelines.builds()
     }
 
+    /// Submits any open command buffer without waiting for it to finish.
+    pub(crate) fn flush(&self) -> Result<(), GpuError> {
+        let mut state = lock(&self.core.state);
+        self.core.flush(&mut state)?;
+        Ok(())
+    }
+
     /// Waits for every queued command to finish.
     pub(crate) fn sync(&self) -> Result<(), GpuError> {
         self.core.sync()
