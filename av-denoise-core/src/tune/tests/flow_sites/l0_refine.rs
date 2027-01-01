@@ -174,9 +174,11 @@ fn flow_l0_refine_legality_and_deterministic_filter() {
         "Xe2 with 16 KiB SLM must allow all 5 L0 refine candidates"
     );
     for &candidate in FlowL0RefineCandidate::ALL {
-        assert!(
+        let should_fit = candidate != FlowL0RefineCandidate::Sub64B4;
+        assert_eq!(
             candidate.fits_device(&xe2_16k, &legality),
-            "candidate {} should fit 16 KiB Xe2 limits",
+            should_fit,
+            "candidate {} fit mismatch on 16 KiB Xe2 limits",
             candidate.name()
         );
     }
@@ -191,15 +193,19 @@ fn flow_l0_refine_legality_and_deterministic_filter() {
             FlowL0RefineCandidate::Sub32B4,
             FlowL0RefineCandidate::Sub32B8,
         ],
-        "fixed wave32 must drop Sub16B8"
+        "fixed wave32 must drop Sub16B8 and Sub64B4"
     );
 
     let wave64 = limits_with(64, 64, 64 * 1024);
     let fitted_wave64 = fit_candidates(&site, &wave64).expect("wave64");
     assert_eq!(
         fitted_wave64,
-        vec![FlowL0RefineCandidate::Wg16x16, FlowL0RefineCandidate::Wg8x8Tiled,],
-        "wave64 Vega must allow both exact variants"
+        vec![
+            FlowL0RefineCandidate::Wg16x16,
+            FlowL0RefineCandidate::Wg8x8Tiled,
+            FlowL0RefineCandidate::Sub64B4,
+        ],
+        "wave64 Vega must allow both exact variants plus Sub64B4"
     );
 
     let exact_only: Vec<_> = FlowL0RefineCandidate::ALL

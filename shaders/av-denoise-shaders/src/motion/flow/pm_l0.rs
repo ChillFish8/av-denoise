@@ -1040,3 +1040,11 @@ define_l0_refine_subgroup!(
     k_count = 13,
     tile_words = 3200
 );
+define_l0_refine_subgroup!(
+    flow_pm_l0_int_refine_sub64_b4,
+    threads = 256,
+    width = 64,
+    blocks = 4,
+    k_count = 4,
+    tile_words = 1600
+);

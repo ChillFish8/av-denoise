@@ -10,6 +10,7 @@ use crate::gpu::shader_index::{
     FLOW_PM_L0_INT_REFINE_SUB16_B8,
     FLOW_PM_L0_INT_REFINE_SUB32_B4,
     FLOW_PM_L0_INT_REFINE_SUB32_B8,
+    FLOW_PM_L0_INT_REFINE_SUB64_B4,
     FLOW_PM_L0_INT_REFINE_WG8X8_TILED,
     FLOW_PM_PROPAGATE,
     FLOW_PM_PROPAGATE_8X8,
@@ -492,6 +493,7 @@ fn l0_refine_shader_entries_exist_with_expected_geometry_and_bindings() {
         (&FLOW_PM_L0_INT_REFINE_SUB32_B4, [128, 1, 1], Some(32)),
         (&FLOW_PM_L0_INT_REFINE_SUB32_B8, [256, 1, 1], Some(32)),
         (&FLOW_PM_L0_INT_REFINE_SUB16_B8, [128, 1, 1], Some(16)),
+        (&FLOW_PM_L0_INT_REFINE_SUB64_B4, [256, 1, 1], Some(64)),
     ];
 
     for (kernel, expected_workgroup, expected_subgroup_size) in entries {

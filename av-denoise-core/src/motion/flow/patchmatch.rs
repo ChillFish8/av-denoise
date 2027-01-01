@@ -13,6 +13,7 @@ use crate::gpu::shader_index::{
     FLOW_PM_L0_INT_REFINE_SUB16_B8,
     FLOW_PM_L0_INT_REFINE_SUB32_B4,
     FLOW_PM_L0_INT_REFINE_SUB32_B8,
+    FLOW_PM_L0_INT_REFINE_SUB64_B4,
     FLOW_PM_L0_INT_REFINE_WG8X8_TILED,
     FLOW_PM_PROPAGATE,
     FLOW_PM_PROPAGATE_8X8,
@@ -157,6 +158,7 @@ const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_WG8X8
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB32_B4.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB32_B8.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB16_B8.push_bytes as usize);
+const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB64_B4.push_bytes as usize);
 
 const _: () = assert!(FLOW_PM_INIT_COARSE.binding_slots() == 9);
 const _: () = assert!(FLOW_PM_INIT_COARSE_CHROMA.binding_slots() == 9);
@@ -175,6 +177,7 @@ const _: () = assert!(FLOW_PM_L0_INT_REFINE_WG8X8_TILED.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B4.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B8.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB16_B8.binding_slots() == 6);
+const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB64_B4.binding_slots() == 6);
 
 /// Returns the `L1` PatchMatch propagation shader entry for `candidate` and `has_chroma`.
 pub(crate) fn pm_propagate_kernel(candidate: FlowPmL1Candidate, has_chroma: bool) -> &'static KernelEntry {
@@ -339,6 +342,7 @@ pub(crate) fn l0_refine_kernel(candidate: FlowL0RefineCandidate) -> &'static Ker
         FlowL0RefineCandidate::Sub32B4 => &FLOW_PM_L0_INT_REFINE_SUB32_B4,
         FlowL0RefineCandidate::Sub32B8 => &FLOW_PM_L0_INT_REFINE_SUB32_B8,
         FlowL0RefineCandidate::Sub16B8 => &FLOW_PM_L0_INT_REFINE_SUB16_B8,
+        FlowL0RefineCandidate::Sub64B4 => &FLOW_PM_L0_INT_REFINE_SUB64_B4,
     }
 }
 

@@ -99,6 +99,7 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
             basis: Basis::Expected,
             order: &[
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
                 FamilyId("sub16"),
@@ -192,6 +193,7 @@ const NVIDIA: PriorityTable = PriorityTable {
             basis: Basis::Expected,
             order: &[
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
                 FamilyId("sub16"),
@@ -306,6 +308,7 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
             basis: Basis::Expected,
             order: &[
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
                 FamilyId("sub16"),
@@ -409,6 +412,7 @@ const APPLE: PriorityTable = PriorityTable {
             basis: Basis::Expected,
             order: &[
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
                 FamilyId("sub16"),
@@ -510,6 +514,7 @@ const INTEL: PriorityTable = PriorityTable {
             order: &[
                 FamilyId("sub16"),
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
             ],

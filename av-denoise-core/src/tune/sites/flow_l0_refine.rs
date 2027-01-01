@@ -59,6 +59,8 @@ pub enum FlowL0RefineCandidate {
     Sub32B8,
     /// 8 blocks per 128-thread workgroup using wave16 subgroup cooperation.
     Sub16B8,
+    /// 4 blocks per 256-thread workgroup using wave64 subgroup cooperation.
+    Sub64B4,
 }
 
 impl FlowL0RefineCandidate {
@@ -67,7 +69,7 @@ impl FlowL0RefineCandidate {
         match self {
             Self::Wg16x16 => [l1_width.div_ceil(16), l1_height.div_ceil(16), 2],
             Self::Wg8x8Tiled => [l1_width.div_ceil(8), l1_height.div_ceil(8), 2],
-            Self::Sub32B4 => [l1_width.div_ceil(4), l1_height, 2],
+            Self::Sub32B4 | Self::Sub64B4 => [l1_width.div_ceil(4), l1_height, 2],
             Self::Sub32B8 | Self::Sub16B8 => [l1_width.div_ceil(8), l1_height, 2],
         }
     }
@@ -78,7 +80,7 @@ impl FlowL0RefineCandidate {
             Self::Wg16x16 => LaunchShape { x: 16, y: 16 },
             Self::Wg8x8Tiled => LaunchShape { x: 8, y: 8 },
             Self::Sub32B4 | Self::Sub16B8 => LaunchShape { x: 128, y: 1 },
-            Self::Sub32B8 => LaunchShape { x: 256, y: 1 },
+            Self::Sub32B8 | Self::Sub64B4 => LaunchShape { x: 256, y: 1 },
         }
     }
 
@@ -87,7 +89,7 @@ impl FlowL0RefineCandidate {
         match self {
             Self::Wg16x16 => 0,
             Self::Wg8x8Tiled => 7_056,
-            Self::Sub32B4 => 6_400,
+            Self::Sub32B4 | Self::Sub64B4 => 6_400,
             Self::Sub32B8 | Self::Sub16B8 => 12_800,
         }
     }
@@ -98,6 +100,7 @@ impl FlowL0RefineCandidate {
             Self::Wg16x16 | Self::Wg8x8Tiled => true,
             Self::Sub32B4 | Self::Sub32B8 => supports_exact_subgroup(limits, 32),
             Self::Sub16B8 => supports_exact_subgroup(limits, 16),
+            Self::Sub64B4 => supports_exact_subgroup(limits, 64),
         }
     }
 
@@ -137,6 +140,11 @@ const FLOW_L0_REFINE_FAMILIES: &[FlatFamily<FlowL0RefineCandidate>] = &[
         representative: FlowL0RefineCandidate::Sub16B8,
         members: &[FlowL0RefineCandidate::Sub16B8],
     },
+    FlatFamily {
+        id: FamilyId("sub64"),
+        representative: FlowL0RefineCandidate::Sub64B4,
+        members: &[FlowL0RefineCandidate::Sub64B4],
+    },
 ];
 
 impl SiteCandidate for FlowL0RefineCandidate {
@@ -147,6 +155,7 @@ impl SiteCandidate for FlowL0RefineCandidate {
         Self::Sub32B4,
         Self::Sub32B8,
         Self::Sub16B8,
+        Self::Sub64B4,
     ];
 
     fn name(self) -> &'static str {
@@ -156,13 +165,14 @@ impl SiteCandidate for FlowL0RefineCandidate {
             Self::Sub32B4 => "sub32_b4",
             Self::Sub32B8 => "sub32_b8",
             Self::Sub16B8 => "sub16_b8",
+            Self::Sub64B4 => "sub64_b4",
         }
     }
 
     fn fidelity(self) -> Fidelity {
         match self {
             Self::Wg16x16 | Self::Wg8x8Tiled => Fidelity::Exact,
-            Self::Sub32B4 | Self::Sub32B8 | Self::Sub16B8 => L0_SUBGROUP_FIDELITY,
+            Self::Sub32B4 | Self::Sub32B8 | Self::Sub16B8 | Self::Sub64B4 => L0_SUBGROUP_FIDELITY,
         }
     }
 

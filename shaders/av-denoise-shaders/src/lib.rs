@@ -140,4 +140,5 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("flow_pm_l0_int_refine_sub32_b4", 32),
     ("flow_pm_l0_int_refine_sub32_b8", 32),
     ("flow_pm_l0_int_refine_sub16_b8", 16),
+    ("flow_pm_l0_int_refine_sub64_b4", 64),
 ];
