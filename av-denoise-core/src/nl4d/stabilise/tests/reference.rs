@@ -7,6 +7,8 @@ const STEP: u32 = 4;
 const HALF_MARGIN: i32 = 2;
 const FRAC_FAST_PATH: f32 = 0.05;
 const CONF_HARD_OCCLUSION: f32 = -0.99;
+const ZERO_MV_EPS: f32 = 1.0e-4;
+const ZERO_MV_MAD_MARGIN_FRAC: f32 = 0.15;
 
 const RAISED_SINE_8: [f32; 8] = [
     0.038_060_233,
@@ -232,8 +234,11 @@ fn cpu_stabilise_weights_with_sigma(
                 }
 
                 let plane_base = slot as usize * frame_elems;
+                let nonzero_mv = vx0.abs() > ZERO_MV_EPS || vy0.abs() > ZERO_MV_EPS;
                 let mut abs0 = [0.0_f32; 64];
                 let mut abs1 = [0.0_f32; 64];
+                let mut zabs0 = [0.0_f32; 64];
+                let mut zabs1 = [0.0_f32; 64];
 
                 for tid in 0..64 {
                     if !in_frame[tid] {
@@ -244,25 +249,44 @@ fn cpu_stabilise_weights_with_sigma(
                     let py = origin_y + (tid >> 3) as i32;
                     let sx = px as f32 + vx0;
                     let sy = py as f32 + vy0;
+                    let zero_pixel = plane_base + (py as usize * width as usize + px as usize) * channels;
 
                     let s0 = sample_catmull_rom_plane(frames, plane_base, width, height, channels, 0, sx, sy);
                     abs0[tid] = (s0 - t_raw[tid][0]).abs();
+                    if nonzero_mv {
+                        zabs0[tid] = (frames[zero_pixel] - t_raw[tid][0]).abs();
+                    }
 
                     if channels > 1 {
                         let s1 =
                             sample_catmull_rom_plane(frames, plane_base, width, height, channels, 1, sx, sy);
                         abs1[tid] = (s1 - t_raw[tid][1]).abs();
+                        if nonzero_mv {
+                            zabs1[tid] = (frames[zero_pixel + 1] - t_raw[tid][1]).abs();
+                        }
                     }
                 }
 
-                let mad0 = reduce_sum_64(abs0) * inv_valid;
-                let mad = if channels > 1 {
-                    let mad1 = reduce_sum_64(abs1) * inv_valid;
-                    mad0.max(mad1)
+                let mad_mv = if channels > 1 {
+                    (reduce_sum_64(abs0) * inv_valid).max(reduce_sum_64(abs1) * inv_valid)
                 } else {
-                    mad0
+                    reduce_sum_64(abs0) * inv_valid
                 };
 
+                let mad_zero = if nonzero_mv {
+                    if channels > 1 {
+                        (reduce_sum_64(zabs0) * inv_valid).max(reduce_sum_64(zabs1) * inv_valid)
+                    } else {
+                        reduce_sum_64(zabs0) * inv_valid
+                    }
+                } else {
+                    1.0e30
+                };
+
+                let zero_wins = nonzero_mv
+                    && mad_zero < resolved.th_mad
+                    && mad_zero <= mad_mv + ZERO_MV_MAD_MARGIN_FRAC * resolved.th_mad;
+                let mad = if zero_wins { mad_zero } else { mad_mv };
                 let mad_sq = mad * mad;
                 let raw_w = if mad < resolved.th_mad {
                     (th_sq - mad_sq) / (th_sq + mad_sq)
@@ -270,7 +294,7 @@ fn cpu_stabilise_weights_with_sigma(
                     0.0
                 };
 
-                raw_w_buf[nb_k] = raw_w;
+                raw_w_buf[nb_k] = if zero_wins { -raw_w } else { raw_w };
                 total_n += raw_w;
             }
 
@@ -363,23 +387,33 @@ pub(super) fn cpu_stabilise_blend(
                             continue;
                         }
 
-                        let weight = block_weights[nb_k * conf_stride + block_idx];
-                        if weight <= 0.0 {
+                        let raw_weight = block_weights[nb_k * conf_stride + block_idx];
+                        if raw_weight == 0.0 {
                             continue;
                         }
 
-                        let mv_idx = nb_k * mv_stride + block_idx * 2;
-                        let sx = px as f32 + subpixel_mv[mv_idx];
-                        let sy = py as f32 + subpixel_mv[mv_idx + 1];
+                        let use_zero = raw_weight < 0.0;
+                        let weight = if use_zero { -raw_weight } else { raw_weight };
                         let plane_base = slot as usize * frame_elems;
                         let sw = spatial_w * weight;
                         total_weight += sw;
 
-                        for lane in 0..channels {
-                            let nb_sample = sample_catmull_rom_plane(
-                                frames, plane_base, width, height, channels, lane, sx, sy,
-                            );
-                            delta_acc[lane] = sw.mul_add(nb_sample - current_val[lane], delta_acc[lane]);
+                        if use_zero {
+                            for lane in 0..channels {
+                                let nb_sample = frames[plane_base + out_pixel + lane];
+                                delta_acc[lane] = sw.mul_add(nb_sample - current_val[lane], delta_acc[lane]);
+                            }
+                        } else {
+                            let mv_idx = nb_k * mv_stride + block_idx * 2;
+                            let sx = px as f32 + subpixel_mv[mv_idx];
+                            let sy = py as f32 + subpixel_mv[mv_idx + 1];
+
+                            for lane in 0..channels {
+                                let nb_sample = sample_catmull_rom_plane(
+                                    frames, plane_base, width, height, channels, lane, sx, sy,
+                                );
+                                delta_acc[lane] = sw.mul_add(nb_sample - current_val[lane], delta_acc[lane]);
+                            }
                         }
                     }
                 }

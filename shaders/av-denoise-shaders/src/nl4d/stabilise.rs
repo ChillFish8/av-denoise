@@ -14,7 +14,7 @@ use crate::helpers::{
     unroll,
     write_unchecked,
 };
-use crate::shared::ic::{IC_RED_LEN, reduce_sum_64_x1, reduce_sum_64_x2};
+use crate::shared::ic::{reduce_sum_64_x1, reduce_sum_64_x2, IC_RED_LEN};
 
 /// Side of one overlapping MDegrain block in pixels.
 pub(super) const BLOCK: u32 = 8;
@@ -37,6 +37,12 @@ const FRAC_FAST_PATH: f32 = 0.05;
 
 /// Hard occlusion and cut cutoff matching `FlowPass`.
 pub(super) const CONF_HARD_OCCLUSION: f32 = -0.99;
+
+/// Motion-vector magnitude threshold below which a vector is already treated as exact `(0, 0)`.
+const ZERO_MV_EPS: f32 = 1.0e-4;
+
+/// Fraction of `th_mad` by which `(0, 0)` may trail a non-zero MV and still win on denoised frames.
+const ZERO_MV_MAD_MARGIN_FRAC: f32 = 0.15;
 
 /// Raised-sine `sin^2(pi * (u + 0.5) / 8)` 1D window with exact partition of unity.
 pub(super) const RAISED_SINE_8: [f32; 8] = [
@@ -72,7 +78,11 @@ pub struct StabiliseBlendParams {
 
 #[inline(always)]
 fn fabs(value: f32) -> f32 {
-    if value < 0.0 { -value } else { value }
+    if value < 0.0 {
+        -value
+    } else {
+        value
+    }
 }
 
 #[inline(always)]
@@ -297,12 +307,17 @@ pub fn nl4d_stabilise_weights(
 
         let plane_base = slot * frame_elems;
         let mut abs_diff = [0.0_f32; 2];
+        let mut zero_abs_diff = [0.0_f32; 2];
+        let nonzero_mv = (fabs(vx0) > ZERO_MV_EPS) | (fabs(vy0) > ZERO_MV_EPS);
 
         if in_frame {
             let sx = px as f32 + vx0;
             let sy = py as f32 + vy0;
+            let zero_pixel = plane_base + (py as u32 * width + px as u32) * channels;
+
             unroll!(LANE in 0..2 => {
                 if LANE < channels {
+                    let centre_val = read_unchecked(&t_raw, LANE);
                     let sample = sample_catmull_rom_plane(
                         frames,
                         plane_base,
@@ -313,8 +328,12 @@ pub fn nl4d_stabilise_weights(
                         sx,
                         sy,
                     );
-                    let diff = fabs(sample - read_unchecked(&t_raw, LANE));
-                    write_unchecked(&mut abs_diff, LANE, diff);
+                    write_unchecked(&mut abs_diff, LANE, fabs(sample - centre_val));
+
+                    if nonzero_mv {
+                        let zero_sample = read_unchecked(frames, zero_pixel + LANE);
+                        write_unchecked(&mut zero_abs_diff, LANE, fabs(zero_sample - centre_val));
+                    }
                 }
             });
         }
@@ -326,12 +345,41 @@ pub fn nl4d_stabilise_weights(
             red_buf,
         );
 
+        let (zsum0, zsum1) = if nonzero_mv {
+            reduce_sum_64_x2(
+                tid,
+                read_unchecked(&zero_abs_diff, 0),
+                read_unchecked(&zero_abs_diff, 1),
+                red_buf,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+
         if tid == 0 {
-            let mad = if channels > 1 {
+            let mad_mv = if channels > 1 {
                 fmax(sum0 * inv_valid, sum1 * inv_valid)
             } else {
                 sum0 * inv_valid
             };
+
+            let mad_zero = if nonzero_mv {
+                if channels > 1 {
+                    fmax(zsum0 * inv_valid, zsum1 * inv_valid)
+                } else {
+                    zsum0 * inv_valid
+                }
+            } else {
+                1.0e30
+            };
+
+            // On denoised frames, prefer exact (0, 0) over a wandering raw-frame MV whenever
+            // (0, 0) matches within a small fraction of th_mad (prevents grain-chasing MVs from
+            // scrambling static walls/skin without ghosting real motion).
+            let zero_wins = nonzero_mv
+                & (mad_zero < params.th_mad)
+                & (mad_zero <= mad_mv + ZERO_MV_MAD_MARGIN_FRAC * params.th_mad);
+            let mad = if zero_wins { mad_zero } else { mad_mv };
             let mad_sq = mad * mad;
             let raw_w = if mad < params.th_mad {
                 (th_sq - mad_sq) / (th_sq + mad_sq)
@@ -339,7 +387,7 @@ pub fn nl4d_stabilise_weights(
                 0.0
             };
 
-            write_unchecked(raw_w_buf, nb_k, raw_w);
+            write_unchecked(raw_w_buf, nb_k, if zero_wins { -raw_w } else { raw_w });
             total_n += raw_w;
         }
 
@@ -455,34 +503,48 @@ pub fn nl4d_stabilise_blend(
                     while nb_k < neighbours {
                         let slot = read_unchecked(neighbour_slots, nb_k);
                         if slot != u32::MAX {
-                            let weight = read_unchecked(block_weights, nb_k * conf_stride + block_idx);
-                            if weight > 0.0 {
-                                let mv_idx = nb_k * mv_stride + block_idx * 2;
-                                let mv_x = read_unchecked(subpixel_mv, mv_idx);
-                                let mv_y = read_unchecked(subpixel_mv, mv_idx + 1);
-                                let sx = px as f32 + mv_x;
-                                let sy = py as f32 + mv_y;
+                            let raw_weight = read_unchecked(block_weights, nb_k * conf_stride + block_idx);
+                            if raw_weight != 0.0 {
+                                let use_zero = raw_weight < 0.0;
+                                let weight = if use_zero { -raw_weight } else { raw_weight };
                                 let plane_base = slot * frame_elems;
                                 let sw = spatial_w * weight;
                                 total_weight += sw;
 
-                                unroll!(LANE in 0..2 => {
-                                    if LANE < channels {
-                                        let nb_sample = sample_catmull_rom_plane(
-                                            frames,
-                                            plane_base,
-                                            width,
-                                            height,
-                                            channels,
-                                            LANE,
-                                            sx,
-                                            sy,
-                                        );
-                                        let prev = read_unchecked(&delta_acc, LANE);
-                                        let curr = read_unchecked(&current_val, LANE);
-                                        write_unchecked(&mut delta_acc, LANE, ffma(sw, nb_sample - curr, prev));
-                                    }
-                                });
+                                if use_zero {
+                                    unroll!(LANE in 0..2 => {
+                                        if LANE < channels {
+                                            let nb_sample = read_unchecked(frames, plane_base + out_pixel + LANE);
+                                            let prev = read_unchecked(&delta_acc, LANE);
+                                            let curr = read_unchecked(&current_val, LANE);
+                                            write_unchecked(&mut delta_acc, LANE, ffma(sw, nb_sample - curr, prev));
+                                        }
+                                    });
+                                } else {
+                                    let mv_idx = nb_k * mv_stride + block_idx * 2;
+                                    let mv_x = read_unchecked(subpixel_mv, mv_idx);
+                                    let mv_y = read_unchecked(subpixel_mv, mv_idx + 1);
+                                    let sx = px as f32 + mv_x;
+                                    let sy = py as f32 + mv_y;
+
+                                    unroll!(LANE in 0..2 => {
+                                        if LANE < channels {
+                                            let nb_sample = sample_catmull_rom_plane(
+                                                frames,
+                                                plane_base,
+                                                width,
+                                                height,
+                                                channels,
+                                                LANE,
+                                                sx,
+                                                sy,
+                                            );
+                                            let prev = read_unchecked(&delta_acc, LANE);
+                                            let curr = read_unchecked(&current_val, LANE);
+                                            write_unchecked(&mut delta_acc, LANE, ffma(sw, nb_sample - curr, prev));
+                                        }
+                                    });
+                                }
                             }
                         }
 
