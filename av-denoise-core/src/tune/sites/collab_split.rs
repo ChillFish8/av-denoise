@@ -207,10 +207,10 @@ const SEARCH_CENTRE_DIMENSION: Dimension = Dimension {
             id: FamilyId("centre_slidingboxwide"),
         },
         DimensionValue {
-            id: FamilyId("centre_slidingboxwide_w32"),
+            id: FamilyId("centre_slidingboxwidew32"),
         },
         DimensionValue {
-            id: FamilyId("centre_slidingboxwide_w64"),
+            id: FamilyId("centre_slidingboxwidew64"),
         },
     ],
 };

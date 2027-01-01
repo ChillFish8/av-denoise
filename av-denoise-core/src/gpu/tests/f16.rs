@@ -16,7 +16,7 @@ const FLOAT16_CAPABILITY: u32 = 9;
 
 /// The entries whose modules use 16-bit floats.
 #[cfg(feature = "vulkan")]
-const F16_ENTRIES: [&str; 39] = [
+const F16_ENTRIES: [&str; 41] = [
     "collab_fma_f16_probe",
     "collab_fused_g16_c1_f16_r16",
     "collab_fused_g16_c1_f16_r9",
@@ -43,6 +43,10 @@ const F16_ENTRIES: [&str; 39] = [
     "collab_search_box_c2_f16",
     "collab_search_box_wide_c1_f16_r9",
     "collab_search_box_wide_c2_f16_r9",
+    "collab_search_box_wide_w32_c1_f16_r9",
+    "collab_search_box_wide_w32_c2_f16_r9",
+    "collab_search_box_wide_w64_c1_f16_r9",
+    "collab_search_box_wide_w64_c2_f16_r9",
     "collab_search_c1_f16_r16",
     "collab_search_c1_f16_r9",
     "collab_search_c2_f16",
@@ -54,8 +58,6 @@ const F16_ENTRIES: [&str; 39] = [
     "collab_search_tiled_c2_f16_r9",
     "helper_probe",
     "nlm_cast_f16",
-    "pass_level_search_level1_f16",
-    "pass_level_search_level1_seeded_f16",
 ];
 
 /// Values in each buffer of the cast the missing-feature test tries.
