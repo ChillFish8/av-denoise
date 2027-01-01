@@ -190,11 +190,13 @@ fn synthetic_local_members(width: u32, height: u32) -> Vec<u32> {
 /// Builds a derived noise buffer for standalone filter tests.
 fn derived_noise(sigma: [f32; 2], spectrum: [f32; FACTORS], flat_cut: f32) -> [f32; DERIVED_WORDS as usize] {
     let profile = dct_noise_profile(0.0);
+    let log2_spectrum = spectrum.map(|factor| factor.max(1.0e-6).log2());
     let values = DerivedValues {
         sigma,
         weight_scale: weight_scale(sigma[0], &profile),
         spectrum,
         flat_cut,
+        log2_spectrum,
         ..DerivedValues::default()
     };
     values.to_words()

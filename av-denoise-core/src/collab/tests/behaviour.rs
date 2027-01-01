@@ -173,6 +173,7 @@ pub(super) fn run_fused_setup(
     derived.sigma_scale = setup.sigma_scale;
     if let Some(spectrum) = setup.spectrum {
         derived.spectrum = spectrum;
+        derived.log2_spectrum = spectrum.map(|factor| factor.max(1.0e-6).log2());
     }
 
     if let Some(flat_cut) = setup.flat_cut {

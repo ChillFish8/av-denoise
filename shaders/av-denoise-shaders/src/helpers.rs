@@ -131,6 +131,13 @@ pub(crate) fn flog(value: f32) -> f32 {
     glsl_unary::<GLSL_LOG>(value)
 }
 
+/// The base-2 logarithm of `value`, as `GLSL.std.450` `Log2`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn flog2(value: f32) -> f32 {
+    glsl_unary::<GLSL_LOG2>(value)
+}
+
 /// `base` raised to `exponent`, as `GLSL.std.450` `Pow`.
 ///
 /// A negative `base` gives an undefined result.
@@ -187,6 +194,9 @@ const GLSL_LOG: u32 = 28;
 
 /// `GLSL.std.450` instruction number for `Exp2`.
 const GLSL_EXP2: u32 = 29;
+
+/// `GLSL.std.450` instruction number for `Log2`.
+const GLSL_LOG2: u32 = 30;
 
 /// `GLSL.std.450` instruction number for `Sqrt`.
 const GLSL_SQRT: u32 = 31;

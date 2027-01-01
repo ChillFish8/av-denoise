@@ -33,6 +33,7 @@ const STARTING_VALUES: DerivedValues = DerivedValues {
     sigma_scale: 1.0,
     spectrum: [1.0; SPECTRUM_FACTORS as usize],
     flat_cut: 0.0,
+    log2_spectrum: [0.0; SPECTRUM_FACTORS as usize],
 };
 
 fn shape(client: &GpuClient, width: u32, height: u32) -> NoiseShape {

@@ -6,8 +6,8 @@ use super::plane_ops::plane_ssd_reduce8;
 use super::pooled::pooled_threshold_uniform;
 use super::transforms::{haar_reg_fwd_level, haar_reg_inv_level, safe_reciprocal};
 use super::{PATCH_AREA, PATCH_SIZE, RECIPROCAL_FLOOR};
-use crate::helpers::{clamp_fast, ffma, fmax, fpow, fsqrt, read_unchecked, unroll, write_unchecked};
-use crate::noise::window::{DERIVED_FLAT_CUT, DERIVED_SPECTRUM};
+use crate::helpers::{clamp_fast, fexp2, ffma, fmax, fsqrt, read_unchecked, unroll, write_unchecked};
+use crate::noise::window::{DERIVED_FLAT_CUT, DERIVED_LOG2_SPECTRUM, DERIVED_SPECTRUM};
 use crate::noise::{CELL_SIZE, DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_WEIGHT_SCALE};
 use crate::shared::dct8::{dct8_reg_fwd, dct8_reg_inv};
 use crate::shared::transpose::{transpose8_shuffle, transpose8_stride9_lds};
@@ -123,9 +123,10 @@ fn apply_plane_threshold<const CHANNELS: u32>(
     if CHANNELS == 1 {
         let mut band = [0.0_f32; 8];
         unroll!(I in 0..8 => {
-            let band_index = DERIVED_SPECTRUM + I + sub;
-            let factor = read_unchecked(noise, band_index);
-            band[I as usize] = local_band_factor(factor, raise_weight);
+            let offset = I + sub;
+            let factor = read_unchecked(noise, DERIVED_SPECTRUM + offset);
+            let log2_factor = read_unchecked(noise, DERIVED_LOG2_SPECTRUM + offset);
+            band[I as usize] = local_band_factor(factor, log2_factor, raise_weight);
         });
 
         return pooled_threshold_uniform::<true>(
@@ -213,15 +214,15 @@ pub fn reference_patch_ac(current: &[f32; 16], column_sum: f32) -> f32 {
     plane_ssd_reduce8(column_energy)
 }
 
-/// Raises a luma band factor to `raise_weight`, skipping `fpow` at 0 and 1.
+/// Raises a luma band factor to `raise_weight`, skipping `fexp2` at 0 and 1.
 #[inline(always)]
-fn local_band_factor(factor: f32, raise_weight: f32) -> f32 {
+fn local_band_factor(factor: f32, log2_factor: f32, raise_weight: f32) -> f32 {
     if raise_weight == 0.0_f32 {
         1.0_f32
     } else if raise_weight == 1.0_f32 {
         factor
     } else {
-        fpow(factor, raise_weight)
+        fexp2(raise_weight * log2_factor)
     }
 }
 
@@ -562,9 +563,10 @@ fn plain_threshold<const CHANNELS: u32>(
         let profile = read_unchecked(dct_profile, I);
         let factor = profile * prof_sub;
         let slot_lambda = if CHANNELS == 1 {
-            let band_index = DERIVED_SPECTRUM + I + sub;
-            let band_factor = read_unchecked(noise, band_index);
-            let local_factor = local_band_factor(band_factor, raise_weight);
+            let offset = I + sub;
+            let band_factor = read_unchecked(noise, DERIVED_SPECTRUM + offset);
+            let log2_factor = read_unchecked(noise, DERIVED_LOG2_SPECTRUM + offset);
+            let local_factor = local_band_factor(band_factor, log2_factor, raise_weight);
             channel_lambda * local_factor
         } else {
             channel_lambda

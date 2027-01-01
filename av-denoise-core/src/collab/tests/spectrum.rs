@@ -1,8 +1,19 @@
 use super::behaviour::{FusedSetup, run_fused_setup, unique_unit_frame};
 use super::helpers::noisy_flat_field;
-use crate::collab::constants::CollabVariant;
-use crate::collab::geometry::cell_map_len;
-use crate::noise::SPECTRUM_FACTORS;
+use crate::collab::constants::{
+    ACCUM_SCALE,
+    CollabVariant,
+    MEMBER_WORDS,
+    dct_noise_profile,
+    kaiser_window,
+    pack_pos_t_host,
+    weight_scale,
+};
+use crate::collab::filter::CollabFilterLaunch;
+use crate::collab::geometry::{cell_map_len, ref_count, refs_along};
+use crate::collab::{CollabClientExt, MAX_K, PATCH_SIZE, STEP, grid_frames};
+use crate::gpu::WORD_BYTES;
+use crate::noise::{DerivedValues, SPECTRUM_FACTORS};
 use crate::options::ChannelMode;
 use crate::testing::test_gpu_client;
 
@@ -111,4 +122,175 @@ fn chroma_noise_map_and_per_channel_sigma_work_on_rust_gpu() {
         plain_out.accum, mapped_out.accum,
         "chroma noise map must shift chroma thresholding"
     );
+}
+
+fn run_luma_filter_with_derived(
+    gpu: &crate::gpu::GpuClient,
+    ring_data: &[f32],
+    width: u32,
+    height: u32,
+    derived: DerivedValues,
+    pooled: bool,
+) -> (Vec<i32>, Vec<i32>) {
+    let refs_x = refs_along(width);
+    let refs_y = refs_along(height);
+    let refs = ref_count(width, height);
+    let mut members_data = Vec::with_capacity(refs * MEMBER_WORDS as usize);
+    for ry in 0..refs_y {
+        for rx in 0..refs_x {
+            let base_x = (rx * STEP).min(width - PATCH_SIZE);
+            let base_y = (ry * STEP).min(height - PATCH_SIZE);
+            for _ in 0..MAX_K {
+                members_data.push(pack_pos_t_host(base_x, base_y, 0));
+            }
+            members_data.push(1);
+        }
+    }
+
+    let ring = gpu.upload_read_only(ring_data).expect("ring");
+    let members = gpu.upload_read_only(&members_data).expect("members");
+    let neighbour_slots = gpu.upload_read_only(&[0_u32; 4]).expect("neighbour_slots");
+    let noise = gpu.upload_read_only(&derived.to_words()).expect("noise");
+    let dct_profile = gpu
+        .upload_read_only(&dct_noise_profile(0.0))
+        .expect("dct_profile");
+    let kaiser = gpu.upload_read_only(&kaiser_window(2.0)).expect("kaiser");
+
+    let pixels = (width * height) as usize;
+    let accum = gpu.upload(&vec![0_i32; pixels]).expect("accum");
+    let wsum = gpu.upload(&vec![0_i32; pixels]).expect("wsum");
+    let group_weight = gpu.alloc(WORD_BYTES).expect("group_weight");
+
+    let launch = CollabFilterLaunch {
+        ring: &ring,
+        members: &members,
+        neighbour_slots: &neighbour_slots,
+        noise: &noise,
+        noise_map: None,
+        dct_profile: &dct_profile,
+        kaiser: &kaiser,
+        accum: &accum,
+        wsum: &wsum,
+        group_weight: &group_weight,
+        centre_slot: 0,
+        lambda_ht: 2.7,
+        accum_scale: ACCUM_SCALE,
+        pool_ratio: if pooled { 1.2 } else { 0.0 },
+        grid_frames: grid_frames(2),
+        width,
+        height,
+        channels: 1,
+        pooled,
+        write_group_weight: false,
+    };
+    gpu.run_collab_filter(&launch, 8).expect("run_collab_filter");
+
+    let got_accum: Vec<i32> = gpu.read(&accum).expect("read accum");
+    let got_wsum: Vec<i32> = gpu.read(&wsum).expect("read wsum");
+    (got_accum, got_wsum)
+}
+
+#[test]
+fn default_derived_values_produce_unit_band_factor_when_frame_spectrum_off() {
+    let gpu = test_gpu_client();
+    let (width, height) = (40_u32, 32_u32);
+    let frame = noisy_flat_field(width, height, 0.5, 0.03);
+    let profile = dct_noise_profile(0.0);
+
+    let default = DerivedValues::default();
+    assert_eq!(default.spectrum, [1.0; FACTORS]);
+    assert_eq!(default.log2_spectrum, [0.0; FACTORS]);
+
+    let mut base = DerivedValues {
+        weight_scale: weight_scale(0.03, &profile),
+        flat_cut: 0.0,
+        ..DerivedValues::default()
+    };
+    base.sigma[0] = 0.03;
+
+    // Non-zero flat_cut forces raise_weight into (0, 1), exercising exp2(raise_weight * log2_spectrum).
+    let mut with_cut = base;
+    with_cut.flat_cut = 0.025;
+
+    for pooled in [false, true] {
+        let want = run_luma_filter_with_derived(&gpu, &frame, width, height, base, pooled);
+        let got = run_luma_filter_with_derived(&gpu, &frame, width, height, with_cut, pooled);
+        assert_eq!(got.0, want.0, "pooled={pooled}: accum must match unit factor");
+        assert_eq!(got.1, want.1, "pooled={pooled}: wsum must match unit factor");
+    }
+}
+
+#[test]
+fn log2_spectrum_exp2_matches_pow_within_one_ulp() {
+    let gpu = test_gpu_client();
+    let (width, height) = (32_u32, 32_u32);
+
+    // Checkerboard with exact known per-8x8-patch AC energy so every patch has raise_weight == 0.5.
+    let amplitude = 0.05_f32;
+    let mut frame = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let sign = if ((x + y) & 1) == 0 { 1.0_f32 } else { -1.0_f32 };
+            frame.push(0.5 + amplitude * sign);
+        }
+    }
+    let patch_ac = 64.0_f32 * amplitude * amplitude;
+    // ratio = patch_ac / flat_cut = 2.0 -> raise_weight = (3.0 - 2.0) / (3.0 - 1.0) = 0.5.
+    let half_weight_cut = patch_ac * 0.5;
+
+    let mut spectrum = [1.0_f32; FACTORS];
+    for (band, slot) in spectrum.iter_mut().enumerate().skip(1) {
+        *slot = 0.5 + (band as f32) * (2.0 / 14.0);
+    }
+    let log2_spectrum = spectrum.map(f32::log2);
+    let sqrt_spectrum = spectrum.map(f32::sqrt);
+    let sqrt_log2_spectrum = sqrt_spectrum.map(f32::log2);
+
+    // Verify scalar exp2(w * log2(f)) vs pow(f, w) within 1 ULP across realistic bands.
+    for &factor in &spectrum[1..] {
+        let log2_f = factor.log2();
+        for step in 1..10 {
+            let w = step as f32 * 0.1;
+            let via_pow = factor.powf(w);
+            let via_exp2 = (w * log2_f).exp2();
+            let ulp_diff = (via_pow.to_bits() as i64 - via_exp2.to_bits() as i64).unsigned_abs();
+            assert!(
+                ulp_diff <= 1,
+                "factor={factor} w={w}: pow={via_pow} exp2={via_exp2} ulp_diff={ulp_diff}"
+            );
+        }
+    }
+
+    let profile = dct_noise_profile(0.0);
+    let mut half_weight = DerivedValues {
+        weight_scale: weight_scale(0.03, &profile),
+        spectrum,
+        log2_spectrum,
+        flat_cut: half_weight_cut,
+        ..DerivedValues::default()
+    };
+    half_weight.sigma[0] = 0.03;
+
+    // Reference at raise_weight == 1.0 with pre-square-rooted spectrum (exact pow(factor, 0.5)).
+    let mut full_weight_sqrt = DerivedValues {
+        weight_scale: weight_scale(0.03, &profile),
+        spectrum: sqrt_spectrum,
+        log2_spectrum: sqrt_log2_spectrum,
+        flat_cut: 1.0e6,
+        ..DerivedValues::default()
+    };
+    full_weight_sqrt.sigma[0] = 0.03;
+
+    for pooled in [false, true] {
+        let got = run_luma_filter_with_derived(&gpu, &frame, width, height, half_weight, pooled);
+        let want = run_luma_filter_with_derived(&gpu, &frame, width, height, full_weight_sqrt, pooled);
+        assert_eq!(
+            got.0, want.0,
+            "pooled={pooled}: accum mismatch for exp2(0.5 * log2)"
+        );
+        assert_eq!(
+            got.1, want.1,
+            "pooled={pooled}: wsum mismatch for exp2(0.5 * log2)"
+        );
+    }
 }
