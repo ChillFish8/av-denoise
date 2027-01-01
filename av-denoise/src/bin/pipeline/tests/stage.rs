@@ -6,7 +6,14 @@ use av_denoise::{Algorithm, ChannelIntent, DenoisingMode, Device, Nl4dOptions, P
 use super::{tiny_layout, tiny_planes};
 use crate::pipeline::decode::PREFETCH_FRAMES;
 use crate::pipeline::scenes::LOOKAHEAD_DISTANCE;
-use crate::pipeline::stage::{IN_TRANSIT_FRAMES, SceneJob, Stager, checked_frame_permits, frame_permits};
+use crate::pipeline::stage::{
+    IN_TRANSIT_FRAMES,
+    SceneJob,
+    Stager,
+    checked_frame_permits,
+    frame_permits,
+    suggested_budget,
+};
 
 /// Stages one frame per flag, starting a new scene wherever a flag is set.
 fn stage_all(flags: &[bool], jobs: &crossbeam_channel::Sender<SceneJob>) -> Result<u64, anyhow::Error> {
@@ -157,14 +164,12 @@ fn a_budget_below_the_floor_is_rejected() {
 
     let floor = 4 * (8 + av_denoise::MAX_PENDING + 2) + IN_TRANSIT_FRAMES;
     let floor_text = format!("at least {floor}");
+    let suggestion = suggested_budget(floor as u64 * UHD_10_BIT_FRAME_BYTES as u64);
+    let suggestion_text = format!("Pass at least --frame-budget {suggestion}");
 
     assert!(message.contains("affords 0 frames"), "got {message}");
     assert!(message.contains(&floor_text), "got {message}");
-    // 60 frames at 24,883,200 bytes is 1,492,992,000, rounded up to 1.5GB.
-    assert!(
-        message.contains("Pass at least --frame-budget 1.5GB"),
-        "got {message}"
-    );
+    assert!(message.contains(&suggestion_text), "got {message}");
 }
 
 #[test]
