@@ -55,6 +55,8 @@ pub struct PmL0RefinePush {
 #[derive(Clone, Copy)]
 struct L0Priors {
     smooth_weight: f32,
+    anchor_weight: f32,
+    noise_margin: f32,
     anchor_x: i32,
     anchor_y: i32,
     med_x: i32,
@@ -207,7 +209,8 @@ fn score_l0_candidate(mrsad: f32, vx: i32, vy: i32, priors: L0Priors) -> f32 {
     let dead_x = if dx > 3 { dx - 3 } else { 0 };
     let dead_y = if dy > 3 { dy - 3 } else { 0 };
     let deadzone_dist = dead_x + dead_y;
-    let anchor_tie = ((vx - priors.anchor_x).abs() + (vy - priors.anchor_y).abs()) as f32 * 0.0003;
+    let anchor_tie =
+        ((vx - priors.anchor_x).abs() + (vy - priors.anchor_y).abs()) as f32 * priors.anchor_weight;
 
     mrsad + fmin(deadzone_dist as f32, 4.0) * priors.smooth_weight + anchor_tie
 }
@@ -238,6 +241,8 @@ fn load_block_priors(
     };
     let excess_sigma = fmax(local_sigma - 0.0035, 0.0);
     let smooth_weight = 0.0003 + 0.75 * excess_sigma;
+    let anchor_weight = 0.0003 + 0.25 * excess_sigma;
+    let noise_margin = 0.85 * excess_sigma;
     let anchor_x = to_i32_fast(fround(read_unchecked(in_flow_l1, self_idx))) * 4;
     let anchor_y = to_i32_fast(fround(read_unchecked(in_flow_l1, self_idx + 1))) * 4;
 
@@ -266,6 +271,8 @@ fn load_block_priors(
 
     L0Priors {
         smooth_weight,
+        anchor_weight,
+        noise_margin,
         anchor_x,
         anchor_y,
         med_x,
@@ -370,7 +377,7 @@ macro_rules! run_exact_l0_search {
         }
 
         let moved_from_anchor = (best_vx != $priors.anchor_x) || (best_vy != $priors.anchor_y);
-        let gain_ok = (best_sad < 0.93 * $src_mad) && (best_sad < 0.95 * anchor_sad);
+        let gain_ok = (best_sad < 0.93 * $src_mad) && (best_sad + $priors.noise_margin < 0.95 * anchor_sad);
         if moved_from_anchor && !gain_ok {
             best_vx = $priors.anchor_x;
             best_vy = $priors.anchor_y;
@@ -695,6 +702,8 @@ macro_rules! define_l0_refine_subgroup {
 
             let mut priors = L0Priors {
                 smooth_weight: 0.0,
+                anchor_weight: 0.0,
+                noise_margin: 0.0,
                 anchor_x: 0,
                 anchor_y: 0,
                 med_x: 0,
@@ -717,6 +726,8 @@ macro_rules! define_l0_refine_subgroup {
             }
 
             priors.smooth_weight = plane_broadcast(priors.smooth_weight, 0);
+            priors.anchor_weight = plane_broadcast(priors.anchor_weight, 0);
+            priors.noise_margin = plane_broadcast(priors.noise_margin, 0);
             priors.anchor_x = plane_broadcast_u32(priors.anchor_x as u32, 0) as i32;
             priors.anchor_y = plane_broadcast_u32(priors.anchor_y as u32, 0) as i32;
             priors.med_x = plane_broadcast_u32(priors.med_x as u32, 0) as i32;
@@ -878,7 +889,8 @@ macro_rules! define_l0_refine_subgroup {
             }
 
             let moved_from_anchor = (best_vx != priors.anchor_x) || (best_vy != priors.anchor_y);
-            let gain_ok = (best_sad < 0.93 * src_mad) && (best_sad < 0.95 * anchor_sad);
+            let gain_ok =
+                (best_sad < 0.93 * src_mad) && (best_sad + priors.noise_margin < 0.95 * anchor_sad);
             if moved_from_anchor && !gain_ok {
                 best_vx = priors.anchor_x;
                 best_vy = priors.anchor_y;

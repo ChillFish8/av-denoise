@@ -32,29 +32,24 @@ use super::{
     buffer_names,
     frames_counted,
     grain_frames,
+    lags_per_pixel,
     make_client,
+    merged_chroma_table,
     merged_table,
     params,
     rms_std,
     run,
     total_pixels,
+    unbiased_lag_correlation,
 };
 use crate::bench_api::HostIo;
 use crate::engine::align::StorageAlign;
 use crate::front::lookahead_frames;
 use crate::gpu::{GpuBuffer, GpuClient};
-use crate::grain::chunk::{GrainChunk, TableSums};
-use crate::grain::consts::{
-    AUTOCOV_LEN,
-    CHROMA_PLANES,
-    FRAME_TABLE_LEN,
-    LAG_COUNT,
-    LAGS,
-    LUMA_SIGMA_LEN,
-    STRENGTH_GROUPS,
-};
+use crate::grain::chunk::GrainChunk;
+use crate::grain::consts::{AUTOCOV_LEN, CHROMA_PLANES, FRAME_TABLE_LEN, LAG_COUNT, LUMA_SIGMA_LEN};
 use crate::grain::export::{GrainExport, LastFields};
-use crate::grain::fit::{bucket_edges, undo_mean_removal};
+use crate::grain::fit::bucket_edges;
 use crate::grain::segment::SceneGrain;
 use crate::grain::tests::mirror::{StillStream, mirror_still_chunks};
 use crate::grain::tests::synthetic::{ar_field, entry_count, gaussian_field, left_weights, table_text};
@@ -484,34 +479,6 @@ fn shared_motion_chunks(pan: u32) -> Vec<GrainChunk> {
     chroma.drain_grain_chunks().expect("drain")
 }
 
-/// Plane `plane`'s table statistics of every chunk, summed.
-fn merged_chroma_table(chunks: &[GrainChunk], plane: usize) -> TableSums {
-    let empty = GrainChunk::empty();
-    let mut merged = empty.summed_table();
-    for chunk in chunks {
-        let table = chunk.summed_chroma_table(plane);
-        merged.add(&table);
-    }
-
-    merged
-}
-
-/// Each lag sum over every strength group, per accepted pixel.
-fn lags_per_pixel(table: &TableSums) -> Vec<f64> {
-    let pixels: f64 = table.pixels.iter().sum();
-    let mut lags = vec![0.0f64; LAG_COUNT];
-    for group in 0..STRENGTH_GROUPS {
-        let sums = table.group_autocov(group);
-        for (total, &sum) in lags.iter_mut().zip(sums) {
-            *total += sum;
-        }
-    }
-
-    assert!(pixels > 0.0);
-
-    lags.iter().map(|&sum| sum / pixels).collect()
-}
-
 #[test]
 fn chroma_measure_reads_vectors_on_the_chroma_grid() {
     let still_chunks = shared_motion_chunks(0);
@@ -537,27 +504,6 @@ fn chroma_measure_reads_vectors_on_the_chroma_grid() {
             still_lags[lane]
         );
     }
-}
-
-fn unbiased_lag_correlation(table: &TableSums, dy: i32, dx: i32) -> f64 {
-    let lane = LAGS
-        .iter()
-        .position(|&lag| lag == (dy, dx))
-        .expect("requested lag exists in LAGS");
-    let mut record = vec![0.0_f64; AUTOCOV_LEN];
-    for group in 0..STRENGTH_GROUPS {
-        let sums = table.group_autocov(group);
-        for (dst, &val) in record[..LAG_COUNT].iter_mut().zip(sums) {
-            *dst += val;
-        }
-        record[LAG_COUNT] += table.pixels[group];
-    }
-
-    assert!(record[LAG_COUNT] > 0.0, "expected accepted source pixels");
-    let unbiased = undo_mean_removal(&record);
-    assert!(unbiased[0] > 0.0, "expected positive zero-lag autocovariance");
-
-    unbiased[lane] / unbiased[0]
 }
 
 fn shaded_tiled_plane(width: u32, height: u32, tile: f32, offset: f32, seed: u64) -> Vec<f32> {
