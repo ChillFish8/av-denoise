@@ -24,6 +24,10 @@ pub(crate) const STATE_LAST_NON_REPEAT_SLOT: u32 = 10;
 #[cfg(test)]
 pub(crate) const STATE_HAS_NON_REPEAT: u32 = 11;
 
+/// Word offset of the three Stage 5 cut counters (`valid`, `edge_total`, `edge_valid`).
+#[cfg(test)]
+pub(crate) const STATE_CUT_COUNTERS: u32 = 12;
+
 /// Indirect dispatch triple slots populated by `flow_repeat_decide`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]

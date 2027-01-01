@@ -4,7 +4,7 @@ use super::guide::{GuideFrame, GuideLayout};
 use super::params::FlowParams;
 use super::repeat::{IndirectSlot, RepeatScratch};
 use super::ring::FlowRing;
-use crate::gpu::shader_index::{FLOW_CUT_DECIDE, FLOW_FB_CONSISTENCY};
+use crate::gpu::shader_index::{FLOW_CUT_DECIDE, FLOW_FB_CONSISTENCY, FLOW_FB_CONSISTENCY_CHROMA};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, IndirectLaunch};
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -34,6 +34,7 @@ struct CutDecidePush {
 }
 
 const _: () = assert!(size_of::<FbConsistencyPush>() == FLOW_FB_CONSISTENCY.push_bytes as usize);
+const _: () = assert!(size_of::<FbConsistencyPush>() == FLOW_FB_CONSISTENCY_CHROMA.push_bytes as usize);
 const _: () = assert!(size_of::<CutDecidePush>() == FLOW_CUT_DECIDE.push_bytes as usize);
 
 /// Runs Stage 5 noise-independent forward-backward consistency confidence and scene-cut decision
@@ -101,11 +102,16 @@ pub(crate) fn run_fb_consistency_and_cut(
         prev_chroma.whole(),
         curr_chroma.whole(),
     ];
+    let (fb_kernel, fb_binding_count) = if has_chroma {
+        (&FLOW_FB_CONSISTENCY_CHROMA, fb_bindings.len())
+    } else {
+        (&FLOW_FB_CONSISTENCY, 11)
+    };
     client.dispatch_indirect(&IndirectLaunch {
-        kernel: &FLOW_FB_CONSISTENCY,
+        kernel: fb_kernel,
         spec: &[],
         push: bytemuck::bytes_of(&fb_push),
-        bindings: &fb_bindings,
+        bindings: &fb_bindings[..fb_binding_count],
         indirect: &repeat_scratch.indirect,
         indirect_offset: IndirectSlot::L1.byte_offset(),
     })?;
