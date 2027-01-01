@@ -146,6 +146,13 @@ pub fn collect_plane_u16(plane: &Plane<u16>) -> Vec<u8> {
     let height = plane.height();
     let mut bytes = Vec::with_capacity(width * height * 2);
 
+    #[cfg(target_endian = "little")]
+    for row in plane.rows() {
+        let row_bytes: &[u8] = bytemuck::cast_slice(row);
+        bytes.extend_from_slice(row_bytes);
+    }
+
+    #[cfg(not(target_endian = "little"))]
     for row in plane.rows() {
         for &sample in row {
             let sample_bytes = sample.to_le_bytes();

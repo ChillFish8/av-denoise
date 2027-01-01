@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::{BufWriter, Write};
 use std::thread;
 use std::time::Duration;
 
@@ -9,6 +10,40 @@ use y4m::Frame as Y4mFrame;
 use super::source::SourceInfo;
 use crate::progress::{self, denoise_progress_bar};
 use crate::y4m_format::subsampling_to_y4m;
+
+/// Output buffer size for Y4M frame writes (8 MiB holds a full 1080p10 frame plus its header).
+const OUTPUT_BUFFER_BYTES: usize = 8 << 20;
+
+/// Buffers Y4M output while flushing the stream header immediately on its terminating newline.
+struct HeaderFlushingWriter<W: Write> {
+    inner: BufWriter<W>,
+    header_flushed: bool,
+}
+
+impl<W: Write> HeaderFlushingWriter<W> {
+    fn new(output: W, capacity: usize) -> Self {
+        Self {
+            inner: BufWriter::with_capacity(capacity, output),
+            header_flushed: false,
+        }
+    }
+}
+
+impl<W: Write> Write for HeaderFlushingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        if !self.header_flushed && buf[..written].contains(&b'\n') {
+            self.inner.flush()?;
+            self.header_flushed = true;
+        }
+
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
 
 /// A denoised frame tagged with its position in the output.
 pub struct OutputMsg {
@@ -52,22 +87,29 @@ pub fn run_coordinator<W: std::io::Write>(
         builder = builder.append_vendor_extension(extension);
     }
 
-    let mut encoder = builder.write_header(output)?;
+    let mut buffered = HeaderFlushingWriter::new(output, OUTPUT_BUFFER_BYTES);
+    let result = {
+        let mut encoder = builder.write_header(&mut buffered)?;
 
-    // Counts frames written rather than read, which lags by the depth of the worker pipelines.
-    // Written frames are the honest measure because the count stalls whenever the consumer of
-    // stdout stops reading.
-    let progress_bar = denoise_progress_bar(info.estimated_frames, visible);
+        // Counts frames written rather than read, which lags by the depth of the worker pipelines.
+        // Written frames are the honest measure because the count stalls whenever the consumer of
+        // stdout stops reading.
+        let progress_bar = denoise_progress_bar(info.estimated_frames, visible);
 
-    // The first frame only lands once a worker has compiled its kernels, which takes seconds. A
-    // steady tick draws the bar right away and keeps its elapsed time moving until then.
-    progress_bar.enable_steady_tick(Duration::from_millis(250));
+        // The first frame only lands once a worker has compiled its kernels, which takes seconds. A
+        // steady tick draws the bar right away and keeps its elapsed time moving until then.
+        progress_bar.enable_steady_tick(Duration::from_millis(250));
 
-    let result = emit_frames(&mut encoder, &outputs, &staged, &progress_bar, &permits);
+        let emitted = emit_frames(&mut encoder, &outputs, &staged, &progress_bar, &permits);
+        progress::finish(&progress_bar);
 
-    progress::finish(&progress_bar);
+        emitted
+    };
 
-    result
+    result?;
+    buffered.flush()?;
+
+    Ok(())
 }
 
 /// Reorders worker output by frame index and writes it out, updating `progress_bar` as frames land.

@@ -52,6 +52,7 @@ y4m = { version = "0.8", optional = true }
 
 # Binary dependencies
 av1-fgs = { workspace = true, optional = true }
+bytemuck = { version = "1", optional = true }
 bytesize = { workspace = true, optional = true }
 clap = { version = "4", optional = true, features = ["derive", "env"] }
 clap_complete = { version = "4.6.11", optional = true }
@@ -77,6 +78,7 @@ avds = ["av-denoise-core/avds"]
 binary = [
     "av1-fgs",
     "avds",
+    "dep:bytemuck",
     "bytesize",
     "clap",
     "clap_complete",

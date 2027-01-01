@@ -429,6 +429,39 @@ fn read_planes_at_decodes_random_access_frames_for_8bit_and_10bit() {
     }
 }
 
+#[test]
+fn read_planes_at_matches_decode_frame_to_planes_and_rejects_mismatched_layout() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let Some(path10) = ffmpeg_clip(directory.path(), "ra10_mismatch.mkv", "64x48", "yuv420p10le", &[]) else {
+        return;
+    };
+
+    let (mut seq, info) = open_bestsource(&path10, IndexCache::Disabled, false).expect("10-bit opens");
+    let frame0 = seq
+        .read_frame::<u16>()
+        .expect("frame 0 exists")
+        .expect("frame 0 decodes");
+    let expected = planes_from_v_frame_u16(&frame0, info.layout).expect("frame 0 converts");
+
+    let (mut ra, _) = open_bestsource(&path10, IndexCache::Disabled, false).expect("10-bit reopens");
+    let actual = ra
+        .read_planes_at(0, info.layout)
+        .expect("random-access frame 0 decodes");
+    assert_eq!(actual.y, expected.y, "luma plane mismatch");
+    assert_eq!(actual.u, expected.u, "u plane mismatch");
+    assert_eq!(actual.v, expected.v, "v plane mismatch");
+
+    let mut wrong_layout = info.layout;
+    wrong_layout.depth = av_denoise::Depth::Eight;
+    let err = ra
+        .read_planes_at(0, wrong_layout)
+        .expect_err("mismatched 8-bit layout on 10-bit track must error");
+    assert!(
+        err.to_string().contains('y'),
+        "expected plane length mismatch error, got {err}"
+    );
+}
+
 /// Encodes a flat mid-grey 64x64 8-bit 4:2:0 16-frame 2-GOP AV1 IVF without film grain.
 fn ffmpeg_flat_av1_ivf(directory: &Path, name: &str) -> Option<PathBuf> {
     let path = directory.join(name);

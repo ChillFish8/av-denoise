@@ -243,6 +243,7 @@ dependencies = [
  "av1-fgs",
  "avtbx-bestsource",
  "bon",
+ "bytemuck",
  "bytesize",
  "clap",
  "clap_complete",
