@@ -143,3 +143,150 @@ fn readback_pool_holds_sixteen_concurrent_batches() {
         assert_eq!(&actual, expected);
     }
 }
+
+#[test]
+fn five_uploads_per_frame_across_three_pending_frames_never_waits() {
+    let device = test_device();
+    let client = GpuClient::open(device).expect("open gpu client");
+
+    let large_bytes = 128 * 1024_usize;
+    let small_bytes = 608_usize;
+    let frame_count = 3_usize;
+
+    let mut large_expected = Vec::with_capacity(frame_count * 3);
+    let mut small_expected = Vec::with_capacity(frame_count * 2);
+    let mut large_outputs = Vec::with_capacity(frame_count * 3);
+    let mut small_outputs = Vec::with_capacity(frame_count * 2);
+
+    for frame_index in 0..frame_count {
+        for plane_index in 0..3_usize {
+            let tag = ((frame_index * 3 + plane_index) as u8).wrapping_add(1);
+            let payload = vec![tag; large_bytes];
+            let target = client.alloc(large_bytes as u64).expect("alloc large target");
+            let output = client.alloc(large_bytes as u64).expect("alloc large output");
+
+            client.upload_into(&target, &payload).expect("upload large plane");
+            client.copy(&target, &output).expect("copy large plane");
+
+            large_expected.push(payload);
+            large_outputs.push(output);
+        }
+
+        for table_index in 0..2_usize {
+            let tag = ((frame_index * 2 + table_index) as u8).wrapping_add(0x80);
+            let payload = vec![tag; small_bytes];
+            let target = client.alloc(small_bytes as u64).expect("alloc small target");
+            let output = client.alloc(small_bytes as u64).expect("alloc small output");
+
+            let before_small = client.transfer_bytes();
+            client.upload_into(&target, &payload).expect("upload small table");
+            let after_small = client.transfer_bytes();
+            assert_eq!(
+                after_small, before_small,
+                "small 4-byte-aligned upload must consume 0 staging bytes"
+            );
+
+            client.copy(&target, &output).expect("copy small table");
+
+            small_expected.push(payload);
+            small_outputs.push(output);
+        }
+
+        client.flush().expect("flush frame uploads");
+    }
+
+    assert_eq!(
+        client.staging_waits(),
+        0,
+        "five uploads per frame across three pending frames must never stall on staging ring"
+    );
+    assert!(
+        client.transfer_bytes() < 12 * large_bytes as u64,
+        "expected only 9 large staging slots allocated, got {} bytes",
+        client.transfer_bytes()
+    );
+
+    for (output, expected) in large_outputs.iter().zip(&large_expected) {
+        let actual: Vec<u8> = client.read(output).expect("read large output");
+        assert_eq!(&actual, expected, "large output round-trip mismatch");
+    }
+
+    for (output, expected) in small_outputs.iter().zip(&small_expected) {
+        let actual: Vec<u8> = client.read(output).expect("read small output");
+        assert_eq!(&actual, expected, "small output round-trip mismatch");
+    }
+}
+
+#[test]
+fn five_large_uploads_per_frame_across_four_pending_frames_uses_expanded_ring_without_waiting() {
+    let device = test_device();
+    let client = GpuClient::open(device).expect("open gpu client");
+
+    let large_bytes = 80 * 1024_usize;
+    let frame_count = 4_usize;
+    let uploads_per_frame = 5_usize;
+
+    let mut expected_payloads = Vec::with_capacity(frame_count * uploads_per_frame);
+    let mut outputs = Vec::with_capacity(frame_count * uploads_per_frame);
+
+    for frame_index in 0..frame_count {
+        for upload_index in 0..uploads_per_frame {
+            let tag = ((frame_index * uploads_per_frame + upload_index) as u8).wrapping_add(1);
+            let payload = vec![tag; large_bytes];
+            let target = client.alloc(large_bytes as u64).expect("alloc large target");
+            let output = client.alloc(large_bytes as u64).expect("alloc large output");
+
+            client
+                .upload_into(&target, &payload)
+                .expect("upload large payload");
+            client.copy(&target, &output).expect("copy large payload");
+
+            expected_payloads.push(payload);
+            outputs.push(output);
+        }
+
+        client.flush().expect("flush frame uploads");
+    }
+
+    assert_eq!(
+        client.staging_waits(),
+        0,
+        "20 concurrent large uploads must fit inside the expanded 24-slot staging ring without waiting"
+    );
+
+    for (output, expected) in outputs.iter().zip(&expected_payloads) {
+        let actual: Vec<u8> = client.read(output).expect("read large output");
+        assert_eq!(&actual, expected, "expanded-ring round-trip mismatch");
+    }
+}
+
+#[test]
+fn sync_updates_completed_cache_and_reuses_staging_slots_lazily() {
+    let device = test_device();
+    let client = GpuClient::open(device).expect("open gpu client");
+
+    let large_bytes = 128 * 1024_usize;
+    let targets: Vec<_> = (0..3)
+        .map(|_| client.alloc(large_bytes as u64).expect("alloc target buffer"))
+        .collect();
+    let payload = vec![0x42_u8; large_bytes];
+
+    for _ in 0..10 {
+        for target in &targets {
+            client.upload_into(target, &payload).expect("upload large buffer");
+        }
+
+        client.sync().expect("sync frame");
+    }
+
+    assert_eq!(
+        client.staging_waits(),
+        0,
+        "completed slots after sync must never trigger a staging wait"
+    );
+    assert!(
+        client.transfer_bytes() < 6 * large_bytes as u64,
+        "staging slots must be reused lazily after sync rather than growing to 24 slots, got {} bytes",
+        client.transfer_bytes()
+    );
+}

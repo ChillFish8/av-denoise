@@ -742,3 +742,44 @@ fn deferred_readbacks_batch_into_single_submit_on_flush() {
     assert_eq!(read_b, words_b);
     assert_eq!(read_c, words_c);
 }
+
+#[test]
+fn upload_into_auto_routes_small_aligned_writes_and_stages_unaligned() {
+    let client = test_gpu_client();
+
+    let aligned_payload: Vec<u8> = (0..608_usize)
+        .map(|i| (i.wrapping_mul(37) & 0xff) as u8)
+        .collect();
+    let aligned_target = client.alloc(1024).expect("alloc aligned target");
+
+    client
+        .upload_into(&aligned_target, &aligned_payload)
+        .expect("upload small aligned payload");
+    assert_eq!(
+        client.transfer_bytes(),
+        0,
+        "small 4-byte-aligned upload_into must bypass the staging ring"
+    );
+
+    let aligned_readback: Vec<u8> = client.read(&aligned_target).expect("read aligned target");
+    assert_eq!(
+        &aligned_readback[..aligned_payload.len()],
+        aligned_payload.as_slice(),
+        "small aligned upload_into round-trip mismatch"
+    );
+
+    let unaligned_payload: Vec<u8> = (0..513_usize)
+        .map(|i| (i.wrapping_mul(53) & 0xff) as u8)
+        .collect();
+    let unaligned_target = client.alloc(513).expect("alloc unaligned target");
+
+    client
+        .upload_into(&unaligned_target, &unaligned_payload)
+        .expect("upload unaligned payload");
+
+    let unaligned_readback: Vec<u8> = client.read(&unaligned_target).expect("read unaligned target");
+    assert_eq!(
+        unaligned_readback, unaligned_payload,
+        "unaligned upload_into round-trip mismatch"
+    );
+}

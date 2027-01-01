@@ -3,7 +3,7 @@ use bytemuck::{Pod, Zeroable};
 use super::ring::FlowRingBuffers;
 use crate::engine::align::StorageAlign;
 use crate::gpu::shader_index::FLOW_COMPOSE_LAGS;
-use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, WORD_BYTES};
+use crate::gpu::{GpuBuffer, GpuClient, GpuError, Launch, MAX_WRITE_SMALL_BYTES, WORD_BYTES};
 #[cfg(any(test, feature = "bench-api"))]
 use crate::motion::pass::PassRingBuffers;
 use crate::motion::pass::grid::PassGrid;
@@ -114,6 +114,10 @@ impl ComposeScratch {
     pub(crate) fn new(client: &GpuClient, max_lags: usize) -> Result<Self, GpuError> {
         let cap = max_lags.max(1);
         let bytes = (cap * COMPOSE_ENTRY_WORDS) as u64 * WORD_BYTES;
+        assert!(
+            bytes <= MAX_WRITE_SMALL_BYTES as u64,
+            "compose lag table ({bytes} bytes) exceeds MAX_WRITE_SMALL_BYTES ({MAX_WRITE_SMALL_BYTES})"
+        );
         let lag_table = client.alloc(bytes)?;
 
         Ok(Self {
@@ -224,7 +228,7 @@ pub(crate) fn compose_lags(
     for entry in entries {
         entry.write_words(&mut table_words);
     }
-    client.upload_into(&scratch.lag_table, &table_words)?;
+    client.write_small(&scratch.lag_table, &table_words)?;
 
     let dummy = client.dummy_buffer();
     let offsets_buf = out_offsets.unwrap_or(dummy);

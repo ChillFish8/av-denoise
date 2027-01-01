@@ -12,7 +12,7 @@ use crate::GpuError;
 pub const RING_SLOTS: usize = 16;
 
 /// Slots in the upload staging ring.
-pub(super) const STAGING_SLOTS: usize = 12;
+pub(super) const STAGING_SLOTS: usize = 24;
 
 /// Transfers larger than this bypass the staging and readback pools.
 pub(super) const MAX_POOLED_TRANSFER_BYTES: u64 = 64 * 1024 * 1024;
@@ -71,34 +71,64 @@ impl Ring {
         }
     }
 
+    fn try_lock_slot(&self, index: usize) -> Option<MutexGuard<'_, Slot>> {
+        match self.slots[index].try_lock() {
+            Ok(slot) => Some(slot),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// Locks the first free slot, starting from the next one in turn.
     pub fn try_free_slot(&self) -> Option<MutexGuard<'_, Slot>> {
         let turn = self.next.fetch_add(1, Ordering::Relaxed);
 
         (0..STAGING_SLOTS).find_map(|offset| {
             let index = (turn + offset) % STAGING_SLOTS;
-            let attempt = self.slots[index].try_lock();
-            match attempt {
-                Ok(slot) => Some(slot),
-                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-                Err(TryLockError::WouldBlock) => None,
-            }
+            self.try_lock_slot(index)
         })
     }
 
-    /// Locks an unlocked slot whose `last_use <= completed` if available, falling back to any
-    /// free slot or the next slot in turn.
-    pub fn next_slot_preferring(&self, completed: u64) -> MutexGuard<'_, Slot> {
-        let turn = self.next.fetch_add(1, Ordering::Relaxed);
+    /// Locks the smallest already-allocated completed slot that fits `bytes`.
+    pub fn try_completed_fit_slot(&self, completed: u64, bytes: u64) -> Option<MutexGuard<'_, Slot>> {
+        let mut best: Option<(u64, MutexGuard<'_, Slot>)> = None;
 
-        let completed_slot = (0..STAGING_SLOTS).find_map(|offset| {
-            let index = (turn + offset) % STAGING_SLOTS;
-            let slot = match self.slots[index].try_lock() {
-                Ok(slot) => slot,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return None,
+        for index in 0..STAGING_SLOTS {
+            let Some(slot) = self.try_lock_slot(index) else {
+                continue;
             };
 
+            let capacity = slot.capacity();
+            if slot.memory.is_none() || slot.last_use > completed || capacity < bytes {
+                continue;
+            }
+
+            let is_smaller = best.as_ref().is_none_or(|(best_cap, _)| capacity < *best_cap);
+            if is_smaller {
+                best = Some((capacity, slot));
+            }
+        }
+
+        best.map(|(_, slot)| slot)
+    }
+
+    /// Locks an unlocked slot preferring completed best-fit reuse, lazy growth, completed
+    /// reallocation, any unlocked slot, and finally the next slot in turn.
+    pub fn next_slot_preferring(&self, completed: u64, bytes: u64) -> MutexGuard<'_, Slot> {
+        if let Some(slot) = self.try_completed_fit_slot(completed, bytes) {
+            return slot;
+        }
+
+        let unallocated = (0..STAGING_SLOTS).find_map(|index| {
+            let slot = self.try_lock_slot(index)?;
+            slot.memory.is_none().then_some(slot)
+        });
+        if let Some(slot) = unallocated {
+            return slot;
+        }
+
+        let completed_slot = (0..STAGING_SLOTS).find_map(|index| {
+            let slot = self.try_lock_slot(index)?;
             (slot.last_use <= completed).then_some(slot)
         });
         if let Some(slot) = completed_slot {
@@ -109,6 +139,7 @@ impl Ring {
             return slot;
         }
 
+        let turn = self.next.fetch_add(1, Ordering::Relaxed);
         let index = turn % STAGING_SLOTS;
         lock(&self.slots[index])
     }

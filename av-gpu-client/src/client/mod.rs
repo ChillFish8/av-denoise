@@ -970,6 +970,17 @@ impl GpuClient {
         }
     }
 
+    /// Blocking waits incurred on incomplete upload staging slots so far, which only Vulkan uses.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn staging_waits(&self) -> u64 {
+        match &*self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan(vulkan) => vulkan.staging_waits(),
+            #[cfg(feature = "metal")]
+            Backend::Metal(_) => 0,
+        }
+    }
+
     /// The Metal backend under the client, if it runs on Metal.
     #[cfg(all(any(test, feature = "test-support"), feature = "metal"))]
     pub fn metal_backend(&self) -> Option<&MetalBackend> {

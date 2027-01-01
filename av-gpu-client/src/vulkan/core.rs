@@ -39,6 +39,8 @@ pub(super) struct Core {
     pub(super) timestamps: Timestamps,
     pub(super) async_timestamps: AsyncTimestamps,
     pub(super) last_completed: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) staging_waits: AtomicU64,
     pub(super) state: Mutex<State>,
     pub(super) shared: Arc<Shared>,
 }
@@ -99,6 +101,8 @@ impl Core {
             timestamps: Timestamps::new(),
             async_timestamps: AsyncTimestamps::new(),
             last_completed: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            staging_waits: AtomicU64::new(0),
             state: Mutex::new(state),
             shared: Arc::clone(shared),
         };
@@ -182,18 +186,18 @@ impl Core {
     /// Queries the latest completed timeline value from the device and caches it.
     pub(super) fn completed(&self) -> Result<u64, GpuError> {
         let value = self.queues.completed(&self.device.device)?;
-        self.last_completed.fetch_max(value, Ordering::Relaxed);
+        self.last_completed.fetch_max(value, Ordering::Release);
         Ok(value)
     }
 
     /// Returns the most recently observed completed timeline value without a device query.
     pub(super) fn cached_completed(&self) -> u64 {
-        self.last_completed.load(Ordering::Relaxed)
+        self.last_completed.load(Ordering::Acquire)
     }
 
     /// Blocks until the GPU reaches `value`, submitting it first if it is still open.
     pub(super) fn wait_for(&self, value: u64) -> Result<(), GpuError> {
-        if value == 0 {
+        if value == 0 || value <= self.cached_completed() {
             return Ok(());
         }
 
@@ -205,7 +209,7 @@ impl Core {
         }
 
         self.queues.wait(&self.device.device, value)?;
-        self.last_completed.fetch_max(value, Ordering::Relaxed);
+        self.last_completed.fetch_max(value, Ordering::Release);
         Ok(())
     }
 

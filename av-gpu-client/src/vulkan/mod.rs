@@ -11,6 +11,8 @@ mod timestamps;
 mod transfer;
 
 use std::mem::ManuallyDrop;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ash::vk;
@@ -45,7 +47,7 @@ use self::transfer::{
     record_copy_region,
     record_host_read_barrier,
 };
-use crate::client::MAX_BINDINGS;
+use crate::client::{MAX_BINDINGS, MAX_WRITE_SMALL_BYTES};
 use crate::features::sanitize_app_name;
 use crate::shaders::KernelEntry;
 use crate::{
@@ -179,6 +181,10 @@ impl VulkanBackend {
             return Ok(());
         }
 
+        if bytes <= MAX_WRITE_SMALL_BYTES as u64 && bytes.is_multiple_of(4) {
+            return self.write_small(target, data);
+        }
+
         if bytes > MAX_POOLED_TRANSFER_BYTES {
             let mut slot = Slot::default();
             let recorded = self.record_upload(&mut slot, target, data);
@@ -186,15 +192,31 @@ impl VulkanBackend {
             return recorded;
         }
 
-        let mut slot = self
+        let mut slot = match self
             .core
             .staging
-            .next_slot_preferring(self.core.cached_completed());
+            .try_completed_fit_slot(self.core.cached_completed(), bytes)
+        {
+            Some(slot) => slot,
+            None => {
+                let refreshed = self.core.completed()?;
+                self.core.staging.next_slot_preferring(refreshed, bytes)
+            },
+        };
         self.record_upload(&mut slot, target, data)
     }
 
     fn record_upload(&self, slot: &mut Slot, target: &VulkanBuffer, data: &[u8]) -> Result<(), GpuError> {
         let bytes = data.len() as u64;
+
+        #[cfg(any(test, feature = "test-support"))]
+        if slot.last_use > 0 && slot.last_use > self.core.cached_completed() {
+            let completed = self.core.completed()?;
+            if slot.last_use > completed {
+                self.core.staging_waits.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
         self.core.prepare_slot(slot, bytes)?;
         let staged = slot.mapped_mut(data.len())?;
         staged.copy_from_slice(data);
@@ -586,7 +608,7 @@ impl VulkanBackend {
         };
 
         if value > 0 {
-            self.core.queues.wait(&self.core.device.device, value)?;
+            self.core.wait_for(value)?;
         }
 
         self.core.reclaim()
@@ -705,6 +727,12 @@ impl VulkanBackend {
     pub(crate) fn barriers_emitted(&self) -> u64 {
         let state = lock(&self.core.state);
         state.recorders.iter().map(Recorder::barriers_emitted).sum()
+    }
+
+    /// Blocking waits incurred on incomplete upload staging slots so far.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn staging_waits(&self) -> u64 {
+        self.core.staging_waits.load(Ordering::Relaxed)
     }
 }
 
