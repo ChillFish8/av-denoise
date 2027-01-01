@@ -1,5 +1,5 @@
 use super::group::{clamp_top_left, pack_pos_t};
-use super::motion_members::{MotionGrid, is_held_coordinate, nearest_block};
+use super::motion_members::{is_held_coordinate, nearest_block, MotionGrid};
 use super::search::GROUP_USES_GRID;
 use super::sliding_box_tiled::TiledBoxSearch;
 use super::{MAX_K, PATCH_SIZE, UNFILLED_DISTANCE};
@@ -20,7 +20,7 @@ fn fill_volume_grid_from_tile<
 >(
     ring: &[f32],
     search_ring: &[S::Elem],
-    cand_tile: &[S::Elem; CAND_ELEMS],
+    cand_tile: &[S::TileElem; CAND_ELEMS],
     mv_field: &[i32],
     confidence: &[f32],
     neighbour_slots: &[u32],
@@ -153,7 +153,7 @@ pub(super) fn finish_sliding_box_group_from_tile<
 >(
     ring: &[f32],
     search_ring: &[S::Elem],
-    cand_tile: &[S::Elem; CAND_ELEMS],
+    cand_tile: &[S::TileElem; CAND_ELEMS],
     mv_field: &[i32],
     confidence: &[f32],
     neighbour_slots: &[u32],

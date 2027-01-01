@@ -4,6 +4,7 @@ use super::sliding_box_tiled::{
     power_of_two_k,
     uniform_grain_offset,
     TiledBoxSearch,
+    BOX_GRAIN_TILE_WORDS,
     BOX_TILED_BATCH,
 };
 use super::{STEP, UNFILLED_DISTANCE};
@@ -21,7 +22,7 @@ pub(super) const ROW_EXCHANGE_WAVE64_SINGLE_WAVE: u32 = 2;
 /// Advances the 3-row sliding candidate window by one row and computes the 4-offset horizontal-pair SSDs.
 #[inline(always)]
 fn step_row_pair_sums<const C: u32, S: TiledBoxSearch<C>, const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
-    cand_tile: &[S::Elem; CAND_ELEMS],
+    cand_tile: &[S::TileElem; CAND_ELEMS],
     ref_cache: &S::RefCache,
     row0: &mut S::CandRow,
     row1: &mut S::CandRow,
@@ -93,9 +94,14 @@ fn publish_row_seams<const ROW_EXCHANGE: u32, const SUB_X: u32, const SUB_BUF: u
     clippy::too_many_arguments,
     reason = "every argument is a scoring input, coordinate or top-8 accumulator"
 )]
-fn score_row_batch<const ROW_EXCHANGE: u32, const SUB_X: u32, const SUB_BUF: usize>(
+fn score_row_batch<
+    const ROW_EXCHANGE: u32,
+    const SUB_X: u32,
+    const SUB_BUF: usize,
+    const GRAIN_TILE: usize,
+>(
     sub_buf: &[f32; SUB_BUF],
-    grain_autocov: &[f32],
+    grain_tile: &[f32; GRAIN_TILE],
     pair_sums: &[f32; 4],
     below_wave: &[f32; 4],
     slot_base: u32,
@@ -125,7 +131,7 @@ fn score_row_batch<const ROW_EXCHANGE: u32, const SUB_X: u32, const SUB_BUF: usi
         if dx_step < span {
             let dx = dx_step as i32 - radius_i32;
             let (col_unit, lagged) = if grain_on {
-                uniform_grain_offset(dx, dy, grain_autocov, grain_unit)
+                uniform_grain_offset(dx, dy, grain_tile, grain_unit)
             } else {
                 (0.0, 0.0)
             };
@@ -185,12 +191,14 @@ pub(super) fn sliding_box_tiled_interior_centre<
     const CAND_STRIDE: u32,
     const CAND_ELEMS: usize,
     const SUB_BUF: usize,
+    const GRAIN_TILE: usize,
     const ROW_EXCHANGE: u32,
 >(
     ring: &[f32],
     search_ring: &[S::Elem],
-    cand_tile: &mut [S::Elem; CAND_ELEMS],
+    cand_tile: &mut [S::TileElem; CAND_ELEMS],
     sub_buf: &mut [f32; SUB_BUF],
+    grain_tile: &mut [f32; GRAIN_TILE],
     grain_autocov: &[f32],
     x0: u32,
     y0: u32,
@@ -227,6 +235,23 @@ pub(super) fn sliding_box_tiled_interior_centre<
         height,
         lid,
     );
+
+    if grain_on {
+        let grain_words = BOX_GRAIN_TILE_WORDS as u32;
+        let mut grain_idx = lid;
+
+        if grain_idx < grain_words {
+            loop {
+                let sample = read_unchecked(grain_autocov, grain_idx);
+                write_unchecked(grain_tile, grain_idx, sample);
+
+                grain_idx += THREADS;
+                if grain_idx >= grain_words {
+                    break;
+                }
+            }
+        }
+    }
     sync_cube();
 
     let ref_lx = spatial_radius + tx * STEP;
@@ -281,9 +306,9 @@ pub(super) fn sliding_box_tiled_interior_centre<
                             below_wave[B as usize] = plane_shuffle_down_f32(pair_sums[B as usize], SUB_X);
                         });
 
-                        score_row_batch::<ROW_EXCHANGE, SUB_X, SUB_BUF>(
+                        score_row_batch::<ROW_EXCHANGE, SUB_X, SUB_BUF, GRAIN_TILE>(
                             sub_buf,
-                            grain_autocov,
+                            grain_tile,
                             &pair_sums,
                             &below_wave,
                             0,
@@ -365,9 +390,9 @@ pub(super) fn sliding_box_tiled_interior_centre<
                         sync_cube();
 
                         let dy0 = dy_step as i32 - radius_i32;
-                        score_row_batch::<ROW_EXCHANGE, SUB_X, SUB_BUF>(
+                        score_row_batch::<ROW_EXCHANGE, SUB_X, SUB_BUF, GRAIN_TILE>(
                             sub_buf,
-                            grain_autocov,
+                            grain_tile,
                             &pair_sums0,
                             &below_wave0,
                             slot0_base,
@@ -391,9 +416,9 @@ pub(super) fn sliding_box_tiled_interior_centre<
                         );
 
                         let dy1 = (dy_step + 1) as i32 - radius_i32;
-                        score_row_batch::<ROW_EXCHANGE, SUB_X, SUB_BUF>(
+                        score_row_batch::<ROW_EXCHANGE, SUB_X, SUB_BUF, GRAIN_TILE>(
                             sub_buf,
-                            grain_autocov,
+                            grain_tile,
                             &pair_sums1,
                             &below_wave1,
                             slot1_base,
@@ -447,9 +472,9 @@ pub(super) fn sliding_box_tiled_interior_centre<
                 sync_cube();
 
                 let dy_last = paired_end as i32 - radius_i32;
-                score_row_batch::<ROW_EXCHANGE, SUB_X, SUB_BUF>(
+                score_row_batch::<ROW_EXCHANGE, SUB_X, SUB_BUF, GRAIN_TILE>(
                     sub_buf,
-                    grain_autocov,
+                    grain_tile,
                     &pair_sums_last,
                     &below_wave_last,
                     epilogue_bank,

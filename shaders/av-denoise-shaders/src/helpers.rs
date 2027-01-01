@@ -1,7 +1,6 @@
 #![expect(dead_code, reason = "no kernel uses every helper")]
 
 use spirv_std::arch::{
-    IndexUnchecked,
     atomic_i_add,
     atomic_load,
     atomic_store,
@@ -20,6 +19,7 @@ use spirv_std::arch::{
     subgroup_shuffle_up,
     subgroup_shuffle_xor,
     subgroup_u_min,
+    IndexUnchecked,
 };
 use spirv_std::glam::UVec4;
 use spirv_std::memory::{Scope, Semantics};
@@ -355,6 +355,33 @@ pub(crate) fn half2_from_bits(bits: u32) -> Half2 {
     let lo = f16::from_bits(lo_bits);
     let hi = f16::from_bits(hi_bits);
     Half2 { lo, hi }
+}
+
+/// Reinterprets two packed `f16` lanes as a 32-bit word.
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+pub(crate) fn half2_to_bits(value: Half2) -> u32 {
+    let mut bits = 0_u32;
+    // SAFETY: `OpBitcast` reinterprets a 32-bit `v2half` (`Half2`) into a 32-bit `u32` using valid
+    // local stack pointers.
+    unsafe {
+        core::arch::asm!(
+            "%vec = OpLoad _ {value}",
+            "%bits = OpBitcast typeof*{bits} %vec",
+            "OpStore {bits} %bits",
+            value = in(reg) &value,
+            bits = in(reg) &mut bits,
+        );
+    }
+
+    bits
+}
+
+/// Reinterprets two packed `f16` lanes as a 32-bit word.
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+pub(crate) fn half2_to_bits(value: Half2) -> u32 {
+    (value.lo.to_bits() as u32) | ((value.hi.to_bits() as u32) << 16)
 }
 
 /// Packs two `f16` values into a `Half2` pair.

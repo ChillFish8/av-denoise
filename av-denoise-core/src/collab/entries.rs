@@ -16,7 +16,7 @@ use super::constants::{
     tile_width,
 };
 use crate::gpu::{GpuError, KernelEntry, shader_index};
-use crate::noise::GRAIN_LAGS;
+use crate::noise::{GRAIN_AUTOCOV_WORDS, GRAIN_LAGS};
 
 /// The size bucket a user-sized collab workgroup array takes, by the largest spatial radius it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -440,19 +440,34 @@ pub(crate) fn collab_entry_shared_bytes(key: CollabEntryKey) -> usize {
     if key.kind == CollabKind::SearchBoxWide {
         let cand_tile_bytes = (SLIDING_BOX_WIDE_CAND_PIXELS * key.channels) as usize * search_bytes;
         let sub_buf_bytes = SLIDING_BOX_WIDE_SUB_FLOATS as usize * word_bytes;
-        return cand_tile_bytes + sub_buf_bytes;
+        let grain_tile_bytes = if key.channels == 1 {
+            GRAIN_AUTOCOV_WORDS as usize * word_bytes
+        } else {
+            word_bytes
+        };
+        return cand_tile_bytes + sub_buf_bytes + grain_tile_bytes;
     }
 
     if key.kind == CollabKind::SearchBoxWideW32 {
         let cand_tile_bytes = (SLIDING_BOX_WIDE_CAND_PIXELS * key.channels) as usize * search_bytes;
         let sub_buf_bytes = SLIDING_BOX_WIDE_W32_SUB_FLOATS as usize * word_bytes;
-        return cand_tile_bytes + sub_buf_bytes;
+        let grain_tile_bytes = if key.channels == 1 {
+            GRAIN_AUTOCOV_WORDS as usize * word_bytes
+        } else {
+            word_bytes
+        };
+        return cand_tile_bytes + sub_buf_bytes + grain_tile_bytes;
     }
 
     if key.kind == CollabKind::SearchBoxWideW64 {
         let cand_tile_bytes = (SLIDING_BOX_WIDE_W64_CAND_PIXELS * key.channels) as usize * search_bytes;
         let sub_buf_bytes = SLIDING_BOX_WIDE_W64_SUB_FLOATS as usize * word_bytes;
-        return cand_tile_bytes + sub_buf_bytes;
+        let grain_tile_bytes = if key.channels == 1 {
+            GRAIN_AUTOCOV_WORDS as usize * word_bytes
+        } else {
+            word_bytes
+        };
+        return cand_tile_bytes + sub_buf_bytes + grain_tile_bytes;
     }
 
     let transpose_bytes = match key.kind {

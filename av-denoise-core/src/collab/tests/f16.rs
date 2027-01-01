@@ -223,8 +223,8 @@ fn f32_search_entries_need_no_f16() {
         }
     }
 
-    assert_eq!(f32_count, 12, "expected 12 f32 collab_search entries");
-    assert_eq!(f16_count, 13, "expected 13 f16 collab_search entries");
+    assert_eq!(f32_count, 14, "expected 14 f32 collab_search entries");
+    assert_eq!(f16_count, 17, "expected 17 f16 collab_search entries");
 }
 
 #[test]
@@ -423,5 +423,46 @@ fn f16_reference_patch_is_always_first_member_on_rust_gpu() {
         let first_pos = unpack_pos_host(group[0]);
         let first_t = unpack_t_host(group[0]);
         assert_eq!((first_pos, first_t), ((rx, ry), 0));
+    }
+}
+
+#[test]
+fn f16_sliding_box_wide_matches_f16_global_for_odd_and_even_radii_and_grain() {
+    let gpu = test_gpu_client();
+    if !gpu.properties().supports_f16 {
+        return;
+    }
+
+    let limits = av_gpu_client::tune::DeviceLimits::from_gpu_client(&gpu);
+    let mut candidates = vec![("wide", Centre::SlidingBoxWide)];
+    if av_gpu_client::tune::supports_exact_subgroup(&limits, 32) {
+        candidates.push(("wide_w32", Centre::SlidingBoxWideW32));
+    }
+    if av_gpu_client::tune::supports_exact_subgroup(&limits, 64) {
+        candidates.push(("wide_w64", Centre::SlidingBoxWideW64));
+    }
+
+    let reference = SearchVariant(CollabVariant {
+        centre: Centre::SlidingBox,
+        ..CollabVariant::BASELINE
+    });
+
+    for width in [192_u32, 213] {
+        for spatial_radius in [8_u32, 9] {
+            for grain_matching in [false, true] {
+                let case = SearchCase::synthetic(width, 128, 1, 2, spatial_radius, grain_matching);
+                let expected = run_search_f16_rust_gpu(&gpu, &case, reference);
+
+                for &(name, centre) in &candidates {
+                    let variant = SearchVariant(CollabVariant {
+                        centre,
+                        ..CollabVariant::BASELINE
+                    });
+                    let got = run_search_f16_rust_gpu(&gpu, &case, variant);
+                    let label = format!("{name}_w{width}_r{spatial_radius}_grain={grain_matching}");
+                    assert_bits_eq(&label, &expected, &got);
+                }
+            }
+        }
     }
 }

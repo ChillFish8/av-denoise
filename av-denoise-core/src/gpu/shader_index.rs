@@ -1519,7 +1519,7 @@ pub(crate) const COLLAB_GRID_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfc39406aa15d5d99,
+    source_hash: 0x48adb601c242e921,
 };
 
 #[cfg(test)]
@@ -1622,7 +1622,7 @@ pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x4f280aed2a401d14,
+    source_hash: 0xa68f05220a487358,
 };
 
 #[cfg(test)]
@@ -1799,7 +1799,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x70c2c6842f3aa0e1,
+    source_hash: 0x5ce31f29c1c62716,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F32_R9: KernelEntry = KernelEntry {
@@ -1824,7 +1824,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xfcd9ae37f7adb03b,
+    source_hash: 0xc7257a9e6eecb28f,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_C2_F16_R9: KernelEntry = KernelEntry {
@@ -1849,7 +1849,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x09c7a1f2dc95a990,
+    source_hash: 0xde2f4fb015dd288d,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_W32_C1_F16_R9: KernelEntry = KernelEntry {
@@ -1874,7 +1874,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_W32_C1_F16_R9: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0xf3809059c30addfc,
+    source_hash: 0x50aaed297d5611b0,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_W32_C1_F32_R9: KernelEntry = KernelEntry {
@@ -1899,7 +1899,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_W32_C1_F32_R9: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x2b5caba1bd98083c,
+    source_hash: 0xc5d0ddf306dfc371,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_W32_C2_F16_R9: KernelEntry = KernelEntry {
@@ -1924,7 +1924,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_W32_C2_F16_R9: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0xa259854c92bf34ce,
+    source_hash: 0x23f844e471eb76ff,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_W64_C1_F16_R9: KernelEntry = KernelEntry {
@@ -1949,7 +1949,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_W64_C1_F16_R9: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x251ce936f41237b7,
+    source_hash: 0x0bd05bfec403d156,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_W64_C1_F32_R9: KernelEntry = KernelEntry {
@@ -1974,7 +1974,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_W64_C1_F32_R9: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x6221054511e0bdae,
+    source_hash: 0xbe3f93d621048bfd,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_W64_C2_F16_R9: KernelEntry = KernelEntry {
@@ -1999,7 +1999,7 @@ pub(crate) const COLLAB_SEARCH_BOX_WIDE_W64_C2_F16_R9: KernelEntry = KernelEntry
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x7b56f4a1346abe6d,
+    source_hash: 0x61533ba1e7e0939a,
 };
 
 pub(crate) const COLLAB_SEARCH_C1_F16_R16: KernelEntry = KernelEntry {
@@ -2475,7 +2475,7 @@ pub(crate) const COLLAB_TRANSFORM_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x828187501a6b57da,
+    source_hash: 0x6780127b294c0a52,
 };
 
 #[cfg(test)]
