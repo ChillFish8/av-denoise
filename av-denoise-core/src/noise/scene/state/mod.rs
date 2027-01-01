@@ -18,6 +18,8 @@ use super::calibrate::SpatialCalibrator;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::cells::{cell_readings_len, stack_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::fit::SceneFitScratch;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::kernels::{
     CellSampling,
     CellStack,
@@ -164,6 +166,8 @@ pub(crate) struct SceneReading {
     prefetch_worker: Option<PrefetchWorker>,
     /// The fit of the next centre, started on the prefetch worker.
     prefetched: Option<PrefetchedFit>,
+    /// Reusable scratch buffers for synchronous `fit_now` fallback fits.
+    fit_scratch: [SceneFitScratch; 2],
     /// The window of the last fit and the frame sigmas it gave.
     fitted: Option<FittedCentre>,
     #[cfg(test)]
@@ -249,6 +253,7 @@ impl SceneReading {
             highest_recorded: None,
             prefetch_worker: None,
             prefetched: None,
+            fit_scratch: [SceneFitScratch::new(), SceneFitScratch::new()],
             fitted: None,
             #[cfg(test)]
             prefetch_hits: 0,

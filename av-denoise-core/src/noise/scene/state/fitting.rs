@@ -9,7 +9,7 @@ use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
 use crate::noise::scene::calibrate::{CalibrationSnapshot, estimate_r_coarse};
 use crate::noise::scene::cells::{chroma_clip_limits, clip_limits};
-use crate::noise::scene::fit::SceneFit;
+use crate::noise::scene::fit::{SceneFit, SceneFitScratch};
 use crate::noise::scene::kernels::{eb_blocks_len, run_map_eb_refine, run_map_predict_at};
 use crate::noise::scene::map::coefficient_words;
 use crate::noise::scene::prefetch::{
@@ -248,7 +248,7 @@ impl SceneReading {
     }
 
     /// Fits the window of `centre` on this thread.
-    fn fit_now(&self, centre: u64, snapshots: &[CalibrationSnapshot]) -> WindowFit {
+    fn fit_now(&mut self, centre: u64, snapshots: &[CalibrationSnapshot]) -> WindowFit {
         if self.cells.len() == 2 {
             let cuts = &self.cuts;
             let limits = self.limits;
@@ -256,10 +256,12 @@ impl SceneReading {
             let second_history = &self.cells[1];
             let first_cal = snapshots[0];
             let second_cal = snapshots[1];
+            let [scratch_first, scratch_second] = &mut self.fit_scratch;
             let (first, second) = std::thread::scope(|scope| {
-                let second_handle =
-                    scope.spawn(move || fit_channel_now(centre, second_history, cuts, limits, second_cal));
-                let first = fit_channel_now(centre, first_history, cuts, limits, first_cal);
+                let second_handle = scope.spawn(move || {
+                    fit_channel_now(centre, second_history, cuts, limits, second_cal, scratch_second)
+                });
+                let first = fit_channel_now(centre, first_history, cuts, limits, first_cal, scratch_first);
                 let second = second_handle.join().expect("chroma channel fit thread panicked");
 
                 (first, second)
@@ -281,8 +283,14 @@ impl SceneReading {
         let mut readable = false;
 
         for (channel, history) in self.cells.iter().enumerate() {
-            let (fit, sigma, persist_sigma, ch_calm, channel_readable) =
-                fit_channel_now(centre, history, &self.cuts, self.limits, snapshots[channel]);
+            let (fit, sigma, persist_sigma, ch_calm, channel_readable) = fit_channel_now(
+                centre,
+                history,
+                &self.cuts,
+                self.limits,
+                snapshots[channel],
+                &mut self.fit_scratch[0],
+            );
             fits.push(fit);
             sigmas[channel] = sigma;
             persist_sigmas[channel] = persist_sigma;
@@ -468,12 +476,20 @@ fn fit_channel_now(
     cuts: &CutHistory,
     limits: (f32, f32),
     calibration: CalibrationSnapshot,
+    fit_scratch: &mut SceneFitScratch,
 ) -> (SceneFit, f32, f32, f32, bool) {
     let samples = window_samples(centre, history, cuts, NOISE_WINDOW_RADIUS);
     let centre_samples = history.sampled_arc(centre).expect("the centre is recorded");
     let centre_readings = history.readings(centre).expect("the centre is recorded");
 
-    fit_channel_window(&samples, &centre_samples, centre_readings, limits, calibration)
+    fit_channel_window(
+        &samples,
+        &centre_samples,
+        centre_readings,
+        limits,
+        calibration,
+        fit_scratch,
+    )
 }
 
 /// The clip limits of `shape`, using chroma limits for 2-channel readings.

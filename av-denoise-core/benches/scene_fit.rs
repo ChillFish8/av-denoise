@@ -11,7 +11,14 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use av_denoise_core::bench_api::scene_fit::{CellSample, FRAME_SAMPLE_CELLS, NOISE_WINDOW_LEN, fit_scene};
+use av_denoise_core::bench_api::scene_fit::{
+    CellSample,
+    FRAME_SAMPLE_CELLS,
+    NOISE_WINDOW_LEN,
+    SceneFitScratch,
+    fit_scene,
+    fit_scene_reused,
+};
 use clap::Parser;
 
 /// The 10-bit TV clip limits in 8-bit codes.
@@ -116,6 +123,32 @@ fn main() {
 
     println!(
         "scene_fit/{cells}_cells  {} iters  median {median:.2?}  min {fastest:.2?}  max {slowest:.2?}",
+        iterations
+    );
+
+    let mut scratch = SceneFitScratch::new();
+    for _ in 0..WARMUP {
+        let fitted = fit_scene_reused(&samples, LIMITS, &mut scratch);
+        black_box(fitted);
+    }
+
+    let mut reused_times: Vec<Duration> = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let start = Instant::now();
+        let fitted = fit_scene_reused(&samples, LIMITS, &mut scratch);
+        let elapsed = start.elapsed();
+
+        black_box(fitted);
+        reused_times.push(elapsed);
+    }
+
+    reused_times.sort_unstable();
+    let reused_median = reused_times[reused_times.len() / 2];
+    let reused_fastest = reused_times[0];
+    let reused_slowest = reused_times[reused_times.len() - 1];
+
+    println!(
+        "scene_fit/{cells}_cells/reused  {} iters  median {reused_median:.2?}  min {reused_fastest:.2?}  max {reused_slowest:.2?}",
         iterations
     );
 }

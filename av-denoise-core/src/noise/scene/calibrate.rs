@@ -161,35 +161,8 @@ pub(crate) fn temporal_dc_boost(r_coarse: f64, sigma_t_raw: f64, sigma_s_raw: Op
     1.0 + weight * (base_boost - 1.0)
 }
 
-/// Returns whether unclipped spatial DCT energies look like plausible physical film grain rather
-/// than clean rich texture or 8-bit quantization noise.
-pub(crate) fn spatial_grain_plausible(samples: &[CellSample], limits: (f32, f32)) -> bool {
-    let (low, high) = limits;
-    let mut mid_keys: Vec<u32> = Vec::new();
-    let mut fine_keys: Vec<u32> = Vec::new();
-
-    for sample in samples {
-        let inside = sample.luma_min > low && sample.luma_max < high;
-        if !inside {
-            continue;
-        }
-
-        if sample.spatial_mid.is_finite()
-            && sample.spatial_fine.is_finite()
-            && sample.spatial_mid >= 0.0
-            && sample.spatial_fine >= 0.0
-        {
-            mid_keys.push(f32_total_key(sample.spatial_mid));
-            fine_keys.push(f32_total_key(sample.spatial_fine));
-        }
-    }
-
-    if fine_keys.is_empty() {
-        return false;
-    }
-
-    let q_mid = quantile_u32_in_place(&mut mid_keys, LOWER_ENVELOPE_Q);
-    let q_fine = quantile_u32_in_place(&mut fine_keys, LOWER_ENVELOPE_Q);
+/// Evaluates spatial grain plausibility from precomputed lower-envelope mid and fine quantiles.
+pub(super) fn spatial_plausible_from_quantiles(q_mid: f64, q_fine: f64) -> bool {
     if !q_fine.is_finite() || q_fine <= 0.0 || !q_mid.is_finite() {
         return false;
     }
@@ -200,39 +173,14 @@ pub(crate) fn spatial_grain_plausible(samples: &[CellSample], limits: (f32, f32)
     sigma_fine_est >= CLEAN_SPATIAL_FINE_FLOOR && (q_mid / q_fine) <= MAX_SPATIAL_GRAIN_R_COARSE
 }
 
-/// Estimates the normalised (`0..1`) spatial grain standard deviation from unclipped cell
-/// energies when [spatial_grain_plausible] holds, or `0.0` otherwise.
-///
-/// Used as a CPU-only floor on the `sigma_hint` passed to `grain_project` and
-/// `grain_spatial_measure` so strongly temporally correlated grain (where temporal `sigma_t`
-/// under-reports the spatial residual left in the denoised frame) still passes strict `noise_ok`
-/// without loosening the gate on textured fresh-grain scenes.
-pub(crate) fn spatial_grain_sigma_hint(samples: &[CellSample], limits: (f32, f32)) -> f32 {
-    if !spatial_grain_plausible(samples, limits) {
+/// Evaluates the normalised (`0..1`) spatial grain standard deviation hint from precomputed
+/// lower-envelope quantiles and spectral slope `r_coarse`.
+pub(super) fn spatial_hint_from_quantiles(q_mid: f64, q_fine: f64, q_sp: f64, r_coarse: f64) -> f32 {
+    if !spatial_plausible_from_quantiles(q_mid, q_fine) {
         return 0.0;
     }
 
-    let (low, high) = limits;
-    let mut sp_keys: Vec<u32> = Vec::new();
-    for sample in samples {
-        let inside = sample.luma_min > low && sample.luma_max < high;
-        if !inside {
-            continue;
-        }
-
-        let sp_energy = spatial_energy(sample);
-        if sp_energy > SPATIAL_ENERGY_FLOOR {
-            sp_keys.push(f32_total_key(sp_energy as f32));
-        }
-    }
-
-    if sp_keys.is_empty() {
-        return 0.0;
-    }
-
-    let r_coarse = estimate_r_coarse(samples, limits);
     let sp_factor = chi2_quantile_factor(spatial_dof(r_coarse), LOWER_ENVELOPE_Q);
-    let q_sp = quantile_u32_in_place(&mut sp_keys, LOWER_ENVELOPE_Q);
     let sigma_codes = cold_start_alpha(r_coarse) * (q_sp / sp_factor).max(0.0).sqrt();
     let sigma_norm = (sigma_codes / 255.0) as f32;
     if sigma_norm.is_finite() && sigma_norm > 0.0 {
@@ -240,6 +188,18 @@ pub(crate) fn spatial_grain_sigma_hint(samples: &[CellSample], limits: (f32, f32
     } else {
         0.0
     }
+}
+
+/// Evaluates spectral coarseness `r_coarse` from precomputed lower-envelope mid and fine quantiles.
+pub(super) fn r_coarse_from_quantiles(q_mid: f64, q_fine: f64) -> f64 {
+    if !q_mid.is_finite() || !q_fine.is_finite() || q_fine <= 0.0 {
+        return 1.0;
+    }
+
+    let mid_mean_est = q_mid / chi2_quantile_factor(MID_BAND_COEFFS, LOWER_ENVELOPE_Q);
+    let fine_mean_est = q_fine / chi2_quantile_factor(FINE_BAND_COEFFS, LOWER_ENVELOPE_Q);
+
+    (mid_mean_est / fine_mean_est).clamp(0.25, 25.0)
 }
 
 /// C1-continuous log-space soft minimum between positive `temporal` and `spatial_guard`.
@@ -294,14 +254,8 @@ pub(crate) fn estimate_r_coarse(samples: &[CellSample], limits: (f32, f32)) -> f
 
     let q_mid = quantile_u32_in_place(&mut mid_keys, LOWER_ENVELOPE_Q);
     let q_fine = quantile_u32_in_place(&mut fine_keys, LOWER_ENVELOPE_Q);
-    if !q_mid.is_finite() || !q_fine.is_finite() || q_fine <= 0.0 {
-        return 1.0;
-    }
 
-    let mid_mean_est = q_mid / chi2_quantile_factor(MID_BAND_COEFFS, LOWER_ENVELOPE_Q);
-    let fine_mean_est = q_fine / chi2_quantile_factor(FINE_BAND_COEFFS, LOWER_ENVELOPE_Q);
-
-    (mid_mean_est / fine_mean_est).clamp(0.25, 25.0)
+    r_coarse_from_quantiles(q_mid, q_fine)
 }
 
 /// Computes a frame's calm weight in `0.0..=1.0` from valid temporal coverage and median motion.
@@ -580,4 +534,84 @@ impl SceneCalmTracker {
         let mut values: Vec<f64> = self.sigmas.iter().copied().collect();
         Some(median_f64(&mut values))
     }
+}
+
+/// Returns whether unclipped spatial DCT energies look like plausible physical film grain rather
+/// than clean rich texture or 8-bit quantization noise.
+#[cfg(test)]
+pub(crate) fn spatial_grain_plausible(samples: &[CellSample], limits: (f32, f32)) -> bool {
+    let (low, high) = limits;
+    let mut mid_keys: Vec<u32> = Vec::new();
+    let mut fine_keys: Vec<u32> = Vec::new();
+
+    for sample in samples {
+        let inside = sample.luma_min > low && sample.luma_max < high;
+        if !inside {
+            continue;
+        }
+
+        if sample.spatial_mid.is_finite()
+            && sample.spatial_fine.is_finite()
+            && sample.spatial_mid >= 0.0
+            && sample.spatial_fine >= 0.0
+        {
+            mid_keys.push(f32_total_key(sample.spatial_mid));
+            fine_keys.push(f32_total_key(sample.spatial_fine));
+        }
+    }
+
+    if fine_keys.is_empty() {
+        return false;
+    }
+
+    let q_mid = quantile_u32_in_place(&mut mid_keys, LOWER_ENVELOPE_Q);
+    let q_fine = quantile_u32_in_place(&mut fine_keys, LOWER_ENVELOPE_Q);
+
+    spatial_plausible_from_quantiles(q_mid, q_fine)
+}
+
+/// Estimates the normalised (`0..1`) spatial grain standard deviation from unclipped cell
+/// energies when [spatial_grain_plausible] holds, or `0.0` otherwise.
+#[cfg(test)]
+pub(crate) fn spatial_grain_sigma_hint(samples: &[CellSample], limits: (f32, f32)) -> f32 {
+    let (low, high) = limits;
+    let mut plausible_mid_keys: Vec<u32> = Vec::new();
+    let mut plausible_fine_keys: Vec<u32> = Vec::new();
+    let mut sp_keys: Vec<u32> = Vec::new();
+
+    for sample in samples {
+        let inside = sample.luma_min > low && sample.luma_max < high;
+        if !inside {
+            continue;
+        }
+
+        if sample.spatial_mid.is_finite()
+            && sample.spatial_fine.is_finite()
+            && sample.spatial_mid >= 0.0
+            && sample.spatial_fine >= 0.0
+        {
+            plausible_mid_keys.push(f32_total_key(sample.spatial_mid));
+            plausible_fine_keys.push(f32_total_key(sample.spatial_fine));
+        }
+
+        let sp_energy = spatial_energy(sample);
+        if sp_energy > SPATIAL_ENERGY_FLOOR {
+            sp_keys.push(f32_total_key(sp_energy as f32));
+        }
+    }
+
+    if plausible_fine_keys.is_empty() || sp_keys.is_empty() {
+        return 0.0;
+    }
+
+    let q_mid = quantile_u32_in_place(&mut plausible_mid_keys, LOWER_ENVELOPE_Q);
+    let q_fine = quantile_u32_in_place(&mut plausible_fine_keys, LOWER_ENVELOPE_Q);
+    if !spatial_plausible_from_quantiles(q_mid, q_fine) {
+        return 0.0;
+    }
+
+    let r_coarse = estimate_r_coarse(samples, limits);
+    let q_sp = quantile_u32_in_place(&mut sp_keys, LOWER_ENVELOPE_Q);
+
+    spatial_hint_from_quantiles(q_mid, q_fine, q_sp, r_coarse)
 }

@@ -4,17 +4,18 @@ use super::calibrate::{
     CalibrationSnapshot,
     GAMMA_TOL,
     SPATIAL_ENERGY_FLOOR,
-    estimate_r_coarse,
+    r_coarse_from_quantiles,
     softmin_log,
     spatial_dof,
     spatial_energy,
-    spatial_grain_plausible,
+    spatial_hint_from_quantiles,
+    spatial_plausible_from_quantiles,
     temporal_dc_boost,
 };
 #[cfg(any(test, feature = "bench-api"))]
-use super::calibrate::{cold_start_alpha, frame_calm_weight};
+use super::calibrate::{cold_start_alpha, estimate_r_coarse, frame_calm_weight};
 use super::constants::LUMA_PARAMS;
-use super::fit_chroma::fit_chroma_stage;
+use super::fit_chroma::{CHROMA_BINS, ChromaBinAccum, fit_chroma_stage};
 use super::fit_math::{
     BIC_TUKEY_CUTOFF,
     IrlsMode,
@@ -269,6 +270,78 @@ struct LumaBinAccum {
     luma_count: usize,
 }
 
+impl LumaBinAccum {
+    fn clear(&mut self) {
+        self.level_keys.clear();
+        self.pos_level_keys.clear();
+        self.pos_looks_keys.clear();
+        self.spatial_keys.clear();
+        self.luma_sum = 0.0;
+        self.luma_count = 0;
+    }
+}
+
+/// Reusable scratch buffers for [fit_scene_with_hint], retaining vector capacity across fits.
+pub struct SceneFitScratch {
+    bins: [LumaBinAccum; LUMA_BINS],
+    chroma_bins: [ChromaBinAccum; CHROMA_BINS],
+    all_usable_levels: Vec<u32>,
+    all_pos_levels: Vec<u32>,
+    all_pos_looks: Vec<u32>,
+    all_usable_spatial: Vec<u32>,
+    all_finite_levels: Vec<u32>,
+    coarse_mid_keys: Vec<u32>,
+    coarse_fine_keys: Vec<u32>,
+    subfloor_mid_keys: Vec<u32>,
+    subfloor_fine_keys: Vec<u32>,
+    plausible_mid_keys: Vec<u32>,
+    plausible_fine_keys: Vec<u32>,
+}
+
+impl SceneFitScratch {
+    pub fn new() -> Self {
+        Self {
+            bins: std::array::from_fn(|_| LumaBinAccum::default()),
+            chroma_bins: std::array::from_fn(|_| ChromaBinAccum::default()),
+            all_usable_levels: Vec::new(),
+            all_pos_levels: Vec::new(),
+            all_pos_looks: Vec::new(),
+            all_usable_spatial: Vec::new(),
+            all_finite_levels: Vec::new(),
+            coarse_mid_keys: Vec::new(),
+            coarse_fine_keys: Vec::new(),
+            subfloor_mid_keys: Vec::new(),
+            subfloor_fine_keys: Vec::new(),
+            plausible_mid_keys: Vec::new(),
+            plausible_fine_keys: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        for bin in &mut self.bins {
+            bin.clear();
+        }
+
+        self.all_usable_levels.clear();
+        self.all_pos_levels.clear();
+        self.all_pos_looks.clear();
+        self.all_usable_spatial.clear();
+        self.all_finite_levels.clear();
+        self.coarse_mid_keys.clear();
+        self.coarse_fine_keys.clear();
+        self.subfloor_mid_keys.clear();
+        self.subfloor_fine_keys.clear();
+        self.plausible_mid_keys.clear();
+        self.plausible_fine_keys.clear();
+    }
+}
+
+impl Default for SceneFitScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Fits a scene's grain standard deviation to the cells of its window using analytical cold-start
 /// calibration.
 #[cfg(any(test, feature = "bench-api"))]
@@ -281,6 +354,21 @@ pub fn fit_scene(samples: &[CellSample], limits: (f32, f32)) -> SceneFit {
     let calm_weight = frame_calm_weight(samples, limits);
 
     fit_scene_calibrated(samples, limits, cal, calm_weight)
+}
+
+/// Fits a scene's grain standard deviation and spatial hint while reusing `scratch` across calls.
+#[cfg(any(test, feature = "bench-api"))]
+pub fn fit_scene_reused(
+    samples: &[CellSample],
+    limits: (f32, f32),
+    scratch: &mut SceneFitScratch,
+) -> (SceneFit, f32) {
+    let cal = CalibrationSnapshot {
+        alpha_spatial: 1.0,
+        scene_calm_sigma: None,
+    };
+
+    fit_scene_with_hint(samples, limits, cal, 0.85, scratch)
 }
 
 /// Computes a bin or frame temporal sigma, returning `Some(0.0)` when the median temporal level
@@ -354,33 +442,121 @@ fn calm_clamp_scale(sigma_raw: f64, calm_weight: f32, baseline: Option<f64>) -> 
 
 /// Fits a scene's grain standard deviation using lower-envelope luma-binned quantiles,
 /// dual-domain calibrated spatial `softmin` guarding, and the intra-scene calm baseline clamp.
+#[cfg(any(test, feature = "bench-api"))]
 pub(crate) fn fit_scene_calibrated(
     samples: &[CellSample],
     limits: (f32, f32),
     cal: CalibrationSnapshot,
     calm_weight: f32,
 ) -> SceneFit {
-    let (low, high) = limits;
-    let r_coarse = estimate_r_coarse(samples, limits);
-    let sp_factor = chi2_quantile_factor(spatial_dof(r_coarse), LOWER_ENVELOPE_Q);
+    let mut scratch = SceneFitScratch::new();
+    fit_scene_core(samples, limits, cal, calm_weight, &mut scratch, false).0
+}
 
-    let mut bins: [LumaBinAccum; LUMA_BINS] = std::array::from_fn(|_| LumaBinAccum::default());
-    let mut all_usable_levels: Vec<u32> = Vec::new();
-    let mut all_pos_levels: Vec<u32> = Vec::new();
-    let mut all_pos_looks: Vec<u32> = Vec::new();
-    let mut all_usable_spatial: Vec<u32> = Vec::new();
-    let mut all_finite_levels: Vec<u32> = Vec::new();
+/// Fits a scene's grain standard deviation and computes its spatial grain sigma hint in a single
+/// pass over `samples`, reusing allocated buffers in `scratch`.
+pub(super) fn fit_scene_with_hint(
+    samples: &[CellSample],
+    limits: (f32, f32),
+    cal: CalibrationSnapshot,
+    calm_weight: f32,
+    scratch: &mut SceneFitScratch,
+) -> (SceneFit, f32) {
+    fit_scene_core(samples, limits, cal, calm_weight, scratch, true)
+}
+
+/// Computes `(r_coarse, plausible, q_plausible_mid, q_plausible_fine)` from the partitioned
+/// `coarse_*_keys` and `subfloor_*_keys` without duplicating selection on the common path where
+/// `subfloor_*_keys` is empty.
+fn resolve_spatial_quantiles(scratch: &mut SceneFitScratch, need_plausible: bool) -> (f64, bool, f64, f64) {
+    let has_subfloor = !scratch.subfloor_fine_keys.is_empty();
+    let (plausible, q_plausible_mid, q_plausible_fine) = if !need_plausible {
+        (false, 0.0, 0.0)
+    } else if has_subfloor {
+        // Copy coarse keys before `quantile_u32_in_place` compacts `coarse_*_keys` in place.
+        scratch
+            .plausible_mid_keys
+            .extend_from_slice(&scratch.coarse_mid_keys);
+        scratch
+            .plausible_mid_keys
+            .extend_from_slice(&scratch.subfloor_mid_keys);
+        scratch
+            .plausible_fine_keys
+            .extend_from_slice(&scratch.coarse_fine_keys);
+        scratch
+            .plausible_fine_keys
+            .extend_from_slice(&scratch.subfloor_fine_keys);
+        let q_mid = quantile_u32_in_place(&mut scratch.plausible_mid_keys, LOWER_ENVELOPE_Q);
+        let q_fine = quantile_u32_in_place(&mut scratch.plausible_fine_keys, LOWER_ENVELOPE_Q);
+        (spatial_plausible_from_quantiles(q_mid, q_fine), q_mid, q_fine)
+    } else if scratch.coarse_fine_keys.is_empty() {
+        (false, 0.0, 0.0)
+    } else {
+        let q_mid = quantile_u32_in_place(&mut scratch.coarse_mid_keys, LOWER_ENVELOPE_Q);
+        let q_fine = quantile_u32_in_place(&mut scratch.coarse_fine_keys, LOWER_ENVELOPE_Q);
+        let r_coarse = if scratch.coarse_mid_keys.len() < MIN_BIN_CELLS {
+            1.0
+        } else {
+            r_coarse_from_quantiles(q_mid, q_fine)
+        };
+        return (
+            r_coarse,
+            spatial_plausible_from_quantiles(q_mid, q_fine),
+            q_mid,
+            q_fine,
+        );
+    };
+
+    let r_coarse = if scratch.coarse_mid_keys.len() < MIN_BIN_CELLS {
+        1.0
+    } else {
+        let q_coarse_mid = quantile_u32_in_place(&mut scratch.coarse_mid_keys, LOWER_ENVELOPE_Q);
+        let q_coarse_fine = quantile_u32_in_place(&mut scratch.coarse_fine_keys, LOWER_ENVELOPE_Q);
+        r_coarse_from_quantiles(q_coarse_mid, q_coarse_fine)
+    };
+
+    (r_coarse, plausible, q_plausible_mid, q_plausible_fine)
+}
+
+fn fit_scene_core(
+    samples: &[CellSample],
+    limits: (f32, f32),
+    cal: CalibrationSnapshot,
+    calm_weight: f32,
+    scratch: &mut SceneFitScratch,
+    compute_hint: bool,
+) -> (SceneFit, f32) {
+    scratch.clear();
+    let (low, high) = limits;
+    let mut any_finite = false;
     let mut any_unclipped_finite = false;
+    let mut usable_temporal = 0usize;
 
     for sample in samples {
         let level_finite = sample.level.is_finite();
-        if level_finite {
-            all_finite_levels.push(f32_total_key(sample.level));
-        }
+        any_finite |= level_finite;
 
         let inside = sample.luma_min > low && sample.luma_max < high;
         if !inside {
             continue;
+        }
+
+        if sample.spatial_mid.is_finite()
+            && sample.spatial_fine.is_finite()
+            && sample.spatial_mid >= 0.0
+            && sample.spatial_fine >= 0.0
+        {
+            let mid_key = f32_total_key(sample.spatial_mid);
+            let fine_key = f32_total_key(sample.spatial_fine);
+            if f64::from(sample.spatial_mid) > SPATIAL_ENERGY_FLOOR
+                && f64::from(sample.spatial_fine) > SPATIAL_ENERGY_FLOOR
+            {
+                scratch.coarse_mid_keys.push(mid_key);
+                scratch.coarse_fine_keys.push(fine_key);
+            } else {
+                scratch.subfloor_mid_keys.push(mid_key);
+                scratch.subfloor_fine_keys.push(fine_key);
+            }
         }
 
         let sp_energy = spatial_energy(sample);
@@ -395,48 +571,66 @@ pub(crate) fn fit_scene_calibrated(
         }
 
         let bin_idx = luma_bin_index(sample.luma);
-        bins[bin_idx].luma_sum += f64::from(sample.luma);
-        bins[bin_idx].luma_count += 1;
+        scratch.bins[bin_idx].luma_sum += f64::from(sample.luma);
+        scratch.bins[bin_idx].luma_count += 1;
 
         if has_temporal {
+            usable_temporal += 1;
             let level_key = f32_total_key(sample.level);
-            bins[bin_idx].level_keys.push(level_key);
-            all_usable_levels.push(level_key);
+            scratch.bins[bin_idx].level_keys.push(level_key);
             if f64::from(sample.level) > CONFIRMED_ZERO_LEVEL {
                 let looks_key = f32_total_key(sample.looks);
-                bins[bin_idx].pos_level_keys.push(level_key);
-                bins[bin_idx].pos_looks_keys.push(looks_key);
-                all_pos_levels.push(level_key);
-                all_pos_looks.push(looks_key);
+                scratch.bins[bin_idx].pos_level_keys.push(level_key);
+                scratch.bins[bin_idx].pos_looks_keys.push(looks_key);
             }
         }
 
         if has_spatial {
             let sp_key = f32_total_key(sp_energy as f32);
-            bins[bin_idx].spatial_keys.push(sp_key);
-            all_usable_spatial.push(sp_key);
+            scratch.bins[bin_idx].spatial_keys.push(sp_key);
+            scratch.all_usable_spatial.push(sp_key);
         }
     }
 
-    let usable_temporal = all_usable_levels.len();
-    let usable_spatial = all_usable_spatial.len();
+    let need_plausible = compute_hint || (usable_temporal == 0 && cal.scene_calm_sigma.is_none());
+    let (r_coarse, plausible, q_plausible_mid, q_plausible_fine) =
+        resolve_spatial_quantiles(scratch, need_plausible);
+
+    let (spatial_hint, cached_q_sp) = if compute_hint && plausible && !scratch.all_usable_spatial.is_empty() {
+        let q_sp = quantile_u32_in_place(&mut scratch.all_usable_spatial, LOWER_ENVELOPE_Q);
+        let hint = spatial_hint_from_quantiles(q_plausible_mid, q_plausible_fine, q_sp, r_coarse);
+        (hint, Some(q_sp))
+    } else {
+        (0.0, None)
+    };
+
+    let sp_factor = chi2_quantile_factor(spatial_dof(r_coarse), LOWER_ENVELOPE_Q);
+    let usable_spatial = scratch.all_usable_spatial.len();
     if usable_temporal == 0 && usable_spatial == 0 {
-        if all_finite_levels.is_empty() || any_unclipped_finite {
-            return SceneFit::flat(0.0);
+        if !any_finite || any_unclipped_finite {
+            return (SceneFit::flat(0.0), spatial_hint);
         }
 
-        let median_level = quantile_u32_in_place(&mut all_finite_levels, 0.5);
+        for sample in samples {
+            if sample.level.is_finite() {
+                scratch.all_finite_levels.push(f32_total_key(sample.level));
+            }
+        }
+        let median_level = quantile_u32_in_place(&mut scratch.all_finite_levels, 0.5);
         let sigma = (median_level.max(0.0).sqrt() as f32).min(MAX_SIGMA_CODES);
-        return SceneFit::flat(sigma);
+        return (SceneFit::flat(sigma), spatial_hint);
     }
 
-    if usable_temporal == 0 && cal.scene_calm_sigma.is_none() && !spatial_grain_plausible(samples, limits) {
-        return SceneFit::flat(0.0);
+    if usable_temporal == 0 && cal.scene_calm_sigma.is_none() && !plausible {
+        return (SceneFit::flat(0.0), spatial_hint);
     }
 
     if usable_temporal < MIN_BIN_CELLS && usable_spatial < MIN_BIN_CELLS {
         let sigma_raw = if usable_temporal > 0 {
-            let med = quantile_u32_in_place(&mut all_usable_levels, 0.5);
+            for bin in &scratch.bins {
+                scratch.all_usable_levels.extend_from_slice(&bin.level_keys);
+            }
+            let med = quantile_u32_in_place(&mut scratch.all_usable_levels, 0.5);
             if med <= CONFIRMED_ZERO_LEVEL {
                 0.0
             } else {
@@ -444,17 +638,17 @@ pub(crate) fn fit_scene_calibrated(
             }
         } else {
             cal.alpha_spatial
-                * quantile_u32_in_place(&mut all_usable_spatial, 0.5)
+                * quantile_u32_in_place(&mut scratch.all_usable_spatial, 0.5)
                     .max(0.0)
                     .sqrt()
         };
         let scale = calm_clamp_scale(sigma_raw, calm_weight, cal.scene_calm_sigma);
         let sigma = ((sigma_raw * scale) as f32).min(MAX_SIGMA_CODES);
-        return SceneFit::flat(sigma);
+        return (SceneFit::flat(sigma), spatial_hint);
     }
 
     let mut raw_points: Vec<(f64, f64, usize)> = Vec::with_capacity(LUMA_BINS);
-    for bin in &mut bins {
+    for bin in &mut scratch.bins {
         let t_count = bin.level_keys.len();
         let s_count = bin.spatial_keys.len();
         let sigma_s = if s_count >= MIN_BIN_CELLS {
@@ -496,7 +690,7 @@ pub(crate) fn fit_scene_calibrated(
         .map(|(_, _, count)| *count)
         .sum();
     if !raw_points.is_empty() && zero_bin_cells * 2 >= total_bin_cells {
-        return SceneFit::flat(0.0);
+        return (SceneFit::flat(0.0), spatial_hint);
     }
 
     let points: Vec<LumaBinPoint> = raw_points
@@ -525,15 +719,29 @@ pub(crate) fn fit_scene_calibrated(
 
     if points.len() < MIN_POPULATED_LUMA_BINS || luma_span < MIN_LUMA_SPAN {
         let sigma_s = if usable_spatial >= MIN_BIN_CELLS {
-            let quantile = quantile_u32_in_place(&mut all_usable_spatial, LOWER_ENVELOPE_Q);
+            let quantile = cached_q_sp
+                .unwrap_or_else(|| quantile_u32_in_place(&mut scratch.all_usable_spatial, LOWER_ENVELOPE_Q));
             Some((quantile / sp_factor).max(0.0).sqrt())
         } else {
             None
         };
+        if usable_temporal >= MIN_BIN_CELLS {
+            for sample in samples {
+                let inside = sample.luma_min > low && sample.luma_max < high;
+                if inside && sample.level.is_finite() && sample.level >= 0.0 {
+                    let level_key = f32_total_key(sample.level);
+                    scratch.all_usable_levels.push(level_key);
+                    if f64::from(sample.level) > CONFIRMED_ZERO_LEVEL {
+                        scratch.all_pos_levels.push(level_key);
+                        scratch.all_pos_looks.push(f32_total_key(sample.looks));
+                    }
+                }
+            }
+        }
         let sigma_t_raw = bin_temporal_sigma(
-            &mut all_usable_levels,
-            &mut all_pos_levels,
-            &mut all_pos_looks,
+            &mut scratch.all_usable_levels,
+            &mut scratch.all_pos_levels,
+            &mut scratch.all_pos_looks,
             r_coarse,
             0.0,
         );
@@ -547,7 +755,7 @@ pub(crate) fn fit_scene_calibrated(
         let sigma_raw = combine_bin_sigmas(sigma_t, sigma_s, cal.alpha_spatial).unwrap_or(0.0);
         let scale = calm_clamp_scale(sigma_raw, calm_weight, cal.scene_calm_sigma);
         let sigma = ((sigma_raw * scale) as f32).min(MAX_SIGMA_CODES);
-        return SceneFit::flat(sigma);
+        return (SceneFit::flat(sigma), spatial_hint);
     }
 
     let (luma_on, luma_beta, flat_eta, min_y, max_y) = fit_luma_curve(&points);
@@ -594,6 +802,7 @@ pub(crate) fn fit_scene_calibrated(
             r_coarse,
             sp_factor,
             cal.alpha_spatial,
+            &mut scratch.chroma_bins,
         )
     } else {
         None
@@ -638,13 +847,15 @@ pub(crate) fn fit_scene_calibrated(
         None
     };
 
-    SceneFit {
+    let fit = SceneFit {
         groups,
         beta,
         flat_sigma: None,
         max_sigma: Some(max_sigma),
         luma_curve_sigmas_codes,
-    }
+    };
+
+    (fit, spatial_hint)
 }
 
 pub(super) fn luma_bin_index(luma: f32) -> usize {

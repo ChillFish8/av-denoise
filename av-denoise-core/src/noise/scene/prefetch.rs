@@ -3,14 +3,8 @@ use std::thread::JoinHandle;
 #[cfg(test)]
 use std::thread::ThreadId;
 
-use super::calibrate::{
-    CalibrationSnapshot,
-    SPATIAL_ENERGY_FLOOR,
-    frame_calm_weight,
-    spatial_energy,
-    spatial_grain_sigma_hint,
-};
-use super::fit::{CellSample, SceneFit, fit_scene_calibrated};
+use super::calibrate::{CalibrationSnapshot, SPATIAL_ENERGY_FLOOR, frame_calm_weight, spatial_energy};
+use super::fit::{CellSample, SceneFit, SceneFitScratch, fit_scene_with_hint};
 use super::map::frame_sigma;
 
 /// Inputs for fitting one channel of a prefetched window.
@@ -68,8 +62,10 @@ impl PrefetchWorker {
             .name("scene-prefetch".to_string())
             .spawn(move || {
                 let mut scratch_samples: [Vec<CellSample>; 2] = [Vec::new(), Vec::new()];
+                let mut fit_scratches: [SceneFitScratch; 2] =
+                    [SceneFitScratch::new(), SceneFitScratch::new()];
                 while let Ok(job) = job_rx.recv() {
-                    let fitted = run_prefetch_job(&job, &mut scratch_samples);
+                    let fitted = run_prefetch_job(&job, &mut scratch_samples, &mut fit_scratches);
                     if result_tx.send(fitted).is_err() {
                         break;
                     }
@@ -111,14 +107,20 @@ impl Drop for PrefetchWorker {
     }
 }
 
-fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut [Vec<CellSample>; 2]) -> WindowFit {
+fn run_prefetch_job(
+    job: &PrefetchJob,
+    scratch_samples: &mut [Vec<CellSample>; 2],
+    fit_scratches: &mut [SceneFitScratch; 2],
+) -> WindowFit {
     if job.channels.len() == 2 {
         let [scratch_first, scratch_second] = scratch_samples;
+        let [fit_first, fit_second] = fit_scratches;
         let (first, second) = std::thread::scope(|scope| {
             let second_job = &job.channels[1];
             let limits = job.limits;
-            let second_handle = scope.spawn(move || fit_prefetch_channel(second_job, scratch_second, limits));
-            let first = fit_prefetch_channel(&job.channels[0], scratch_first, limits);
+            let second_handle =
+                scope.spawn(move || fit_prefetch_channel(second_job, scratch_second, fit_second, limits));
+            let first = fit_prefetch_channel(&job.channels[0], scratch_first, fit_first, limits);
             let second = second_handle.join().expect("chroma prefetch fit thread panicked");
 
             (first, second)
@@ -140,8 +142,12 @@ fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut [Vec<CellSample>; 2
     let mut readable = false;
 
     for (channel, channel_job) in job.channels.iter().enumerate() {
-        let (fit, sigma, persist_sigma, ch_calm, channel_readable) =
-            fit_prefetch_channel(channel_job, &mut scratch_samples[0], job.limits);
+        let (fit, sigma, persist_sigma, ch_calm, channel_readable) = fit_prefetch_channel(
+            channel_job,
+            &mut scratch_samples[0],
+            &mut fit_scratches[0],
+            job.limits,
+        );
         fits.push(fit);
         sigmas[channel] = sigma;
         persist_sigmas[channel] = persist_sigma;
@@ -163,6 +169,7 @@ fn run_prefetch_job(job: &PrefetchJob, scratch_samples: &mut [Vec<CellSample>; 2
 fn fit_prefetch_channel(
     channel_job: &ChannelJob,
     scratch_samples: &mut Vec<CellSample>,
+    fit_scratch: &mut SceneFitScratch,
     limits: (f32, f32),
 ) -> (SceneFit, f32, f32, f32, bool) {
     scratch_samples.clear();
@@ -178,6 +185,7 @@ fn fit_prefetch_channel(
         &channel_job.readings,
         limits,
         channel_job.calibration,
+        fit_scratch,
     )
 }
 
@@ -188,11 +196,12 @@ pub(super) fn fit_channel_window(
     readings: &[f32],
     limits: (f32, f32),
     calibration: CalibrationSnapshot,
+    fit_scratch: &mut SceneFitScratch,
 ) -> (SceneFit, f32, f32, f32, bool) {
     let calm_weight = frame_calm_weight(centre_samples, limits);
-    let fit = fit_scene_calibrated(samples, limits, calibration, calm_weight);
+    let (fit, spatial_hint) = fit_scene_with_hint(samples, limits, calibration, calm_weight, fit_scratch);
     let sigma = frame_sigma(&fit, readings, limits);
-    let persist_sigma = sigma.max(spatial_grain_sigma_hint(samples, limits));
+    let persist_sigma = sigma.max(spatial_hint);
     let readable = samples
         .iter()
         .any(|sample| sample.level.is_finite() || spatial_energy(sample) > SPATIAL_ENERGY_FLOOR);
