@@ -1,6 +1,12 @@
 use super::{bilinear_shift, flat_grain_frame, limits_with, textured_frame};
 use crate::gpu::WORD_BYTES;
-use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guide_frame};
+use crate::motion::flow::guide::{
+    ChromaInput,
+    GuideLayout,
+    GuideRing,
+    build_guide_frame,
+    pack_l0_unorm16x2_host,
+};
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::patchmatch::PatchMatchScratch;
 use crate::testing::test_gpu_client;
@@ -420,11 +426,13 @@ fn flow_l0_refine_verify_candidate_tolerates_src_mad_threshold_boundary() {
         }
     }
 
+    let packed_prev = pack_l0_unorm16x2_host(&l0_prev, width, height);
+    let packed_curr = pack_l0_unorm16x2_host(&l0_curr, width, height);
     client
-        .upload_into(&fixture.guides.slot(0).l0, &l0_prev)
+        .upload_into(&fixture.guides.slot(0).l0, &packed_prev)
         .expect("upload l0_prev");
     client
-        .upload_into(&fixture.guides.slot(1).l0, &l0_curr)
+        .upload_into(&fixture.guides.slot(1).l0, &packed_curr)
         .expect("upload l0_curr");
 
     assert_all_legal_l0_candidates_pass(

@@ -64,7 +64,8 @@ fn perceptual_prefilter_expands_dark_edge_and_preserves_1px_ink_line() {
     )
     .expect("build guide frame");
 
-    let l0: Vec<f32> = client.read(&ring.slot(0).l0).expect("read L0");
+    let l0_packed: Vec<u32> = client.read(&ring.slot(0).l0).expect("read L0");
+    let l0 = crate::motion::flow::guide::unpack_l0_unorm16x2_host(&l0_packed, width, height);
     let left_val = l0[(32 * width + 16) as usize];
     let right_val = l0[(32 * width + 48) as usize];
     let dark_delta = (right_val - left_val).abs();
@@ -95,7 +96,8 @@ fn perceptual_prefilter_expands_dark_edge_and_preserves_1px_ink_line() {
     )
     .expect("build ink guide");
 
-    let ink_l0: Vec<f32> = client.read(&ring.slot(1).l0).expect("read ink L0");
+    let ink_l0_packed: Vec<u32> = client.read(&ring.slot(1).l0).expect("read ink L0");
+    let ink_l0 = crate::motion::flow::guide::unpack_l0_unorm16x2_host(&ink_l0_packed, width, height);
     let line_l0 = ink_l0[(32 * width + 32) as usize];
     let cel_l0 = ink_l0[(32 * width + 16) as usize];
     assert!(
@@ -256,7 +258,8 @@ fn guide_build_handles_small_and_odd_frames_without_nans() {
         )
         .expect("build odd guide");
 
-        let l0: Vec<f32> = client.read(&ring.slot(0).l0).expect("read odd L0");
+        let l0_packed: Vec<u32> = client.read(&ring.slot(0).l0).expect("read odd L0");
+        let l0 = crate::motion::flow::guide::unpack_l0_unorm16x2_host(&l0_packed, width, height);
         let pyr: Vec<f32> = client.read(&ring.slot(0).pyramid_luma).expect("read odd pyramid");
         assert!(l0.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
         assert!(pyr.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
@@ -441,7 +444,8 @@ fn guide_prefilter_handles_all_black_and_extreme_noise_without_nans() {
     )
     .expect("build black guide");
 
-    let black_l0: Vec<f32> = client.read(&ring.slot(0).l0).expect("read black L0");
+    let black_l0_packed: Vec<u32> = client.read(&ring.slot(0).l0).expect("read black L0");
+    let black_l0 = crate::motion::flow::guide::unpack_l0_unorm16x2_host(&black_l0_packed, width, height);
     let black_luma: Vec<f32> = client.read(&ring.slot(0).pyramid_luma).expect("read black L1");
     let black_sigma: Vec<f32> = client
         .read(&ring.slot(0).pyramid_sigma)
@@ -473,7 +477,8 @@ fn guide_prefilter_handles_all_black_and_extreme_noise_without_nans() {
     )
     .expect("build extreme noise guide");
 
-    let ext_l0: Vec<f32> = client.read(&ring.slot(1).l0).expect("read extreme L0");
+    let ext_l0_packed: Vec<u32> = client.read(&ring.slot(1).l0).expect("read extreme L0");
+    let ext_l0 = crate::motion::flow::guide::unpack_l0_unorm16x2_host(&ext_l0_packed, width, height);
     let ext_luma: Vec<f32> = client.read(&ring.slot(1).pyramid_luma).expect("read extreme L1");
     let mut ext_sigma: Vec<f32> = client
         .read(&ring.slot(1).pyramid_sigma)

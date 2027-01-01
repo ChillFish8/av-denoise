@@ -214,11 +214,11 @@ fn flow_guide_prefilter_verify_candidate_rejects_perturbed_outputs() {
     let base_out = site.scratch_outputs().expect("baseline scratch");
     site.launch(site.baseline(), &base_out).expect("launch baseline");
 
-    let base_l0: Vec<f32> = client.read(&base_out.l0).expect("read base l0");
+    let base_l0: Vec<u32> = client.read(&base_out.l0).expect("read base l0");
     let base_luma: Vec<f32> = client.read(&base_out.pyramid_luma).expect("read base luma");
     let base_sigma: Vec<f32> = client.read(&base_out.pyramid_sigma).expect("read base sigma");
 
-    let make_perturbed = |l0: &[f32], luma: &[f32], sigma: &[f32]| -> FlowGuidePrefilterOutputs {
+    let make_perturbed = |l0: &[u32], luma: &[f32], sigma: &[f32]| -> FlowGuidePrefilterOutputs {
         let out = site.scratch_outputs().expect("perturbed scratch");
         client.upload_into(&out.l0, l0).expect("upload perturbed l0");
         client
@@ -230,16 +230,16 @@ fn flow_guide_prefilter_verify_candidate_rejects_perturbed_outputs() {
         out
     };
 
-    // Perturbing l0 by 1e-6 must fail because l0 must be bit-identical even for Subl1.
+    // Perturbing l0 by 1 LSB must fail because l0 must be bit-identical even for Subl1.
     let mut bad_l0 = base_l0.clone();
-    bad_l0[0] += 1.0e-6;
+    bad_l0[0] ^= 1;
     let bad_l0_out = make_perturbed(&bad_l0, &base_luma, &base_sigma);
     let l0_verdict = site
         .verify_candidate(FlowGuidePrefilterCandidate::Wg16x16Subl1, &base_out, &bad_l0_out)
         .expect("verify perturbed l0");
     assert!(
         matches!(l0_verdict, CompareResult::Fail(_)),
-        "l0 perturbation by 1e-6 must fail verify_candidate"
+        "l0 perturbation by 1 LSB must fail verify_candidate"
     );
 
     // Perturbing pyramid_luma by 1e-3 must fail.

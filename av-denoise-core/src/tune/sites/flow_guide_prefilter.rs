@@ -5,7 +5,13 @@ use av_gpu_client::tune::{Families, FamilyId, Fidelity, FlatFamily, LaunchShape,
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, zero_words};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::flow::guide::{GuideFrame, GuideLayout, prefilter_kernel, run_prefilter_candidate};
+use crate::motion::flow::guide::{
+    GuideFrame,
+    GuideLayout,
+    prefilter_kernel,
+    run_prefilter_candidate,
+    unpack_l0_unorm16x2_host,
+};
 
 /// Stage 0 perceptual `L0` bilateral prefilter and `L1` luma/sigma pyramid site.
 pub const FLOW_GUIDE_PREFILTER: &str = "flow_guide_prefilter";
@@ -159,7 +165,8 @@ impl FlowGuidePrefilterSite<'_> {
 
     fn read_l1_planes(&self, outputs: &FlowGuidePrefilterOutputs) -> Result<PrefilterPlanes, GpuError> {
         let l1_count = self.l1_count();
-        let l0: Vec<f32> = self.client.read(&outputs.l0)?;
+        let l0_packed: Vec<u32> = self.client.read(&outputs.l0)?;
+        let l0 = unpack_l0_unorm16x2_host(&l0_packed, self.layout.width, self.layout.height);
         let mut pyramid_luma: Vec<f32> = self.client.read(&outputs.pyramid_luma)?;
         let mut pyramid_sigma: Vec<f32> = self.client.read(&outputs.pyramid_sigma)?;
         pyramid_luma.truncate(l1_count);

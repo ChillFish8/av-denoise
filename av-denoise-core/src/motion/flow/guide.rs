@@ -99,9 +99,9 @@ impl GuideLayout {
         self.levels.len() == 4
     }
 
-    /// Bytes of `L0` (`f32` perceptual prefiltered luma).
+    /// Bytes of `L0` (`unorm16x2` packed perceptual prefiltered luma, two horizontal pixels per `u32`).
     pub(crate) fn l0_bytes(&self) -> u64 {
-        u64::from(self.width) * u64::from(self.height) * WORD_BYTES
+        u64::from(self.width.div_ceil(2)) * u64::from(self.height) * WORD_BYTES
     }
 
     /// Bytes of one packed coarse pyramid buffer (`luma`, `sigma`, or `census`).
@@ -127,6 +127,51 @@ impl GuideLayout {
         let chroma = if has_chroma { self.chroma_bytes() } else { 0 };
         self.l0_bytes() + 3 * self.pyramid_bytes() + chroma
     }
+}
+
+/// Packs an `f32` `width x height` `L0` plane into `unorm16x2` words (`width.div_ceil(2) * height`).
+#[cfg(test)]
+pub(crate) fn pack_l0_unorm16x2_host(plane: &[f32], width: u32, height: u32) -> Vec<u32> {
+    let row_words = width.div_ceil(2) as usize;
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let mut packed = vec![0_u32; row_words * height_usize];
+
+    for row in 0..height_usize {
+        for word_col in 0..row_words {
+            let x0 = word_col * 2;
+            let even = plane[row * width_usize + x0];
+            let odd = if x0 + 1 < width_usize {
+                plane[row * width_usize + x0 + 1]
+            } else {
+                0.0_f32
+            };
+            let lo = (even.clamp(0.0, 1.0) * 65_535.0 + 0.5) as u32;
+            let hi = (odd.clamp(0.0, 1.0) * 65_535.0 + 0.5) as u32;
+            packed[row * row_words + word_col] = lo | (hi << 16);
+        }
+    }
+
+    packed
+}
+
+/// Unpacks a `unorm16x2`-packed `L0` buffer into `width * height` `f32` samples.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn unpack_l0_unorm16x2_host(packed: &[u32], width: u32, height: u32) -> Vec<f32> {
+    let row_words = width.div_ceil(2) as usize;
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let mut out = vec![0.0_f32; width_usize * height_usize];
+
+    for row in 0..height_usize {
+        for col in 0..width_usize {
+            let word = packed[row * row_words + (col >> 1)];
+            let half = (word >> ((col & 1) * 16)) & 0xFFFF;
+            out[row * width_usize + col] = half as f32 * (1.0 / 65_535.0);
+        }
+    }
+
+    out
 }
 
 /// GPU buffers holding one frame's `L0` luma and packed `L1..L3[/L4]` luma, sigma, Census, and

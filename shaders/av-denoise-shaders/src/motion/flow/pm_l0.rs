@@ -3,6 +3,7 @@ use spirv_std::spirv;
 
 #[cfg(target_arch = "spirv")]
 use super::pm_step::median4;
+use super::read_l0_unorm16;
 #[cfg(target_arch = "spirv")]
 use super::sample_sigma_median5;
 #[cfg(target_arch = "spirv")]
@@ -72,7 +73,7 @@ struct L0Priors {
 #[derive(Clone, Copy)]
 struct L0BlockCtx {
     dir: u32,
-    width: u32,
+    row_words: u32,
     max_x: i32,
     max_y: i32,
     origin_x: i32,
@@ -84,8 +85,8 @@ struct L0BlockCtx {
 #[inline(always)]
 fn eval_l0_mrsad_14x14(
     ctx: L0BlockCtx,
-    prev_l0: &[f32],
-    curr_l0: &[f32],
+    prev_l0: &[u32],
+    curr_l0: &[u32],
     vx: i32,
     vy: i32,
     src_sum: f32,
@@ -94,14 +95,13 @@ fn eval_l0_mrsad_14x14(
     let mut row = 0_i32;
     while row < 14 {
         let ty = sclamp(ctx.origin_y + row + vy, 0, ctx.max_y) as u32;
-        let t_row = ty * ctx.width;
         let mut col = 0_i32;
         while col < 14 {
             let tx = sclamp(ctx.origin_x + col + vx, 0, ctx.max_x) as u32;
             dst_sum += if ctx.dir == 0 {
-                read_unchecked(curr_l0, t_row + tx)
+                read_l0_unorm16(curr_l0, ctx.row_words, tx, ty)
             } else {
-                read_unchecked(prev_l0, t_row + tx)
+                read_l0_unorm16(prev_l0, ctx.row_words, tx, ty)
             };
             col += 1;
         }
@@ -114,21 +114,19 @@ fn eval_l0_mrsad_14x14(
     while row2 < 14 {
         let sy = sclamp(ctx.origin_y + row2, 0, ctx.max_y) as u32;
         let ty = sclamp(ctx.origin_y + row2 + vy, 0, ctx.max_y) as u32;
-        let s_row = sy * ctx.width;
-        let t_row = ty * ctx.width;
         let mut col2 = 0_i32;
         while col2 < 14 {
             let sx = sclamp(ctx.origin_x + col2, 0, ctx.max_x) as u32;
             let tx = sclamp(ctx.origin_x + col2 + vx, 0, ctx.max_x) as u32;
             let (src_val, dst_val) = if ctx.dir == 0 {
                 (
-                    read_unchecked(prev_l0, s_row + sx),
-                    read_unchecked(curr_l0, t_row + tx),
+                    read_l0_unorm16(prev_l0, ctx.row_words, sx, sy),
+                    read_l0_unorm16(curr_l0, ctx.row_words, tx, ty),
                 )
             } else {
                 (
-                    read_unchecked(curr_l0, s_row + sx),
-                    read_unchecked(prev_l0, t_row + tx),
+                    read_l0_unorm16(curr_l0, ctx.row_words, sx, sy),
+                    read_l0_unorm16(prev_l0, ctx.row_words, tx, ty),
                 )
             };
             let diff = src_val - dst_val - mean_diff;
@@ -154,8 +152,8 @@ fn eval_l0_mrsad_14x14_tiled(
     prev_tile: &[f32; PREV_TILE_LEN_8X8 as usize],
     base_tx: u32,
     base_ty: u32,
-    prev_l0: &[f32],
-    curr_l0: &[f32],
+    prev_l0: &[u32],
+    curr_l0: &[u32],
     vx: i32,
     vy: i32,
     src_sum: f32,
@@ -164,14 +162,13 @@ fn eval_l0_mrsad_14x14_tiled(
     let mut row = 0_i32;
     while row < 14 {
         let ty = sclamp(ctx.origin_y + row + vy, 0, ctx.max_y) as u32;
-        let t_row = ty * ctx.width;
         let mut col = 0_i32;
         while col < 14 {
             let tx = sclamp(ctx.origin_x + col + vx, 0, ctx.max_x) as u32;
             dst_sum += if ctx.dir == 0 {
-                read_unchecked(curr_l0, t_row + tx)
+                read_l0_unorm16(curr_l0, ctx.row_words, tx, ty)
             } else {
-                read_unchecked(prev_l0, t_row + tx)
+                read_l0_unorm16(prev_l0, ctx.row_words, tx, ty)
             };
             col += 1;
         }
@@ -184,15 +181,14 @@ fn eval_l0_mrsad_14x14_tiled(
     while row2 < PATCH_SIDE {
         let tile_row = (base_ty + row2) * PREV_TILE_SIDE_8X8 + base_tx;
         let ty = sclamp(ctx.origin_y + row2 as i32 + vy, 0, ctx.max_y) as u32;
-        let t_row = ty * ctx.width;
         let mut col2 = 0_u32;
         while col2 < PATCH_SIDE {
             let tx = sclamp(ctx.origin_x + col2 as i32 + vx, 0, ctx.max_x) as u32;
             let src_val = read_unchecked(prev_tile, tile_row + col2);
             let dst_val = if ctx.dir == 0 {
-                read_unchecked(curr_l0, t_row + tx)
+                read_l0_unorm16(curr_l0, ctx.row_words, tx, ty)
             } else {
-                read_unchecked(prev_l0, t_row + tx)
+                read_l0_unorm16(prev_l0, ctx.row_words, tx, ty)
             };
             let diff = src_val - dst_val - mean_diff;
             sad += diff.abs();
@@ -298,8 +294,8 @@ fn load_curr_tile_20x20<const TILE_WORDS: usize>(
     lane: u32,
     lane_stride: u32,
     ctx: L0BlockCtx,
-    prev_l0: &[f32],
-    curr_l0: &[f32],
+    prev_l0: &[u32],
+    curr_l0: &[u32],
     tile_origin_x: i32,
     tile_origin_y: i32,
 ) {
@@ -310,9 +306,9 @@ fn load_curr_tile_20x20<const TILE_WORDS: usize>(
         let sx = sclamp(tile_origin_x + tx as i32, 0, ctx.max_x) as u32;
         let sy = sclamp(tile_origin_y + ty as i32, 0, ctx.max_y) as u32;
         let val = if ctx.dir == 0 {
-            read_unchecked(curr_l0, sy * ctx.width + sx)
+            read_l0_unorm16(curr_l0, ctx.row_words, sx, sy)
         } else {
-            read_unchecked(prev_l0, sy * ctx.width + sx)
+            read_l0_unorm16(prev_l0, ctx.row_words, sx, sy)
         };
         write_unchecked(tile, tile_base_offset + idx, val);
         idx += lane_stride;
@@ -403,8 +399,8 @@ macro_rules! run_exact_l0_search {
 pub fn flow_pm_l0_int_refine(
     #[spirv(global_invocation_id)] global: UVec3,
     #[spirv(push_constant)] push: &PmL0RefinePush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] in_flow_l1: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_flow: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
@@ -434,7 +430,7 @@ pub fn flow_pm_l0_int_refine(
     );
     let ctx = L0BlockCtx {
         dir,
-        width: push.width,
+        row_words: push.width.div_ceil(2),
         max_x: push.width as i32 - 1,
         max_y: push.height as i32 - 1,
         origin_x: (bx * 4) as i32 - 5,
@@ -446,14 +442,13 @@ pub fn flow_pm_l0_int_refine(
     let mut row = 0_i32;
     while row < 14 {
         let sy = sclamp(ctx.origin_y + row, 0, ctx.max_y) as u32;
-        let s_row = sy * ctx.width;
         let mut col = 0_i32;
         while col < 14 {
             let sx = sclamp(ctx.origin_x + col, 0, ctx.max_x) as u32;
             src_sum += if dir == 0 {
-                read_unchecked(prev_l0, s_row + sx)
+                read_l0_unorm16(prev_l0, ctx.row_words, sx, sy)
             } else {
-                read_unchecked(curr_l0, s_row + sx)
+                read_l0_unorm16(curr_l0, ctx.row_words, sx, sy)
             };
             col += 1;
         }
@@ -465,14 +460,13 @@ pub fn flow_pm_l0_int_refine(
     let mut row2 = 0_i32;
     while row2 < 14 {
         let sy = sclamp(ctx.origin_y + row2, 0, ctx.max_y) as u32;
-        let s_row = sy * ctx.width;
         let mut col2 = 0_i32;
         while col2 < 14 {
             let sx = sclamp(ctx.origin_x + col2, 0, ctx.max_x) as u32;
             let sample = if dir == 0 {
-                read_unchecked(prev_l0, s_row + sx)
+                read_l0_unorm16(prev_l0, ctx.row_words, sx, sy)
             } else {
-                read_unchecked(curr_l0, s_row + sx)
+                read_l0_unorm16(curr_l0, ctx.row_words, sx, sy)
             };
             src_abs_sum += (sample - src_mean).abs();
             col2 += 1;
@@ -510,8 +504,8 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
     #[spirv(local_invocation_id)] local: UVec3,
     #[spirv(local_invocation_index)] local_idx: u32,
     #[spirv(push_constant)] push: &PmL0RefinePush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] in_flow_l1: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_flow: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
@@ -519,6 +513,7 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
     #[spirv(workgroup)] prev_tile: &mut [f32; PREV_TILE_LEN_8X8 as usize],
 ) {
     let dir = group.z;
+    let row_words = push.width.div_ceil(2);
     let l0_max_x = push.width as i32 - 1;
     let l0_max_y = push.height as i32 - 1;
     let tile_origin_x = (group.x * 32) as i32 - 5;
@@ -531,9 +526,9 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
         let sx = sclamp(tile_origin_x + tx as i32, 0, l0_max_x) as u32;
         let sy = sclamp(tile_origin_y + ty as i32, 0, l0_max_y) as u32;
         let val = if dir == 0 {
-            read_unchecked(prev_l0, sy * push.width + sx)
+            read_l0_unorm16(prev_l0, row_words, sx, sy)
         } else {
-            read_unchecked(curr_l0, sy * push.width + sx)
+            read_l0_unorm16(curr_l0, row_words, sx, sy)
         };
         write_unchecked(prev_tile, idx, val);
         idx += 64;
@@ -563,7 +558,7 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
     );
     let ctx = L0BlockCtx {
         dir,
-        width: push.width,
+        row_words,
         max_x: l0_max_x,
         max_y: l0_max_y,
         origin_x: (bx * 4) as i32 - 5,
@@ -643,9 +638,9 @@ macro_rules! eval_l0_sub_global {
                 let tx = sclamp($ctx.origin_x + col + cand_x_val, 0, $ctx.max_x) as u32;
                 let ty = sclamp($ctx.origin_y + row + cand_y_val, 0, $ctx.max_y) as u32;
                 let sample = if $ctx.dir == 0 {
-                    read_unchecked($curr_l0, ty * $ctx.width + tx)
+                    read_l0_unorm16($curr_l0, $ctx.row_words, tx, ty)
                 } else {
-                    read_unchecked($prev_l0, ty * $ctx.width + tx)
+                    read_l0_unorm16($prev_l0, $ctx.row_words, tx, ty)
                 };
                 dst_vals[STEP as usize] = sample;
                 dst_part += sample;
@@ -727,8 +722,8 @@ macro_rules! define_l0_refine_subgroup {
             #[spirv(subgroup_id)] sub_id: u32,
             #[spirv(subgroup_local_invocation_id)] lane: u32,
             #[spirv(push_constant)] push: &PmL0RefinePush,
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] in_flow_l1: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_flow: &mut [f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
@@ -740,6 +735,7 @@ macro_rules! define_l0_refine_subgroup {
             const _: () = assert!(STRIP_LEN as usize <= $tile_words);
 
             let dir = group.z;
+            let row_words = push.width.div_ceil(2);
             let l0_max_x = push.width as i32 - 1;
             let l0_max_y = push.height as i32 - 1;
             let strip_origin_x = (group.x * $blocks * 4) as i32 - 5;
@@ -752,9 +748,9 @@ macro_rules! define_l0_refine_subgroup {
                 let sx = sclamp(strip_origin_x + tx as i32, 0, l0_max_x) as u32;
                 let sy = sclamp(strip_origin_y + ty as i32, 0, l0_max_y) as u32;
                 let sample = if dir == 0 {
-                    read_unchecked(prev_l0, sy * push.width + sx)
+                    read_l0_unorm16(prev_l0, row_words, sx, sy)
                 } else {
-                    read_unchecked(curr_l0, sy * push.width + sx)
+                    read_l0_unorm16(curr_l0, row_words, sx, sy)
                 };
                 write_unchecked(tile, strip_idx, sample);
                 strip_idx += $threads;
@@ -850,7 +846,7 @@ macro_rules! define_l0_refine_subgroup {
 
             let ctx = L0BlockCtx {
                 dir,
-                width: push.width,
+                row_words,
                 max_x: l0_max_x,
                 max_y: l0_max_y,
                 origin_x: (bx * 4) as i32 - 5,

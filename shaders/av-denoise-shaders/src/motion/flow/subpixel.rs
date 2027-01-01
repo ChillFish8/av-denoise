@@ -1,7 +1,7 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{active_trit_count, sample_sigma_median5};
+use super::{active_trit_count, read_l0_unorm16, sample_sigma_median5};
 use crate::helpers::{
     clamp_fast,
     ffloor,
@@ -88,10 +88,10 @@ fn load_prev_tile<const TILE_WORDS: usize>(
     tile_base_offset: u32,
     lane: u32,
     lane_stride: u32,
-    prev_l0: &[f32],
-    curr_l0: &[f32],
+    prev_l0: &[u32],
+    curr_l0: &[u32],
     dir: u32,
-    width: u32,
+    row_words: u32,
     max_x: i32,
     max_y: i32,
     origin_x: i32,
@@ -106,9 +106,9 @@ fn load_prev_tile<const TILE_WORDS: usize>(
         let sx = sclamp(tile_origin_x + tx as i32, 0, max_x) as u32;
         let sy = sclamp(tile_origin_y + ty as i32, 0, max_y) as u32;
         let val = if dir == 0 {
-            read_unchecked(prev_l0, sy * width + sx)
+            read_l0_unorm16(prev_l0, row_words, sx, sy)
         } else {
-            read_unchecked(curr_l0, sy * width + sx)
+            read_l0_unorm16(curr_l0, row_words, sx, sy)
         };
         write_unchecked(tile, tile_base_offset + idx, val);
         idx += lane_stride;
@@ -127,10 +127,10 @@ fn load_curr_tile<const TILE_WORDS: usize>(
     tile_base_offset: u32,
     lane: u32,
     lane_stride: u32,
-    prev_l0: &[f32],
-    curr_l0: &[f32],
+    prev_l0: &[u32],
+    curr_l0: &[u32],
     dir: u32,
-    width: u32,
+    row_words: u32,
     max_x: i32,
     max_y: i32,
     tile_origin_x: i32,
@@ -143,9 +143,9 @@ fn load_curr_tile<const TILE_WORDS: usize>(
         let sx = sclamp(tile_origin_x + tx as i32, 0, max_x) as u32;
         let sy = sclamp(tile_origin_y + ty as i32, 0, max_y) as u32;
         let val = if dir == 0 {
-            read_unchecked(curr_l0, sy * width + sx)
+            read_l0_unorm16(curr_l0, row_words, sx, sy)
         } else {
-            read_unchecked(prev_l0, sy * width + sx)
+            read_l0_unorm16(prev_l0, row_words, sx, sy)
         };
         write_unchecked(tile, tile_base_offset + idx, val);
         idx += lane_stride;
@@ -207,8 +207,8 @@ pub fn flow_ic_subpixel(
     #[spirv(workgroup_id)] group: UVec3,
     #[spirv(local_invocation_index)] local_idx: u32,
     #[spirv(push_constant)] push: &IcSubpixelPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] prev_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
@@ -274,6 +274,7 @@ pub fn flow_ic_subpixel(
 
     let origin_x = (bx * 4) as i32 - 6;
     let origin_y = (by * 4) as i32 - 6;
+    let row_words = push.width.div_ceil(2);
     let max_x = push.width as i32 - 1;
     let max_y = push.height as i32 - 1;
 
@@ -285,7 +286,7 @@ pub fn flow_ic_subpixel(
         prev_l0,
         curr_l0,
         dir,
-        push.width,
+        row_words,
         max_x,
         max_y,
         origin_x,
@@ -363,7 +364,7 @@ pub fn flow_ic_subpixel(
         prev_l0,
         curr_l0,
         dir,
-        push.width,
+        row_words,
         max_x,
         max_y,
         origin_x + ivx - 1,
@@ -448,8 +449,8 @@ macro_rules! define_ic_subpixel_subgroup {
             #[spirv(subgroup_id)] sub_id: u32,
             #[spirv(subgroup_local_invocation_id)] lane: u32,
             #[spirv(push_constant)] push: &IcSubpixelPush,
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] prev_census: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
@@ -520,6 +521,7 @@ macro_rules! define_ic_subpixel_subgroup {
                 return;
             }
 
+            let row_words = push.width.div_ceil(2);
             let max_x = push.width as i32 - 1;
             let max_y = push.height as i32 - 1;
             let strip_origin_x = (group.x * $blocks * 4) as i32 - 7;
@@ -532,9 +534,9 @@ macro_rules! define_ic_subpixel_subgroup {
                 let sx = sclamp(strip_origin_x + tx as i32, 0, max_x) as u32;
                 let sy = sclamp(strip_origin_y + ty as i32, 0, max_y) as u32;
                 let val = if dir == 0 {
-                    read_unchecked(prev_l0, sy * push.width + sx)
+                    read_l0_unorm16(prev_l0, row_words, sx, sy)
                 } else {
-                    read_unchecked(curr_l0, sy * push.width + sx)
+                    read_l0_unorm16(curr_l0, row_words, sx, sy)
                 };
                 write_unchecked(tile, strip_idx, val);
                 strip_idx += $threads;
@@ -651,7 +653,7 @@ macro_rules! define_ic_subpixel_subgroup {
                 prev_l0,
                 curr_l0,
                 dir,
-                push.width,
+                row_words,
                 max_x,
                 max_y,
                 origin_x + ivx - 1,
