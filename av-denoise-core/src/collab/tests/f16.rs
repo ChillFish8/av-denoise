@@ -370,7 +370,13 @@ fn every_f16_search_variant_writes_the_baseline_members_on_rust_gpu() {
             let want = run_search_f16_rust_gpu(&gpu, &case, baseline);
 
             for &variant in SearchVariant::ALL {
-                if matches!(variant.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
+                if matches!(
+                    variant.0.centre,
+                    Centre::SlidingBox
+                        | Centre::SlidingBoxWide
+                        | Centre::SlidingBoxWideW32
+                        | Centre::SlidingBoxWideW64
+                ) {
                     continue;
                 }
 

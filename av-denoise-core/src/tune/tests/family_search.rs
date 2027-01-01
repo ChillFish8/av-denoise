@@ -620,7 +620,7 @@ fn collab_micros(variant: CollabVariant) -> u64 {
         Centre::Sliding => 0.97,
         Centre::StripShared => 0.99,
         Centre::SlidingBox => 0.99,
-        Centre::SlidingBoxWide => 0.99,
+        Centre::SlidingBoxWide | Centre::SlidingBoxWideW32 | Centre::SlidingBoxWideW64 => 0.99,
     };
 
     let batched = match (variant.batched, variant.centre) {

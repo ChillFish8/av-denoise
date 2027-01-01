@@ -1,4 +1,4 @@
-use av_gpu_client::tune::FidelityClass;
+use av_gpu_client::tune::{DeviceLimits, FidelityClass, supports_exact_subgroup};
 
 use super::search::{SearchCase, run_search_rust_gpu};
 use crate::collab::constants::{Centre, CollabVariant};
@@ -10,6 +10,7 @@ use crate::tune::sites::{SEARCH_TIE_MARGIN, SearchVariant, SearchVerifyContext, 
 /// Checks that every `SearchVariant` matches the baseline on rust-gpu.
 fn assert_all_variants_match_baseline(label: &str, case: &SearchCase) {
     let gpu = test_gpu_client();
+    let limits = DeviceLimits::from_gpu_client(&gpu);
     let baseline = SearchVariant(CollabVariant::BASELINE);
     let expected = run_search_rust_gpu(&gpu, case, baseline);
 
@@ -18,7 +19,18 @@ fn assert_all_variants_match_baseline(label: &str, case: &SearchCase) {
             continue;
         }
 
-        if variant.0.centre == Centre::SlidingBoxWide && case.channels == 2 {
+        if matches!(
+            variant.0.centre,
+            Centre::SlidingBoxWide | Centre::SlidingBoxWideW32 | Centre::SlidingBoxWideW64
+        ) && case.channels == 2
+        {
+            continue;
+        }
+
+        if variant.0.centre == Centre::SlidingBoxWideW32 && !supports_exact_subgroup(&limits, 32) {
+            continue;
+        }
+        if variant.0.centre == Centre::SlidingBoxWideW64 && !supports_exact_subgroup(&limits, 64) {
             continue;
         }
 

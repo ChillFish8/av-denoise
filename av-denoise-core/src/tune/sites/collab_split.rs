@@ -1,7 +1,15 @@
 use std::sync::LazyLock;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use av_gpu_client::tune::{CompareResult, DeviceLimits, FidelityClass, Legality, SiteKey, VariantSite};
+use av_gpu_client::tune::{
+    CompareResult,
+    DeviceLimits,
+    FidelityClass,
+    Legality,
+    SiteKey,
+    VariantSite,
+    supports_exact_subgroup,
+};
 use av_gpu_client::tune::{
     Dimension,
     DimensionFamilies,
@@ -37,9 +45,9 @@ use super::collab_search_verify::{SEARCH_TIE_MARGIN, SearchVerifyContext, verify
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::CollabClientExt;
 use crate::collab::SEARCH_GROUPS;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::collab::constants::SLIDING_BOX_WIDE_THREADS;
 use crate::collab::constants::{Centre, CollabVariant, FilterTranspose, GROUP_LANES, MEMBER_WORDS};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::constants::{SLIDING_BOX_WIDE_THREADS, SLIDING_BOX_WIDE_W64_THREADS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::entries::{
     CollabEntryKey,
@@ -64,20 +72,27 @@ pub const COLLAB_SEARCH: &str = "collab_search";
 pub const COLLAB_FILTER: &str = "collab_filter";
 
 /// Centre sources the split search kernel builds, the global baseline first.
-const SEARCH_CENTRE_OPTIONS: [Centre; 6] = [
+const SEARCH_CENTRE_OPTIONS: [Centre; 8] = [
     Centre::Global,
     Centre::Tiled,
     Centre::Sliding,
     Centre::StripShared,
     Centre::SlidingBox,
     Centre::SlidingBoxWide,
+    Centre::SlidingBoxWideW32,
+    Centre::SlidingBoxWideW64,
 ];
 
 /// Whether a centre and batched combination is built by the split search kernel.
 const fn builds_search(centre: Centre, batched: bool) -> bool {
     let unbatched_only = matches!(
         centre,
-        Centre::Sliding | Centre::StripShared | Centre::SlidingBox | Centre::SlidingBoxWide
+        Centre::Sliding
+            | Centre::StripShared
+            | Centre::SlidingBox
+            | Centre::SlidingBoxWide
+            | Centre::SlidingBoxWideW32
+            | Centre::SlidingBoxWideW64
     );
     !(unbatched_only && batched)
 }
@@ -191,6 +206,12 @@ const SEARCH_CENTRE_DIMENSION: Dimension = Dimension {
         DimensionValue {
             id: FamilyId("centre_slidingboxwide"),
         },
+        DimensionValue {
+            id: FamilyId("centre_slidingboxwide_w32"),
+        },
+        DimensionValue {
+            id: FamilyId("centre_slidingboxwide_w64"),
+        },
     ],
 };
 
@@ -254,7 +275,13 @@ impl SiteCandidate for SearchVariant {
     }
 
     fn fidelity(self) -> Fidelity {
-        if matches!(self.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
+        if matches!(
+            self.0.centre,
+            Centre::SlidingBox
+                | Centre::SlidingBoxWide
+                | Centre::SlidingBoxWideW32
+                | Centre::SlidingBoxWideW64
+        ) {
             Fidelity::Rounding {
                 min_psnr: 80.0,
                 max_abs: 1e-3,
@@ -459,6 +486,22 @@ impl CollabSearchSite {
                 tiled: false,
                 bucket: Some(self.bucket),
             },
+            Centre::SlidingBoxWideW32 => CollabEntryKey {
+                kind: CollabKind::SearchBoxWideW32,
+                groups: SEARCH_GROUPS,
+                channels: self.shape.channels,
+                search: self.search_type(),
+                tiled: false,
+                bucket: Some(self.bucket),
+            },
+            Centre::SlidingBoxWideW64 => CollabEntryKey {
+                kind: CollabKind::SearchBoxWideW64,
+                groups: SEARCH_GROUPS,
+                channels: self.shape.channels,
+                search: self.search_type(),
+                tiled: false,
+                bucket: Some(self.bucket),
+            },
             Centre::Global | Centre::Tiled | Centre::Sliding => {
                 let tiled = candidate.0.centre == Centre::Tiled;
                 let bucket = if tiled || self.shape.channels == 1 {
@@ -501,10 +544,10 @@ impl VariantSite for CollabSearchSite {
     }
 
     fn shape(&self, candidate: SearchVariant) -> LaunchShape {
-        let lanes = if candidate.0.centre == Centre::SlidingBoxWide {
-            SLIDING_BOX_WIDE_THREADS
-        } else {
-            candidate.0.lanes()
+        let lanes = match candidate.0.centre {
+            Centre::SlidingBoxWide | Centre::SlidingBoxWideW32 => SLIDING_BOX_WIDE_THREADS,
+            Centre::SlidingBoxWideW64 => SLIDING_BOX_WIDE_W64_THREADS,
+            _ => candidate.0.lanes(),
         };
 
         LaunchShape { x: lanes, y: 1 }
@@ -516,10 +559,11 @@ impl VariantSite for CollabSearchSite {
     }
 
     fn min_plane_size(&self, candidate: SearchVariant) -> u32 {
-        if matches!(candidate.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
-            1
-        } else {
-            GROUP_LANES
+        match candidate.0.centre {
+            Centre::SlidingBox | Centre::SlidingBoxWide => 1,
+            Centre::SlidingBoxWideW32 => 32,
+            Centre::SlidingBoxWideW64 => 64,
+            _ => GROUP_LANES,
         }
     }
 
@@ -647,6 +691,15 @@ impl VariantSite for CollabSearchSite {
 
         let f16_allowed = !self.shape.f16_search || (limits.supports_f16_search() && legality.f16_search);
         if !f16_allowed {
+            return false;
+        }
+
+        let subgroup_allowed = match candidate.0.centre {
+            Centre::SlidingBoxWideW32 => supports_exact_subgroup(limits, 32),
+            Centre::SlidingBoxWideW64 => supports_exact_subgroup(limits, 64),
+            _ => true,
+        };
+        if !subgroup_allowed {
             return false;
         }
 

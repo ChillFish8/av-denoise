@@ -18,6 +18,8 @@ pub mod search;
 pub mod sliding;
 pub mod sliding_box;
 #[cfg(feature = "core-collab")]
+mod sliding_box_exchange;
+#[cfg(feature = "core-collab")]
 mod sliding_box_grid;
 #[cfg(feature = "core-collab")]
 pub mod sliding_box_tiled;
@@ -126,5 +128,9 @@ pub const fn grain_rows_words(radius_max: u32) -> u32 {
 ///
 /// Scaling this way lets both channel modes share one `h2_inv_norm`.
 pub const fn channel_scale(channels: u32) -> f32 {
-    if channels == 1 { 3.0 } else { 1.5 }
+    if channels == 1 {
+        3.0
+    } else {
+        1.5
+    }
 }

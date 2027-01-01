@@ -6,6 +6,7 @@ use super::constants::{
     SLIDING_BOX_REFS_SIDE,
     SLIDING_BOX_WIDE_REFS_X,
     SLIDING_BOX_WIDE_REFS_Y,
+    SLIDING_BOX_WIDE_W64_REFS_X,
     Walk,
 };
 use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_kernel_entry};
@@ -105,6 +106,22 @@ fn search_entry_key(
             tiled: false,
             bucket: Some(bucket),
         },
+        Centre::SlidingBoxWideW32 => CollabEntryKey {
+            kind: CollabKind::SearchBoxWideW32,
+            groups: SEARCH_GROUPS,
+            channels,
+            search,
+            tiled: false,
+            bucket: Some(bucket),
+        },
+        Centre::SlidingBoxWideW64 => CollabEntryKey {
+            kind: CollabKind::SearchBoxWideW64,
+            groups: SEARCH_GROUPS,
+            channels,
+            search,
+            tiled: false,
+            bucket: Some(bucket),
+        },
         Centre::Global | Centre::Tiled | Centre::Sliding => {
             let tiled = centre == Centre::Tiled;
             let entry_bucket = if tiled | (channels == 1) {
@@ -154,6 +171,8 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::StripShared => 3,
         Centre::SlidingBox => 4,
         Centre::SlidingBoxWide => 5,
+        Centre::SlidingBoxWideW32 => 6,
+        Centre::SlidingBoxWideW64 => 7,
     }
 }
 
@@ -320,8 +339,13 @@ pub(crate) fn run_collab_search(
             let cubes_y = refs_y.div_ceil(SLIDING_BOX_REFS_SIDE);
             [cubes_x, cubes_y, 1]
         },
-        Centre::SlidingBoxWide => {
+        Centre::SlidingBoxWide | Centre::SlidingBoxWideW32 => {
             let cubes_x = refs_x.div_ceil(SLIDING_BOX_WIDE_REFS_X);
+            let cubes_y = refs_y.div_ceil(SLIDING_BOX_WIDE_REFS_Y);
+            [cubes_x, cubes_y, 1]
+        },
+        Centre::SlidingBoxWideW64 => {
+            let cubes_x = refs_x.div_ceil(SLIDING_BOX_WIDE_W64_REFS_X);
             let cubes_y = refs_y.div_ceil(SLIDING_BOX_WIDE_REFS_Y);
             [cubes_x, cubes_y, 1]
         },

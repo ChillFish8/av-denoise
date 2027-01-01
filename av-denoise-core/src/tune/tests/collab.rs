@@ -116,7 +116,7 @@ fn the_listed_variants_cross_every_dimension() {
 
 #[test]
 fn search_variant_inventory_includes_strip_shared_and_sliding_box() {
-    assert_eq!(SearchVariant::ALL.len(), 16);
+    assert_eq!(SearchVariant::ALL.len(), 20);
 
     let mut seen = HashSet::new();
     for &variant in SearchVariant::ALL {
@@ -125,7 +125,13 @@ fn search_variant_inventory_includes_strip_shared_and_sliding_box() {
         assert_eq!(parsed, Some(variant), "{name}");
         assert!(seen.insert(name), "{name} names two search variants");
 
-        let expected_class = if matches!(variant.0.centre, Centre::SlidingBox | Centre::SlidingBoxWide) {
+        let expected_class = if matches!(
+            variant.0.centre,
+            Centre::SlidingBox
+                | Centre::SlidingBoxWide
+                | Centre::SlidingBoxWideW32
+                | Centre::SlidingBoxWideW64
+        ) {
             FidelityClass::Rounding
         } else {
             FidelityClass::Exact
@@ -428,8 +434,10 @@ fn every_collab_variant_maps_to_an_emitted_entry() {
                 }
 
                 for &variant in SearchVariant::ALL {
-                    let excluded = variant.0.centre == Centre::SlidingBoxWide
-                        && (spatial_radius > 9 || (mode == ChannelMode::Chroma && !f16_search));
+                    let excluded = matches!(
+                        variant.0.centre,
+                        Centre::SlidingBoxWide | Centre::SlidingBoxWideW32 | Centre::SlidingBoxWideW64
+                    ) && (spatial_radius > 9 || (mode == ChannelMode::Chroma && !f16_search));
                     if excluded {
                         continue;
                     }
@@ -554,7 +562,16 @@ fn f16_candidates_drop_without_f16() {
 
     for &variant in SearchVariant::ALL {
         assert!(!f16_search.fits(variant, &no_f16, &legality));
-        assert!(f16_search.fits(variant, &with_f16, &legality));
+        let subgroup_ok = match variant.0.centre {
+            Centre::SlidingBoxWideW32 => av_gpu_client::tune::supports_exact_subgroup(&with_f16, 32),
+            Centre::SlidingBoxWideW64 => av_gpu_client::tune::supports_exact_subgroup(&with_f16, 64),
+            _ => true,
+        };
+        assert_eq!(
+            f16_search.fits(variant, &with_f16, &legality),
+            subgroup_ok,
+            "{variant:?}"
+        );
     }
     assert!(legal_candidates(&f16_search, &no_f16, &legality).is_err());
 

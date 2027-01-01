@@ -9,14 +9,16 @@ use crate::gpu::GpuError;
 const DEFAULT_SPATIAL_RADIUS: u32 = 9;
 
 /// The production entries the collab kinds name between them.
-const NAMED_ENTRIES: usize = 78;
+const NAMED_ENTRIES: usize = 84;
 
-const KINDS: [CollabKind; 7] = [
+const KINDS: [CollabKind; 9] = [
     CollabKind::Fused,
     CollabKind::Search,
     CollabKind::SearchStrip,
     CollabKind::SearchBox,
     CollabKind::SearchBoxWide,
+    CollabKind::SearchBoxWideW32,
+    CollabKind::SearchBoxWideW64,
     CollabKind::Filter,
     CollabKind::FilterLds,
 ];
@@ -62,6 +64,8 @@ fn scheme_name(key: CollabEntryKey) -> String {
         CollabKind::SearchStrip => "collab_search_strip",
         CollabKind::SearchBox => "collab_search_box",
         CollabKind::SearchBoxWide => "collab_search_box_wide",
+        CollabKind::SearchBoxWideW32 => "collab_search_box_wide_w32",
+        CollabKind::SearchBoxWideW64 => "collab_search_box_wide_w64",
         CollabKind::Filter => "collab_filter",
         CollabKind::FilterLds => "collab_filter_lds",
     };
@@ -69,9 +73,12 @@ fn scheme_name(key: CollabEntryKey) -> String {
     let tiled = if key.tiled { "_tiled" } else { "" };
 
     let groups = match key.kind {
-        CollabKind::Search | CollabKind::SearchStrip | CollabKind::SearchBox | CollabKind::SearchBoxWide => {
-            String::new()
-        },
+        CollabKind::Search
+        | CollabKind::SearchStrip
+        | CollabKind::SearchBox
+        | CollabKind::SearchBoxWide
+        | CollabKind::SearchBoxWideW32
+        | CollabKind::SearchBoxWideW64 => String::new(),
         _ => format!("_g{}", key.groups),
     };
 

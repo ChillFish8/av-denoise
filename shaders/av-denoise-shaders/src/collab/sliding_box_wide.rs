@@ -1,10 +1,15 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::STEP;
 use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search};
-use super::sliding_box_tiled::{BOX_TILED_BATCH, BOX_TILED_MAX_RADIUS, collab_search_box_tiled_body};
+use super::sliding_box_exchange::{
+    ROW_EXCHANGE_GENERIC_2ROW,
+    ROW_EXCHANGE_WAVE32_2ROW,
+    ROW_EXCHANGE_WAVE64_SINGLE_WAVE,
+};
+use super::sliding_box_tiled::{collab_search_box_tiled_body, BOX_TILED_BATCH, BOX_TILED_MAX_RADIUS};
 use super::split_search::SearchPush;
+use super::STEP;
 
 /// Reference patches per 128-thread workgroup along the horizontal axis.
 const BOX_WIDE_REFS_X: u32 = 15;
@@ -21,7 +26,7 @@ const BOX_WIDE_THREADS: u32 = BOX_WIDE_SUB_X * (BOX_WIDE_REFS_Y + 1);
 /// Padded row stride in pixels of the 128-thread candidate tile.
 const BOX_WIDE_CAND_STRIDE: u32 = 84;
 
-/// Height in pixels of the 128-thread candidate tile at [BOX_TILED_MAX_RADIUS].
+/// Height in pixels of the candidate tile at [BOX_TILED_MAX_RADIUS].
 const BOX_WIDE_CAND_HEIGHT: u32 = (BOX_WIDE_REFS_Y + 1) * STEP + 2 * BOX_TILED_MAX_RADIUS;
 
 /// Elements in the 128-thread candidate tile for `pixel_elems` elements per pixel.
@@ -29,25 +34,61 @@ const fn box_wide_cand_elems(pixel_elems: u32) -> usize {
     (BOX_WIDE_CAND_STRIDE * BOX_WIDE_CAND_HEIGHT * pixel_elems) as usize
 }
 
-/// Double-buffered 4-offset horizontal-pair SSD floats for rows `1..=BOX_WIDE_REFS_Y`.
-const BOX_WIDE_SUB_BUF_FLOATS: usize = (2 * BOX_TILED_BATCH * BOX_WIDE_REFS_Y * BOX_WIDE_SUB_X) as usize;
+/// Double-buffered 2-row 4-offset horizontal-pair SSD floats for generic 7-row `sub_buf`.
+const BOX_WIDE_SUB_BUF_FLOATS: usize = (2 * 2 * BOX_TILED_BATCH * BOX_WIDE_REFS_Y * BOX_WIDE_SUB_X) as usize;
+
+/// Double-buffered 2-row 4-offset horizontal-pair SSD floats for Wave32 3-seam `sub_buf`.
+const BOX_WIDE_W32_SUB_BUF_FLOATS: usize = (2 * 2 * BOX_TILED_BATCH * 3 * BOX_WIDE_SUB_X) as usize;
+
+/// Reference patches per 64-thread Wave64 single-wave workgroup along the horizontal axis.
+const BOX_W64_REFS_X: u32 = 7;
+
+/// Sub-blocks per 64-thread Wave64 single-wave workgroup along the horizontal axis.
+const BOX_W64_SUB_X: u32 = BOX_W64_REFS_X + 1;
+
+/// Threads per 64-thread Wave64 single-wave sliding-box workgroup.
+const BOX_W64_THREADS: u32 = BOX_W64_SUB_X * (BOX_WIDE_REFS_Y + 1);
+
+/// Padded row stride in pixels of the 64-thread candidate tile (`32 + 2*9 = 50`, padded to 52).
+const BOX_W64_CAND_STRIDE: u32 = 52;
+
+/// Elements in the 64-thread candidate tile for `pixel_elems` elements per pixel.
+const fn box_w64_cand_elems(pixel_elems: u32) -> usize {
+    (BOX_W64_CAND_STRIDE * BOX_WIDE_CAND_HEIGHT * pixel_elems) as usize
+}
+
+/// Dummy 1-float `sub_buf` for Wave64 single-wave kernels (zero cross-subgroup LDS exchange).
+const BOX_W64_SUB_BUF_FLOATS: usize = 1;
 
 const _: () = assert!(
     BOX_WIDE_THREADS == 128
         && BOX_WIDE_CAND_HEIGHT == 50
         && box_wide_cand_elems(1) == 4200
-        && BOX_WIDE_SUB_BUF_FLOATS == 896,
-    "128-thread wide sliding-box assumes 15x7 refs, 84x50 candidate tile and 896-float sub_buf"
+        && BOX_WIDE_SUB_BUF_FLOATS == 1792
+        && BOX_WIDE_W32_SUB_BUF_FLOATS == 768
+        && BOX_W64_THREADS == 64
+        && box_w64_cand_elems(1) == 2600,
+    "wide sliding-box constants must match workgroup geometry and 2-row sub_buf sizes"
 );
 
-/// Emits one 128-thread f32 wide sliding-box `collab_search` compute entry point.
-macro_rules! f32_box_wide_entry {
-    ($name:ident, $channels:literal, $cand_elems:expr) => {
+/// Emits one f32 tiled sliding-box `collab_search` compute entry point.
+macro_rules! f32_box_tiled_entry {
+    (
+        $name:ident,
+        $channels:literal,
+        $threads:literal,
+        $refs_x:expr,
+        $sub_x:expr,
+        $cand_stride:expr,
+        $cand_elems:expr,
+        $sub_buf:expr,
+        $exchange:expr
+    ) => {
         #[expect(
             clippy::too_many_arguments,
             reason = "spirv compute entry declares all bindings, builtins and spec constants"
         )]
-        #[spirv(compute(threads(128)))]
+        #[spirv(compute(threads($threads)))]
         pub fn $name(
             #[spirv(local_invocation_id)] local_id: UVec3,
             #[spirv(workgroup_id)] group_id: UVec3,
@@ -58,7 +99,7 @@ macro_rules! f32_box_wide_entry {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] grain_autocov: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] members: &mut [u32],
             #[spirv(workgroup)] cand_tile: &mut [f32; $cand_elems],
-            #[spirv(workgroup)] sub_buf: &mut [f32; BOX_WIDE_SUB_BUF_FLOATS],
+            #[spirv(workgroup)] sub_buf: &mut [f32; $sub_buf],
             #[spirv(push_constant)] push: &SearchPush,
             #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
             #[spirv(spec_constant(id = 1, default = 4))] grid_frames: u32,
@@ -78,13 +119,14 @@ macro_rules! f32_box_wide_entry {
             collab_search_box_tiled_body::<
                 $channels,
                 F32Search,
-                BOX_WIDE_REFS_X,
+                { $refs_x },
                 BOX_WIDE_REFS_Y,
-                BOX_WIDE_SUB_X,
-                BOX_WIDE_THREADS,
-                BOX_WIDE_CAND_STRIDE,
+                { $sub_x },
+                $threads,
+                { $cand_stride },
                 { $cand_elems },
-                BOX_WIDE_SUB_BUF_FLOATS,
+                { $sub_buf },
+                { $exchange },
             >(
                 local_id,
                 group_id,
@@ -117,14 +159,26 @@ macro_rules! f32_box_wide_entry {
     };
 }
 
-/// Emits one 128-thread f16 wide sliding-box `collab_search` compute entry point.
-macro_rules! f16_box_wide_entry {
-    ($name:ident, $search:ty, $elem:ty, $channels:literal, $cand_elems:expr) => {
+/// Emits one f16 tiled sliding-box `collab_search` compute entry point.
+macro_rules! f16_box_tiled_entry {
+    (
+        $name:ident,
+        $search:ty,
+        $elem:ty,
+        $channels:literal,
+        $threads:literal,
+        $refs_x:expr,
+        $sub_x:expr,
+        $cand_stride:expr,
+        $cand_elems:expr,
+        $sub_buf:expr,
+        $exchange:expr
+    ) => {
         #[expect(
             clippy::too_many_arguments,
             reason = "spirv compute entry declares all bindings, builtins and spec constants"
         )]
-        #[spirv(compute(threads(128)))]
+        #[spirv(compute(threads($threads)))]
         pub fn $name(
             #[spirv(local_invocation_id)] local_id: UVec3,
             #[spirv(workgroup_id)] group_id: UVec3,
@@ -136,7 +190,7 @@ macro_rules! f16_box_wide_entry {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] grain_autocov: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] members: &mut [u32],
             #[spirv(workgroup)] cand_tile: &mut [$elem; $cand_elems],
-            #[spirv(workgroup)] sub_buf: &mut [f32; BOX_WIDE_SUB_BUF_FLOATS],
+            #[spirv(workgroup)] sub_buf: &mut [f32; $sub_buf],
             #[spirv(push_constant)] push: &SearchPush,
             #[spirv(spec_constant(id = 0, default = 2))] radius: u32,
             #[spirv(spec_constant(id = 1, default = 4))] grid_frames: u32,
@@ -156,13 +210,14 @@ macro_rules! f16_box_wide_entry {
             collab_search_box_tiled_body::<
                 $channels,
                 $search,
-                BOX_WIDE_REFS_X,
+                { $refs_x },
                 BOX_WIDE_REFS_Y,
-                BOX_WIDE_SUB_X,
-                BOX_WIDE_THREADS,
-                BOX_WIDE_CAND_STRIDE,
+                { $sub_x },
+                $threads,
+                { $cand_stride },
                 { $cand_elems },
-                BOX_WIDE_SUB_BUF_FLOATS,
+                { $sub_buf },
+                { $exchange },
             >(
                 local_id,
                 group_id,
@@ -195,18 +250,116 @@ macro_rules! f16_box_wide_entry {
     };
 }
 
-f32_box_wide_entry!(collab_search_box_wide_c1_f32_r9, 1, box_wide_cand_elems(1));
-f16_box_wide_entry!(
+f32_box_tiled_entry!(
+    collab_search_box_wide_c1_f32_r9,
+    1,
+    128,
+    BOX_WIDE_REFS_X,
+    BOX_WIDE_SUB_X,
+    BOX_WIDE_CAND_STRIDE,
+    box_wide_cand_elems(1),
+    BOX_WIDE_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_GENERIC_2ROW
+);
+f16_box_tiled_entry!(
     collab_search_box_wide_c1_f16_r9,
     F16LumaSearch,
     f16,
     1,
-    box_wide_cand_elems(1)
+    128,
+    BOX_WIDE_REFS_X,
+    BOX_WIDE_SUB_X,
+    BOX_WIDE_CAND_STRIDE,
+    box_wide_cand_elems(1),
+    BOX_WIDE_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_GENERIC_2ROW
 );
-f16_box_wide_entry!(
+f16_box_tiled_entry!(
     collab_search_box_wide_c2_f16_r9,
     F16ChromaSearch,
     u32,
     2,
-    box_wide_cand_elems(1)
+    128,
+    BOX_WIDE_REFS_X,
+    BOX_WIDE_SUB_X,
+    BOX_WIDE_CAND_STRIDE,
+    box_wide_cand_elems(1),
+    BOX_WIDE_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_GENERIC_2ROW
+);
+
+f32_box_tiled_entry!(
+    collab_search_box_wide_w32_c1_f32_r9,
+    1,
+    128,
+    BOX_WIDE_REFS_X,
+    BOX_WIDE_SUB_X,
+    BOX_WIDE_CAND_STRIDE,
+    box_wide_cand_elems(1),
+    BOX_WIDE_W32_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_WAVE32_2ROW
+);
+f16_box_tiled_entry!(
+    collab_search_box_wide_w32_c1_f16_r9,
+    F16LumaSearch,
+    f16,
+    1,
+    128,
+    BOX_WIDE_REFS_X,
+    BOX_WIDE_SUB_X,
+    BOX_WIDE_CAND_STRIDE,
+    box_wide_cand_elems(1),
+    BOX_WIDE_W32_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_WAVE32_2ROW
+);
+f16_box_tiled_entry!(
+    collab_search_box_wide_w32_c2_f16_r9,
+    F16ChromaSearch,
+    u32,
+    2,
+    128,
+    BOX_WIDE_REFS_X,
+    BOX_WIDE_SUB_X,
+    BOX_WIDE_CAND_STRIDE,
+    box_wide_cand_elems(1),
+    BOX_WIDE_W32_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_WAVE32_2ROW
+);
+
+f32_box_tiled_entry!(
+    collab_search_box_wide_w64_c1_f32_r9,
+    1,
+    64,
+    BOX_W64_REFS_X,
+    BOX_W64_SUB_X,
+    BOX_W64_CAND_STRIDE,
+    box_w64_cand_elems(1),
+    BOX_W64_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_WAVE64_SINGLE_WAVE
+);
+f16_box_tiled_entry!(
+    collab_search_box_wide_w64_c1_f16_r9,
+    F16LumaSearch,
+    f16,
+    1,
+    64,
+    BOX_W64_REFS_X,
+    BOX_W64_SUB_X,
+    BOX_W64_CAND_STRIDE,
+    box_w64_cand_elems(1),
+    BOX_W64_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_WAVE64_SINGLE_WAVE
+);
+f16_box_tiled_entry!(
+    collab_search_box_wide_w64_c2_f16_r9,
+    F16ChromaSearch,
+    u32,
+    2,
+    64,
+    BOX_W64_REFS_X,
+    BOX_W64_SUB_X,
+    BOX_W64_CAND_STRIDE,
+    box_w64_cand_elems(1),
+    BOX_W64_SUB_BUF_FLOATS,
+    ROW_EXCHANGE_WAVE64_SINGLE_WAVE
 );

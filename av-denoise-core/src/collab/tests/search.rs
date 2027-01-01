@@ -948,3 +948,47 @@ fn sliding_box_wide_end_to_end_collab_psnr_exceeds_80_db() {
         }
     }
 }
+
+#[test]
+fn sliding_box_wide_batched_variants_match_baseline_across_radii() {
+    let gpu = test_gpu_client();
+    let limits = av_gpu_client::tune::DeviceLimits::from_gpu_client(&gpu);
+    let supports_f16 = gpu.properties().supports_f16;
+    let modes: &[bool] = if supports_f16 { &[false, true] } else { &[false] };
+
+    let mut candidates = vec![("wide", Centre::SlidingBoxWide)];
+    if av_gpu_client::tune::supports_exact_subgroup(&limits, 32) {
+        candidates.push(("wide_w32", Centre::SlidingBoxWideW32));
+    }
+    if av_gpu_client::tune::supports_exact_subgroup(&limits, 64) {
+        candidates.push(("wide_w64", Centre::SlidingBoxWideW64));
+    }
+
+    let reference = SearchVariant(CollabVariant {
+        centre: Centre::SlidingBox,
+        ..CollabVariant::BASELINE
+    });
+
+    for &f16_search in modes {
+        for channels in [1_u32, 2] {
+            if channels == 2 && !f16_search {
+                continue;
+            }
+
+            for spatial_radius in [1_u32, 2, 4, 9] {
+                let case = SearchCase::synthetic(192, 128, channels, 2, spatial_radius, channels == 1);
+                let expected = run_search_mode(&gpu, &case, reference, f16_search);
+
+                for &(name, centre) in &candidates {
+                    let variant = SearchVariant(CollabVariant {
+                        centre,
+                        ..CollabVariant::BASELINE
+                    });
+                    let got = run_search_mode(&gpu, &case, variant, f16_search);
+                    let label = format!("{name}_c{channels}_r{spatial_radius}_f16={f16_search}");
+                    assert_bits_eq(&label, &expected, &got);
+                }
+            }
+        }
+    }
+}

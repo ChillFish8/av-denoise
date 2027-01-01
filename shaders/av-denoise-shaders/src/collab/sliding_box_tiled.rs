@@ -2,22 +2,13 @@ use spirv_std::glam::UVec3;
 
 use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search};
 use super::grain_distance::{grain_share_unit, lag_zero_share};
-use super::group::pack_pos_t;
 use super::motion_members::MotionGrid;
-use super::sliding_box::{BoxSearch, finish_sliding_box_group, sliding_box_edge_centre};
+use super::sliding_box::{finish_sliding_box_group, sliding_box_edge_centre, BoxSearch};
+use super::sliding_box_exchange::sliding_box_tiled_interior_centre;
 use super::sliding_box_grid::finish_sliding_box_group_from_tile;
 use super::split_search::SearchPush;
-use super::{MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP, UNFILLED_DISTANCE, channel_scale};
-use crate::helpers::{
-    ffma,
-    half2_from_bits,
-    half2_to_f32x2,
-    plane_shuffle_down_f32,
-    read_unchecked,
-    sync_cube,
-    unroll,
-    write_unchecked,
-};
+use super::{channel_scale, MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP};
+use crate::helpers::{ffma, half2_from_bits, half2_to_f32x2, read_unchecked, unroll, write_unchecked};
 use crate::noise::GRAIN_LAGS;
 
 /// Largest spatial radius supported by the LDS-tiled sliding-box search.
@@ -587,7 +578,7 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
 
 /// Inserts `(dist, packed)` into a sorted per-thread top-8 list.
 #[inline(always)]
-fn insert_top8(best_d: &mut [f32; 8], best_pos: &mut [u32; 8], dist: f32, packed: u32) {
+pub(super) fn insert_top8(best_d: &mut [f32; 8], best_pos: &mut [u32; 8], dist: f32, packed: u32) {
     let mut carry_d = dist;
     let mut carry_pos = packed;
 
@@ -607,7 +598,7 @@ fn insert_top8(best_d: &mut [f32; 8], best_pos: &mut [u32; 8], dist: f32, packed
 
 /// Largest power of two up to `MAX_K` that does not exceed `n_live`.
 #[inline(always)]
-fn power_of_two_k(n_live: u32) -> u32 {
+pub(super) fn power_of_two_k(n_live: u32) -> u32 {
     let mut k_use = 1_u32;
     let mut next_k = 2_u32;
 
@@ -626,7 +617,7 @@ fn power_of_two_k(n_live: u32) -> u32 {
 
 /// Uniform grain correction factors `(col_unit, lagged)` for offset `(dx, dy)`.
 #[inline(always)]
-fn uniform_grain_offset(dx: i32, dy: i32, autocov: &[f32], grain_unit: f32) -> (f32, f32) {
+pub(super) fn uniform_grain_offset(dx: i32, dy: i32, autocov: &[f32], grain_unit: f32) -> (f32, f32) {
     let abs_x = if dx < 0 { -dx } else { dx };
     let inside_x = abs_x < LAGS;
     let col_offset = abs_x.min(LAGS - 1) as u32;
@@ -673,179 +664,6 @@ fn is_interior_box_dims<const REFS_X: u32, const REFS_Y: u32, const SUB_X: u32>(
     (spatial_radius <= BOX_TILED_MAX_RADIUS) & inside_x & inside_y
 }
 
-/// Runs the LDS-tiled interior centre search with 4-`dx` batching and double-buffered `sub_buf`.
-#[inline(always)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a buffer, coordinate or search parameter"
-)]
-fn sliding_box_tiled_interior_centre<
-    const C: u32,
-    S: TiledBoxSearch<C>,
-    const REFS_X: u32,
-    const REFS_Y: u32,
-    const SUB_X: u32,
-    const THREADS: u32,
-    const CAND_STRIDE: u32,
-    const CAND_ELEMS: usize,
-    const SUB_BUF: usize,
->(
-    ring: &[f32],
-    search_ring: &[S::Elem],
-    cand_tile: &mut [S::Elem; CAND_ELEMS],
-    sub_buf: &mut [f32; SUB_BUF],
-    grain_autocov: &[f32],
-    x0: u32,
-    y0: u32,
-    lid: u32,
-    tx: u32,
-    ty: u32,
-    centre_slot: u32,
-    width: u32,
-    height: u32,
-    spatial_radius: u32,
-    scale: f32,
-    grain_unit: f32,
-    grain_zero: f32,
-    grain_on: bool,
-    best_pos: &mut [u32; 8],
-) -> u32 {
-    let ref_w = SUB_X * STEP;
-    let ref_h = (REFS_Y + 1) * STEP;
-    let tile_x0 = x0 - spatial_radius;
-    let tile_y0 = y0 - spatial_radius;
-    let active_w = ref_w + 2 * spatial_radius;
-    let active_h = ref_h + 2 * spatial_radius;
-
-    S::load_cand_tile::<CAND_ELEMS, CAND_STRIDE, THREADS>(
-        ring,
-        search_ring,
-        cand_tile,
-        tile_x0,
-        tile_y0,
-        active_w,
-        active_h,
-        centre_slot,
-        width,
-        height,
-        lid,
-    );
-    sync_cube();
-
-    let ref_lx = spatial_radius + tx * STEP;
-    let ref_ly = spatial_radius + ty * STEP;
-    let ref_cache = S::load_ref_from_tile::<CAND_ELEMS, CAND_STRIDE>(cand_tile, ref_lx, ref_ly);
-
-    let is_ref = (tx < REFS_X) & (ty < REFS_Y);
-    let ref_x = x0 + tx * STEP;
-    let ref_y = y0 + ty * STEP;
-
-    let mut best_d = [UNFILLED_DISTANCE; 8];
-    let radius_i32 = spatial_radius as i32;
-    let span = 2 * spatial_radius + 1;
-    let sub_slice = REFS_Y * SUB_X;
-    let mut batch_iter = 0_u32;
-    let mut dx_base = 0_u32;
-
-    if dx_base < span {
-        loop {
-            let cand_lx_base = tx * STEP + dx_base;
-            let cand_y0 = ty * STEP;
-            let mut row0 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0);
-            let mut row1 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0 + 1);
-            let mut row2 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0 + 2);
-            let mut dy_step = 0_u32;
-
-            if dy_step < span {
-                loop {
-                    let dy = dy_step as i32 - radius_i32;
-                    let cand_ref_y = (ref_y as i32 + dy) as u32;
-                    let bank = (batch_iter & 1) * (BOX_TILED_BATCH * sub_slice);
-
-                    let acc = S::accumulate_row::<0>(&ref_cache, &row0, [0.0_f32; 4]);
-                    row0 = row1;
-                    let acc = S::accumulate_row::<1>(&ref_cache, &row0, acc);
-                    row1 = row2;
-                    let acc = S::accumulate_row::<2>(&ref_cache, &row1, acc);
-                    row2 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(
-                        cand_tile,
-                        cand_lx_base,
-                        cand_y0 + dy_step + 3,
-                    );
-                    let ssds = S::accumulate_row::<3>(&ref_cache, &row2, acc);
-
-                    let mut pair_sums = [0.0_f32; 4];
-
-                    unroll!(B in 0..4 => {
-                        let b_index = B as usize;
-                        let right = plane_shuffle_down_f32(ssds[b_index], 1);
-                        pair_sums[b_index] = ssds[b_index] + right;
-                    });
-
-                    if ty > 0 {
-                        let write_offset = lid - SUB_X;
-
-                        unroll!(B in 0..4 => {
-                            let slot = bank + B * sub_slice + write_offset;
-                            write_unchecked(sub_buf, slot, pair_sums[B as usize]);
-                        });
-                    }
-                    sync_cube();
-
-                    unroll!(B in 0..4 => {
-                        let dx_step = dx_base + B;
-
-                        if dx_step < span {
-                            let dx = dx_step as i32 - radius_i32;
-                            let (col_unit, lagged) = if grain_on {
-                                uniform_grain_offset(dx, dy, grain_autocov, grain_unit)
-                            } else {
-                                (0.0, 0.0)
-                            };
-                            let is_self = (dx == 0) & (dy == 0);
-
-                            if is_ref {
-                                let slot = bank + B * sub_slice + lid;
-                                let below = read_unchecked(sub_buf, slot);
-                                let raw_ssd = pair_sums[B as usize] + below;
-                                let scored = raw_ssd * scale;
-
-                                let corrected = if grain_on {
-                                    let unshared = scored - grain_zero;
-                                    ffma(col_unit, lagged, unshared)
-                                } else {
-                                    scored
-                                };
-                                let dist = if is_self { -1.0e38_f32 } else { corrected };
-
-                                if dist < best_d[7] {
-                                    let cand_ref_x = (ref_x as i32 + dx) as u32;
-                                    let packed = pack_pos_t(cand_ref_x, cand_ref_y, 0);
-                                    insert_top8(&mut best_d, best_pos, dist, packed);
-                                }
-                            }
-                        }
-                    });
-
-                    batch_iter += 1;
-                    dy_step += 1;
-                    if dy_step >= span {
-                        break;
-                    }
-                }
-            }
-
-            dx_base += BOX_TILED_BATCH;
-            if dx_base >= span {
-                break;
-            }
-        }
-    }
-
-    let n_live = span * span;
-    power_of_two_k(n_live)
-}
-
 /// Searches the centre frame for one tiled sliding-box thread, taking the interior or edge path.
 #[inline(always)]
 #[expect(
@@ -862,6 +680,7 @@ fn resolve_tiled_member_count<
     const CAND_STRIDE: u32,
     const CAND_ELEMS: usize,
     const SUB_BUF: usize,
+    const ROW_EXCHANGE: u32,
 >(
     ring: &[f32],
     search_ring: &[S::Elem],
@@ -902,6 +721,7 @@ fn resolve_tiled_member_count<
             CAND_STRIDE,
             CAND_ELEMS,
             SUB_BUF,
+            ROW_EXCHANGE,
         >(
             ring,
             search_ring,
@@ -967,6 +787,7 @@ pub(super) fn collab_search_box_tiled_body<
     const CAND_STRIDE: u32,
     const CAND_ELEMS: usize,
     const SUB_BUF: usize,
+    const ROW_EXCHANGE: u32,
 >(
     local_id: UVec3,
     group_id: UVec3,
@@ -1027,34 +848,44 @@ pub(super) fn collab_search_box_tiled_body<
         is_interior_box_dims::<REFS_X, REFS_Y, SUB_X>(bx, by, spatial_radius, width, height, refs_x, refs_y);
     let mut member_pos = [0_u32; 8];
 
-    let k_use =
-        resolve_tiled_member_count::<C, S, REFS_X, REFS_Y, SUB_X, THREADS, CAND_STRIDE, CAND_ELEMS, SUB_BUF>(
-            ring,
-            search_ring,
-            cand_tile,
-            sub_buf,
-            grain_autocov,
-            bx,
-            by,
-            lid,
-            tx,
-            ty,
-            ref_ix,
-            ref_iy,
-            max_x,
-            max_y,
-            push.centre_slot,
-            width,
-            height,
-            spatial_radius,
-            scale,
-            grain_unit,
-            grain_zero,
-            grain_on,
-            interior,
-            live,
-            &mut member_pos,
-        );
+    let k_use = resolve_tiled_member_count::<
+        C,
+        S,
+        REFS_X,
+        REFS_Y,
+        SUB_X,
+        THREADS,
+        CAND_STRIDE,
+        CAND_ELEMS,
+        SUB_BUF,
+        ROW_EXCHANGE,
+    >(
+        ring,
+        search_ring,
+        cand_tile,
+        sub_buf,
+        grain_autocov,
+        bx,
+        by,
+        lid,
+        tx,
+        ty,
+        ref_ix,
+        ref_iy,
+        max_x,
+        max_y,
+        push.centre_slot,
+        width,
+        height,
+        spatial_radius,
+        scale,
+        grain_unit,
+        grain_zero,
+        grain_on,
+        interior,
+        live,
+        &mut member_pos,
+    );
 
     if live {
         let group_word = if interior {
