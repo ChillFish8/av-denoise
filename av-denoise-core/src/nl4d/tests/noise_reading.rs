@@ -9,8 +9,9 @@ use crate::testing::signals::{interleave_planes, panning_frames, raw_reading_sig
 const PAN_WIDTH: u32 = 256;
 const PAN_HEIGHT: u32 = 192;
 const PAN_SHIFT: u32 = 3;
-/// Twelve frames run as centres while the stream is pushed, after the noise look-ahead fills.
-const PAN_FRAMES: usize = 12 + LOOKAHEAD;
+/// Eleven frames run as centres while the stream is pushed, after the noise look-ahead fills.
+/// Keeps the 23-frame fixture width (`texture_width`) deterministic across look-ahead changes.
+const PAN_FRAMES: usize = 11 + LOOKAHEAD;
 /// The pushes a frame waits in the noise look-ahead of a radius 2 front before it enters the ring.
 const LOOKAHEAD: usize = lookahead_frames(2) as usize;
 const PAN_SIGMA: f32 = 2.0 / 255.0;

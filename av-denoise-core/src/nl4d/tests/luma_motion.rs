@@ -27,7 +27,7 @@ const CHROMA_HEIGHT: u32 = HEIGHT / 2;
 /// An even luma pan, so the chroma pan is a whole number of chroma pixels.
 const PAN: u32 = 4;
 const SIGMA: f32 = 2.0 / 255.0;
-const FRAMES: usize = 12 + lookahead_frames(2) as usize;
+const FRAMES: usize = 11 + lookahead_frames(2) as usize;
 /// Chroma pixels a scored block keeps from the plane's edge after moving.
 const MARGIN: u32 = 2;
 const FOUR_TWO_ZERO: Subsampling = Subsampling {
