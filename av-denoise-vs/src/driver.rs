@@ -121,6 +121,13 @@ impl StreamDriver {
         self.geometry
     }
 
+    /// How many outputs are currently in flight in the denoiser.
+    #[doc(hidden)]
+    pub fn in_flight_count(&self) -> usize {
+        let state = self.state.lock().expect("denoiser mutex poisoned");
+        state.planner.in_flight()
+    }
+
     /// Marks output `n` as requested, before its frame is rendered.
     pub fn register(&self, n: usize) {
         let mut outstanding = self.outstanding.lock().expect("outstanding mutex poisoned");
@@ -178,7 +185,7 @@ impl StreamDriver {
             },
         }
 
-        receive_all(state)?;
+        receive_until(state, n)?;
 
         let denoised = state
             .buffer
@@ -347,14 +354,11 @@ fn receive_one(state: &mut State) -> Result<(), Error> {
     receive_output(state, index)
 }
 
-/// Receives every in-flight output into the buffer.
-///
-/// A readback left in flight could be collected by a request on another thread, whose GPU stream has no
-/// ordering against the one that started it. Receiving everything keeps each readback inside the call
-/// that began it.
-fn receive_all(state: &mut State) -> Result<(), Error> {
-    while let Some(index) = state.planner.received() {
-        receive_output(state, index)?;
+/// Receives in-flight outputs into the buffer until `target` is ready, leaving later frames in
+/// flight so CPU and GPU stay overlapped across sequential requests.
+fn receive_until(state: &mut State, target: usize) -> Result<(), Error> {
+    while !state.buffer.contains(target) {
+        receive_one(state)?;
     }
 
     Ok(())

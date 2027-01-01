@@ -210,6 +210,17 @@ impl StreamPlanner {
         self.stream = Stream::Dead;
     }
 
+    /// How many outputs are currently in flight in the denoiser.
+    pub fn in_flight(&self) -> usize {
+        match self.stream {
+            Stream::Live {
+                next_step,
+                next_output,
+            } => next_step.saturating_sub(next_output),
+            Stream::Dead => 0,
+        }
+    }
+
     fn in_reach(&self, next_step: usize, n: usize) -> bool {
         let range = self.geometry.request_range(n);
         match self.geometry.step(next_step) {
