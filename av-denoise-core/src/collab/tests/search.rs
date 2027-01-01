@@ -388,7 +388,7 @@ fn temporal_members_follow_mv_prediction_and_confidence_gate_on_rust_gpu() {
 }
 
 /// Runs `collab_search` with optional f16 search ring and reads back the member words.
-fn run_search_mode(
+pub(super) fn run_search_mode(
     client: &GpuClient,
     case: &SearchCase,
     variant: SearchVariant,

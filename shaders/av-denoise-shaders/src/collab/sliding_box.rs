@@ -726,7 +726,7 @@ fn fill_volume_grid_serial<S: BoxSearch, const C: u32, const GRID: u32>(
     let mut use_grid = true;
 
     unroll!(VOLUME in 0..4 => {
-        if VOLUME < volumes {
+        if VOLUME < volumes && use_grid {
             let first = VOLUME * GRID;
             let next_first = first + 1;
 

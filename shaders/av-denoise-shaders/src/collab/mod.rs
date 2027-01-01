@@ -18,6 +18,8 @@ pub mod search;
 pub mod sliding;
 pub mod sliding_box;
 #[cfg(feature = "core-collab")]
+mod sliding_box_grid;
+#[cfg(feature = "core-collab")]
 pub mod sliding_box_tiled;
 #[cfg(feature = "core-collab")]
 pub mod sliding_box_wide;

@@ -5,6 +5,7 @@ use super::grain_distance::{grain_share_unit, lag_zero_share};
 use super::group::pack_pos_t;
 use super::motion_members::MotionGrid;
 use super::sliding_box::{BoxSearch, finish_sliding_box_group, sliding_box_edge_centre};
+use super::sliding_box_grid::finish_sliding_box_group_from_tile;
 use super::split_search::SearchPush;
 use super::{MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP, UNFILLED_DISTANCE, channel_scale};
 use crate::helpers::{
@@ -90,6 +91,25 @@ pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
         cand_row: &Self::CandRow,
         acc: [f32; 4],
     ) -> [f32; 4];
+
+    /// Scores an 8x8 interior anchor in `cand_tile` at `(anchor_lx, anchor_ly)` against a temporal
+    /// candidate at `(bx, by)` in `b_slot`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument is a buffer, tile coordinate or frame dimension"
+    )]
+    fn patch_ssd_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+        ring: &[f32],
+        search_ring: &[Self::Elem],
+        cand_tile: &[Self::Elem; CAND_ELEMS],
+        anchor_lx: u32,
+        anchor_ly: u32,
+        bx: u32,
+        by: u32,
+        b_slot: u32,
+        width: u32,
+        height: u32,
+    ) -> f32;
 }
 
 /// Cooperatively loads `active_w x active_h` elements in 4-load batches and zero-pads trailing
@@ -282,6 +302,37 @@ impl TiledBoxSearch<1> for F32Search {
     ) -> [f32; 4] {
         accumulate_luma_row::<REF_ROW>(ref_cache, cand_row, acc)
     }
+
+    #[inline(always)]
+    fn patch_ssd_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+        ring: &[f32],
+        _search_ring: &[f32],
+        cand_tile: &[f32; CAND_ELEMS],
+        anchor_lx: u32,
+        anchor_ly: u32,
+        bx: u32,
+        by: u32,
+        b_slot: u32,
+        width: u32,
+        height: u32,
+    ) -> f32 {
+        let b_base = b_slot * height;
+        let mut acc = 0.0_f32;
+
+        unroll!(R in 0..8 => {
+            let a_row = (anchor_ly + R) * CAND_STRIDE + anchor_lx;
+            let b_row = (b_base + by + R) * width + bx;
+
+            unroll!(COL in 0..8 => {
+                let a_val = read_unchecked(cand_tile, a_row + COL);
+                let b_val = read_unchecked(ring, b_row + COL);
+                let diff = a_val - b_val;
+                acc = ffma(diff, diff, acc);
+            });
+        });
+
+        acc
+    }
 }
 
 impl TiledBoxSearch<1> for F16LumaSearch {
@@ -360,6 +411,37 @@ impl TiledBoxSearch<1> for F16LumaSearch {
         acc: [f32; 4],
     ) -> [f32; 4] {
         accumulate_luma_row::<REF_ROW>(ref_cache, cand_row, acc)
+    }
+
+    #[inline(always)]
+    fn patch_ssd_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+        _ring: &[f32],
+        search_ring: &[f16],
+        cand_tile: &[f16; CAND_ELEMS],
+        anchor_lx: u32,
+        anchor_ly: u32,
+        bx: u32,
+        by: u32,
+        b_slot: u32,
+        width: u32,
+        height: u32,
+    ) -> f32 {
+        let b_base = b_slot * height;
+        let mut acc = 0.0_f32;
+
+        unroll!(R in 0..8 => {
+            let a_row = (anchor_ly + R) * CAND_STRIDE + anchor_lx;
+            let b_row = (b_base + by + R) * width + bx;
+
+            unroll!(COL in 0..8 => {
+                let a_val = read_unchecked(cand_tile, a_row + COL) as f32;
+                let b_val = read_unchecked(search_ring, b_row + COL) as f32;
+                let diff = a_val - b_val;
+                acc = ffma(diff, diff, acc);
+            });
+        });
+
+        acc
     }
 }
 
@@ -459,6 +541,43 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
                 let diff_v = ref_v - cand_row.v[offset];
                 let next = ffma(diff_u, diff_u, acc[B as usize]);
                 acc[B as usize] = ffma(diff_v, diff_v, next);
+            });
+        });
+
+        acc
+    }
+
+    #[inline(always)]
+    fn patch_ssd_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+        _ring: &[f32],
+        search_ring: &[u32],
+        cand_tile: &[u32; CAND_ELEMS],
+        anchor_lx: u32,
+        anchor_ly: u32,
+        bx: u32,
+        by: u32,
+        b_slot: u32,
+        width: u32,
+        height: u32,
+    ) -> f32 {
+        let b_base = b_slot * height;
+        let mut acc = 0.0_f32;
+
+        unroll!(R in 0..8 => {
+            let a_row = (anchor_ly + R) * CAND_STRIDE + anchor_lx;
+            let b_row = (b_base + by + R) * width + bx;
+
+            unroll!(COL in 0..8 => {
+                let a_word = read_unchecked(cand_tile, a_row + COL);
+                let b_word = read_unchecked(search_ring, b_row + COL);
+                let a_pair = half2_from_bits(a_word);
+                let b_pair = half2_from_bits(b_word);
+                let (a0, a1) = half2_to_f32x2(a_pair);
+                let (b0, b1) = half2_to_f32x2(b_pair);
+                let d0 = a0 - b0;
+                let d1 = a1 - b1;
+                acc = ffma(d0, d0, acc);
+                acc = ffma(d1, d1, acc);
             });
         });
 
@@ -938,22 +1057,45 @@ pub(super) fn collab_search_box_tiled_body<
         );
 
     if live {
-        let group_word = finish_sliding_box_group::<S, C>(
-            ring,
-            search_ring,
-            mv_field,
-            confidence,
-            neighbour_slots,
-            push.centre_slot,
-            scale,
-            push.c_min,
-            grid_frames,
-            width,
-            height,
-            motion,
-            k_use,
-            &mut member_pos,
-        );
+        let group_word = if interior {
+            let tile_x0 = bx * REFS_X * STEP - spatial_radius;
+            let tile_y0 = by * REFS_Y * STEP - spatial_radius;
+            finish_sliding_box_group_from_tile::<C, S, CAND_ELEMS, CAND_STRIDE>(
+                ring,
+                search_ring,
+                cand_tile,
+                mv_field,
+                confidence,
+                neighbour_slots,
+                tile_x0,
+                tile_y0,
+                scale,
+                push.c_min,
+                grid_frames,
+                width,
+                height,
+                motion,
+                k_use,
+                &mut member_pos,
+            )
+        } else {
+            finish_sliding_box_group::<S, C>(
+                ring,
+                search_ring,
+                mv_field,
+                confidence,
+                neighbour_slots,
+                push.centre_slot,
+                scale,
+                push.c_min,
+                grid_frames,
+                width,
+                height,
+                motion,
+                k_use,
+                &mut member_pos,
+            )
+        };
 
         let ref_idx = ref_iy * refs_x + ref_ix;
         let first_word = ref_idx * MEMBER_WORDS;
