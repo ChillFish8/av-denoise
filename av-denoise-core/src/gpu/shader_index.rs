@@ -2629,7 +2629,7 @@ pub(crate) const DCT8_BASIS_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd97f325e415cfafc,
+    source_hash: 0x8d2d1547ef5c1aad,
 };
 
 #[cfg(test)]
@@ -3706,7 +3706,7 @@ pub(crate) const GRAIN_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x351d46f1a9151aef,
+    source_hash: 0x76e2dfa7129b782b,
 };
 
 pub(crate) const GRAIN_PERSIST: KernelEntry = KernelEntry {
@@ -3981,7 +3981,7 @@ pub(crate) const GRAIN_SPATIAL_MEASURE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xb6762734e9efc085,
+    source_hash: 0x673d3c8e1441ec6f,
 };
 
 #[cfg(test)]
@@ -4007,7 +4007,7 @@ pub(crate) const HELPER_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: true,
-    source_hash: 0x227f0323fae1590b,
+    source_hash: 0xc975deb7bc2f9e9d,
 };
 
 pub(crate) const INGEST_F32: KernelEntry = KernelEntry {
@@ -4234,7 +4234,7 @@ pub(crate) const MC_BLOCK_MATCH_FINE_SERIAL_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x426439180ebba9da,
+    source_hash: 0xd0e11e641a87f7d8,
 };
 
 pub(crate) const MC_BOX_ROWS: KernelEntry = KernelEntry {
@@ -4634,7 +4634,7 @@ pub(crate) const NL4D_STABILISE_WEIGHTS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xdba7fdf5ccdd0a2a,
+    source_hash: 0x2c3999fb2827e95c,
 };
 
 pub(crate) const NL4D_WIENER_FILTER: KernelEntry = KernelEntry {
@@ -4659,7 +4659,7 @@ pub(crate) const NL4D_WIENER_FILTER: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xd51161fc1f5089ba,
+    source_hash: 0xf9d329ed46d6f448,
 };
 
 pub(crate) const NL4D_WIENER_OVERLAP: KernelEntry = KernelEntry {

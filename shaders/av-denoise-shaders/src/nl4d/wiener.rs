@@ -4,14 +4,31 @@ use spirv_std::spirv;
 use super::stabilise::{
     BLOCK,
     CONF_HARD_OCCLUSION,
+    FRAC_FAST_PATH,
     HALF_MARGIN,
+    NB_TILE_LEN,
     RAISED_SINE_8,
     STEP,
+    catmull_rom_weights_arr,
+    eval_catmull_rom_from_tile,
+    fabs,
     is_center_in_bounds,
-    sample_catmull_rom_plane,
+    load_catmull_rom_tile_11x11,
     unpack_neighbour_slot,
 };
-use crate::helpers::{clamp_fast, ffma, fmax, read_unchecked, sclamp, sync_cube, unroll, write_unchecked};
+use crate::helpers::{
+    clamp_fast,
+    ffloor,
+    ffma,
+    fmax,
+    fround,
+    read_unchecked,
+    sclamp,
+    sync_cube,
+    to_i32_fast,
+    unroll,
+    write_unchecked,
+};
 use crate::shared::dct8::DCT8_BASIS;
 use crate::shared::ic::{IC_RED_LEN, reduce_sum_64_x1, reduce_sum_64_x2};
 
@@ -22,11 +39,11 @@ const DCT_TILE_LEN: usize = 8 * 9;
 const DCT_TILE_STRIDE: u32 = 9;
 
 /// Total workgroup shared memory words used by [nl4d_wiener_filter].
-const WIENER_SHARED_WORDS: usize = DCT_TILE_LEN * 2 + IC_RED_LEN;
+const WIENER_SHARED_WORDS: usize = DCT_TILE_LEN * 2 + IC_RED_LEN + NB_TILE_LEN;
 
-/// Total workgroup shared memory bytes used by [nl4d_wiener_filter] (`1,344 B`).
+/// Total workgroup shared memory bytes used by [nl4d_wiener_filter] (`2,312 B`).
 const WIENER_SHARED_BYTES: usize = WIENER_SHARED_WORDS * core::mem::size_of::<u32>();
-const _: () = assert!(WIENER_SHARED_BYTES == 1_344);
+const _: () = assert!(WIENER_SHARED_BYTES == 2_312);
 const _: () = assert!(WIENER_SHARED_BYTES <= 16_384);
 
 /// 1D spatial frequency noise-scale weights for 8x8 DCT-II coefficients (`f = 0..8`).
@@ -168,6 +185,7 @@ pub fn nl4d_wiener_filter(
     #[spirv(workgroup)] dct_tile_a: &mut [f32; DCT_TILE_LEN],
     #[spirv(workgroup)] dct_tile_b: &mut [f32; DCT_TILE_LEN],
     #[spirv(workgroup)] red_buf: &mut [f32; IC_RED_LEN],
+    #[spirv(workgroup)] nb_tile: &mut [f32; NB_TILE_LEN],
 ) {
     let bx = group_id.x;
     let by = group_id.y;
@@ -203,8 +221,14 @@ pub fn nl4d_wiener_filter(
     let py = origin_y + v as i32;
     let in_frame = (px >= 0) & (px < width as i32) & (py >= 0) & (py < height as i32);
 
-    let cpx = sclamp(px, 0, width as i32 - 1) as u32;
-    let cpy = sclamp(py, 0, height as i32 - 1) as u32;
+    let max_x = width as i32 - 1;
+    let max_y = height as i32 - 1;
+    let cpx = sclamp(px, 0, max_x) as u32;
+    let cpy = sclamp(py, 0, max_y) as u32;
+    let cpx_min = sclamp(origin_x, 0, max_x);
+    let cpy_min = sclamp(origin_y, 0, max_y);
+    let lu = cpx - cpx_min as u32;
+    let lv = cpy - cpy_min as u32;
 
     let valid_count = reduce_sum_64_x1(tid, if in_frame { 1.0 } else { 0.0 }, red_buf);
     let inv_valid = 1.0 / valid_count;
@@ -253,37 +277,71 @@ pub fn nl4d_wiener_filter(
         }
 
         let plane_base = slot * frame_elems;
-        let sx = cpx as f32 + vx0;
-        let sy = cpy as f32 + vy0;
+        let ax = cpx_min as f32 + vx0;
+        let ay = cpy_min as f32 + vy0;
+        let rx = fround(ax);
+        let ry = fround(ay);
+        let fast_path = (fabs(ax - rx) < FRAC_FAST_PATH) & (fabs(ay - ry) < FRAC_FAST_PATH);
         let mut diff_val = [0.0_f32; 2];
         let mut sq_diff = [0.0_f32; 2];
 
-        unroll!(LANE in 0..2 => {
-            if LANE < channels {
-                let sample = sample_catmull_rom_plane(
-                    frames,
-                    plane_base,
-                    width,
-                    height,
-                    channels,
-                    LANE,
-                    sx,
-                    sy,
-                );
-                let diff = sample - read_unchecked(&t_raw, LANE);
-                write_unchecked(&mut diff_val, LANE, diff);
-                if in_frame {
-                    write_unchecked(&mut sq_diff, LANE, diff * diff);
+        if fast_path {
+            let fast_x = sclamp(to_i32_fast(rx) + lu as i32, 0, max_x) as u32;
+            let fast_y = sclamp(to_i32_fast(ry) + lv as i32, 0, max_y) as u32;
+            let nb_pixel = plane_base + (fast_y * width + fast_x) * channels;
+            unroll!(LANE in 0..2 => {
+                if LANE < channels {
+                    let sample = read_unchecked(frames, nb_pixel + LANE);
+                    let diff = sample - read_unchecked(&t_raw, LANE);
+                    write_unchecked(&mut diff_val, LANE, diff);
+                    if in_frame {
+                        write_unchecked(&mut sq_diff, LANE, diff * diff);
+                    }
                 }
-            }
-        });
+            });
+        } else {
+            let floor_x = to_i32_fast(ffloor(ax));
+            let floor_y = to_i32_fast(ffloor(ay));
+            let wx = catmull_rom_weights_arr(ax - floor_x as f32);
+            let wy = catmull_rom_weights_arr(ay - floor_y as f32);
 
-        let (sum0, sum1) = reduce_sum_64_x2(
-            tid,
-            read_unchecked(&sq_diff, 0),
-            read_unchecked(&sq_diff, 1),
-            red_buf,
-        );
+            load_catmull_rom_tile_11x11(
+                frames,
+                plane_base,
+                width,
+                height,
+                channels,
+                floor_x - 1,
+                floor_y - 1,
+                tid,
+                64,
+                nb_tile,
+                0,
+            );
+            sync_cube();
+
+            unroll!(LANE in 0..2 => {
+                if LANE < channels {
+                    let sample = eval_catmull_rom_from_tile(nb_tile, 0, lu, lv, channels, LANE, wx, wy);
+                    let diff = sample - read_unchecked(&t_raw, LANE);
+                    write_unchecked(&mut diff_val, LANE, diff);
+                    if in_frame {
+                        write_unchecked(&mut sq_diff, LANE, diff * diff);
+                    }
+                }
+            });
+        }
+
+        let (sum0, sum1) = if channels > 1 {
+            reduce_sum_64_x2(
+                tid,
+                read_unchecked(&sq_diff, 0),
+                read_unchecked(&sq_diff, 1),
+                red_buf,
+            )
+        } else {
+            (reduce_sum_64_x1(tid, read_unchecked(&sq_diff, 0), red_buf), 0.0)
+        };
 
         let mse = if channels > 1 {
             fmax(sum0 * inv_valid, sum1 * inv_valid)

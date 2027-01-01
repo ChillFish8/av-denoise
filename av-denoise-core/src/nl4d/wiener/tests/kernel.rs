@@ -537,3 +537,77 @@ fn wiener_packed_slots_full_sixteen_neighbours_with_sentinels_matches_cpu() {
         "16-neighbour packed slots with mixed active and 0xFF sentinels",
     );
 }
+
+#[test]
+fn lds_catmull_rom_matches_cpu_across_border_blocks_and_pot_boundaries() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let mv_cases = [
+        (0.049_f32, -0.049_f32),
+        (0.051, -0.051),
+        (0.37, -0.73),
+        (-1.63, 2.27),
+    ];
+
+    for channels in [1_u32, 2] {
+        let radius = 2_u32;
+        let width = 264_u32;
+        let height = 136_u32;
+        let grid = fine_motion_ctx(width, height, radius, align);
+        let geom = WienerGeometry {
+            width,
+            height,
+            channels,
+            blocks_x: grid.blocks_x,
+            blocks_y: grid.blocks_y,
+            neighbours: 2 * radius,
+            mv_stride: grid.mv_stride(),
+            conf_stride: grid.conf_stride(),
+            ring_frames: 2 * radius + 1,
+        };
+        let (frames, _, _, slots) = synth_ring_and_fields(&geom, 777 + u64::from(channels), false);
+        let blocks = (geom.blocks_x * geom.blocks_y) as usize;
+        let mut mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+        let conf = vec![0.95_f32; (geom.neighbours * geom.conf_stride) as usize];
+
+        for nb_k in 0..geom.neighbours as usize {
+            let (vx, vy) = mv_cases[nb_k % mv_cases.len()];
+            let base = nb_k * geom.mv_stride as usize;
+            for block_idx in 0..blocks {
+                mv[base + block_idx * 2] = vx;
+                mv[base + block_idx * 2 + 1] = vy;
+            }
+        }
+
+        let first = assert_wiener_gpu_cpu_parity(
+            &client,
+            &geom,
+            WienerStrength::HIGH.preset(),
+            radius,
+            &frames,
+            &mv,
+            &conf,
+            &slots,
+            1.0e-5,
+            &format!("264x136 PoT+border ch={channels}"),
+        );
+        let second = run_gpu_wiener(
+            &client,
+            &geom,
+            WienerStrength::HIGH.preset(),
+            radius,
+            &frames,
+            &mv,
+            &conf,
+            &slots,
+        );
+        assert_eq!(
+            first.filtered_blocks, second.filtered_blocks,
+            "ch={channels}: wiener_filter must be bit-exact deterministic across runs"
+        );
+        assert_eq!(
+            first.output, second.output,
+            "ch={channels}: wiener output must be bit-exact deterministic across runs"
+        );
+    }
+}

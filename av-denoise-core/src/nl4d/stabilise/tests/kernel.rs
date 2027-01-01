@@ -573,3 +573,76 @@ fn pack_neighbour_slots_roundtrips_all_sixteen_lanes_and_sentinels() {
         "all-inactive slots must pack to all-0xFF bytes"
     );
 }
+
+#[test]
+fn lds_catmull_rom_matches_cpu_across_border_blocks_and_pot_boundaries() {
+    let client = test_gpu_client();
+    let mv_cases = [
+        (0.049_f32, -0.049_f32),
+        (0.051, -0.051),
+        (0.37, -0.73),
+        (-1.63, 2.27),
+    ];
+
+    for channels in [1_u32, 2] {
+        let geom = make_geom(264, 136, channels, 2);
+        let ring = synthetic_ring(geom.width, geom.height, geom.channels, geom.ring_frames);
+        let blocks = (geom.blocks_x * geom.blocks_y) as usize;
+        let mut mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+        let conf = vec![0.95_f32; (geom.neighbours * geom.conf_stride) as usize];
+
+        for nb_k in 0..geom.neighbours as usize {
+            let (vx, vy) = mv_cases[nb_k % mv_cases.len()];
+            let base = nb_k * geom.mv_stride as usize;
+            for block_idx in 0..blocks {
+                mv[base + block_idx * 2] = vx;
+                mv[base + block_idx * 2 + 1] = vy;
+            }
+        }
+
+        let slots = [0_u32, 1, 3, 4];
+        assert_stabilise_gpu_cpu_parity(
+            &client,
+            &geom,
+            StabilizeStrength::HIGH.preset(),
+            StabilizeSmoothing::OFF,
+            2,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+            1e-5,
+        );
+
+        let first = run_stabilise_gpu(
+            &client,
+            &geom,
+            StabilizeStrength::HIGH.preset(),
+            StabilizeSmoothing::OFF,
+            2,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+        );
+        let second = run_stabilise_gpu(
+            &client,
+            &geom,
+            StabilizeStrength::HIGH.preset(),
+            StabilizeSmoothing::OFF,
+            2,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+        );
+        assert_eq!(
+            first.block_weights, second.block_weights,
+            "ch={channels}: stabilise_weights must be bit-exact deterministic across runs"
+        );
+        assert_eq!(
+            first.output, second.output,
+            "ch={channels}: stabilise output must be bit-exact deterministic across runs"
+        );
+    }
+}
