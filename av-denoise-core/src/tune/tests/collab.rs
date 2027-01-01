@@ -339,6 +339,7 @@ fn make_gpu_collab_site(client: &GpuClient, spec: &SiteSpec) -> CollabSite {
         pooled: spec.pooled,
         grain_matching: spec.grain_matching,
         uniform_walk_only: spec.uniform_walk_only,
+        write_group_weight: true,
     };
 
     CollabSite::new(client.clone(), inputs, collab_values, shape, outputs).expect("valid collab site")

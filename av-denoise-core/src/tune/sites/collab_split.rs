@@ -802,6 +802,7 @@ impl VariantSite for CollabFilterSite {
             height: shape.height,
             channels: shape.channels,
             pooled: shape.pooled,
+            write_group_weight: shape.write_group_weight,
         };
 
         self.client

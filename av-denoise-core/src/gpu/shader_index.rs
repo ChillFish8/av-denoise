@@ -133,7 +133,7 @@ pub(crate) const COLLAB_FILTER_G16_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_g16_c1.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -141,7 +141,7 @@ pub(crate) const COLLAB_FILTER_G16_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x0add742452b0beff,
+    source_hash: 0x656656793aed5129,
 };
 
 pub(crate) const COLLAB_FILTER_G16_C2: KernelEntry = KernelEntry {
@@ -158,7 +158,7 @@ pub(crate) const COLLAB_FILTER_G16_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_g16_c2.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -166,7 +166,7 @@ pub(crate) const COLLAB_FILTER_G16_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x48ea479b5e9a8af2,
+    source_hash: 0x273d71077f11027e,
 };
 
 pub(crate) const COLLAB_FILTER_G4_C1: KernelEntry = KernelEntry {
@@ -183,7 +183,7 @@ pub(crate) const COLLAB_FILTER_G4_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_g4_c1.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -191,7 +191,7 @@ pub(crate) const COLLAB_FILTER_G4_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xb6c84f49133353ae,
+    source_hash: 0x826654850419b574,
 };
 
 pub(crate) const COLLAB_FILTER_G4_C2: KernelEntry = KernelEntry {
@@ -208,7 +208,7 @@ pub(crate) const COLLAB_FILTER_G4_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_g4_c2.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -216,7 +216,7 @@ pub(crate) const COLLAB_FILTER_G4_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xa46d954060ef0c44,
+    source_hash: 0x13b388e46ad8f3c4,
 };
 
 pub(crate) const COLLAB_FILTER_G8_C1: KernelEntry = KernelEntry {
@@ -233,7 +233,7 @@ pub(crate) const COLLAB_FILTER_G8_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_g8_c1.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -241,7 +241,7 @@ pub(crate) const COLLAB_FILTER_G8_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xd235ba4d40f3eb32,
+    source_hash: 0xe68960b33f6ae740,
 };
 
 pub(crate) const COLLAB_FILTER_G8_C2: KernelEntry = KernelEntry {
@@ -258,7 +258,7 @@ pub(crate) const COLLAB_FILTER_G8_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_g8_c2.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -266,7 +266,7 @@ pub(crate) const COLLAB_FILTER_G8_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x0d2f0111d1052cde,
+    source_hash: 0xb98882a59ce48bba,
 };
 
 pub(crate) const COLLAB_FILTER_LDS_G16_C1: KernelEntry = KernelEntry {
@@ -283,7 +283,7 @@ pub(crate) const COLLAB_FILTER_LDS_G16_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_lds_g16_c1.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -291,7 +291,7 @@ pub(crate) const COLLAB_FILTER_LDS_G16_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x645674c3d35d13f0,
+    source_hash: 0x6a0b998cfa594f2b,
 };
 
 pub(crate) const COLLAB_FILTER_LDS_G16_C2: KernelEntry = KernelEntry {
@@ -308,7 +308,7 @@ pub(crate) const COLLAB_FILTER_LDS_G16_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_lds_g16_c2.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -316,7 +316,7 @@ pub(crate) const COLLAB_FILTER_LDS_G16_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x8555e228e7ac853d,
+    source_hash: 0x44401c0e82203a7a,
 };
 
 pub(crate) const COLLAB_FILTER_LDS_G4_C1: KernelEntry = KernelEntry {
@@ -333,7 +333,7 @@ pub(crate) const COLLAB_FILTER_LDS_G4_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_lds_g4_c1.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -341,7 +341,7 @@ pub(crate) const COLLAB_FILTER_LDS_G4_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x423d08aca53c407e,
+    source_hash: 0x2acb5a4c8172ceb5,
 };
 
 pub(crate) const COLLAB_FILTER_LDS_G4_C2: KernelEntry = KernelEntry {
@@ -358,7 +358,7 @@ pub(crate) const COLLAB_FILTER_LDS_G4_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_lds_g4_c2.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -366,7 +366,7 @@ pub(crate) const COLLAB_FILTER_LDS_G4_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x8ed179ad3cb04700,
+    source_hash: 0x637e2397dcaa742c,
 };
 
 pub(crate) const COLLAB_FILTER_LDS_G8_C1: KernelEntry = KernelEntry {
@@ -383,7 +383,7 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C1: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_lds_g8_c1.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -391,7 +391,7 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C1: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x7d2423b286c1fb36,
+    source_hash: 0x94f23716ed8f6279,
 };
 
 pub(crate) const COLLAB_FILTER_LDS_G8_C2: KernelEntry = KernelEntry {
@@ -408,7 +408,7 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C2: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_filter/collab_filter_lds_g8_c2.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FILTER_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4],
+    spec_ids: &[0, 1, 2, 3, 4, 5],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     writable_bindings: 0x00000380,
     push_bytes: 16,
@@ -416,7 +416,7 @@ pub(crate) const COLLAB_FILTER_LDS_G8_C2: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xad706805df1f6c62,
+    source_hash: 0x7d8bf2254614283e,
 };
 
 #[cfg(test)]
@@ -459,7 +459,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g16_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -467,7 +467,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0xbdb301f01137acee,
+    source_hash: 0xa9d5cd862c6fb561,
 };
 
 pub(crate) const COLLAB_FUSED_G16_C1_F16_R9: KernelEntry = KernelEntry {
@@ -484,7 +484,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g16_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -492,7 +492,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x1f89312d6eab6176,
+    source_hash: 0x833c40fc8e452e51,
 };
 
 pub(crate) const COLLAB_FUSED_G16_C1_F32_R16: KernelEntry = KernelEntry {
@@ -509,7 +509,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g16_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -517,7 +517,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xc82cade70ff98da6,
+    source_hash: 0xca3bf9811238e0dc,
 };
 
 pub(crate) const COLLAB_FUSED_G16_C1_F32_R9: KernelEntry = KernelEntry {
@@ -534,7 +534,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g16_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -542,7 +542,7 @@ pub(crate) const COLLAB_FUSED_G16_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xf61b81caf0e3dd14,
+    source_hash: 0xa28eaf25da8a9940,
 };
 
 pub(crate) const COLLAB_FUSED_G16_C2_F16: KernelEntry = KernelEntry {
@@ -559,7 +559,7 @@ pub(crate) const COLLAB_FUSED_G16_C2_F16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g16_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -567,7 +567,7 @@ pub(crate) const COLLAB_FUSED_G16_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x3711eba90ba47528,
+    source_hash: 0xb8e986ccc252b5b2,
 };
 
 pub(crate) const COLLAB_FUSED_G16_C2_F32: KernelEntry = KernelEntry {
@@ -584,7 +584,7 @@ pub(crate) const COLLAB_FUSED_G16_C2_F32: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g16_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -592,7 +592,7 @@ pub(crate) const COLLAB_FUSED_G16_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x4a64288463a0824c,
+    source_hash: 0x80b3363aa3bd0698,
 };
 
 pub(crate) const COLLAB_FUSED_G4_C1_F16_R16: KernelEntry = KernelEntry {
@@ -609,7 +609,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g4_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -617,7 +617,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0x009530288eb7be8f,
+    source_hash: 0x98a2df50f4f4194d,
 };
 
 pub(crate) const COLLAB_FUSED_G4_C1_F16_R9: KernelEntry = KernelEntry {
@@ -634,7 +634,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g4_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -642,7 +642,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0x7c7fc4aab62b5f24,
+    source_hash: 0x00a77c9455b385f8,
 };
 
 pub(crate) const COLLAB_FUSED_G4_C1_F32_R16: KernelEntry = KernelEntry {
@@ -659,7 +659,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g4_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -667,7 +667,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x2b581b37b49fef2f,
+    source_hash: 0x575f4d7546ecba7a,
 };
 
 pub(crate) const COLLAB_FUSED_G4_C1_F32_R9: KernelEntry = KernelEntry {
@@ -684,7 +684,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g4_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -692,7 +692,7 @@ pub(crate) const COLLAB_FUSED_G4_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xe4e68fa827bfa01a,
+    source_hash: 0x86480720f8372c4f,
 };
 
 pub(crate) const COLLAB_FUSED_G4_C2_F16: KernelEntry = KernelEntry {
@@ -709,7 +709,7 @@ pub(crate) const COLLAB_FUSED_G4_C2_F16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g4_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -717,7 +717,7 @@ pub(crate) const COLLAB_FUSED_G4_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0x75cbd31ea8bb8889,
+    source_hash: 0xd402f802f9a7f581,
 };
 
 pub(crate) const COLLAB_FUSED_G4_C2_F32: KernelEntry = KernelEntry {
@@ -734,7 +734,7 @@ pub(crate) const COLLAB_FUSED_G4_C2_F32: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g4_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -742,7 +742,7 @@ pub(crate) const COLLAB_FUSED_G4_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xda9d42d798db8c03,
+    source_hash: 0xfd2576d30b7d5caa,
 };
 
 pub(crate) const COLLAB_FUSED_G8_C1_F16_R16: KernelEntry = KernelEntry {
@@ -759,7 +759,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g8_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -767,7 +767,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x6f92a8aad675100c,
+    source_hash: 0x249b4bf059461536,
 };
 
 pub(crate) const COLLAB_FUSED_G8_C1_F16_R9: KernelEntry = KernelEntry {
@@ -784,7 +784,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g8_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -792,7 +792,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x432502970ac5f554,
+    source_hash: 0x7c03f7fec3379ed2,
 };
 
 pub(crate) const COLLAB_FUSED_G8_C1_F32_R16: KernelEntry = KernelEntry {
@@ -809,7 +809,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g8_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -817,7 +817,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x81041973d2595f81,
+    source_hash: 0x072b12701705396a,
 };
 
 pub(crate) const COLLAB_FUSED_G8_C1_F32_R9: KernelEntry = KernelEntry {
@@ -834,7 +834,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g8_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -842,7 +842,7 @@ pub(crate) const COLLAB_FUSED_G8_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x5b0cb4c73d416fed,
+    source_hash: 0xe12840eb31b455d8,
 };
 
 pub(crate) const COLLAB_FUSED_G8_C2_F16: KernelEntry = KernelEntry {
@@ -859,7 +859,7 @@ pub(crate) const COLLAB_FUSED_G8_C2_F16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g8_c2_f16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -867,7 +867,7 @@ pub(crate) const COLLAB_FUSED_G8_C2_F16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x8833b0dd27f9652a,
+    source_hash: 0x20c9d342f933230f,
 };
 
 pub(crate) const COLLAB_FUSED_G8_C2_F32: KernelEntry = KernelEntry {
@@ -884,7 +884,7 @@ pub(crate) const COLLAB_FUSED_G8_C2_F32: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_g8_c2_f32.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -892,7 +892,7 @@ pub(crate) const COLLAB_FUSED_G8_C2_F32: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xde02ae7d2379b348,
+    source_hash: 0x989789461ae05f14,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R16: KernelEntry = KernelEntry {
@@ -909,7 +909,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g16_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -917,7 +917,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x10078debc109f38a,
+    source_hash: 0x4db89c529357f38f,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R9: KernelEntry = KernelEntry {
@@ -934,7 +934,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g16_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -942,7 +942,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0xf76a02ed46ac7b9a,
+    source_hash: 0x4194983dba1efb07,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R16: KernelEntry = KernelEntry {
@@ -959,7 +959,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g16_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -967,7 +967,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xc707b15be097a03d,
+    source_hash: 0x126275d17375fae0,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R9: KernelEntry = KernelEntry {
@@ -984,7 +984,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g16_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -992,7 +992,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xcf1095632c1cfa0b,
+    source_hash: 0xf09c683b1bc3590a,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R16: KernelEntry = KernelEntry {
@@ -1009,7 +1009,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g16_c2_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1017,7 +1017,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x08cb148eb964ccf7,
+    source_hash: 0x1650120374b67a10,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R9: KernelEntry = KernelEntry {
@@ -1034,7 +1034,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g16_c2_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1042,7 +1042,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x7d5cb54ffba7fb3d,
+    source_hash: 0x394bcb96f48d37d2,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G16_C2_F32_R9: KernelEntry = KernelEntry {
@@ -1059,7 +1059,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g16_c2_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1067,7 +1067,7 @@ pub(crate) const COLLAB_FUSED_TILED_G16_C2_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xb5c2334a58b48e3b,
+    source_hash: 0x61634f22201df4ca,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R16: KernelEntry = KernelEntry {
@@ -1084,7 +1084,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g4_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1092,7 +1092,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0xbad4ef1e3170a966,
+    source_hash: 0x044cee2e39907ba2,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R9: KernelEntry = KernelEntry {
@@ -1109,7 +1109,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g4_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1117,7 +1117,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0x7366af8825766f35,
+    source_hash: 0xc99093bb3033a235,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R16: KernelEntry = KernelEntry {
@@ -1134,7 +1134,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g4_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1142,7 +1142,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xcde6f52fd70f2b4b,
+    source_hash: 0x088a8e2bdaea233c,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R9: KernelEntry = KernelEntry {
@@ -1159,7 +1159,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g4_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1167,7 +1167,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x0a487be4169eb130,
+    source_hash: 0x023063b7b859dae3,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R16: KernelEntry = KernelEntry {
@@ -1184,7 +1184,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g4_c2_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1192,7 +1192,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0xf7f688dd82c4033d,
+    source_hash: 0x78c23bf87af11da1,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R9: KernelEntry = KernelEntry {
@@ -1209,7 +1209,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g4_c2_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1217,7 +1217,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: true,
-    source_hash: 0x19c138366e7e46d2,
+    source_hash: 0xbdbbb84c355b13ba,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R16: KernelEntry = KernelEntry {
@@ -1234,7 +1234,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g4_c2_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1242,7 +1242,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0x5015c8065923e981,
+    source_hash: 0xd4951c8bd35ce554,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R9: KernelEntry = KernelEntry {
@@ -1259,7 +1259,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g4_c2_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1267,7 +1267,7 @@ pub(crate) const COLLAB_FUSED_TILED_G4_C2_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(32),
     needs_f16: false,
-    source_hash: 0xeed90cf88e95bfa2,
+    source_hash: 0xa0f95fba61efde67,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R16: KernelEntry = KernelEntry {
@@ -1284,7 +1284,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g8_c1_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1292,7 +1292,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0xf4195015f43d88ab,
+    source_hash: 0x9235d00eb2fef299,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R9: KernelEntry = KernelEntry {
@@ -1309,7 +1309,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g8_c1_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1317,7 +1317,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0xd35f81ca4e2cbcc8,
+    source_hash: 0xe2fb43ae3e64d8d2,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R16: KernelEntry = KernelEntry {
@@ -1334,7 +1334,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g8_c1_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1342,7 +1342,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x1668894cb055d8a9,
+    source_hash: 0xd83444fa109996c0,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R9: KernelEntry = KernelEntry {
@@ -1359,7 +1359,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g8_c1_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1367,7 +1367,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C1_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x31977cdffac4b8f6,
+    source_hash: 0x99b194a8fb2d3d77,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R16: KernelEntry = KernelEntry {
@@ -1384,7 +1384,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g8_c2_f16_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1392,7 +1392,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x1eb1fa3c5a7bcfa2,
+    source_hash: 0x053ae7798c3f7723,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R9: KernelEntry = KernelEntry {
@@ -1409,7 +1409,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g8_c2_f16_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12],
     writable_bindings: 0x00001c00,
     push_bytes: 20,
@@ -1417,7 +1417,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F16_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: true,
-    source_hash: 0x5a6ff2e153dc7945,
+    source_hash: 0xaaf34a0f27e13144,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R16: KernelEntry = KernelEntry {
@@ -1434,7 +1434,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R16: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g8_c2_f32_r16.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1442,7 +1442,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R16: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x29c651d227126f83,
+    source_hash: 0xdf048c6ced7d0dc9,
 };
 
 pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R9: KernelEntry = KernelEntry {
@@ -1459,7 +1459,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R9: KernelEntry = KernelEntry {
     msl: include_bytes!("../../shaders/collab_fused/collab_fused_tiled_g8_c2_f32_r9.msl.zst"),
     #[cfg(feature = "metal")]
     msl_dict: Some(COLLAB_FUSED_MSL_DICTIONARY),
-    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16],
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17],
     bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11],
     writable_bindings: 0x00000e00,
     push_bytes: 20,
@@ -1467,7 +1467,7 @@ pub(crate) const COLLAB_FUSED_TILED_G8_C2_F32_R9: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0x6d2adb86449c1588,
+    source_hash: 0x1aefa2f1d3f96652,
 };
 
 #[cfg(test)]

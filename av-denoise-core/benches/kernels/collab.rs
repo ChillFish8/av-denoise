@@ -237,6 +237,7 @@ fn fused_launch(
             channels,
             spatial_radius: SPATIAL_RADIUS,
             pooled: false,
+            write_group_weight: false,
         };
         gpu.run_collab_fused(&params, variant)
     };
@@ -337,6 +338,7 @@ fn filter_launch(
             height: HEIGHT,
             channels,
             pooled: false,
+            write_group_weight: false,
         };
         gpu.run_collab_filter_with(&params, candidate.groups(), candidate.transpose())
     };
@@ -565,6 +567,7 @@ fn pass_chain_launch(
                 height: HEIGHT,
                 channels: 1,
                 pooled: false,
+                write_group_weight: false,
             };
             gpu.run_collab_filter(&filter, 8)?;
         } else {
@@ -600,6 +603,7 @@ fn pass_chain_launch(
                 channels: 1,
                 spatial_radius: SPATIAL_RADIUS,
                 pooled: false,
+                write_group_weight: false,
             };
             gpu.run_collab_fused(&fused, CollabVariant::BASELINE)?;
         }

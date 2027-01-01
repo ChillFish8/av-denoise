@@ -236,6 +236,7 @@ pub(super) fn run_fused_setup(
         channels,
         spatial_radius: setup.spatial_radius,
         pooled: setup.pooled.is_some(),
+        write_group_weight: true,
     };
     gpu.run_collab_fused(&launch, variant).expect("run collab_fused");
 

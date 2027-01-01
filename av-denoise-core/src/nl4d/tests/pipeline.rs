@@ -451,6 +451,7 @@ fn run_centre_frame_only(
         channels,
         spatial_radius,
         pooled: false,
+        write_group_weight: true,
     };
     client.run_collab_fused(&launch, variant).expect("collab_fused");
 
@@ -646,6 +647,7 @@ fn cross_frame_aggregation_beats_centre_only_at_the_same_lambda() {
             channels: 1,
             spatial_radius: SPATIAL_RADIUS,
             pooled: false,
+            write_group_weight: true,
         };
         client
             .run_collab_fused(&launch, CollabVariant::BASELINE)

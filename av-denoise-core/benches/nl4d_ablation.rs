@@ -262,6 +262,7 @@ impl Rig {
             channels: geometry.channels,
             spatial_radius: SPATIAL_RADIUS,
             pooled,
+            write_group_weight: false,
         };
 
         self.client.run_collab_fused(&params, CollabVariant::BASELINE)

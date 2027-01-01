@@ -265,8 +265,7 @@ impl Nl4dDenoiser {
 
         let filter_bytes = |bytes: u64| if guides_only { WORD_BYTES } else { bytes };
 
-        let group_weight_bytes = filter_bytes(refs as u64 * WORD_BYTES);
-        let group_weight = client.alloc(group_weight_bytes)?;
+        let group_weight = client.alloc(WORD_BYTES)?;
 
         let split_search = kernels.profile() == PipelineProfile::SplitSearch && !guides_only;
         let members = if split_search {

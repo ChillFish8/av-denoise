@@ -1,9 +1,9 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::centre::{SearchCursor, SearchShape, tile_height, tile_width};
+use super::centre::{tile_height, tile_width, SearchCursor, SearchShape};
 use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search, Search};
-use super::filter::{FilterBuffers, FilterConfig, FilterGroupInfo, column_sum_of, filter_group};
+use super::filter::{column_sum_of, filter_group, FilterBuffers, FilterConfig, FilterGroupInfo};
 use super::grain_distance::{grain_share_unit, lag_zero_share};
 use super::group::clamp_top_left;
 use super::motion_members::MotionGrid;
@@ -11,15 +11,15 @@ use super::plane_ops::group_base;
 use super::search::{load_reference_column, search_group};
 use super::tile::load_centre_tile;
 use super::{
+    channel_scale,
+    grain_rows_words,
+    tile_words,
     GROUP_LANES,
     GROUP_SIZE_MASK,
     GROUP_USES_GRID,
     MAX_K,
     PATCH_SIZE,
     STEP,
-    channel_scale,
-    grain_rows_words,
-    tile_words,
 };
 use crate::helpers::sync_cube;
 use crate::sized::sized_entries;
@@ -90,6 +90,7 @@ fn collab_fused_body<
     batched: u32,
     grain_matching: u32,
     pooled: u32,
+    write_group_weight: u32,
 ) {
     let thread_id = local_id.x;
     let group = thread_id / GROUP_LANES;
@@ -195,7 +196,7 @@ fn collab_fused_body<
 
     let ref_idx = workgroup_id.y * refs_x + ref_x_clamped;
     let stored_k_use = group_word & GROUP_SIZE_MASK;
-    let k_use = stored_k_use.min(MAX_K);
+    let k_use = if live { stored_k_use.min(MAX_K) } else { 1 };
     let use_grid = (group_word & GROUP_USES_GRID) != 0;
 
     let column_first = column_sum_of::<0, CHANNELS>(&current);
@@ -231,6 +232,7 @@ fn collab_fused_body<
         width,
         height,
         pooled,
+        write_group_weight: write_group_weight != 0,
     };
 
     let mut unused_transpose = [0.0_f32; 1];
@@ -291,6 +293,7 @@ fn collab_fused<
     batched: u32,
     grain_matching: u32,
     pooled: u32,
+    write_group_weight: u32,
 ) {
     collab_fused_body::<F32Search, GROUPS, CHANNELS, TILE, GRAIN, TILED>(
         local_id,
@@ -329,6 +332,7 @@ fn collab_fused<
         batched,
         grain_matching,
         pooled,
+        write_group_weight,
     );
 }
 
@@ -377,6 +381,7 @@ macro_rules! f32_fused_entry {
                 #[spirv(spec_constant(id = 14, default = 0))] batched: u32,
                 #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
                 #[spirv(spec_constant(id = 16, default = 0))] pooled: u32,
+                #[spirv(spec_constant(id = 17, default = 1))] write_group_weight: u32,
             ),
             [($suffix, $threads, $groups, $channels, $tile, $grain, $tiled)],
         );
@@ -429,6 +434,7 @@ macro_rules! f16_fused_entry {
             #[spirv(spec_constant(id = 14, default = 0))] batched: u32,
             #[spirv(spec_constant(id = 15, default = 0))] grain_matching: u32,
             #[spirv(spec_constant(id = 16, default = 0))] pooled: u32,
+            #[spirv(spec_constant(id = 17, default = 1))] write_group_weight: u32,
         ) {
             collab_fused_body::<$search, $groups, $channels, $tile, $grain, $tiled>(
                 local_id,
@@ -467,6 +473,7 @@ macro_rules! f16_fused_entry {
                 batched,
                 grain_matching,
                 pooled,
+                write_group_weight,
             );
         }
     };

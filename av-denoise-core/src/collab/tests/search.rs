@@ -741,6 +741,7 @@ fn run_split_collab_output(
         height: case.height,
         channels: case.channels,
         pooled: false,
+        write_group_weight: true,
     };
     gpu.run_collab_filter(&filter, 8)
         .expect("run_collab_filter failed");

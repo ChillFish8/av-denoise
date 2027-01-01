@@ -326,6 +326,8 @@ pub struct CollabShape {
     pub grain_matching: bool,
     /// Only `Walk::Uniform` may run, on CUDA and on devices without independent thread scheduling.
     pub uniform_walk_only: bool,
+    /// Whether the filter writes per-group weights into `group_weight`.
+    pub write_group_weight: bool,
 }
 
 /// The key fields every collab site shares, for the site `site`.
@@ -532,6 +534,7 @@ impl VariantSite for CollabSite {
             channels: shape.channels,
             spatial_radius: shape.spatial_radius,
             pooled: shape.pooled,
+            write_group_weight: shape.write_group_weight,
         };
 
         self.client.run_collab_fused(&launch, candidate)

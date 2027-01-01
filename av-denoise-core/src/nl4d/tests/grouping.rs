@@ -138,6 +138,7 @@ fn run_fused_over(fixture: &RingFixture, knobs: &Knobs) -> FusedRun {
         channels: 1,
         spatial_radius: knobs.spatial_radius,
         pooled: false,
+        write_group_weight: true,
     };
     client.run_collab_fused(&launch, variant).expect("collab_fused");
 

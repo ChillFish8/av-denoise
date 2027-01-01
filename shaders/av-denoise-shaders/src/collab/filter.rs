@@ -1,4 +1,4 @@
-use super::aggregate::{AccumLayout, ScatterTarget, scatter_patch_windowed};
+use super::aggregate::{scatter_patch_windowed, AccumLayout, ScatterTarget};
 use super::cell_map::{cell_map_value, cell_map_value_offset, mapped_luma_scale};
 use super::grid::{grid_fwd, grid_inv};
 use super::group::unpack_t;
@@ -82,6 +82,8 @@ pub struct FilterConfig {
     pub height: u32,
     /// Non-zero when pooled thresholding runs.
     pub pooled: u32,
+    /// Whether the group weight store is enabled (false in production).
+    pub write_group_weight: bool,
 }
 
 /// Thresholds one channel plane of a collaborative stack, using pooled or plain thresholding.
@@ -235,7 +237,11 @@ pub fn local_raise_weight(patch_ac: f32, flat_cut: f32) -> f32 {
     let blend = (LOCAL_RAISE_HI - ratio) / span;
     let weight = clamp_fast(blend, 0.0_f32, 1.0_f32);
 
-    if flat_cut > 0.0_f32 { weight } else { 0.0_f32 }
+    if flat_cut > 0.0_f32 {
+        weight
+    } else {
+        0.0_f32
+    }
 }
 
 /// The ring slot of the frame a packed member position lies in.
@@ -378,7 +384,7 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
                     };
                     stack[R as usize] = sample;
                 });
-            } else {
+            } else if M < info.k_use {
                 let position = member_pos[M as usize];
                 let member_x = position & 0x1FFF;
                 let member_y = (position >> 13) & 0x1FFF;
@@ -394,22 +400,24 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
         });
 
         unroll!(M in 0..8 => {
-            let mut line = [0.0_f32; 8];
-            unroll!(I in 0..8 => {
-                line[I as usize] = stack[(M * PATCH_SIZE + I) as usize];
-            });
+            if USE_LDS_TRANSPOSE || M < info.k_use {
+                let mut line = [0.0_f32; 8];
+                unroll!(I in 0..8 => {
+                    line[I as usize] = stack[(M * PATCH_SIZE + I) as usize];
+                });
 
-            dct8_reg_fwd(&mut line);
-            if USE_LDS_TRANSPOSE {
-                transpose8_stride9_lds(transpose_buf, &mut line, info.sub, info.group, M & 1);
-            } else {
-                transpose8_shuffle(&mut line, info.sub);
+                dct8_reg_fwd(&mut line);
+                if USE_LDS_TRANSPOSE {
+                    transpose8_stride9_lds(transpose_buf, &mut line, info.sub, info.group, M & 1);
+                } else {
+                    transpose8_shuffle(&mut line, info.sub);
+                }
+                dct8_reg_fwd(&mut line);
+
+                unroll!(I in 0..8 => {
+                    stack[(M * PATCH_SIZE + I) as usize] = line[I as usize];
+                });
             }
-            dct8_reg_fwd(&mut line);
-
-            unroll!(I in 0..8 => {
-                stack[(M * PATCH_SIZE + I) as usize] = line[I as usize];
-            });
         });
 
         if info.use_grid {
@@ -445,7 +453,7 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
 
         let sum = plane_ssd_reduce8(retained_v);
         let weight = safe_reciprocal(sum, RECIPROCAL_FLOOR);
-        let writes_group_weight = info.live & (info.sub == 0) & first_channel;
+        let writes_group_weight = config.write_group_weight & info.live & (info.sub == 0) & first_channel;
         if writes_group_weight {
             write_unchecked(buffers.group_weight, info.ref_idx, weight);
         }
@@ -465,22 +473,24 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
         }
 
         unroll!(M in 0..8 => {
-            let mut line = [0.0_f32; 8];
-            unroll!(I in 0..8 => {
-                line[I as usize] = stack[(M * PATCH_SIZE + I) as usize];
-            });
+            if USE_LDS_TRANSPOSE || M < info.k_use {
+                let mut line = [0.0_f32; 8];
+                unroll!(I in 0..8 => {
+                    line[I as usize] = stack[(M * PATCH_SIZE + I) as usize];
+                });
 
-            dct8_reg_inv(&mut line);
-            if USE_LDS_TRANSPOSE {
-                transpose8_stride9_lds(transpose_buf, &mut line, info.sub, info.group, M & 1);
-            } else {
-                transpose8_shuffle(&mut line, info.sub);
+                dct8_reg_inv(&mut line);
+                if USE_LDS_TRANSPOSE {
+                    transpose8_stride9_lds(transpose_buf, &mut line, info.sub, info.group, M & 1);
+                } else {
+                    transpose8_shuffle(&mut line, info.sub);
+                }
+                dct8_reg_inv(&mut line);
+
+                unroll!(I in 0..8 => {
+                    stack[(M * PATCH_SIZE + I) as usize] = line[I as usize];
+                });
             }
-            dct8_reg_inv(&mut line);
-
-            unroll!(I in 0..8 => {
-                stack[(M * PATCH_SIZE + I) as usize] = line[I as usize];
-            });
         });
 
         let mut window = [0.0_f32; 8];

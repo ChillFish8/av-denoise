@@ -90,6 +90,8 @@ pub struct CollabFusedLaunch<'a> {
     pub spatial_radius: u32,
     /// Whether the filter runs the pooled threshold.
     pub pooled: bool,
+    /// Whether the filter writes per-group weights into `group_weight`.
+    pub write_group_weight: bool,
 }
 
 /// Picks the `collab_fused` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
@@ -210,6 +212,7 @@ pub(crate) fn fused_spec(
         u32::from(variant.batched),
         u32::from(shape.grain_matching),
         u32::from(shape.pooled),
+        u32::from(shape.write_group_weight),
     ];
 
     spec_values(kernel, &all_spec)
@@ -285,7 +288,11 @@ pub(crate) fn run_collab_fused(
     let profile_bytes = 8 * WORD_BYTES;
     let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
     let refs = ref_count(launch.width, launch.height) as u64;
-    let weight_bytes = refs * WORD_BYTES;
+    let weight_bytes = if launch.write_group_weight {
+        refs * WORD_BYTES
+    } else {
+        WORD_BYTES
+    };
 
     let ring_range = launch.ring.whole();
     let mv_range = launch.mv_field.whole();
@@ -358,6 +365,7 @@ pub(crate) fn run_collab_fused(
         u32::from(variant.batched),
         u32::from(launch.grain_autocov.is_some()),
         u32::from(launch.pooled),
+        u32::from(launch.write_group_weight),
     ];
     let (spec_buf, spec_len) = spec_values_stack(kernel, &all_spec)?;
     let spec = &spec_buf[..spec_len];

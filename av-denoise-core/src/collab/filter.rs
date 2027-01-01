@@ -70,6 +70,8 @@ pub struct CollabFilterLaunch<'a> {
     pub channels: u32,
     /// Whether the filter runs the pooled threshold.
     pub pooled: bool,
+    /// Whether the filter writes per-group weights into `group_weight`.
+    pub write_group_weight: bool,
 }
 
 pub(crate) fn filter_kernel(
@@ -131,6 +133,7 @@ pub(crate) fn filter_spec(kernel: &KernelEntry, shape: &crate::tune::sites::Coll
         shape.height,
         shape.refs_x,
         u32::from(shape.pooled),
+        u32::from(shape.write_group_weight),
     ];
 
     kernel.spec_ids.iter().map(|&id| all_spec[id as usize]).collect()
@@ -181,7 +184,11 @@ pub(crate) fn run_collab_filter_with(
     let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
     let min_accum_bytes = min_ring_bytes;
     let min_wsum_bytes = min_slots * frame_pixels * WORD_BYTES;
-    let group_weight_bytes = refs * WORD_BYTES;
+    let group_weight_bytes = if launch.write_group_weight {
+        refs * WORD_BYTES
+    } else {
+        WORD_BYTES
+    };
 
     let ring_range = launch.ring.whole();
     let members_range = launch.members.whole();
@@ -218,6 +225,7 @@ pub(crate) fn run_collab_filter_with(
         launch.height,
         refs_x,
         u32::from(launch.pooled),
+        u32::from(launch.write_group_weight),
     ];
     let push = FilterPush {
         centre_slot: launch.centre_slot,

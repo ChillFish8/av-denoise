@@ -2,12 +2,12 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::filter::{
-    FilterBuffers,
-    FilterConfig,
-    FilterGroupInfo,
     column_sum_of,
     filter_group,
     load_reference_column,
+    FilterBuffers,
+    FilterConfig,
+    FilterGroupInfo,
 };
 use super::plane_ops::group_base;
 use super::{GROUP_LANES, GROUP_SIZE_MASK, GROUP_USES_GRID, MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP};
@@ -56,6 +56,7 @@ fn collab_filter_body<
     height: u32,
     refs_x: u32,
     pooled: u32,
+    write_group_weight: u32,
     ring: &[f32],
     members: &[u32],
     neighbour_slots: &[u32],
@@ -100,7 +101,7 @@ fn collab_filter_body<
     };
     let group_word = plane_shuffle_u32(own_group_word, base);
     let stored_k_use = group_word & GROUP_SIZE_MASK;
-    let k_use = stored_k_use.min(MAX_K);
+    let k_use = if live { stored_k_use.min(MAX_K) } else { 1 };
     let use_grid = (group_word & GROUP_USES_GRID) != 0;
 
     let current =
@@ -138,6 +139,7 @@ fn collab_filter_body<
         width,
         height,
         pooled,
+        write_group_weight: write_group_weight != 0,
     };
 
     filter_group::<CHANNELS, TRANSPOSE, USE_LDS_TRANSPOSE>(
@@ -165,6 +167,7 @@ fn collab_filter<const GROUPS: u32, const CHANNELS: u32>(
     height: u32,
     refs_x: u32,
     pooled: u32,
+    write_group_weight: u32,
     ring: &[f32],
     members: &[u32],
     neighbour_slots: &[u32],
@@ -188,6 +191,7 @@ fn collab_filter<const GROUPS: u32, const CHANNELS: u32>(
         height,
         refs_x,
         pooled,
+        write_group_weight,
         ring,
         members,
         neighbour_slots,
@@ -217,6 +221,7 @@ fn collab_filter_lds<const GROUPS: u32, const CHANNELS: u32, const TRANSPOSE: us
     height: u32,
     refs_x: u32,
     pooled: u32,
+    write_group_weight: u32,
     ring: &[f32],
     members: &[u32],
     neighbour_slots: &[u32],
@@ -239,6 +244,7 @@ fn collab_filter_lds<const GROUPS: u32, const CHANNELS: u32, const TRANSPOSE: us
         height,
         refs_x,
         pooled,
+        write_group_weight,
         ring,
         members,
         neighbour_slots,
@@ -271,6 +277,7 @@ sized_entries!(
         #[spirv(spec_constant(id = 2))] height: u32,
         #[spirv(spec_constant(id = 3))] refs_x: u32,
         #[spirv(spec_constant(id = 4))] pooled: u32,
+        #[spirv(spec_constant(id = 5, default = 1))] write_group_weight: u32,
         #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] members: &[u32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] neighbour_slots: &[u32],
@@ -308,6 +315,7 @@ sized_entries!(
         #[spirv(spec_constant(id = 2))] height: u32,
         #[spirv(spec_constant(id = 3))] refs_x: u32,
         #[spirv(spec_constant(id = 4))] pooled: u32,
+        #[spirv(spec_constant(id = 5, default = 1))] write_group_weight: u32,
         #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] members: &[u32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] neighbour_slots: &[u32],
@@ -341,6 +349,7 @@ sized_entries!(
         #[spirv(spec_constant(id = 2))] height: u32,
         #[spirv(spec_constant(id = 3))] refs_x: u32,
         #[spirv(spec_constant(id = 4))] pooled: u32,
+        #[spirv(spec_constant(id = 5, default = 1))] write_group_weight: u32,
         #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] members: &[u32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] neighbour_slots: &[u32],
@@ -374,6 +383,7 @@ sized_entries!(
         #[spirv(spec_constant(id = 2))] height: u32,
         #[spirv(spec_constant(id = 3))] refs_x: u32,
         #[spirv(spec_constant(id = 4))] pooled: u32,
+        #[spirv(spec_constant(id = 5, default = 1))] write_group_weight: u32,
         #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] ring: &[f32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] members: &[u32],
         #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] neighbour_slots: &[u32],
