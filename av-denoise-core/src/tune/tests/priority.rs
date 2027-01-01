@@ -8,6 +8,7 @@ use crate::tune::sites::{
     FlowIcSubpixelCandidate,
     FlowL0RefineCandidate,
     FlowPmL1Candidate,
+    FlowPmRefineCandidate,
     NLM_ACCUMULATE,
     NLM_WINDOW,
     SearchVariant,
@@ -112,6 +113,7 @@ fn every_site() -> Vec<SiteFamilies> {
         site_families(&[FlowIcSubpixelCandidate::baseline()]),
         site_families(&[FlowL0RefineCandidate::baseline()]),
         site_families(&[FlowPmL1Candidate::baseline()]),
+        site_families(&[FlowPmRefineCandidate::baseline()]),
     ]
 }
 

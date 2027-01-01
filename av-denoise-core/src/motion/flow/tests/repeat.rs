@@ -686,6 +686,7 @@ fn repeat_decide_populates_all_nine_indirect_slots_for_moving_and_repeat_pairs()
         ic: [11, 7],
         l0_refine: [5, 9],
         pm_l1: [3, 6],
+        pm_refine: [4, 8],
     };
 
     run_repeat_check_with_groups(
@@ -725,6 +726,11 @@ fn repeat_decide_populates_all_nine_indirect_slots_for_moving_and_repeat_pairs()
         &[3, 6, 2],
         "moving pair must populate PmL1Step from planned.pm_l1"
     );
+    assert_eq!(
+        &indirect_sub[IndirectSlot::PmRefine as usize * 3..][..3],
+        &[4, 8, 2],
+        "moving pair must populate PmRefine from planned.pm_refine"
+    );
 
     run_repeat_check_with_groups(
         &client,
@@ -757,6 +763,11 @@ fn repeat_decide_populates_all_nine_indirect_slots_for_moving_and_repeat_pairs()
         &[3, 6, 2],
         "moving pair without subpixel must still populate PmL1Step"
     );
+    assert_eq!(
+        &indirect_no_sub[IndirectSlot::PmRefine as usize * 3..][..3],
+        &[4, 8, 2],
+        "moving pair without subpixel must still populate PmRefine"
+    );
 
     // Held repeat pair: identical guide slots.
     run_repeat_check_with_groups(
@@ -788,6 +799,7 @@ fn repeat_decide_populates_all_nine_indirect_slots_for_moving_and_repeat_pairs()
         IndirectSlot::CutDecide,
         IndirectSlot::L0Refine,
         IndirectSlot::PmL1Step,
+        IndirectSlot::PmRefine,
     ] {
         let base = slot as usize * 3;
         assert_eq!(

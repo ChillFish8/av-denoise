@@ -24,11 +24,13 @@ use crate::tune::sites::{
     FLOW_IC_SUBPIXEL,
     FLOW_L0_REFINE,
     FLOW_PM_L1,
+    FLOW_PM_REFINE,
     FilterCandidate,
     FlowGuidePrefilterCandidate,
     FlowIcSubpixelCandidate,
     FlowL0RefineCandidate,
     FlowPmL1Candidate,
+    FlowPmRefineCandidate,
     NLM_ACCUMULATE,
     NLM_WINDOW,
     SearchVariant,
@@ -87,6 +89,7 @@ fn every_shipped_candidate_name_is_known() {
     assert_all_known::<FlowIcSubpixelCandidate>();
     assert_all_known::<FlowL0RefineCandidate>();
     assert_all_known::<FlowPmL1Candidate>();
+    assert_all_known::<FlowPmRefineCandidate>();
 }
 
 #[test]
@@ -406,6 +409,7 @@ fn site_catalog_covers_every_known_site_with_at_least_one_shader() {
         FLOW_IC_SUBPIXEL,
         FLOW_L0_REFINE,
         FLOW_PM_L1,
+        FLOW_PM_REFINE,
     ];
 
     assert_eq!(catalog.len(), expected_sites.len());
@@ -423,6 +427,7 @@ fn site_catalog_covers_every_known_site_with_at_least_one_shader() {
     assert_all_known::<FlowIcSubpixelCandidate>();
     assert_all_known::<FlowL0RefineCandidate>();
     assert_all_known::<FlowPmL1Candidate>();
+    assert_all_known::<FlowPmRefineCandidate>();
 
     #[cfg(any(feature = "vulkan", feature = "metal"))]
     {

@@ -3580,7 +3580,107 @@ pub(crate) const FLOW_PM_REFINE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x2803c878a02d125c,
+    source_hash: 0xcb76a1fa2a8ce0ca,
+};
+
+pub(crate) const FLOW_PM_REFINE_32X8: KernelEntry = KernelEntry {
+    name: "flow_pm_refine_32x8",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::flow::pm_step::flow_pm_refine_32x8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/motion_flow/flow_pm_refine_32x8.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(MOTION_FLOW_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_flow_pm_step_flow_pm_refine_32x8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/motion_flow/flow_pm_refine_32x8.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MOTION_FLOW_MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
+    push_bytes: 52,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x7ac6304a343f00d5,
+};
+
+pub(crate) const FLOW_PM_REFINE_32X8_CHROMA: KernelEntry = KernelEntry {
+    name: "flow_pm_refine_32x8_chroma",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::flow::pm_step::flow_pm_refine_32x8_chroma",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/motion_flow/flow_pm_refine_32x8_chroma.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(MOTION_FLOW_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_flow_pm_step_flow_pm_refine_32x8_chroma",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/motion_flow/flow_pm_refine_32x8_chroma.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MOTION_FLOW_MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x00000020,
+    push_bytes: 52,
+    workgroup: [32, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x28f76fc492a08773,
+};
+
+pub(crate) const FLOW_PM_REFINE_8X8: KernelEntry = KernelEntry {
+    name: "flow_pm_refine_8x8",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::flow::pm_step::flow_pm_refine_8x8",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/motion_flow/flow_pm_refine_8x8.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(MOTION_FLOW_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_flow_pm_step_flow_pm_refine_8x8",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/motion_flow/flow_pm_refine_8x8.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MOTION_FLOW_MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
+    push_bytes: 52,
+    workgroup: [8, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x4c972a3792373154,
+};
+
+pub(crate) const FLOW_PM_REFINE_8X8_CHROMA: KernelEntry = KernelEntry {
+    name: "flow_pm_refine_8x8_chroma",
+    #[cfg(feature = "vulkan")]
+    entry: "motion::flow::pm_step::flow_pm_refine_8x8_chroma",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/motion_flow/flow_pm_refine_8x8_chroma.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(MOTION_FLOW_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "motion_flow_pm_step_flow_pm_refine_8x8_chroma",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/motion_flow/flow_pm_refine_8x8_chroma.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(MOTION_FLOW_MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7],
+    writable_bindings: 0x00000020,
+    push_bytes: 52,
+    workgroup: [8, 8, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xca4faea9228f4cf4,
 };
 
 pub(crate) const FLOW_PM_REFINE_CHROMA: KernelEntry = KernelEntry {
@@ -3605,7 +3705,7 @@ pub(crate) const FLOW_PM_REFINE_CHROMA: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0xec2f6bc7133f34fa,
+    source_hash: 0x21ee5024fa7fcebe,
 };
 
 pub(crate) const FLOW_REPEAT_DECIDE: KernelEntry = KernelEntry {
@@ -3625,12 +3725,12 @@ pub(crate) const FLOW_REPEAT_DECIDE: KernelEntry = KernelEntry {
     spec_ids: &[],
     bindings: &[0, 1, 2, 3],
     writable_bindings: 0x0000000e,
-    push_bytes: 80,
+    push_bytes: 88,
     workgroup: [256, 1, 1],
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x207c824ae20cee47,
+    source_hash: 0x43cc928cd30f4810,
 };
 
 pub(crate) const FLOW_REPEAT_ENERGY: KernelEntry = KernelEntry {
@@ -11982,6 +12082,10 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &FLOW_PM_PROPAGATE_8X8_CHROMA,
     &FLOW_PM_PROPAGATE_CHROMA,
     &FLOW_PM_REFINE,
+    &FLOW_PM_REFINE_32X8,
+    &FLOW_PM_REFINE_32X8_CHROMA,
+    &FLOW_PM_REFINE_8X8,
+    &FLOW_PM_REFINE_8X8_CHROMA,
     &FLOW_PM_REFINE_CHROMA,
     &FLOW_REPEAT_DECIDE,
     &FLOW_REPEAT_ENERGY,

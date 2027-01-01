@@ -27,9 +27,11 @@ use crate::tune::sites::{
     FlowIcSubpixelSite,
     FlowL0RefineCandidate,
     FlowPmL1Candidate,
+    FlowPmRefineCandidate,
     flow_ic_subpixel_key,
     flow_l0_refine_key,
     flow_pm_l1_key,
+    flow_pm_refine_key,
 };
 use crate::tune::{KernelSelector, TunePhase};
 
@@ -265,10 +267,17 @@ impl FlowPass {
             let planned_pm_l1 =
                 kernels.resolve_candidate::<FlowPmL1Candidate>(&pm_l1_key, FlowPmL1Candidate::fits_device);
             let pm_l1_groups = planned_pm_l1.groups(l1.width, l1.height);
+            let pm_refine_key = flow_pm_refine_key(l1.width, l1.height, self.has_chroma);
+            let planned_pm_refine = kernels.resolve_candidate::<FlowPmRefineCandidate>(
+                &pm_refine_key,
+                FlowPmRefineCandidate::fits_device,
+            );
+            let pm_refine_groups = planned_pm_refine.groups(l1.width, l1.height);
             let mut planned = PlannedFlowGroups::baseline(&self.guide_layout);
             planned.ic = [ic_groups[0], ic_groups[1]];
             planned.l0_refine = [l0_groups[0], l0_groups[1]];
             planned.pm_l1 = [pm_l1_groups[0], pm_l1_groups[1]];
+            planned.pm_refine = [pm_refine_groups[0], pm_refine_groups[1]];
 
             run_repeat_check_with_groups(
                 client,
@@ -303,6 +312,7 @@ impl FlowPass {
                 skip_indirect_tuning,
                 planned_l0,
                 planned_pm_l1,
+                planned_pm_refine,
             )?;
 
             let smooth_in = self.maybe_run_ic_subpixel(

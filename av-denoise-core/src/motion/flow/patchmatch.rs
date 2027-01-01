@@ -22,6 +22,10 @@ use crate::gpu::shader_index::{
     FLOW_PM_PROPAGATE_32X8_CHROMA,
     FLOW_PM_PROPAGATE_CHROMA,
     FLOW_PM_REFINE,
+    FLOW_PM_REFINE_8X8,
+    FLOW_PM_REFINE_8X8_CHROMA,
+    FLOW_PM_REFINE_32X8,
+    FLOW_PM_REFINE_32X8_CHROMA,
     FLOW_PM_REFINE_CHROMA,
 };
 use crate::gpu::{
@@ -35,7 +39,14 @@ use crate::gpu::{
     WORD_BYTES,
 };
 use crate::tune::KernelSelector;
-use crate::tune::sites::{FlowL0RefineCandidate, FlowL0RefineSite, FlowPmL1Candidate, FlowPmL1Site};
+use crate::tune::sites::{
+    FlowL0RefineCandidate,
+    FlowL0RefineSite,
+    FlowPmL1Candidate,
+    FlowPmL1Site,
+    FlowPmRefineCandidate,
+    FlowPmRefineSite,
+};
 
 /// Double-buffered ping-pong flow storage shared across Stage 2 PatchMatch and Stage 3 IC.
 ///
@@ -153,6 +164,10 @@ const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_PROPAGATE_8X8.push_byte
 const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_PROPAGATE_8X8_CHROMA.push_bytes as usize);
 const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_REFINE.push_bytes as usize);
 const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_REFINE_CHROMA.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_REFINE_32X8.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_REFINE_32X8_CHROMA.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_REFINE_8X8.push_bytes as usize);
+const _: () = assert!(size_of::<PmStepPush>() == FLOW_PM_REFINE_8X8_CHROMA.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_WG8X8_TILED.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB32_B4.push_bytes as usize);
@@ -166,6 +181,10 @@ const _: () = assert!(FLOW_PM_INIT_LEVEL.binding_slots() == 8);
 const _: () = assert!(FLOW_PM_INIT_LEVEL_CHROMA.binding_slots() == 8);
 const _: () = assert!(FLOW_PM_REFINE.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_REFINE_CHROMA.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_REFINE_32X8.binding_slots() == 6);
+const _: () = assert!(FLOW_PM_REFINE_32X8_CHROMA.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_REFINE_8X8.binding_slots() == 6);
+const _: () = assert!(FLOW_PM_REFINE_8X8_CHROMA.binding_slots() == 8);
 const _: () = assert!(FLOW_PM_PROPAGATE.binding_slots() == 6);
 const _: () = assert!(FLOW_PM_PROPAGATE_CHROMA.binding_slots() == 8);
 const _: () = assert!(FLOW_PM_PROPAGATE_32X8.binding_slots() == 6);
@@ -191,11 +210,24 @@ pub(crate) fn pm_propagate_kernel(candidate: FlowPmL1Candidate, has_chroma: bool
     }
 }
 
-fn pm_l1_propagate_push(
+/// Returns the `L1` PatchMatch refinement shader entry for `candidate` and `has_chroma`.
+pub(crate) fn pm_refine_kernel(candidate: FlowPmRefineCandidate, has_chroma: bool) -> &'static KernelEntry {
+    match (candidate, has_chroma) {
+        (FlowPmRefineCandidate::Wg16x16, false) => &FLOW_PM_REFINE,
+        (FlowPmRefineCandidate::Wg16x16, true) => &FLOW_PM_REFINE_CHROMA,
+        (FlowPmRefineCandidate::Wg32x8, false) => &FLOW_PM_REFINE_32X8,
+        (FlowPmRefineCandidate::Wg32x8, true) => &FLOW_PM_REFINE_32X8_CHROMA,
+        (FlowPmRefineCandidate::Wg8x8, false) => &FLOW_PM_REFINE_8X8,
+        (FlowPmRefineCandidate::Wg8x8, true) => &FLOW_PM_REFINE_8X8_CHROMA,
+    }
+}
+
+fn pm_l1_step_push(
     layout: &GuideLayout,
     dir_stride_words: u32,
     stride: u32,
     frame_idx: u32,
+    iter_flags: u32,
     params: &FlowParams,
     has_chroma: bool,
 ) -> PmStepPush {
@@ -209,7 +241,7 @@ fn pm_l1_propagate_push(
         dir_stride_words,
         stride,
         frame_idx,
-        iter_flags: 0,
+        iter_flags,
         weight_census: params.weight_census,
         weight_mrsad: params.weight_mrsad,
         weight_smooth: params.weight_smooth,
@@ -273,7 +305,7 @@ pub(crate) fn run_pm_l1_propagate_direct(
     placeholder: &GpuBuffer,
 ) -> Result<(), GpuError> {
     let l1 = layout.l1();
-    let push = pm_l1_propagate_push(layout, dir_stride_words, stride, frame_idx, params, has_chroma);
+    let push = pm_l1_step_push(layout, dir_stride_words, stride, frame_idx, 0, params, has_chroma);
     let (bindings, binding_len) = pm_step_bindings(
         prev_guide,
         curr_guide,
@@ -314,7 +346,7 @@ pub(crate) fn run_pm_l1_propagate_indirect(
     placeholder: &GpuBuffer,
     repeat_scratch: &RepeatScratch,
 ) -> Result<(), GpuError> {
-    let push = pm_l1_propagate_push(layout, dir_stride_words, stride, frame_idx, params, has_chroma);
+    let push = pm_l1_step_push(layout, dir_stride_words, stride, frame_idx, 0, params, has_chroma);
     let (bindings, binding_len) = pm_step_bindings(
         prev_guide,
         curr_guide,
@@ -331,6 +363,104 @@ pub(crate) fn run_pm_l1_propagate_indirect(
         bindings: &bindings[..binding_len],
         indirect: &repeat_scratch.indirect,
         indirect_offset: IndirectSlot::PmL1Step.byte_offset(),
+    })
+}
+
+/// Runs Stage 2 `L1` PatchMatch refinement directly for `candidate` using its computed workgroup grid.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "binds pair guides, flows, layout, params, and optional chroma"
+)]
+pub(crate) fn run_pm_l1_refine_direct(
+    client: &GpuClient,
+    candidate: FlowPmRefineCandidate,
+    prev_guide: &GuideFrame,
+    curr_guide: &GuideFrame,
+    layout: &GuideLayout,
+    in_flows: &GpuBuffer,
+    out_flows: &GpuBuffer,
+    dir_stride_words: u32,
+    frame_idx: u32,
+    iter_flags: u32,
+    params: &FlowParams,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
+) -> Result<(), GpuError> {
+    let l1 = layout.l1();
+    let push = pm_l1_step_push(
+        layout,
+        dir_stride_words,
+        1,
+        frame_idx,
+        iter_flags,
+        params,
+        has_chroma,
+    );
+    let (bindings, binding_len) = pm_step_bindings(
+        prev_guide,
+        curr_guide,
+        in_flows,
+        out_flows,
+        has_chroma,
+        placeholder,
+    );
+
+    client.dispatch(&Launch {
+        kernel: pm_refine_kernel(candidate, has_chroma),
+        spec: &[],
+        push: bytemuck::bytes_of(&push),
+        bindings: &bindings[..binding_len],
+        groups: candidate.groups(l1.width, l1.height),
+    })
+}
+
+/// Runs Stage 2 `L1` PatchMatch refinement for `candidate` via indirect dispatch (`0` workgroups on
+/// held repeats).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "binds pair guides, flows, layout, params, optional chroma, and indirect scratch"
+)]
+pub(crate) fn run_pm_l1_refine_indirect(
+    client: &GpuClient,
+    candidate: FlowPmRefineCandidate,
+    prev_guide: &GuideFrame,
+    curr_guide: &GuideFrame,
+    layout: &GuideLayout,
+    in_flows: &GpuBuffer,
+    out_flows: &GpuBuffer,
+    dir_stride_words: u32,
+    frame_idx: u32,
+    iter_flags: u32,
+    params: &FlowParams,
+    has_chroma: bool,
+    placeholder: &GpuBuffer,
+    repeat_scratch: &RepeatScratch,
+) -> Result<(), GpuError> {
+    let push = pm_l1_step_push(
+        layout,
+        dir_stride_words,
+        1,
+        frame_idx,
+        iter_flags,
+        params,
+        has_chroma,
+    );
+    let (bindings, binding_len) = pm_step_bindings(
+        prev_guide,
+        curr_guide,
+        in_flows,
+        out_flows,
+        has_chroma,
+        placeholder,
+    );
+
+    client.dispatch_indirect(&IndirectLaunch {
+        kernel: pm_refine_kernel(candidate, has_chroma),
+        spec: &[],
+        push: bytemuck::bytes_of(&push),
+        bindings: &bindings[..binding_len],
+        indirect: &repeat_scratch.indirect,
+        indirect_offset: IndirectSlot::PmRefine.byte_offset(),
     })
 }
 
@@ -508,6 +638,7 @@ pub(crate) fn run_patchmatch<'a>(
         false,
         FlowL0RefineCandidate::Wg16x16,
         FlowPmL1Candidate::Wg16x16,
+        FlowPmRefineCandidate::Wg16x16,
     )
 }
 
@@ -533,6 +664,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
     skip_indirect_tuning: bool,
     planned_l0: FlowL0RefineCandidate,
     planned_pm_l1: FlowPmL1Candidate,
+    planned_pm_refine: FlowPmRefineCandidate,
 ) -> Result<&'a GpuBuffer, anyhow::Error> {
     let levels = layout.coarse_levels();
     let l1 = layout.l1();
@@ -728,39 +860,103 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
         {
             let (in_buf, out_buf) = active_pair(active_is_ping);
             let iter_flags = if level_idx == 0 { 0 } else { 1 };
-            let refine_push = PmStepPush {
-                width: level.width,
-                height: level.height,
-                level_offset: level.offset_words,
-                dir_stride_words: dir_stride,
-                stride: 1,
-                frame_idx,
-                iter_flags,
-                weight_census: params.weight_census,
-                weight_mrsad: params.weight_mrsad,
-                weight_smooth: params.weight_smooth,
-                smooth_cap: params.smooth_cap,
-                weight_chroma,
-                weight_smooth_flat: params.weight_smooth_flat,
-            };
-            let bindings = [
-                prev_guide.pyramid_luma.whole(),
-                prev_guide.pyramid_census.whole(),
-                curr_guide.pyramid_luma.whole(),
-                curr_guide.pyramid_census.whole(),
-                in_buf.whole(),
-                out_buf.whole(),
-                prev_chroma.whole(),
-                curr_chroma.whole(),
-            ];
-            client.dispatch_indirect(&IndirectLaunch {
-                kernel: coarse_kernels.refine,
-                spec: &[],
-                push: bytemuck::bytes_of(&refine_push),
-                bindings: &bindings[..coarse_kernels.step_binding_len],
-                indirect: &repeat_scratch.indirect,
-                indirect_offset: slot.byte_offset(),
-            })?;
+            if level_idx == 0 {
+                if skip_indirect_tuning {
+                    run_pm_l1_refine_indirect(
+                        client,
+                        planned_pm_refine,
+                        prev_guide,
+                        curr_guide,
+                        layout,
+                        in_buf,
+                        out_buf,
+                        dir_stride,
+                        frame_idx,
+                        iter_flags,
+                        params,
+                        has_chroma,
+                        placeholder,
+                        repeat_scratch,
+                    )?;
+                } else {
+                    let site = FlowPmRefineSite {
+                        client,
+                        prev_guide,
+                        curr_guide,
+                        layout,
+                        in_flows: in_buf,
+                        out_flows: out_buf,
+                        dir_stride_words: dir_stride,
+                        frame_idx,
+                        iter_flags,
+                        params: *params,
+                        has_chroma,
+                        placeholder,
+                    };
+                    kernels.run_with(&site, |candidate| {
+                        if candidate == planned_pm_refine {
+                            run_pm_l1_refine_indirect(
+                                client,
+                                candidate,
+                                prev_guide,
+                                curr_guide,
+                                layout,
+                                in_buf,
+                                out_buf,
+                                dir_stride,
+                                frame_idx,
+                                iter_flags,
+                                params,
+                                has_chroma,
+                                placeholder,
+                                repeat_scratch,
+                            )
+                        } else {
+                            run_pm_l1_refine_direct(
+                                client,
+                                candidate,
+                                prev_guide,
+                                curr_guide,
+                                layout,
+                                in_buf,
+                                out_buf,
+                                dir_stride,
+                                frame_idx,
+                                iter_flags,
+                                params,
+                                has_chroma,
+                                placeholder,
+                            )
+                        }
+                    })?;
+                }
+            } else {
+                let refine_push = PmStepPush {
+                    width: level.width,
+                    height: level.height,
+                    level_offset: level.offset_words,
+                    dir_stride_words: dir_stride,
+                    stride: 1,
+                    frame_idx,
+                    iter_flags,
+                    weight_census: params.weight_census,
+                    weight_mrsad: params.weight_mrsad,
+                    weight_smooth: params.weight_smooth,
+                    smooth_cap: params.smooth_cap,
+                    weight_chroma,
+                    weight_smooth_flat: params.weight_smooth_flat,
+                };
+                let (bindings, binding_len) =
+                    pm_step_bindings(prev_guide, curr_guide, in_buf, out_buf, has_chroma, placeholder);
+                client.dispatch_indirect(&IndirectLaunch {
+                    kernel: coarse_kernels.refine,
+                    spec: &[],
+                    push: bytemuck::bytes_of(&refine_push),
+                    bindings: &bindings[..binding_len],
+                    indirect: &repeat_scratch.indirect,
+                    indirect_offset: slot.byte_offset(),
+                })?;
+            }
             active_is_ping = !active_is_ping;
         }
 

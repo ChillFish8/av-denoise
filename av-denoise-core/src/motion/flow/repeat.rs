@@ -10,7 +10,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, IndirectLaunch, Launch, WORD_BY
 pub(crate) const REPEAT_STATE_WORDS: u64 = 16;
 
 /// Number of `[u32; 3]` indirect dispatch triples in `RepeatScratch::indirect`.
-pub(crate) const INDIRECT_SLOT_COUNT: u64 = 9;
+pub(crate) const INDIRECT_SLOT_COUNT: u64 = 10;
 
 /// Word offset of `count` in `RepeatScratch::state`.
 #[cfg(test)]
@@ -41,6 +41,7 @@ pub(crate) enum IndirectSlot {
     CutDecide = 6,
     L0Refine = 7,
     PmL1Step = 8,
+    PmRefine = 9,
 }
 
 /// Planned 2D dispatch group counts for autotuned Stage 2 and Stage 3 kernels.
@@ -49,6 +50,7 @@ pub(crate) struct PlannedFlowGroups {
     pub ic: [u32; 2],
     pub l0_refine: [u32; 2],
     pub pm_l1: [u32; 2],
+    pub pm_refine: [u32; 2],
 }
 
 impl PlannedFlowGroups {
@@ -60,6 +62,7 @@ impl PlannedFlowGroups {
             ic: [l1.width, l1.height],
             l0_refine: tiled,
             pm_l1: tiled,
+            pm_refine: tiled,
         }
     }
 }
@@ -149,6 +152,8 @@ struct RepeatDecidePush {
     l0_groups_y: u32,
     pm_l1_groups_x: u32,
     pm_l1_groups_y: u32,
+    pm_refine_groups_x: u32,
+    pm_refine_groups_y: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -279,6 +284,8 @@ pub(crate) fn run_repeat_check_with_groups(
         l0_groups_y: planned.l0_refine[1],
         pm_l1_groups_x: planned.pm_l1[0],
         pm_l1_groups_y: planned.pm_l1[1],
+        pm_refine_groups_x: planned.pm_refine[0],
+        pm_refine_groups_y: planned.pm_refine[1],
     };
     let decide_bindings = [
         scratch.block_energies.whole(),

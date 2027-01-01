@@ -1,11 +1,11 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-#[cfg(target_arch = "spirv")]
-use super::hash_u32;
+use super::pm_patch::{RefPatchChroma, RefPatchLuma};
 #[cfg(target_arch = "spirv")]
 use super::pm_patch::{
-    RefPatchChroma,
+    INV_9,
+    INV_CENSUS_3X3,
     effective_smooth_weight,
     eval_patch_data_cost_global,
     load_ref_patch_global_luma,
@@ -13,7 +13,9 @@ use super::pm_patch::{
     smooth_penalty,
 };
 #[cfg(target_arch = "spirv")]
-use crate::helpers::{fmax, fmin, fround, read_unchecked, sclamp, to_i32_fast, write_unchecked};
+use super::{hash_u32, ternary_census_dist, unpack_chroma_u16x2};
+#[cfg(target_arch = "spirv")]
+use crate::helpers::{fmax, fmin, fround, read_unchecked, sclamp, to_i32_fast, unroll, write_unchecked};
 
 /// Push constants for `flow_pm_propagate*` and `flow_pm_refine*`.
 #[derive(Clone, Copy)]
@@ -253,6 +255,204 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
     write_unchecked(out_flow, self_idx + 2, best_data_cost);
 }
 
+/// Preloaded `5x5` target window around `(ipx + fine_x, ipy + fine_y)` for `flow_pm_refine`.
+#[cfg_attr(
+    not(target_arch = "spirv"),
+    expect(dead_code, reason = "fields are read inside gpu_only refine helpers")
+)]
+struct TargetWindow5x5 {
+    luma: [f32; 25],
+    census: [u32; 25],
+    chroma: [u32; 25],
+}
+
+/// Preloads the contiguous `5x5` target window centered at `(center_x, center_y)`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "loads 5x5 target patch across luma, census, and optional chroma buffers"
+)]
+fn load_target_window_5x5<const HAS_CHROMA: bool>(
+    dir: u32,
+    prev_luma: &[f32],
+    prev_census: &[u32],
+    curr_luma: &[f32],
+    curr_census: &[u32],
+    prev_chroma: &[u32],
+    curr_chroma: &[u32],
+    width: u32,
+    height: u32,
+    level_offset: u32,
+    center_x: i32,
+    center_y: i32,
+) -> TargetWindow5x5 {
+    let max_x = width as i32 - 1;
+    let max_y = height as i32 - 1;
+    let mut xs = [0_u32; 5];
+    unroll!(COL in 0..5 => {
+        write_unchecked(&mut xs, COL, sclamp(center_x + (COL as i32 - 2), 0, max_x) as u32);
+    });
+
+    let mut luma = [0.0_f32; 25];
+    let mut census = [0_u32; 25];
+    let mut chroma = [0_u32; 25];
+
+    unroll!(ROW in 0..5 => {
+        let ty = sclamp(center_y + (ROW as i32 - 2), 0, max_y) as u32;
+        let t_row = level_offset + ty * width;
+        unroll!(COL in 0..5 => {
+            const SLOT: u32 = ROW * 5 + COL;
+            let t_idx = t_row + read_unchecked(&xs, COL);
+            let (dc, dl, packed) = if dir == 0 {
+                let c = if HAS_CHROMA {
+                    read_unchecked(curr_chroma, t_idx)
+                } else {
+                    0
+                };
+                (
+                    read_unchecked(curr_census, t_idx),
+                    read_unchecked(curr_luma, t_idx),
+                    c,
+                )
+            } else {
+                let c = if HAS_CHROMA {
+                    read_unchecked(prev_chroma, t_idx)
+                } else {
+                    0
+                };
+                (
+                    read_unchecked(prev_census, t_idx),
+                    read_unchecked(prev_luma, t_idx),
+                    c,
+                )
+            };
+            write_unchecked(&mut luma, SLOT, dl);
+            write_unchecked(&mut census, SLOT, dc);
+            if HAS_CHROMA {
+                write_unchecked(&mut chroma, SLOT, packed);
+            }
+        });
+    });
+
+    TargetWindow5x5 {
+        luma,
+        census,
+        chroma,
+    }
+}
+
+/// Evaluates pure 3x3 patch `data_cost` at constant sub-window origin `(OX, OY)` in `0..=2`
+/// against a preloaded `5x5` target window (bit-exact with `eval_patch_data_cost_global`).
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn eval_patch_data_cost_win5x5<const HAS_CHROMA: bool, const OX: u32, const OY: u32>(
+    ref_luma: &RefPatchLuma,
+    ref_chroma: &RefPatchChroma,
+    win: &TargetWindow5x5,
+    weight_census: f32,
+    weight_mrsad: f32,
+    weight_chroma: f32,
+) -> f32 {
+    let mut census_sum = 0_u32;
+    let mut dst_vals = [0.0_f32; 9];
+    let mut dst_sum = 0.0_f32;
+    let mut dst_cb = [0.0_f32; 9];
+    let mut dst_cr = [0.0_f32; 9];
+    let mut dst_cb_sum = 0.0_f32;
+    let mut dst_cr_sum = 0.0_f32;
+
+    unroll!(DY_U in 0..3 => {
+        unroll!(DX_U in 0..3 => {
+            const SLOT: u32 = DY_U * 3 + DX_U;
+            let win_idx = (OY + DY_U) * 5 + (OX + DX_U);
+            let dc = read_unchecked(&win.census, win_idx);
+            let dl = read_unchecked(&win.luma, win_idx);
+            census_sum += ternary_census_dist(read_unchecked(&ref_luma.census, SLOT), dc);
+            write_unchecked(&mut dst_vals, SLOT, dl);
+            dst_sum += dl;
+
+            if HAS_CHROMA {
+                let (tcb, tcr) = unpack_chroma_u16x2(read_unchecked(&win.chroma, win_idx));
+                write_unchecked(&mut dst_cb, SLOT, tcb);
+                write_unchecked(&mut dst_cr, SLOT, tcr);
+                dst_cb_sum += tcb;
+                dst_cr_sum += tcr;
+            }
+        });
+    });
+
+    let dst_mean = dst_sum * INV_9;
+    let mut sad_sum = 0.0_f32;
+    unroll!(K in 0..9 => {
+        let ds = read_unchecked(&ref_luma.luma_d, K);
+        let dd = read_unchecked(&dst_vals, K) - dst_mean;
+        sad_sum += (ds - dd).abs();
+    });
+
+    let mut chroma_cost = 0.0_f32;
+    if HAS_CHROMA {
+        let dst_cb_mean = dst_cb_sum * INV_9;
+        let dst_cr_mean = dst_cr_sum * INV_9;
+        let mut c_sad = 0.0_f32;
+        unroll!(K in 0..9 => {
+            let d_cb = read_unchecked(&ref_chroma.cb_d, K)
+                - (read_unchecked(&dst_cb, K) - dst_cb_mean);
+            let d_cr = read_unchecked(&ref_chroma.cr_d, K)
+                - (read_unchecked(&dst_cr, K) - dst_cr_mean);
+            c_sad += d_cb.abs() + d_cr.abs();
+        });
+        chroma_cost = weight_chroma * (c_sad * INV_9);
+    }
+
+    let census_cost = (census_sum as f32) * INV_CENSUS_3X3;
+    let mrsad_cost = sad_sum * INV_9;
+
+    weight_census * census_cost + weight_mrsad * mrsad_cost + chroma_cost
+}
+
+/// Evaluates one `+-1` sub-window candidate `(OX, OY)` and updates `best_*` on strict improvement.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "evaluates one 5x5 sub-window offset and updates best flow state"
+)]
+fn try_win5x5_offset<const HAS_CHROMA: bool, const OX: u32, const OY: u32>(
+    ref_luma: &RefPatchLuma,
+    ref_chroma: &RefPatchChroma,
+    win: &TargetWindow5x5,
+    fine_x: i32,
+    fine_y: i32,
+    med_x: f32,
+    med_y: f32,
+    eff_weight_smooth: f32,
+    push: &PmStepPush,
+    best_cost: &mut f32,
+    best_data_cost: &mut f32,
+    best_vx: &mut i32,
+    best_vy: &mut i32,
+) {
+    let cand_x = fine_x + (OX as i32 - 1);
+    let cand_y = fine_y + (OY as i32 - 1);
+    let data_cost = eval_patch_data_cost_win5x5::<HAS_CHROMA, OX, OY>(
+        ref_luma,
+        ref_chroma,
+        win,
+        push.weight_census,
+        push.weight_mrsad,
+        push.weight_chroma,
+    );
+    let total_cost =
+        data_cost + smooth_penalty(cand_x, cand_y, med_x, med_y, eff_weight_smooth, push.smooth_cap);
+    if total_cost < *best_cost {
+        *best_cost = total_cost;
+        *best_data_cost = data_cost;
+        *best_vx = cand_x;
+        *best_vy = cand_y;
+    }
+}
+
 /// Shared stride-1 propagation plus local diamond/8-neighbour and optional hash-seeded perturbations.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
@@ -371,26 +571,14 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
 
     let mut anchor_x = best_vx;
     let mut anchor_y = best_vy;
-    let mut fine_x = best_vx;
-    let mut fine_y = best_vy;
 
+    // Steps 0..4 (4-neighbour propagation) and optional steps 4..8 (diamond +-2).
+    let step_limit = if (push.iter_flags & 1) != 0 { 8_u32 } else { 4_u32 };
     let mut step = 0_u32;
-    while step < 18 {
+    while step < step_limit {
         if step == 4 {
             anchor_x = best_vx;
             anchor_y = best_vy;
-            if (push.iter_flags & 1) == 0 {
-                step = 8;
-            }
-        }
-
-        if step == 8 {
-            fine_x = best_vx;
-            fine_y = best_vy;
-        }
-
-        if step == 16 && (push.iter_flags & 2) == 0 {
-            break;
         }
 
         let (cand_x, cand_y, should_eval) = match step {
@@ -418,28 +606,7 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
             4 => (anchor_x - 2, anchor_y, true),
             5 => (anchor_x + 2, anchor_y, true),
             6 => (anchor_x, anchor_y - 2, true),
-            7 => (anchor_x, anchor_y + 2, true),
-            8 => (fine_x - 1, fine_y - 1, true),
-            9 => (fine_x, fine_y - 1, true),
-            10 => (fine_x + 1, fine_y - 1, true),
-            11 => (fine_x - 1, fine_y, true),
-            12 => (fine_x + 1, fine_y, true),
-            13 => (fine_x - 1, fine_y + 1, true),
-            14 => (fine_x, fine_y + 1, true),
-            15 => (fine_x + 1, fine_y + 1, true),
-            _ => {
-                // Omit `frame_idx` so adjacent-pair flow is shift-invariant across stream reseeds.
-                let rand_idx = step - 16;
-                let seed = px.wrapping_mul(73_856_093)
-                    ^ py.wrapping_mul(19_349_663)
-                    ^ dir.wrapping_mul(83_492_791)
-                    ^ rand_idx.wrapping_mul(0x85EB_CA6B);
-                let h = hash_u32(seed);
-                let rx_off = ((h & 0xFFFF) % 17) as i32 - 8;
-                let ry_off = (((h >> 16) & 0xFFFF) % 17) as i32 - 8;
-
-                (fine_x + rx_off, fine_y + ry_off, true)
-            },
+            _ => (anchor_x, anchor_y + 2, true),
         };
 
         if should_eval {
@@ -477,265 +644,244 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
         step += 1;
     }
 
+    // Steps 8..16: preload 5x5 target window around `(fine_x, fine_y)` and test all 8 `+-1` offsets.
+    let fine_x = best_vx;
+    let fine_y = best_vy;
+    let win = load_target_window_5x5::<HAS_CHROMA>(
+        dir,
+        prev_luma,
+        prev_census,
+        curr_luma,
+        curr_census,
+        prev_chroma,
+        curr_chroma,
+        push.width,
+        push.height,
+        push.level_offset,
+        ipx + fine_x,
+        ipy + fine_y,
+    );
+
+    try_win5x5_offset::<HAS_CHROMA, 0, 0>(
+        &ref_luma,
+        &ref_chroma,
+        &win,
+        fine_x,
+        fine_y,
+        med_x,
+        med_y,
+        eff_weight_smooth,
+        push,
+        &mut best_cost,
+        &mut best_data_cost,
+        &mut best_vx,
+        &mut best_vy,
+    );
+    try_win5x5_offset::<HAS_CHROMA, 1, 0>(
+        &ref_luma,
+        &ref_chroma,
+        &win,
+        fine_x,
+        fine_y,
+        med_x,
+        med_y,
+        eff_weight_smooth,
+        push,
+        &mut best_cost,
+        &mut best_data_cost,
+        &mut best_vx,
+        &mut best_vy,
+    );
+    try_win5x5_offset::<HAS_CHROMA, 2, 0>(
+        &ref_luma,
+        &ref_chroma,
+        &win,
+        fine_x,
+        fine_y,
+        med_x,
+        med_y,
+        eff_weight_smooth,
+        push,
+        &mut best_cost,
+        &mut best_data_cost,
+        &mut best_vx,
+        &mut best_vy,
+    );
+    try_win5x5_offset::<HAS_CHROMA, 0, 1>(
+        &ref_luma,
+        &ref_chroma,
+        &win,
+        fine_x,
+        fine_y,
+        med_x,
+        med_y,
+        eff_weight_smooth,
+        push,
+        &mut best_cost,
+        &mut best_data_cost,
+        &mut best_vx,
+        &mut best_vy,
+    );
+    try_win5x5_offset::<HAS_CHROMA, 2, 1>(
+        &ref_luma,
+        &ref_chroma,
+        &win,
+        fine_x,
+        fine_y,
+        med_x,
+        med_y,
+        eff_weight_smooth,
+        push,
+        &mut best_cost,
+        &mut best_data_cost,
+        &mut best_vx,
+        &mut best_vy,
+    );
+    try_win5x5_offset::<HAS_CHROMA, 0, 2>(
+        &ref_luma,
+        &ref_chroma,
+        &win,
+        fine_x,
+        fine_y,
+        med_x,
+        med_y,
+        eff_weight_smooth,
+        push,
+        &mut best_cost,
+        &mut best_data_cost,
+        &mut best_vx,
+        &mut best_vy,
+    );
+    try_win5x5_offset::<HAS_CHROMA, 1, 2>(
+        &ref_luma,
+        &ref_chroma,
+        &win,
+        fine_x,
+        fine_y,
+        med_x,
+        med_y,
+        eff_weight_smooth,
+        push,
+        &mut best_cost,
+        &mut best_data_cost,
+        &mut best_vx,
+        &mut best_vy,
+    );
+    try_win5x5_offset::<HAS_CHROMA, 2, 2>(
+        &ref_luma,
+        &ref_chroma,
+        &win,
+        fine_x,
+        fine_y,
+        med_x,
+        med_y,
+        eff_weight_smooth,
+        push,
+        &mut best_cost,
+        &mut best_data_cost,
+        &mut best_vx,
+        &mut best_vy,
+    );
+
+    // Optional steps 16..18: 2 deterministic hash-seeded random perturbations.
+    if (push.iter_flags & 2) != 0 {
+        let mut rand_idx = 0_u32;
+        while rand_idx < 2 {
+            // Omit `frame_idx` so adjacent-pair flow is shift-invariant across stream reseeds.
+            let seed = px.wrapping_mul(73_856_093)
+                ^ py.wrapping_mul(19_349_663)
+                ^ dir.wrapping_mul(83_492_791)
+                ^ rand_idx.wrapping_mul(0x85EB_CA6B);
+            let h = hash_u32(seed);
+            let rx_off = ((h & 0xFFFF) % 17) as i32 - 8;
+            let ry_off = (((h >> 16) & 0xFFFF) % 17) as i32 - 8;
+            let cand_x = fine_x + rx_off;
+            let cand_y = fine_y + ry_off;
+
+            let data_cost = eval_patch_data_cost_global::<HAS_CHROMA>(
+                &ref_luma,
+                &ref_chroma,
+                dir,
+                prev_luma,
+                prev_census,
+                curr_luma,
+                curr_census,
+                prev_chroma,
+                curr_chroma,
+                push.width,
+                push.height,
+                push.level_offset,
+                ipx,
+                ipy,
+                cand_x,
+                cand_y,
+                push.weight_census,
+                push.weight_mrsad,
+                push.weight_chroma,
+            );
+            let total_cost =
+                data_cost + smooth_penalty(cand_x, cand_y, med_x, med_y, eff_weight_smooth, push.smooth_cap);
+            if total_cost < best_cost {
+                best_cost = total_cost;
+                best_data_cost = data_cost;
+                best_vx = cand_x;
+                best_vy = cand_y;
+            }
+
+            rand_idx += 1;
+        }
+    }
+
     write_unchecked(out_flow, self_idx, best_vx as f32);
     write_unchecked(out_flow, self_idx + 1, best_vy as f32);
     write_unchecked(out_flow, self_idx + 2, best_data_cost);
 }
 
-/// Jump-flooding spatial propagation plus cross-check (`16x16`, luma-only, 6 bindings).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
-)]
-#[spirv(compute(threads(16, 16, 1)))]
-pub fn flow_pm_propagate(
-    #[spirv(global_invocation_id)] global: UVec3,
-    #[spirv(push_constant)] push: &PmStepPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
-) {
-    pm_propagate_impl::<false>(
-        global,
-        push,
-        prev_luma,
-        prev_census,
-        curr_luma,
-        curr_census,
-        in_flow,
-        out_flow,
-        prev_chroma,
-        curr_chroma,
-    );
+macro_rules! define_pm_step_entry {
+    ($name:ident, $tx:literal, $ty:literal, $impl_fn:ident, $has_chroma:literal) => {
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
+        )]
+        #[spirv(compute(threads($tx, $ty, 1)))]
+        pub fn $name(
+            #[spirv(global_invocation_id)] global: UVec3,
+            #[spirv(push_constant)] push: &PmStepPush,
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
+        ) {
+            $impl_fn::<$has_chroma>(
+                global,
+                push,
+                prev_luma,
+                prev_census,
+                curr_luma,
+                curr_census,
+                in_flow,
+                out_flow,
+                prev_chroma,
+                curr_chroma,
+            );
+        }
+    };
 }
 
-/// Jump-flooding spatial propagation plus cross-check (`16x16`, chroma-assisted, 8 bindings).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
-)]
-#[spirv(compute(threads(16, 16, 1)))]
-pub fn flow_pm_propagate_chroma(
-    #[spirv(global_invocation_id)] global: UVec3,
-    #[spirv(push_constant)] push: &PmStepPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
-) {
-    pm_propagate_impl::<true>(
-        global,
-        push,
-        prev_luma,
-        prev_census,
-        curr_luma,
-        curr_census,
-        in_flow,
-        out_flow,
-        prev_chroma,
-        curr_chroma,
-    );
-}
+define_pm_step_entry!(flow_pm_propagate, 16, 16, pm_propagate_impl, false);
+define_pm_step_entry!(flow_pm_propagate_chroma, 16, 16, pm_propagate_impl, true);
+define_pm_step_entry!(flow_pm_propagate_32x8, 32, 8, pm_propagate_impl, false);
+define_pm_step_entry!(flow_pm_propagate_32x8_chroma, 32, 8, pm_propagate_impl, true);
+define_pm_step_entry!(flow_pm_propagate_8x8, 8, 8, pm_propagate_impl, false);
+define_pm_step_entry!(flow_pm_propagate_8x8_chroma, 8, 8, pm_propagate_impl, true);
 
-/// Jump-flooding spatial propagation plus cross-check (`32x8`, luma-only, 6 bindings).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
-)]
-#[spirv(compute(threads(32, 8, 1)))]
-pub fn flow_pm_propagate_32x8(
-    #[spirv(global_invocation_id)] global: UVec3,
-    #[spirv(push_constant)] push: &PmStepPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
-) {
-    pm_propagate_impl::<false>(
-        global,
-        push,
-        prev_luma,
-        prev_census,
-        curr_luma,
-        curr_census,
-        in_flow,
-        out_flow,
-        prev_chroma,
-        curr_chroma,
-    );
-}
-
-/// Jump-flooding spatial propagation plus cross-check (`32x8`, chroma-assisted, 8 bindings).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
-)]
-#[spirv(compute(threads(32, 8, 1)))]
-pub fn flow_pm_propagate_32x8_chroma(
-    #[spirv(global_invocation_id)] global: UVec3,
-    #[spirv(push_constant)] push: &PmStepPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
-) {
-    pm_propagate_impl::<true>(
-        global,
-        push,
-        prev_luma,
-        prev_census,
-        curr_luma,
-        curr_census,
-        in_flow,
-        out_flow,
-        prev_chroma,
-        curr_chroma,
-    );
-}
-
-/// Jump-flooding spatial propagation plus cross-check (`8x8`, luma-only, 6 bindings).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
-)]
-#[spirv(compute(threads(8, 8, 1)))]
-pub fn flow_pm_propagate_8x8(
-    #[spirv(global_invocation_id)] global: UVec3,
-    #[spirv(push_constant)] push: &PmStepPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
-) {
-    pm_propagate_impl::<false>(
-        global,
-        push,
-        prev_luma,
-        prev_census,
-        curr_luma,
-        curr_census,
-        in_flow,
-        out_flow,
-        prev_chroma,
-        curr_chroma,
-    );
-}
-
-/// Jump-flooding spatial propagation plus cross-check (`8x8`, chroma-assisted, 8 bindings).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
-)]
-#[spirv(compute(threads(8, 8, 1)))]
-pub fn flow_pm_propagate_8x8_chroma(
-    #[spirv(global_invocation_id)] global: UVec3,
-    #[spirv(push_constant)] push: &PmStepPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
-) {
-    pm_propagate_impl::<true>(
-        global,
-        push,
-        prev_luma,
-        prev_census,
-        curr_luma,
-        curr_census,
-        in_flow,
-        out_flow,
-        prev_chroma,
-        curr_chroma,
-    );
-}
-
-/// Stride-1 propagation plus local diamond/8-neighbour and optional random perturbations
-/// (`16x16`, luma-only, 6 bindings).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
-)]
-#[spirv(compute(threads(16, 16, 1)))]
-pub fn flow_pm_refine(
-    #[spirv(global_invocation_id)] global: UVec3,
-    #[spirv(push_constant)] push: &PmStepPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
-) {
-    pm_refine_impl::<false>(
-        global,
-        push,
-        prev_luma,
-        prev_census,
-        curr_luma,
-        curr_census,
-        in_flow,
-        out_flow,
-        prev_chroma,
-        curr_chroma,
-    );
-}
-
-/// Stride-1 propagation plus local diamond/8-neighbour and optional random perturbations
-/// (`16x16`, chroma-assisted, 8 bindings).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, and storage buffers"
-)]
-#[spirv(compute(threads(16, 16, 1)))]
-pub fn flow_pm_refine_chroma(
-    #[spirv(global_invocation_id)] global: UVec3,
-    #[spirv(push_constant)] push: &PmStepPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
-) {
-    pm_refine_impl::<true>(
-        global,
-        push,
-        prev_luma,
-        prev_census,
-        curr_luma,
-        curr_census,
-        in_flow,
-        out_flow,
-        prev_chroma,
-        curr_chroma,
-    );
-}
+define_pm_step_entry!(flow_pm_refine, 16, 16, pm_refine_impl, false);
+define_pm_step_entry!(flow_pm_refine_chroma, 16, 16, pm_refine_impl, true);
+define_pm_step_entry!(flow_pm_refine_32x8, 32, 8, pm_refine_impl, false);
+define_pm_step_entry!(flow_pm_refine_32x8_chroma, 32, 8, pm_refine_impl, true);
+define_pm_step_entry!(flow_pm_refine_8x8, 8, 8, pm_refine_impl, false);
+define_pm_step_entry!(flow_pm_refine_8x8_chroma, 8, 8, pm_refine_impl, true);
