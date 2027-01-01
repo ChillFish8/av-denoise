@@ -4,6 +4,7 @@ use super::WienerPreset;
 use crate::gpu::shader_index::{NL4D_WIENER_FILTER, NL4D_WIENER_OVERLAP};
 use crate::gpu::{BufferRange, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::motion::spec_values;
+use crate::nl4d::stabilise::kernels::{MAX_RING_FRAMES, pack_neighbour_slots};
 use crate::noise::check_bytes;
 
 /// Workgroup side for [NL4D_WIENER_FILTER].
@@ -12,16 +13,18 @@ const FILTER_BLOCK: u32 = 8;
 /// Workgroup side for [NL4D_WIENER_OVERLAP].
 const OVERLAP_TILE: u32 = 16;
 
-const FILTER_SLOTS: u32 = 5;
-const OVERLAP_SLOTS: u32 = 4;
+const FILTER_SLOTS: u32 = 4;
+const OVERLAP_SLOTS: u32 = 3;
 const FILTER_SPEC_COUNT: usize = 8;
-const OVERLAP_SPEC_COUNT: usize = 6;
+const OVERLAP_SPEC_COUNT: usize = 5;
 
 /// Pixels per 8x8 block.
 pub(crate) const BLOCK_PIXELS: u64 = 64;
 
 /// Maximum supported neighbour count (`2 * MAX_TEMPORAL_RADIUS`).
 pub(crate) const MAX_NEIGHBOURS: u32 = 16;
+
+const _: () = assert!(MAX_NEIGHBOURS <= 16);
 
 const _: () = assert!(
     NL4D_WIENER_FILTER.workgroup[0] == FILTER_BLOCK
@@ -31,7 +34,7 @@ const _: () = assert!(
 );
 const _: () = assert!(
     NL4D_WIENER_FILTER.binding_slots() == FILTER_SLOTS,
-    "nl4d_wiener_filter binds five storage buffers"
+    "nl4d_wiener_filter binds four storage buffers"
 );
 const _: () = assert!(
     NL4D_WIENER_FILTER.spec_ids.len() == FILTER_SPEC_COUNT,
@@ -54,11 +57,11 @@ const _: () = assert!(
 );
 const _: () = assert!(
     NL4D_WIENER_OVERLAP.binding_slots() == OVERLAP_SLOTS,
-    "nl4d_wiener_overlap binds four storage buffers"
+    "nl4d_wiener_overlap binds three storage buffers"
 );
 const _: () = assert!(
     NL4D_WIENER_OVERLAP.spec_ids.len() == OVERLAP_SPEC_COUNT,
-    "nl4d_wiener_overlap retains all six spec constants"
+    "nl4d_wiener_overlap retains all five spec constants"
 );
 const _: () = assert!(
     NL4D_WIENER_OVERLAP.push_bytes as usize == std::mem::size_of::<WienerOverlapPush>(),
@@ -76,12 +79,14 @@ struct WienerFilterPush {
     th_gate: f32,
     sigma_ac: f32,
     ac_damp: f32,
+    neighbour_slots_packed: [u32; 4],
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct WienerOverlapPush {
     centre_slot: u32,
+    has_active: u32,
 }
 
 /// Plane, block grid, and ring geometry for frequency-domain Wiener passes.
@@ -103,7 +108,6 @@ pub(crate) struct WienerFilterBindings<'a> {
     pub frames: BufferRange<'a>,
     pub subpixel_mv: BufferRange<'a>,
     pub confidence: BufferRange<'a>,
-    pub neighbour_slots: BufferRange<'a>,
     pub filtered_blocks: BufferRange<'a>,
 }
 
@@ -111,7 +115,6 @@ pub(crate) struct WienerFilterBindings<'a> {
 pub(crate) struct WienerOverlapBindings<'a> {
     pub frames: BufferRange<'a>,
     pub filtered_blocks: BufferRange<'a>,
-    pub neighbour_slots: BufferRange<'a>,
     pub output: BufferRange<'a>,
 }
 
@@ -120,7 +123,6 @@ pub(crate) struct WienerBindings<'a> {
     pub frames: BufferRange<'a>,
     pub subpixel_mv: BufferRange<'a>,
     pub confidence: BufferRange<'a>,
-    pub neighbour_slots: BufferRange<'a>,
     pub filtered_blocks: BufferRange<'a>,
     pub output: BufferRange<'a>,
 }
@@ -128,7 +130,6 @@ pub(crate) struct WienerBindings<'a> {
 struct CommonBufferBytes {
     frame_bytes: u64,
     ring_bytes: u64,
-    slots_bytes: u64,
     filtered_blocks_bytes: u64,
 }
 
@@ -162,6 +163,15 @@ fn validate_common_geometry(
     check_at_least(kernel, "blocks_y", geom.blocks_y, 1)?;
     check_at_least(kernel, "ring_frames", geom.ring_frames, 1)?;
 
+    if geom.ring_frames >= MAX_RING_FRAMES {
+        return Err(GpuError::LaunchMismatch {
+            name: kernel.name,
+            what: "ring_frames",
+            expected: (MAX_RING_FRAMES - 1) as usize,
+            got: geom.ring_frames as usize,
+        });
+    }
+
     if centre_slot >= geom.ring_frames {
         return Err(GpuError::LaunchMismatch {
             name: kernel.name,
@@ -187,21 +197,47 @@ fn validate_common_geometry(
         return Ok(CommonBufferBytes {
             frame_bytes,
             ring_bytes,
-            slots_bytes: WORD_BYTES,
             filtered_blocks_bytes: WORD_BYTES,
         });
     }
 
     let blocks = u64::from(geom.blocks_x) * u64::from(geom.blocks_y);
-    let slots_bytes = u64::from(geom.neighbours) * WORD_BYTES;
     let filtered_blocks_bytes = blocks * BLOCK_PIXELS * u64::from(geom.channels) * WORD_BYTES;
 
     Ok(CommonBufferBytes {
         frame_bytes,
         ring_bytes,
-        slots_bytes,
         filtered_blocks_bytes,
     })
+}
+
+fn validate_and_pack_slots(
+    kernel: &KernelEntry,
+    geom: &WienerGeometry,
+    neighbour_slots: &[u32],
+) -> Result<[u32; 4], GpuError> {
+    let neighbours = geom.neighbours as usize;
+    if neighbour_slots.len() < neighbours {
+        return Err(GpuError::LaunchMismatch {
+            name: kernel.name,
+            what: "neighbour_slots",
+            expected: neighbours,
+            got: neighbour_slots.len(),
+        });
+    }
+
+    for &slot in &neighbour_slots[..neighbours] {
+        if slot != u32::MAX && slot >= geom.ring_frames {
+            return Err(GpuError::LaunchMismatch {
+                name: kernel.name,
+                what: "neighbour_slots",
+                expected: (geom.ring_frames - 1) as usize,
+                got: slot as usize,
+            });
+        }
+    }
+
+    Ok(pack_neighbour_slots(&neighbour_slots[..neighbours]))
 }
 
 fn validate_filter_strides(
@@ -266,7 +302,6 @@ fn overlap_spec_values(kernel: &KernelEntry, geom: &WienerGeometry) -> Vec<u32> 
             geom.channels,
             geom.blocks_x,
             geom.blocks_y,
-            geom.neighbours,
         ],
     )
 }
@@ -277,11 +312,13 @@ pub(crate) fn launch_wiener_filter(
     geom: &WienerGeometry,
     preset: WienerPreset,
     centre_slot: u32,
+    neighbour_slots: &[u32],
     bindings: WienerFilterBindings<'_>,
 ) -> Result<(), GpuError> {
     let kernel = &NL4D_WIENER_FILTER;
     let common = validate_common_geometry(kernel, geom, centre_slot)?;
     let strides = validate_filter_strides(kernel, geom)?;
+    let neighbour_slots_packed = validate_and_pack_slots(kernel, geom, neighbour_slots)?;
 
     check_bytes(
         kernel.name,
@@ -303,12 +340,6 @@ pub(crate) fn launch_wiener_filter(
     )?;
     check_bytes(
         kernel.name,
-        "neighbour_slots bytes",
-        common.slots_bytes,
-        bindings.neighbour_slots,
-    )?;
-    check_bytes(
-        kernel.name,
         "filtered_blocks bytes",
         common.filtered_blocks_bytes,
         bindings.filtered_blocks,
@@ -320,13 +351,13 @@ pub(crate) fn launch_wiener_filter(
         th_gate: preset.th_gate,
         sigma_ac: preset.sigma_ac,
         ac_damp: preset.ac_damp,
+        neighbour_slots_packed,
     };
     let groups = [geom.blocks_x, geom.blocks_y, 1];
     let binding_slice = [
         bindings.frames,
         bindings.subpixel_mv,
         bindings.confidence,
-        bindings.neighbour_slots,
         bindings.filtered_blocks,
     ];
     let launch = Launch {
@@ -345,6 +376,7 @@ pub(crate) fn launch_wiener_overlap(
     client: &GpuClient,
     geom: &WienerGeometry,
     centre_slot: u32,
+    has_active: bool,
     bindings: WienerOverlapBindings<'_>,
 ) -> Result<(), GpuError> {
     let kernel = &NL4D_WIENER_OVERLAP;
@@ -362,27 +394,19 @@ pub(crate) fn launch_wiener_overlap(
         common.filtered_blocks_bytes,
         bindings.filtered_blocks,
     )?;
-    check_bytes(
-        kernel.name,
-        "neighbour_slots bytes",
-        common.slots_bytes,
-        bindings.neighbour_slots,
-    )?;
     check_bytes(kernel.name, "output bytes", common.frame_bytes, bindings.output)?;
 
     let spec = overlap_spec_values(kernel, geom);
-    let push = WienerOverlapPush { centre_slot };
+    let push = WienerOverlapPush {
+        centre_slot,
+        has_active: u32::from(has_active),
+    };
     let groups = [
         geom.width.div_ceil(OVERLAP_TILE),
         geom.height.div_ceil(OVERLAP_TILE),
         1,
     ];
-    let binding_slice = [
-        bindings.frames,
-        bindings.filtered_blocks,
-        bindings.neighbour_slots,
-        bindings.output,
-    ];
+    let binding_slice = [bindings.frames, bindings.filtered_blocks, bindings.output];
     let launch = Launch {
         kernel,
         spec: &spec,
@@ -400,6 +424,7 @@ pub(crate) fn launch_wiener(
     geom: &WienerGeometry,
     preset: WienerPreset,
     centre_slot: u32,
+    neighbour_slots: &[u32],
     bindings: WienerBindings<'_>,
 ) -> Result<(), GpuError> {
     launch_wiener_filter(
@@ -407,23 +432,28 @@ pub(crate) fn launch_wiener(
         geom,
         preset,
         centre_slot,
+        neighbour_slots,
         WienerFilterBindings {
             frames: bindings.frames,
             subpixel_mv: bindings.subpixel_mv,
             confidence: bindings.confidence,
-            neighbour_slots: bindings.neighbour_slots,
             filtered_blocks: bindings.filtered_blocks,
         },
     )?;
+
+    let has_active = neighbour_slots
+        .iter()
+        .take(geom.neighbours as usize)
+        .any(|&slot| slot != u32::MAX);
 
     launch_wiener_overlap(
         client,
         geom,
         centre_slot,
+        has_active,
         WienerOverlapBindings {
             frames: bindings.frames,
             filtered_blocks: bindings.filtered_blocks,
-            neighbour_slots: bindings.neighbour_slots,
             output: bindings.output,
         },
     )

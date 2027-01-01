@@ -27,6 +27,7 @@ pub(super) const HALF_MARGIN: i32 = 2;
 
 /// Maximum supported neighbour count (`2 * MAX_TEMPORAL_RADIUS`).
 pub(super) const MAX_NEIGHBOURS: usize = 16;
+const _: () = assert!(MAX_NEIGHBOURS <= 16);
 
 const WEIGHTS_SHARED_WORDS: usize = IC_RED_LEN + MAX_NEIGHBOURS;
 const WEIGHTS_SHARED_BYTES: usize = WEIGHTS_SHARED_WORDS * core::mem::size_of::<u32>();
@@ -66,6 +67,8 @@ pub struct StabiliseWeightsParams {
     pub th_mad: f32,
     /// Maximum total neighbour blend fraction in `0.0..1.0`.
     pub max_blend: f32,
+    /// Up to 16 neighbour ring slot indices packed as `u8` (`0xFF` encodes inactive `u32::MAX`).
+    pub neighbour_slots_packed: [u32; 4],
 }
 
 /// Push constants for [nl4d_stabilise_blend].
@@ -74,6 +77,16 @@ pub struct StabiliseWeightsParams {
 pub struct StabiliseBlendParams {
     /// Ring slot of the centre frame in `frames`.
     pub centre_slot: u32,
+    /// Up to 16 neighbour ring slot indices packed as `u8` (`0xFF` encodes inactive `u32::MAX`).
+    pub neighbour_slots_packed: [u32; 4],
+}
+
+/// Decodes neighbour ring slot `nb_k` from four `u8`-packed `u32` push-constant words.
+#[inline(always)]
+pub(super) fn unpack_neighbour_slot(packed: &[u32; 4], nb_k: u32) -> u32 {
+    let word = read_unchecked(packed, nb_k >> 2);
+    let byte = (word >> ((nb_k & 3) * 8)) & 0xFF;
+    if byte == 0xFF { u32::MAX } else { byte }
 }
 
 #[inline(always)]
@@ -207,8 +220,7 @@ pub fn nl4d_stabilise_weights(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] frames: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] subpixel_mv: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] confidence: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] neighbour_slots: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] block_weights: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] block_weights: &mut [f32],
     #[spirv(workgroup)] red_buf: &mut [f32; IC_RED_LEN],
     #[spirv(workgroup)] raw_w_buf: &mut [f32; MAX_NEIGHBOURS],
 ) {
@@ -226,7 +238,7 @@ pub fn nl4d_stabilise_weights(
     let mut has_active = false;
     let mut scan_k = 0_u32;
     while scan_k < neighbours {
-        if read_unchecked(neighbour_slots, scan_k) != u32::MAX {
+        if unpack_neighbour_slot(&params.neighbour_slots_packed, scan_k) != u32::MAX {
             has_active = true;
         }
         scan_k += 1;
@@ -280,7 +292,7 @@ pub fn nl4d_stabilise_weights(
     let mut nb_k = 0_u32;
 
     while nb_k < neighbours {
-        let slot = read_unchecked(neighbour_slots, nb_k);
+        let slot = unpack_neighbour_slot(&params.neighbour_slots_packed, nb_k);
         if slot == u32::MAX {
             if tid == 0 {
                 write_unchecked(raw_w_buf, nb_k, 0.0);
@@ -433,8 +445,7 @@ pub fn nl4d_stabilise_blend(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] frames: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] subpixel_mv: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] block_weights: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] neighbour_slots: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] output: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] output: &mut [f32],
 ) {
     let px = global_id.x;
     let py = global_id.y;
@@ -457,7 +468,7 @@ pub fn nl4d_stabilise_blend(
     let mut has_active = false;
     let mut scan_k = 0_u32;
     while scan_k < neighbours {
-        if read_unchecked(neighbour_slots, scan_k) != u32::MAX {
+        if unpack_neighbour_slot(&params.neighbour_slots_packed, scan_k) != u32::MAX {
             has_active = true;
         }
         scan_k += 1;
@@ -501,7 +512,7 @@ pub fn nl4d_stabilise_blend(
                     let mut nb_k = 0_u32;
 
                     while nb_k < neighbours {
-                        let slot = read_unchecked(neighbour_slots, nb_k);
+                        let slot = unpack_neighbour_slot(&params.neighbour_slots_packed, nb_k);
                         if slot != u32::MAX {
                             let raw_weight = read_unchecked(block_weights, nb_k * conf_stride + block_idx);
                             if raw_weight != 0.0 {

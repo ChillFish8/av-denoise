@@ -9,6 +9,7 @@ use super::stabilise::{
     STEP,
     is_center_in_bounds,
     sample_catmull_rom_plane,
+    unpack_neighbour_slot,
 };
 use crate::helpers::{clamp_fast, ffma, fmax, read_unchecked, sclamp, sync_cube, unroll, write_unchecked};
 use crate::shared::dct8::DCT8_BASIS;
@@ -52,6 +53,8 @@ pub struct WienerFilterParams {
     pub sigma_ac: f32,
     /// Maximum temporal-AC residual damping factor in `0.0..=1.0`.
     pub ac_damp: f32,
+    /// Up to 16 neighbour ring slot indices packed as `u8` (`0xFF` encodes inactive `u32::MAX`).
+    pub neighbour_slots_packed: [u32; 4],
 }
 
 /// Push constants for [nl4d_wiener_overlap].
@@ -60,6 +63,8 @@ pub struct WienerFilterParams {
 pub struct WienerOverlapParams {
     /// Ring slot of the centre frame in `frames`.
     pub centre_slot: u32,
+    /// Non-zero when at least one neighbour slot is active.
+    pub has_active: u32,
 }
 
 #[inline(always)]
@@ -159,8 +164,7 @@ pub fn nl4d_wiener_filter(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] frames: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] subpixel_mv: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] confidence: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] neighbour_slots: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] filtered_blocks: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] filtered_blocks: &mut [f32],
     #[spirv(workgroup)] dct_tile_a: &mut [f32; DCT_TILE_LEN],
     #[spirv(workgroup)] dct_tile_b: &mut [f32; DCT_TILE_LEN],
     #[spirv(workgroup)] red_buf: &mut [f32; IC_RED_LEN],
@@ -179,7 +183,7 @@ pub fn nl4d_wiener_filter(
     let mut has_active = false;
     let mut scan_k = 0_u32;
     while scan_k < neighbours {
-        if read_unchecked(neighbour_slots, scan_k) != u32::MAX {
+        if unpack_neighbour_slot(&params.neighbour_slots_packed, scan_k) != u32::MAX {
             has_active = true;
         }
         scan_k += 1;
@@ -229,7 +233,7 @@ pub fn nl4d_wiener_filter(
     let mut nb_k = 0_u32;
 
     while nb_k < neighbours {
-        let slot = read_unchecked(neighbour_slots, nb_k);
+        let slot = unpack_neighbour_slot(&params.neighbour_slots_packed, nb_k);
         if slot == u32::MAX {
             nb_k += 1;
             continue;
@@ -369,11 +373,9 @@ pub fn nl4d_wiener_overlap(
     #[spirv(spec_constant(id = 2))] channels: u32,
     #[spirv(spec_constant(id = 3))] blocks_x: u32,
     #[spirv(spec_constant(id = 4))] blocks_y: u32,
-    #[spirv(spec_constant(id = 5))] neighbours: u32,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] frames: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] filtered_blocks: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] neighbour_slots: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] output: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] output: &mut [f32],
 ) {
     let px = global_id.x;
     let py = global_id.y;
@@ -393,16 +395,7 @@ pub fn nl4d_wiener_overlap(
         }
     });
 
-    let mut has_active = false;
-    let mut scan_k = 0_u32;
-    while scan_k < neighbours {
-        if read_unchecked(neighbour_slots, scan_k) != u32::MAX {
-            has_active = true;
-        }
-        scan_k += 1;
-    }
-
-    if !has_active {
+    if params.has_active == 0 {
         unroll!(LANE in 0..2 => {
             if LANE < channels {
                 write_unchecked(output, out_pixel + LANE, read_unchecked(&current_val, LANE));

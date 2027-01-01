@@ -190,11 +190,11 @@ fn zero_neighbours_and_all_inactive_slots_are_bit_exact_passthrough() {
         &geom0,
         WienerStrength::VERY_HIGH.preset(),
         0,
+        &[],
         WienerFilterBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: tiny_buf.whole(),
             confidence: tiny_buf.whole(),
-            neighbour_slots: tiny_buf.whole(),
             filtered_blocks: tiny_buf.whole(),
         },
     )
@@ -204,10 +204,10 @@ fn zero_neighbours_and_all_inactive_slots_are_bit_exact_passthrough() {
         &client,
         &geom0,
         0,
+        false,
         WienerOverlapBindings {
             frames: frames_gpu.whole(),
             filtered_blocks: tiny_buf.whole(),
-            neighbour_slots: tiny_buf.whole(),
             output: out_gpu.whole(),
         },
     )
@@ -378,7 +378,7 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
     let conf = client
         .alloc(2 * u64::from(grid.conf_stride()) * WORD_BYTES)
         .expect("conf");
-    let slots = client.alloc(2 * WORD_BYTES).expect("slots");
+    let slots = [0_u32, 2_u32];
     let filtered = client
         .alloc(u64::from(grid.blocks_x * grid.blocks_y) * BLOCK_PIXELS * WORD_BYTES)
         .expect("filtered");
@@ -391,11 +391,11 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &bad_channels,
         WienerStrength::MEDIUM.preset(),
         0,
+        &slots,
         WienerFilterBindings {
             frames: frames.whole(),
             subpixel_mv: mv.whole(),
             confidence: conf.whole(),
-            neighbour_slots: slots.whole(),
             filtered_blocks: filtered.whole(),
         },
     )
@@ -410,11 +410,11 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &base_geom,
         WienerStrength::MEDIUM.preset(),
         3,
+        &slots,
         WienerFilterBindings {
             frames: frames.whole(),
             subpixel_mv: mv.whole(),
             confidence: conf.whole(),
-            neighbour_slots: slots.whole(),
             filtered_blocks: filtered.whole(),
         },
     )
@@ -437,11 +437,11 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &too_many_nb,
         WienerStrength::MEDIUM.preset(),
         0,
+        &slots,
         WienerFilterBindings {
             frames: frames.whole(),
             subpixel_mv: mv.whole(),
             confidence: conf.whole(),
-            neighbour_slots: slots.whole(),
             filtered_blocks: filtered.whole(),
         },
     )
@@ -464,11 +464,11 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &bad_mv_stride,
         WienerStrength::MEDIUM.preset(),
         0,
+        &slots,
         WienerFilterBindings {
             frames: frames.whole(),
             subpixel_mv: mv.whole(),
             confidence: conf.whole(),
-            neighbour_slots: slots.whole(),
             filtered_blocks: filtered.whole(),
         },
     )
@@ -492,12 +492,48 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &client,
         &zero_strides,
         0,
+        false,
         WienerOverlapBindings {
             frames: frames.whole(),
             filtered_blocks: filtered.whole(),
-            neighbour_slots: slots.whole(),
             output: output.whole(),
         },
     )
     .expect("overlap ignores mv_stride/conf_stride");
+}
+
+#[test]
+fn wiener_packed_slots_full_sixteen_neighbours_with_sentinels_matches_cpu() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let radius = 8_u32;
+    let grid = fine_motion_ctx(25, 19, radius, align);
+    let geom = WienerGeometry {
+        width: 25,
+        height: 19,
+        channels: 1,
+        blocks_x: grid.blocks_x,
+        blocks_y: grid.blocks_y,
+        neighbours: 2 * radius,
+        mv_stride: grid.mv_stride(),
+        conf_stride: grid.conf_stride(),
+        ring_frames: 2 * radius + 1,
+    };
+    let (frames, mv, conf, mut slots) = synth_ring_and_fields(&geom, 4242, false);
+    slots[0] = u32::MAX;
+    slots[7] = u32::MAX;
+    slots[15] = u32::MAX;
+
+    assert_wiener_gpu_cpu_parity(
+        &client,
+        &geom,
+        WienerStrength::HIGH.preset(),
+        radius,
+        &frames,
+        &mv,
+        &conf,
+        &slots,
+        1.0e-5,
+        "16-neighbour packed slots with mixed active and 0xFF sentinels",
+    );
 }

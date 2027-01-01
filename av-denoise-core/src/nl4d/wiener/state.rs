@@ -45,7 +45,6 @@ pub(crate) struct WienerStage {
     filtered_blocks_bytes: u64,
     frames: GpuBuffer,
     filtered_blocks: GpuBuffer,
-    neighbour_slots: GpuBuffer,
     outputs: [GpuBuffer; 2],
     next_output_slot: usize,
     ready_frames: VecDeque<u32>,
@@ -53,8 +52,7 @@ pub(crate) struct WienerStage {
 }
 
 impl WienerStage {
-    /// Allocates the `2R + 1` denoised ring, filtered-block scratch buffer, neighbour slot buffer,
-    /// and ping-pong outputs.
+    /// Allocates the `2R + 1` denoised ring, filtered-block scratch buffer, and ping-pong outputs.
     pub(crate) fn new(
         client: &GpuClient,
         strength: WienerStrength,
@@ -92,11 +90,8 @@ impl WienerStage {
         } else {
             WORD_BYTES
         };
-        let slots_bytes = (u64::from(neighbours) * WORD_BYTES).max(WORD_BYTES);
-
         let frames = client.alloc((u64::from(ring_frames) * frame_bytes).max(WORD_BYTES))?;
         let filtered_blocks = client.alloc(filtered_blocks_bytes.max(WORD_BYTES))?;
-        let neighbour_slots = client.alloc(slots_bytes)?;
         let output_0 = client.alloc(frame_bytes.max(WORD_BYTES))?;
         let output_1 = client.alloc(frame_bytes.max(WORD_BYTES))?;
 
@@ -108,7 +103,6 @@ impl WienerStage {
             filtered_blocks_bytes,
             frames,
             filtered_blocks,
-            neighbour_slots,
             outputs: [output_0, output_1],
             next_output_slot: 0,
             ready_frames: VecDeque::with_capacity(ring_frames as usize),
@@ -203,19 +197,8 @@ impl WienerStage {
             }
         }
 
-        if neighbours > 0 {
-            client.write_small(&self.neighbour_slots, &slots[..neighbours])?;
-        }
-
         let out_slot = self.next_output_slot;
         self.next_output_slot = 1 - out_slot;
-
-        let slots_range = if self.geom.neighbours > 0 {
-            self.neighbour_slots
-                .range(0, u64::from(self.geom.neighbours) * WORD_BYTES)
-        } else {
-            self.neighbour_slots.range(0, WORD_BYTES)
-        };
 
         let filtered_range = self.filtered_blocks.range(0, self.filtered_blocks_bytes);
 
@@ -224,11 +207,11 @@ impl WienerStage {
             &self.geom,
             self.preset,
             centre_slot,
+            &slots[..neighbours],
             WienerBindings {
                 frames: self.frames.whole(),
                 subpixel_mv: fields.mv_range(stream_frame),
                 confidence: fields.conf_range(stream_frame),
-                neighbour_slots: slots_range,
                 filtered_blocks: filtered_range,
                 output: self.outputs[out_slot].whole(),
             },

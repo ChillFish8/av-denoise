@@ -41,7 +41,6 @@ pub(crate) struct StabiliserCore {
     conf_set_bytes: u64,
     frames: GpuBuffer,
     block_weights: GpuBuffer,
-    neighbour_slots: GpuBuffer,
     outputs: [GpuBuffer; 2],
     next_output_slot: usize,
     ready_frames: VecDeque<u32>,
@@ -49,8 +48,7 @@ pub(crate) struct StabiliserCore {
 }
 
 impl StabiliserCore {
-    /// Allocates the `2R + 1` denoised ring, block-weights scratch buffer, neighbour slot buffer,
-    /// and ping-pong outputs.
+    /// Allocates the `2R + 1` denoised ring, block-weights scratch buffer, and ping-pong outputs.
     #[expect(
         clippy::too_many_arguments,
         reason = "takes GPU client, stabilisation strength/smoothing, plane geometry, and motion grid"
@@ -85,11 +83,9 @@ impl StabiliserCore {
 
         let frame_bytes = u64::from(width) * u64::from(height) * u64::from(channels) * WORD_BYTES;
         let conf_set_bytes = u64::from(neighbours) * u64::from(conf_stride) * WORD_BYTES;
-        let slots_bytes = (u64::from(neighbours) * WORD_BYTES).max(WORD_BYTES);
 
         let frames = client.alloc((u64::from(ring_frames) * frame_bytes).max(WORD_BYTES))?;
         let block_weights = client.alloc(conf_set_bytes.max(WORD_BYTES))?;
-        let neighbour_slots = client.alloc(slots_bytes)?;
         let output_0 = client.alloc(frame_bytes.max(WORD_BYTES))?;
         let output_1 = client.alloc(frame_bytes.max(WORD_BYTES))?;
 
@@ -102,7 +98,6 @@ impl StabiliserCore {
             conf_set_bytes,
             frames,
             block_weights,
-            neighbour_slots,
             outputs: [output_0, output_1],
             next_output_slot: 0,
             ready_frames: VecDeque::with_capacity(ring_frames as usize),
@@ -197,10 +192,6 @@ impl StabiliserCore {
             }
         }
 
-        if neighbours > 0 {
-            client.write_small(&self.neighbour_slots, &slots[..neighbours])?;
-        }
-
         let out_slot = self.next_output_slot;
         self.next_output_slot = 1 - out_slot;
 
@@ -208,13 +199,6 @@ impl StabiliserCore {
             self.block_weights.range(0, self.conf_set_bytes)
         } else {
             self.block_weights.range(0, WORD_BYTES)
-        };
-
-        let slots_range = if self.geom.neighbours > 0 {
-            self.neighbour_slots
-                .range(0, u64::from(self.geom.neighbours) * WORD_BYTES)
-        } else {
-            self.neighbour_slots.range(0, WORD_BYTES)
         };
 
         let scene_sigma = fields.scene_sigma(stream_frame);
@@ -226,11 +210,11 @@ impl StabiliserCore {
             self.smoothing,
             scene_sigma,
             centre_slot,
+            &slots[..neighbours],
             StabiliseBindings {
                 frames: self.frames.whole(),
                 subpixel_mv: fields.mv_range(stream_frame),
                 confidence: fields.conf_range(stream_frame),
-                neighbour_slots: slots_range,
                 block_weights: weights_range,
                 output: self.outputs[out_slot].whole(),
             },
