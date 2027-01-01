@@ -11871,6 +11871,31 @@ pub(crate) const SCENE_CELL_COLOUR: KernelEntry = KernelEntry {
     source_hash: 0xed49266db14b90c1,
 };
 
+pub(crate) const SCENE_CELL_COLOUR_C2: KernelEntry = KernelEntry {
+    name: "scene_cell_colour_c2",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::scene::colour::scene_cell_colour_c2",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise/scene_cell_colour_c2.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_scene_colour_scene_cell_colour_c2",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise/scene_cell_colour_c2.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
+    spec_ids: &[],
+    bindings: &[0, 1, 2],
+    writable_bindings: 0x00000006,
+    push_bytes: 16,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x396a7d222c0cc1b9,
+};
+
 pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     name: "scene_cell_readings",
     #[cfg(feature = "vulkan")]
@@ -11893,7 +11918,32 @@ pub(crate) const SCENE_CELL_READINGS: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x37fe4d9c62064973,
+    source_hash: 0xc6f4c98038582847,
+};
+
+pub(crate) const SCENE_CELL_READINGS_C2: KernelEntry = KernelEntry {
+    name: "scene_cell_readings_c2",
+    #[cfg(feature = "vulkan")]
+    entry: "noise::scene::cells::scene_cell_readings_c2",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/noise/scene_cell_readings_c2.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(NOISE_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "noise_scene_cells_scene_cell_readings_c2",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/noise/scene_cell_readings_c2.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(NOISE_MSL_DICTIONARY),
+    spec_ids: &[0],
+    bindings: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    writable_bindings: 0x00000300,
+    push_bytes: 112,
+    workgroup: [64, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0xe9dd058dca0482fe,
 };
 
 pub(crate) const SCENE_MAP_EB_APPLY: KernelEntry = KernelEntry {
@@ -12585,7 +12635,9 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &NOISE_WINDOW_FOLD,
     &PASS_FRAME_PLANE,
     &SCENE_CELL_COLOUR,
+    &SCENE_CELL_COLOUR_C2,
     &SCENE_CELL_READINGS,
+    &SCENE_CELL_READINGS_C2,
     &SCENE_MAP_EB_APPLY,
     &SCENE_MAP_EB_BLOCKS,
     &SCENE_MAP_PREDICT,

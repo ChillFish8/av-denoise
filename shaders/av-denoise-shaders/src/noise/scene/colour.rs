@@ -58,3 +58,42 @@ pub fn scene_cell_colour(
         write_unchecked(readings, reading_base + CR, red_mean + CHROMA_CENTRE);
     }
 }
+
+/// Fused dual-channel variant of [scene_cell_colour] that reads `means` once and writes both
+/// `readings_cb` and `readings_cr` in a single dispatch.
+#[spirv(compute(threads(64)))]
+pub fn scene_cell_colour_c2(
+    #[spirv(global_invocation_id)] global_id: UVec3,
+    #[spirv(push_constant)] params: &CellColourParams,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] means: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] readings_cb: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] readings_cr: &mut [f32],
+) {
+    let cells = params.cells_x * params.cells_y;
+    let cell = global_id.x;
+    let source_cell = cell.min(cells - 1);
+
+    let cell_x = source_cell % params.cells_x;
+    let cell_y = source_cell / params.cells_x;
+    let block_x = cell_x / CELLS_PER_BLOCK;
+    let block_y = cell_y / CELLS_PER_BLOCK;
+    let block = block_y * params.blocks_x + block_x;
+    let mean_base = block * COLOUR_MEAN_FIELDS;
+    let luma_mean = read_unchecked(means, mean_base);
+    let blue_mean = read_unchecked(means, mean_base + 1);
+    let red_mean = read_unchecked(means, mean_base + 2);
+
+    if cell < cells {
+        let reading_base = cell * FIELDS;
+        let cb_code = blue_mean + CHROMA_CENTRE;
+        let cr_code = red_mean + CHROMA_CENTRE;
+        if params.write_luma != 0 {
+            write_unchecked(readings_cb, reading_base + LUMA, luma_mean);
+            write_unchecked(readings_cr, reading_base + LUMA, luma_mean);
+        }
+        write_unchecked(readings_cb, reading_base + CB, cb_code);
+        write_unchecked(readings_cb, reading_base + CR, cr_code);
+        write_unchecked(readings_cr, reading_base + CB, cb_code);
+        write_unchecked(readings_cr, reading_base + CR, cr_code);
+    }
+}

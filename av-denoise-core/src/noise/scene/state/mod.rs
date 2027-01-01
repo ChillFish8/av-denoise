@@ -461,28 +461,60 @@ impl SceneReading {
         let channels = self.shape.channels;
         let write_luma = channels > 1;
 
-        for channel in 0..channels {
+        if channels == 2 {
             let sampling = CellSampling {
                 shift_x: self.shape.subsampling.shift_x,
                 shift_y: self.shape.subsampling.shift_y,
-                channel_stride: channels,
-                channel_offset: channel,
+                channel_stride: 2,
+                channel_offset: 0,
             };
-            let channel_readings = &readings[channel as usize];
-            run_scene_cells_sampled(
+            super::kernels::run_scene_cells_sampled_c2(
                 client,
                 ring,
                 centre_slot,
                 &stack,
                 vector_grid,
                 sampling,
-                channel_readings,
+                &readings[0],
+                &readings[1],
             )?;
 
             if let Some(source) = self.colour.as_ref() {
                 let frame_index = frame as u32;
                 let means = source.held_means(frame_index)?;
-                run_cell_colour_with_luma(client, &means, channel_readings, frame_geometry, write_luma)?;
+                super::kernels::run_cell_colour_with_luma_c2(
+                    client,
+                    &means,
+                    &readings[0],
+                    &readings[1],
+                    frame_geometry,
+                    write_luma,
+                )?;
+            }
+        } else {
+            for channel in 0..channels {
+                let sampling = CellSampling {
+                    shift_x: self.shape.subsampling.shift_x,
+                    shift_y: self.shape.subsampling.shift_y,
+                    channel_stride: channels,
+                    channel_offset: channel,
+                };
+                let channel_readings = &readings[channel as usize];
+                run_scene_cells_sampled(
+                    client,
+                    ring,
+                    centre_slot,
+                    &stack,
+                    vector_grid,
+                    sampling,
+                    channel_readings,
+                )?;
+
+                if let Some(source) = self.colour.as_ref() {
+                    let frame_index = frame as u32;
+                    let means = source.held_means(frame_index)?;
+                    run_cell_colour_with_luma(client, &means, channel_readings, frame_geometry, write_luma)?;
+                }
             }
         }
 

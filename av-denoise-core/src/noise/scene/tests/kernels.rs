@@ -488,3 +488,180 @@ fn scene_cell_readings_excludes_low_conf_fb_members_and_keeps_high_grain_confide
         "confident high-grain member must produce finite reasonable variance, got {level}"
     );
 }
+
+#[test]
+fn fused_c2_scene_cells_and_colour_match_two_single_channel_dispatches_bit_exact() {
+    use crate::noise::colour::COLOUR_MEAN_FIELDS;
+    use crate::noise::scene::kernels::{
+        CellSampling,
+        run_cell_colour_with_luma,
+        run_cell_colour_with_luma_c2,
+        run_scene_cells_sampled,
+        run_scene_cells_sampled_c2,
+    };
+    use crate::noise::temporal_stats_blocks;
+
+    let gpu = test_gpu_client();
+    let luma_width = 64_u32;
+    let luma_height = 48_u32;
+    let chroma_width = luma_width / 2;
+    let chroma_height = luma_height / 2;
+    let grid = PassGrid::for_level(luma_width, luma_height, &FINE);
+    let align = device_align(&gpu);
+    let layout = RingLayout::new(&grid, 2, 1, align);
+    let word = WORD_BYTES as usize;
+
+    // Non-zero integer + fractional sub-pixel offsets to exercise both zero-offset and 25x25
+    // periodic-sinc phase shift paths in scene_cell_readings_c2.
+    let mut vecs = vec![0_i32; layout.vector_bytes() as usize / word];
+    let mut offs = vec![0.0_f32; layout.vector_bytes() as usize / word];
+    let blocks = (grid.blocks_x * grid.blocks_y) as usize;
+    for lag in [-2_i32, -1, 1, 2] {
+        let base = layout.vector_offset(0, lag) / word;
+        for block in 0..blocks {
+            if lag == -1 {
+                vecs[base + block * 2] = 0;
+                vecs[base + block * 2 + 1] = 0;
+                offs[base + block * 2] = 0.0;
+                offs[base + block * 2 + 1] = 0.0;
+            } else {
+                vecs[base + block * 2] = lag * 2;
+                vecs[base + block * 2 + 1] = -lag;
+                offs[base + block * 2] = 0.35 * lag as f32;
+                offs[base + block * 2 + 1] = -0.25 * lag as f32;
+            }
+        }
+    }
+
+    let vectors = gpu.upload_read_only(&vecs).expect("vectors");
+    let offsets = gpu.upload_read_only(&offs).expect("offsets");
+    let stats = gpu
+        .upload_read_only(&vec![0_u32; layout.stats_bytes() as usize / word])
+        .expect("stats");
+    let confidence = gpu
+        .upload_read_only(&vec![0.85_f32; layout.confidence_bytes() as usize / word])
+        .expect("confidence");
+    let ring = PassRing {
+        vectors: &vectors,
+        offsets: &offsets,
+        confidence: &confidence,
+        stats: &stats,
+        layout: &layout,
+    };
+
+    let pixels = (chroma_width * chroma_height) as usize;
+    let make_interleaved = |seed: u32| -> Vec<f32> {
+        let mut buf = Vec::with_capacity(pixels * 2);
+        for idx in 0..pixels as u32 {
+            let h_cb = idx
+                .wrapping_mul(2_654_435_761)
+                .wrapping_add(seed.wrapping_mul(1_013_904_223));
+            let h_cr = idx
+                .wrapping_mul(1_597_334_677)
+                .wrapping_add((seed + 17).wrapping_mul(2_246_822_519));
+            let cb = (0.48 + ((h_cb >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.08).clamp(0.0, 1.0);
+            let cr = (0.53 + ((h_cr >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.14).clamp(0.0, 1.0);
+            buf.push(cb);
+            buf.push(cr);
+        }
+        buf
+    };
+
+    let centre_buf = gpu.upload_read_only(&make_interleaved(10)).expect("centre");
+    let m_neg2 = gpu.upload_read_only(&make_interleaved(20)).expect("m-2");
+    let m_neg1 = gpu.upload_read_only(&make_interleaved(30)).expect("m-1");
+    let m_pos1 = gpu.upload_read_only(&make_interleaved(40)).expect("m+1");
+    let m_pos2 = gpu.upload_read_only(&make_interleaved(50)).expect("m+2");
+
+    let members = [
+        StackMember {
+            lag: -2,
+            plane: &m_neg2,
+        },
+        StackMember {
+            lag: -1,
+            plane: &m_neg1,
+        },
+        StackMember {
+            lag: 1,
+            plane: &m_pos1,
+        },
+        StackMember {
+            lag: 2,
+            plane: &m_pos2,
+        },
+    ];
+    let frame = FrameGeometry {
+        width: chroma_width,
+        height: chroma_height,
+    };
+    let stack = CellStack {
+        frame,
+        centre: &centre_buf,
+        members: &members,
+    };
+
+    let (means_bx, means_by) = temporal_stats_blocks(chroma_width, chroma_height);
+    let means_data: Vec<f32> = (0..(means_bx * means_by) as usize)
+        .flat_map(|idx| {
+            [
+                64.0 + (idx as f32) * 3.5,
+                -12.0 + (idx as f32) * 1.25,
+                9.5 - (idx as f32) * 0.75,
+            ]
+        })
+        .collect();
+    assert_eq!(
+        means_data.len(),
+        (means_bx * means_by * COLOUR_MEAN_FIELDS) as usize
+    );
+    let means = gpu.upload_read_only(&means_data).expect("means");
+
+    let out_bytes = (cell_readings_len(chroma_width, chroma_height) * word) as u64;
+    let ref_cb = gpu.alloc(out_bytes).expect("ref_cb");
+    let ref_cr = gpu.alloc(out_bytes).expect("ref_cr");
+    let fused_cb = gpu.alloc(out_bytes).expect("fused_cb");
+    let fused_cr = gpu.alloc(out_bytes).expect("fused_cr");
+
+    let sampling_cb = CellSampling {
+        shift_x: 1,
+        shift_y: 1,
+        channel_stride: 2,
+        channel_offset: 0,
+    };
+    let sampling_cr = CellSampling {
+        shift_x: 1,
+        shift_y: 1,
+        channel_stride: 2,
+        channel_offset: 1,
+    };
+
+    run_scene_cells_sampled(&gpu, &ring, 0, &stack, &grid, sampling_cb, &ref_cb).expect("ref cb");
+    run_cell_colour_with_luma(&gpu, &means, &ref_cb, frame, true).expect("ref colour cb");
+    run_scene_cells_sampled(&gpu, &ring, 0, &stack, &grid, sampling_cr, &ref_cr).expect("ref cr");
+    run_cell_colour_with_luma(&gpu, &means, &ref_cr, frame, true).expect("ref colour cr");
+
+    run_scene_cells_sampled_c2(&gpu, &ring, 0, &stack, &grid, sampling_cb, &fused_cb, &fused_cr)
+        .expect("fused c2 cells");
+    run_cell_colour_with_luma_c2(&gpu, &means, &fused_cb, &fused_cr, frame, true).expect("fused c2 colour");
+
+    let exp_cb: Vec<f32> = gpu.read(&ref_cb).expect("read ref cb");
+    let exp_cr: Vec<f32> = gpu.read(&ref_cr).expect("read ref cr");
+    let act_cb: Vec<f32> = gpu.read(&fused_cb).expect("read fused cb");
+    let act_cr: Vec<f32> = gpu.read(&fused_cr).expect("read fused cr");
+
+    for (idx, (a, b)) in act_cb.iter().zip(&exp_cb).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "Cb reading mismatch at word {idx}: {a} vs {b}"
+        );
+    }
+    for (idx, (a, b)) in act_cr.iter().zip(&exp_cr).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "Cr reading mismatch at word {idx}: {a} vs {b}"
+        );
+    }
+}
