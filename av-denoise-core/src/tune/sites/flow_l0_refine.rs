@@ -27,6 +27,10 @@ pub const FLOW_L0_REFINE: &str = "flow_l0_refine";
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const L0_MATCHED_MAX_SAD_DELTA: f32 = 1.0e-5;
 
+/// Maximum allowed SAD delta when matched vectors cross the `src_mad < 0.001` flat early-out boundary.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const L0_FLAT_BOUNDARY_MAX_SAD_DELTA: f32 = 5.0e-3;
+
 /// Maximum allowed SAD delta on a tie-broken block where integer vectors differ.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const L0_TIE_MAX_SAD_DELTA: f32 = 2.0e-4;
@@ -274,7 +278,7 @@ impl VariantSite for FlowL0RefineSite<'_> {
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-fn compare_l0_refine_outputs(
+pub(crate) fn compare_l0_refine_outputs(
     base_flows: &[f32],
     cand_flows: &[f32],
     l1_blocks: usize,
@@ -329,9 +333,15 @@ fn compare_l0_refine_outputs(
 
             let sad_delta = (cand_sad - base_sad).abs();
             if cand_vx == base_vx && cand_vy == base_vy {
-                if sad_delta > L0_MATCHED_MAX_SAD_DELTA {
+                let max_sad_delta = if base_sad == 0.0 || cand_sad == 0.0 {
+                    L0_FLAT_BOUNDARY_MAX_SAD_DELTA
+                } else {
+                    L0_MATCHED_MAX_SAD_DELTA
+                };
+
+                if sad_delta > max_sad_delta {
                     return CompareResult::Fail(format!(
-                        "matched L0 block SAD delta {sad_delta:.6} exceeded {L0_MATCHED_MAX_SAD_DELTA:.6} \
+                        "matched L0 block SAD delta {sad_delta:.6} exceeded {max_sad_delta:.6} \
                          at dir={dir} block={block}"
                     ));
                 }

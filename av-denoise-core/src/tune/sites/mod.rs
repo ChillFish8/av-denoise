@@ -39,6 +39,8 @@ pub(crate) use self::flow_ic_subpixel::FlowIcSubpixelOutputs;
 pub use self::flow_ic_subpixel::{FLOW_IC_SUBPIXEL, FlowIcSubpixelCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::flow_ic_subpixel::{FlowIcSubpixelSite, flow_ic_subpixel_key};
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::flow_l0_refine::compare_l0_refine_outputs;
 pub use self::flow_l0_refine::{FLOW_L0_REFINE, FlowL0RefineCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::flow_l0_refine::{FlowL0RefineSite, flow_l0_refine_key};

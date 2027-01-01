@@ -484,7 +484,7 @@ pub fn flow_pm_l0_int_refine(
     if src_mad < 0.001 {
         write_unchecked(out_flow, self_idx, priors.anchor_x as f32);
         write_unchecked(out_flow, self_idx + 1, priors.anchor_y as f32);
-        write_unchecked(out_flow, self_idx + 2, read_unchecked(in_flow_l1, self_idx + 2));
+        write_unchecked(out_flow, self_idx + 2, 0.0_f32);
 
         return;
     }
@@ -602,7 +602,7 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
     if src_mad < 0.001 {
         write_unchecked(out_flow, self_idx, priors.anchor_x as f32);
         write_unchecked(out_flow, self_idx + 1, priors.anchor_y as f32);
-        write_unchecked(out_flow, self_idx + 2, read_unchecked(in_flow_l1, self_idx + 2));
+        write_unchecked(out_flow, self_idx + 2, 0.0_f32);
 
         return;
     }
@@ -782,7 +782,7 @@ macro_rules! define_l0_refine_subgroup {
                 if lane == 0 {
                     write_unchecked(out_flow, self_idx, priors.anchor_x as f32);
                     write_unchecked(out_flow, self_idx + 1, priors.anchor_y as f32);
-                    write_unchecked(out_flow, self_idx + 2, read_unchecked(in_flow_l1, self_idx + 2));
+                    write_unchecked(out_flow, self_idx + 2, 0.0_f32);
                 }
 
                 return;

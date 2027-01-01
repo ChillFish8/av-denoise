@@ -4,7 +4,12 @@ use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guid
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::patchmatch::PatchMatchScratch;
 use crate::testing::test_gpu_client;
-use crate::tune::sites::{FLOW_L0_REFINE, FlowL0RefineCandidate, FlowL0RefineSite};
+use crate::tune::sites::{
+    FLOW_L0_REFINE,
+    FlowL0RefineCandidate,
+    FlowL0RefineSite,
+    compare_l0_refine_outputs,
+};
 use crate::tune::{
     CompareResult,
     DeviceLimits,
@@ -335,5 +340,76 @@ fn flow_l0_refine_verify_candidate_rejects_corrupted_outputs() {
     assert!(
         matches!(many_ties_verdict, CompareResult::Fail(_)),
         "tie-break rate above 0.5% must fail verify_candidate"
+    );
+}
+
+#[test]
+fn flow_l0_refine_verify_candidate_tolerates_src_mad_threshold_boundary() {
+    // Direct verifier checks on matched vectors when one side takes the flat early-out (sad == 0.0).
+    let base_flat = [4.0_f32, -2.0, 0.0, 0.0, 0.0, 0.0];
+    let cand_active = [4.0_f32, -2.0, 0.0012, 0.0, 0.0, 0.0];
+    assert_eq!(
+        compare_l0_refine_outputs(&base_flat, &cand_active, 1, 3, false),
+        CompareResult::Pass,
+        "matched vectors with base_sad == 0.0 and cand_sad == 0.0012 should pass boundary check"
+    );
+    assert_eq!(
+        compare_l0_refine_outputs(&cand_active, &base_flat, 1, 3, false),
+        CompareResult::Pass,
+        "matched vectors with cand_sad == 0.0 and base_sad == 0.0012 should pass boundary check"
+    );
+
+    let cand_large = [4.0_f32, -2.0, 0.02, 0.0, 0.0, 0.0];
+    assert!(
+        matches!(
+            compare_l0_refine_outputs(&base_flat, &cand_large, 1, 3, false),
+            CompareResult::Fail(_)
+        ),
+        "matched vectors with base_sad == 0.0 and cand_sad == 0.02 must still fail"
+    );
+
+    // GPU check: subtle checkerboard/gradient patches whose 14x14 L0 src_mad spans 0.000999..=0.001001
+    // with non-zero L1 cost 0.025 in in_flow_l1[.. + 2].
+    let client = test_gpu_client();
+    let (width, height) = (128_u32, 96_u32);
+    let flat = vec![0.5_f32; (width * height) as usize];
+    let fixture = L0RefineFixture::new(
+        &client,
+        width,
+        height,
+        &flat,
+        &flat,
+        |_, _| [2.0, -1.0, 0.025],
+        |_, _| [-2.0, 1.0, 0.025],
+    );
+
+    let mut l0_prev = vec![0.5_f32; (width * height) as usize];
+    let mut l0_curr = vec![0.5_f32; (width * height) as usize];
+    for row in 0..height {
+        let tile_y = row / 16;
+        for col in 0..width {
+            let tile_x = col / 16;
+            let patch_id = (tile_y * (width / 16) + tile_x) as i32;
+            let ulp_offset = (patch_id % 17) - 8;
+            let amp = f32::from_bits((0.001_f32.to_bits() as i32 + ulp_offset) as u32);
+            let sign = if (row + col) % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+            let grad = ((col % 16) as f32 - 7.5) * 1.0e-7;
+            let idx = (row * width + col) as usize;
+            l0_prev[idx] = 0.5 + sign * amp + grad;
+            l0_curr[idx] = 0.5 + sign * (amp * 1.05) - grad;
+        }
+    }
+
+    client
+        .upload_into(&fixture.guides.slot(0).l0, &l0_prev)
+        .expect("upload l0_prev");
+    client
+        .upload_into(&fixture.guides.slot(1).l0, &l0_curr)
+        .expect("upload l0_curr");
+
+    assert_all_legal_l0_candidates_pass(
+        &client,
+        &fixture.site(&client),
+        "src_mad_threshold_boundary_128x96",
     );
 }
