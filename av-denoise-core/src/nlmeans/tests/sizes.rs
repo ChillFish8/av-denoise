@@ -121,12 +121,14 @@ fn luma_motion_reader_sizes_match_the_allocations() {
     let params = hq_params(3);
     let align = StorageAlign::from_gpu_client(&client);
     let grid = fine_motion_ctx(WIDTH, HEIGHT, 0, align);
+    let window_slots = LumaMotionRing::window_slots_for(params.temporal_radius, 0);
     let reading_slots = lookahead_frames(params.temporal_radius);
     let ring = LumaMotionRing::new(
         &client,
         &grid,
         params.temporal_radius,
         FOUR_TWO_ZERO,
+        window_slots,
         reading_slots,
         false,
     )

@@ -19,12 +19,15 @@ use crate::helpers::{
 };
 #[cfg(target_arch = "spirv")]
 use crate::helpers::{fmax, to_u32_fast, uclamp};
-
-/// Threads per workgroup for exact baseline `flow_ic_subpixel` (4 pixels of the 16x16 window per thread).
-const IC_THREADS: usize = 64;
-
-/// Shared reduction scratch length for fused 3-component 64-lane reductions (`3 * 64`).
-const IC_RED_LEN: usize = IC_THREADS * 3;
+use crate::shared::ic::{
+    IC_RED_LEN,
+    IC_THREADS,
+    principal_eigenvector_2x2,
+    reduce_sum_64_x1,
+    reduce_sum_64_x2,
+    reduce_sum_64_x3,
+    solve_ic_step,
+};
 
 /// Template tile side length covering the 16x16 window plus a 1-pixel gradient halo.
 const PREV_TILE_SIDE: u32 = 18;
@@ -41,6 +44,20 @@ const CURR_TILE_LEN: u32 = CURR_TILE_SIDE * CURR_TILE_SIDE;
 /// Maximum valid coordinate index inside the 19x19 target tile.
 const CURR_TILE_MAX: u32 = CURR_TILE_SIDE - 1;
 
+/// Quadratic noise Tikhonov damping factor (`eps_noise = IC_EPS_NOISE_SCALE * sigma_l1^2 + 1e-6`).
+#[cfg(target_arch = "spirv")]
+const IC_EPS_NOISE_SCALE: f32 = 384.0;
+
+/// Minimum `L1` noise sigma above which Garrote sub-pixel shrinkage engages, calibrated to
+/// `sigma_l1 = 0.18 * sigma_0`.
+#[cfg(target_arch = "spirv")]
+const IC_SIGMA_FLOOR: f32 = 0.0020;
+
+/// Cramér-Rao multiplier converting `excess_sigma / sqrt(curvature + 1e-6)` into a Garrote
+/// threshold.
+#[cfg(target_arch = "spirv")]
+const IC_SHRINK_SCALE: f32 = 2.5;
+
 /// Push constants for `flow_ic_subpixel` and its subgroup variants.
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -53,99 +70,6 @@ pub struct IcSubpixelPush {
     pub ic_iters: u32,
     pub ic_min_active_trits: u32,
     pub ic_beta: f32,
-}
-
-/// Workgroup sum reduction over 64 threads using shared memory (subgroup-size independent).
-#[spirv_std::macros::gpu_only]
-#[inline(always)]
-fn reduce_sum_64_x1(local_idx: u32, value: f32, scratch: &mut [f32; IC_RED_LEN]) -> f32 {
-    write_unchecked(scratch, local_idx, value);
-    sync_cube();
-
-    let mut stride = 32_u32;
-    while stride > 0 {
-        if local_idx < stride {
-            let sum = read_unchecked(scratch, local_idx) + read_unchecked(scratch, local_idx + stride);
-            write_unchecked(scratch, local_idx, sum);
-        }
-        sync_cube();
-        stride >>= 1;
-    }
-
-    let total = read_unchecked(scratch, 0);
-    sync_cube();
-
-    total
-}
-
-/// Fused 2-component workgroup sum reduction over 64 threads with identical per-component tree order.
-#[spirv_std::macros::gpu_only]
-#[inline(always)]
-fn reduce_sum_64_x2(local_idx: u32, v0: f32, v1: f32, scratch: &mut [f32; IC_RED_LEN]) -> (f32, f32) {
-    let base1 = IC_THREADS as u32;
-    write_unchecked(scratch, local_idx, v0);
-    write_unchecked(scratch, base1 + local_idx, v1);
-    sync_cube();
-
-    let mut stride = 32_u32;
-    while stride > 0 {
-        if local_idx < stride {
-            let sum0 = read_unchecked(scratch, local_idx) + read_unchecked(scratch, local_idx + stride);
-            let sum1 = read_unchecked(scratch, base1 + local_idx)
-                + read_unchecked(scratch, base1 + local_idx + stride);
-            write_unchecked(scratch, local_idx, sum0);
-            write_unchecked(scratch, base1 + local_idx, sum1);
-        }
-        sync_cube();
-        stride >>= 1;
-    }
-
-    let total0 = read_unchecked(scratch, 0);
-    let total1 = read_unchecked(scratch, base1);
-    sync_cube();
-
-    (total0, total1)
-}
-
-/// Fused 3-component workgroup sum reduction over 64 threads with identical per-component tree order.
-#[spirv_std::macros::gpu_only]
-#[inline(always)]
-fn reduce_sum_64_x3(
-    local_idx: u32,
-    v0: f32,
-    v1: f32,
-    v2: f32,
-    scratch: &mut [f32; IC_RED_LEN],
-) -> (f32, f32, f32) {
-    let base1 = IC_THREADS as u32;
-    let base2 = (IC_THREADS * 2) as u32;
-    write_unchecked(scratch, local_idx, v0);
-    write_unchecked(scratch, base1 + local_idx, v1);
-    write_unchecked(scratch, base2 + local_idx, v2);
-    sync_cube();
-
-    let mut stride = 32_u32;
-    while stride > 0 {
-        if local_idx < stride {
-            let sum0 = read_unchecked(scratch, local_idx) + read_unchecked(scratch, local_idx + stride);
-            let sum1 = read_unchecked(scratch, base1 + local_idx)
-                + read_unchecked(scratch, base1 + local_idx + stride);
-            let sum2 = read_unchecked(scratch, base2 + local_idx)
-                + read_unchecked(scratch, base2 + local_idx + stride);
-            write_unchecked(scratch, local_idx, sum0);
-            write_unchecked(scratch, base1 + local_idx, sum1);
-            write_unchecked(scratch, base2 + local_idx, sum2);
-        }
-        sync_cube();
-        stride >>= 1;
-    }
-
-    let total0 = read_unchecked(scratch, 0);
-    let total1 = read_unchecked(scratch, base1);
-    let total2 = read_unchecked(scratch, base2);
-    sync_cube();
-
-    (total0, total1, total2)
 }
 
 /// Cooperatively loads the 18x18 template `L0` tile anchored at `(origin_x - 1, origin_y - 1)`.
@@ -413,7 +337,7 @@ pub fn flow_ic_subpixel(
     } else {
         sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
     };
-    let eps_noise = 384.0 * sigma_l1 * sigma_l1 + 1.0e-6;
+    let eps_noise = ic_eps_noise(sigma_l1);
     let trace = h00 + h11;
     let reg = eps_noise + push.ic_beta * trace;
 
@@ -483,8 +407,8 @@ pub fn flow_ic_subpixel(
     }
 
     if local_idx == 0 {
-        let out_vx = shrink_ic_flow(base_vx, vx, sigma_l1, h00, reg);
-        let out_vy = shrink_ic_flow(base_vy, vy, sigma_l1, h11, reg);
+        let (out_vx, out_vy) =
+            shrink_ic_flow_pair(base_vx, base_vy, vx, vy, sigma_l1, h00, h11, l_max, is_1d, eig_x, eig_y);
         write_unchecked(out_flows, flow_idx, out_vx);
         write_unchecked(out_flows, flow_idx + 1, out_vy);
         write_unchecked(out_flows, flow_idx + 2, prev_cost);
@@ -650,7 +574,7 @@ macro_rules! define_ic_subpixel_subgroup {
                 } else {
                     sample_sigma_median5(curr_sigma, 0, push.l1_width, push.l1_height, bx, by, 4)
                 };
-                let eps_noise = 384.0 * sigma_l1 * sigma_l1 + 1.0e-6;
+                let eps_noise = ic_eps_noise(sigma_l1);
                 let trace = h00 + h11;
                 reg = eps_noise + push.ic_beta * trace;
 
@@ -723,8 +647,9 @@ macro_rules! define_ic_subpixel_subgroup {
             }
 
             if lane == 0 {
-                let out_vx = shrink_ic_flow(base_vx, vx, sigma_l1, h00, reg);
-                let out_vy = shrink_ic_flow(base_vy, vy, sigma_l1, h11, reg);
+                let (out_vx, out_vy) = shrink_ic_flow_pair(
+                    base_vx, base_vy, vx, vy, sigma_l1, h00, h11, l_max, is_1d, eig_x, eig_y,
+                );
                 let prev_cost = read_unchecked(in_flows, flow_idx + 2);
                 write_unchecked(out_flows, flow_idx, out_vx);
                 write_unchecked(out_flows, flow_idx + 1, out_vy);
@@ -768,85 +693,69 @@ define_ic_subpixel_subgroup!(
     tile_words = 5776
 );
 
-/// Computes the unit principal eigenvector of a 2x2 symmetric Hessian matrix.
+/// Computes the noise-scaled Tikhonov damping term for the 16x16 IC-GN normal equations.
+#[spirv_std::macros::gpu_only]
 #[inline(always)]
-fn principal_eigenvector_2x2(h00: f32, h01: f32, h11: f32, l_max: f32) -> (f32, f32) {
-    if h00 >= h11 {
-        let vx = l_max - h11;
-        let vy = h01;
-        let norm = fsqrt(vx * vx + vy * vy);
-        if norm > 1.0e-7 {
-            return (vx / norm, vy / norm);
-        }
-
-        return (1.0, 0.0);
-    }
-
-    let vx = h01;
-    let vy = l_max - h00;
-    let norm = fsqrt(vx * vx + vy * vy);
-    if norm > 1.0e-7 {
-        return (vx / norm, vy / norm);
-    }
-
-    (0.0, 1.0)
+fn ic_eps_noise(sigma_l1: f32) -> f32 {
+    IC_EPS_NOISE_SCALE * sigma_l1 * sigma_l1 + 1.0e-6
 }
 
-/// Solves one regularized inverse-compositional update step `(dvx, dvy)`.
+/// Applies non-negative Garrote shrinkage to a scalar update `delta` with threshold `thresh`.
+#[cfg(target_arch = "spirv")]
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn garrote_shrink(delta: f32, thresh: f32) -> f32 {
+    if delta.abs() <= thresh {
+        0.0
+    } else {
+        delta - (thresh * thresh) / delta
+    }
+}
+
+/// Applies Cramér-Rao Garrote shrinkage to a noisy IC sub-pixel update pair `(vx, vy)`.
+///
+/// For 1D aperture blocks (`is_1d`), shrinks the scalar projection along `(eig_x, eig_y)` using
+/// principal curvature `l_max` so slanted 1D edges never rotate off-normal; for 2D blocks,
+/// shrinks `vx` and `vy` independently using `h00` and `h11`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "every argument is a scalar Hessian entry, eigenvector, or right-hand-side component"
+    reason = "takes base/refined flow pair, local sigma, Hessian diagonals, and 1D eigen-basis"
 )]
+#[spirv_std::macros::gpu_only]
 #[inline(always)]
-fn solve_ic_step(
+fn shrink_ic_flow_pair(
+    base_vx: f32,
+    base_vy: f32,
+    vx: f32,
+    vy: f32,
+    sigma_l1: f32,
     h00: f32,
-    h01: f32,
     h11: f32,
-    reg: f32,
     l_max: f32,
     is_1d: bool,
     eig_x: f32,
     eig_y: f32,
-    rhs_x: f32,
-    rhs_y: f32,
 ) -> (f32, f32) {
-    if l_max <= 1.0e-7 {
-        return (0.0, 0.0);
-    }
-
-    if is_1d {
-        let proj = -(rhs_x * eig_x + rhs_y * eig_y) / (l_max + reg);
-        return (proj * eig_x, proj * eig_y);
-    }
-
-    let a00 = h00 + reg;
-    let a11 = h11 + reg;
-    let det = a00 * a11 - h01 * h01;
-    if det <= 1.0e-12 {
-        return (0.0, 0.0);
-    }
-
-    let inv_det = 1.0 / det;
-    (
-        -(a11 * rhs_x - h01 * rhs_y) * inv_det,
-        -(-h01 * rhs_x + a00 * rhs_y) * inv_det,
-    )
-}
-
-/// Applies non-negative Garrote shrinkage to a noisy IC sub-pixel update using a Cramér-Rao floor.
-#[spirv_std::macros::gpu_only]
-#[inline(always)]
-fn shrink_ic_flow(base: f32, refined: f32, sigma_l1: f32, h_diag: f32, reg: f32) -> f32 {
-    let excess_sigma = fmax(sigma_l1 - 0.0035, 0.0);
+    let excess_sigma = fmax(sigma_l1 - IC_SIGMA_FLOOR, 0.0);
     if excess_sigma == 0.0 {
-        return refined;
+        return (vx, vy);
     }
 
-    let thresh = 4.5 * excess_sigma / fsqrt(h_diag + reg);
-    let delta = refined - base;
-    if delta.abs() <= thresh {
-        base
-    } else {
-        base + (delta - (thresh * thresh) / delta)
+    let dx = vx - base_vx;
+    let dy = vy - base_vy;
+    if is_1d {
+        let proj = dx * eig_x + dy * eig_y;
+        let thresh = IC_SHRINK_SCALE * excess_sigma / fsqrt(l_max + 1.0e-6);
+        let shrunk = garrote_shrink(proj, thresh);
+
+        return (base_vx + shrunk * eig_x, base_vy + shrunk * eig_y);
     }
+
+    let thresh_x = IC_SHRINK_SCALE * excess_sigma / fsqrt(h00 + 1.0e-6);
+    let thresh_y = IC_SHRINK_SCALE * excess_sigma / fsqrt(h11 + 1.0e-6);
+
+    (
+        base_vx + garrote_shrink(dx, thresh_x),
+        base_vy + garrote_shrink(dy, thresh_y),
+    )
 }

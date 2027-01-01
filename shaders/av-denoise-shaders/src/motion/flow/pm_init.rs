@@ -22,6 +22,7 @@ use super::pm_patch::{
     REF_LUMA_ROW_WORDS,
     RefPatchChroma,
     TGT_LUMA_ROW_WORDS,
+    effective_smooth_weight,
     eval_patch_data_cost_global,
     load_ref_patch_global_luma,
     load_ref_patch_global_with_chroma,
@@ -75,6 +76,7 @@ pub struct PmInitLevelPush {
     pub weight_smooth: f32,
     pub smooth_cap: f32,
     pub weight_chroma: f32,
+    pub weight_smooth_flat: f32,
 }
 
 /// Loads the shared luma and census tiles for `flow_pm_init_coarse` variants.
@@ -526,6 +528,7 @@ fn run_pm_init_level<const HAS_CHROMA: bool>(
     let mut best_vy = c0_y;
     let mut best_data_cost = 1.0e30_f32;
     let mut best_cost = 1.0e30_f32;
+    let mut eff_weight_smooth = push.weight_smooth;
 
     let mut step = 0_u32;
     while step < 6 {
@@ -583,8 +586,18 @@ fn run_pm_init_level<const HAS_CHROMA: bool>(
                 push.weight_mrsad,
                 push.weight_chroma,
             );
+            if step == 0 {
+                eff_weight_smooth = effective_smooth_weight::<HAS_CHROMA>(
+                    &ref_luma,
+                    &ref_chroma,
+                    data_cost,
+                    push.weight_smooth,
+                    push.weight_smooth_flat,
+                );
+            }
+
             let total_cost =
-                data_cost + smooth_penalty(cand_x, cand_y, med_x, med_y, push.weight_smooth, push.smooth_cap);
+                data_cost + smooth_penalty(cand_x, cand_y, med_x, med_y, eff_weight_smooth, push.smooth_cap);
             if step == 0 || total_cost < best_cost {
                 best_cost = total_cost;
                 best_data_cost = data_cost;

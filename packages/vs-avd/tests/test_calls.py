@@ -134,6 +134,9 @@ def test_nl4d_typed_parameters_match_visible_cli_flags():
         "lambda_ht_scale",
         "luma_lambda_ht_scale",
         "chroma_lambda_ht_scale",
+        "wiener_strength",
+        "luma_wiener_strength",
+        "chroma_wiener_strength",
         "stabilize_strength",
         "stabilize_smoothing",
         "luma_stabilize_strength",
@@ -567,3 +570,88 @@ def test_nl4d_rejects_bool_per_plane_stabilize_params(fake, monkeypatch, param, 
     with pytest.raises(TypeError, match="bool"):
         Nl4d("clip", **{param: value})
     assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "param",
+    ["wiener_strength", "luma_wiener_strength", "chroma_wiener_strength"],
+)
+def test_nl4d_wiener_params_are_keyword_only_on_nl4d_only(param):
+    parameter = inspect.signature(Nl4d).parameters[param]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is None
+    assert param not in inspect.signature(Nlm).parameters
+    assert param not in inspect.signature(NlmHQ).parameters
+    assert "WienerStrength" in vsavd.__all__
+
+
+def test_nl4d_omits_unset_wiener_params(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip")
+    Nl4d(
+        "clip",
+        wiener_strength=None,
+        luma_wiener_strength=None,
+        chroma_wiener_strength=None,
+    )
+    assert fake.calls == [("clip", {}), ("clip", {})]
+
+
+@pytest.mark.parametrize(
+    "param",
+    ["wiener_strength", "luma_wiener_strength", "chroma_wiener_strength"],
+)
+@pytest.mark.parametrize("value", ["off", "verylow", "medium", "6", "veryhigh"])
+def test_nl4d_forwards_str_wiener_strength_verbatim(fake, monkeypatch, param, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", **{param: value})
+    _, kwargs = fake.calls[0]
+    assert kwargs == {param: value}
+    assert type(kwargs[param]) is str
+
+
+@pytest.mark.parametrize(
+    "param",
+    ["wiener_strength", "luma_wiener_strength", "chroma_wiener_strength"],
+)
+@pytest.mark.parametrize("value", [*range(1, 11), 0, 11, -1])
+def test_nl4d_forwards_int_wiener_strength_as_str(fake, monkeypatch, param, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d("clip", **{param: value})
+    _, kwargs = fake.calls[0]
+    assert kwargs == {param: str(value)}
+    assert type(kwargs[param]) is str
+
+
+@pytest.mark.parametrize(
+    "param",
+    ["wiener_strength", "luma_wiener_strength", "chroma_wiener_strength"],
+)
+@pytest.mark.parametrize("value", [True, False])
+def test_nl4d_rejects_bool_wiener_params(fake, monkeypatch, param, value):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    with pytest.raises(TypeError, match="bool"):
+        Nl4d("clip", **{param: value})
+    assert fake.calls == []
+
+
+def test_nl4d_forwards_per_plane_wiener_and_stabilize_together(fake, monkeypatch):
+    monkeypatch.setattr("vsavd._nl4d_filter", lambda: fake)
+    Nl4d(
+        "clip",
+        wiener_strength=6,
+        luma_wiener_strength="high",
+        chroma_wiener_strength="off",
+        stabilize_strength=4,
+    )
+    assert fake.calls == [
+        (
+            "clip",
+            {
+                "wiener_strength": "6",
+                "luma_wiener_strength": "high",
+                "chroma_wiener_strength": "off",
+                "stabilize_strength": "4",
+            },
+        )
+    ]

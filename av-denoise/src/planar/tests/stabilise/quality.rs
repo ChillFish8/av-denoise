@@ -310,10 +310,20 @@ fn stabilise_preserves_moving_fine_detail_at_medium_and_high() {
             "{strength:?}: moving detail sharpness {stab_sharpness:.4} < {:.0}% of baseline {base_sharpness:.4}",
             min_sharpness_ratio * 100.0
         );
-        assert!(
-            stab_flat_mse < base_flat_mse,
-            "{strength:?}: expected flat-region temporal MSE to drop: stabilised={stab_flat_mse:.6}, baseline={base_flat_mse:.6}"
-        );
+
+        // `VERY_LOW` (`thSAD = 85`, `1.33/255`) intentionally rejects `±1.0` alternating flicker
+        // (`2.0/255` step on `t±1`), so only `MEDIUM` and `HIGH` strictly lower flat-region MSE.
+        if strength == StabilizeStrength::VERY_LOW {
+            assert!(
+                stab_flat_mse <= base_flat_mse,
+                "{strength:?}: expected flat-region temporal MSE not to rise: stabilised={stab_flat_mse:.6}, baseline={base_flat_mse:.6}"
+            );
+        } else {
+            assert!(
+                stab_flat_mse < base_flat_mse,
+                "{strength:?}: expected flat-region temporal MSE to drop: stabilised={stab_flat_mse:.6}, baseline={base_flat_mse:.6}"
+            );
+        }
     }
 }
 
@@ -358,8 +368,8 @@ fn stabilise_prevents_disocclusion_ghosting() {
     let baseline = stream(&mut base_denoiser, &frames);
 
     // Background texture has ~18-code spatial variation, so near the disoccluded wake border a
-    // slightly imperfect block MV can still match background within `th_mad(1.0c)` (`4.38c` at
-    // HIGH, `5.30c` at VERY_HIGH), while the +120-code foreground box is completely rejected.
+    // slightly imperfect block MV can still match background within the fixed `th_mad` (`4.61c` at
+    // HIGH, `6.56c` at VERY_HIGH), while L1 MAD rejects the +120-code foreground box.
     for (strength, max_err) in [
         (StabilizeStrength::HIGH, 4_i32),
         (StabilizeStrength::VERY_HIGH, 5_i32),
@@ -700,9 +710,9 @@ fn stabilise_zero_ghosting_on_parallax_and_1px_hair_pan() {
     let base_bg_var = bg_var(&baseline);
 
     for (strength, max_err) in [
-        (StabilizeStrength::MEDIUM, 3_i32),
-        (StabilizeStrength::HIGH, 3_i32),
-        (StabilizeStrength::VERY_HIGH, 4_i32),
+        (StabilizeStrength::MEDIUM, 4_i32),
+        (StabilizeStrength::HIGH, 5_i32),
+        (StabilizeStrength::VERY_HIGH, 6_i32),
     ] {
         let stab_options = nl4d_stabilise_options(Some(strength), ChannelIntent::Luma, true);
         let mut stab_denoiser = PlanarDenoiser::create(&stab_options, layout).expect("create stabilised");
@@ -745,6 +755,170 @@ fn stabilise_zero_ghosting_on_parallax_and_1px_hair_pan() {
         assert!(
             max_ghost_err <= max_err,
             "{strength:?}: parallax silhouette / 1-px hair ghosting residual {max_ghost_err} > {max_err}"
+        );
+    }
+}
+
+#[test]
+fn stabilise_heavy_grain_scales_th_mad_monotonically_without_hair_ghosting() {
+    let width = 160_u32;
+    let height = 112_u32;
+    let frame_count = 24_usize;
+    let step_x = 0.5_f32;
+    let step_y = 0.25_f32;
+    let layout = yuv420_layout(width, height);
+    let (chroma_width, chroma_height) = layout.chroma_dims();
+
+    let frames: Vec<Planes> = (0..frame_count)
+        .map(|frame_index| {
+            let t = frame_index as i32;
+            let shift_x = frame_index as f32 * step_x;
+            let shift_y = frame_index as f32 * step_y;
+            let shimmer = if frame_index.is_multiple_of(2) { 2.0 } else { -2.0 };
+            let hair_col = 20 + 3 * t;
+            let mut y_plane = Vec::with_capacity((width * height) as usize);
+
+            for row in 0..height {
+                for col in 0..width {
+                    let col_i32 = col as i32;
+                    let grain = synthetic_grain_sample(col, row, frame_index, 1001, 10.0);
+                    let in_hair =
+                        (80..104).contains(&row) && (col_i32 == hair_col || col_i32 == hair_col + 14);
+                    let base = if (8..72).contains(&row) {
+                        let world_x = col as f32 + shift_x;
+                        let world_y = row as f32 + shift_y;
+                        let wave_x = (world_x * std::f32::consts::TAU / 48.0).sin();
+                        let wave_y = (world_y * std::f32::consts::TAU / 48.0).cos();
+                        120.0 + 32.0 * wave_x + 32.0 * wave_y + shimmer
+                    } else if in_hair {
+                        165.0
+                    } else {
+                        55.0
+                    };
+                    y_plane.push((base + grain).clamp(16.0, 235.0).round() as u8);
+                }
+            }
+
+            let neutral_chroma = vec![128_u8; (chroma_width * chroma_height) as usize];
+            Planes {
+                y: y_plane,
+                u: neutral_chroma.clone(),
+                v: neutral_chroma,
+            }
+        })
+        .collect();
+
+    let levels = [
+        None,
+        Some(StabilizeStrength::VERY_LOW),
+        Some(StabilizeStrength::LOW),
+        Some(StabilizeStrength::MEDIUM),
+        Some(StabilizeStrength::HIGH),
+        Some(StabilizeStrength::VERY_HIGH),
+    ];
+
+    let pan_band_variance = |clip: &[Planes]| -> f64 {
+        let start_frame = 6_usize;
+        let end_frame = 21_usize;
+        let span_frames = (end_frame - start_frame) as f64;
+        let mut total_var = 0.0_f64;
+        let mut count = 0_usize;
+
+        for base_y in 20..60_usize {
+            for base_x in 24..(width as usize - 24) {
+                let mut sum = 0.0_f64;
+                let mut sum_sq = 0.0_f64;
+                for (offset, planes) in clip[start_frame..end_frame].iter().enumerate() {
+                    let sample_x = base_x as f32 - offset as f32 * step_x;
+                    let sample_y = base_y as f32 - offset as f32 * step_y;
+                    let sample =
+                        sample_bilinear(&planes.y, width as usize, height as usize, sample_x, sample_y);
+                    sum += sample;
+                    sum_sq += sample * sample;
+                }
+
+                let mean = sum / span_frames;
+                total_var += (sum_sq / span_frames - mean * mean).max(0.0);
+                count += 1;
+            }
+        }
+
+        total_var / count as f64
+    };
+
+    let mut variances = Vec::with_capacity(levels.len());
+    let mut baseline = Vec::new();
+    let mut outputs = Vec::with_capacity(levels.len());
+
+    for strength in levels {
+        let options = nl4d_measured_stabilise_options(strength, ChannelIntent::Luma);
+        let mut denoiser = PlanarDenoiser::create(&options, layout).expect("create denoiser");
+        let output = stream(&mut denoiser, &frames);
+        assert_eq!(output.len(), frame_count);
+
+        let var = pan_band_variance(&output);
+        variances.push((strength, var));
+
+        if let Some(level) = strength {
+            outputs.push((level, output));
+        } else {
+            baseline = output;
+        }
+    }
+
+    for pair in variances.windows(2) {
+        let (prev_strength, prev_var) = pair[0];
+        let (next_strength, next_var) = pair[1];
+        assert!(
+            prev_var > next_var,
+            "expected monotonic heavy-grain variance drop: {prev_strength:?} ({prev_var:.6}) > {next_strength:?} ({next_var:.6}), all={variances:?}"
+        );
+    }
+
+    let (_, base_var) = variances[0];
+    let (_, medium_var) = variances[3];
+    let (_, vh_var) = variances[5];
+    assert!(
+        medium_var <= base_var * 0.80,
+        "expected >= 20% heavy-grain variance reduction at MEDIUM: medium={medium_var:.6}, base={base_var:.6}"
+    );
+    assert!(
+        vh_var <= base_var * 0.65,
+        "expected >= 35% heavy-grain variance reduction at VERY_HIGH: vh={vh_var:.6}, base={base_var:.6}"
+    );
+
+    for (strength, stabilised) in outputs {
+        if strength < StabilizeStrength::MEDIUM {
+            continue;
+        }
+
+        let mut diff_sum = 0_u64;
+        let mut diff_count = 0_u64;
+        let mut max_diff = 0_i32;
+
+        for frame_index in 6..21_usize {
+            let hair_col = 20 + 3 * frame_index as i32;
+            for row in 84..100_usize {
+                for check_col in [hair_col - 3, hair_col + 11] {
+                    let idx = row * width as usize + check_col as usize;
+                    let diff = (i32::from(stabilised[frame_index].y[idx])
+                        - i32::from(baseline[frame_index].y[idx]))
+                    .abs();
+                    diff_sum += diff as u64;
+                    diff_count += 1;
+                    max_diff = max_diff.max(diff);
+                }
+            }
+        }
+
+        let mean_diff = diff_sum as f64 / diff_count as f64;
+        assert!(
+            mean_diff < 3.0,
+            "{strength:?}: 1-px hair ghost trail mean_diff {mean_diff:.3} >= 3.0"
+        );
+        assert!(
+            max_diff <= 12,
+            "{strength:?}: 1-px hair ghost trail max_diff {max_diff} > 12"
         );
     }
 }

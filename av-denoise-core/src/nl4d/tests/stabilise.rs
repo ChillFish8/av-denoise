@@ -451,7 +451,7 @@ fn stabilised_coexists_with_grain_data() {
     assert_eq!(stab_grain_frames, count);
     assert_eq!(
         stab_chunks, plain_chunks,
-        "grain measurements must run on denoised_t before FIR stabilisation"
+        "grain measurements must run on denoised_t before temporal stabilisation"
     );
 
     let smooth_opts = Nl4dOptions {
@@ -501,7 +501,7 @@ fn guides_only_stabilise_lockstep_streaming_and_seek() {
         None,
         false,
         false,
-        false,
+        0,
     )
     .expect("build real");
     let mut guides = Nl4d::with_kernels(
@@ -512,7 +512,7 @@ fn guides_only_stabilise_lockstep_streaming_and_seek() {
         None,
         true,
         false,
-        false,
+        0,
     )
     .expect("build guides_only");
 

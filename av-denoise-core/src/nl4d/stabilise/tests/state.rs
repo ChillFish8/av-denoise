@@ -1,8 +1,8 @@
-use super::reference::cpu_stabilise_fir;
+use super::reference::cpu_stabilise;
 use crate::engine::align::StorageAlign;
 use crate::front::check_u32_indexable;
 use crate::motion::pass::grid::fine_motion_ctx;
-use crate::nl4d::stabilise::kernels::StabiliseFirGeometry;
+use crate::nl4d::stabilise::kernels::StabiliseGeometry;
 use crate::nl4d::stabilise::{
     DenoisedDelayRing,
     Stabiliser,
@@ -14,7 +14,7 @@ use crate::nl4d::stabilise::{
 use crate::testing::test_gpu_client;
 
 #[test]
-fn stabilise_buffer_sizes_lists_fir_ring_without_block_weights() {
+fn stabilise_buffer_sizes_lists_all_five_buffers_and_stays_u32_indexable() {
     let client = test_gpu_client();
     let align = StorageAlign::from_gpu_client(&client);
 
@@ -29,13 +29,14 @@ fn stabilise_buffer_sizes_lists_fir_ring_without_block_weights() {
                 "stabiliser denoised ring",
                 "stabiliser saved vectors",
                 "stabiliser saved confidence",
+                "stabiliser block weights",
                 "stabiliser output",
             ],
             "R={radius} buffer names"
         );
         assert!(
             check_u32_indexable(&sizes).is_ok(),
-            "1080p R={radius} FIR stabiliser buffers must stay u32-indexable"
+            "1080p R={radius} stabiliser buffers must stay u32-indexable"
         );
     }
 }
@@ -52,7 +53,7 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
     let grid = fine_motion_ctx(width, height, radius, align);
     let mv_stride = grid.mv_stride();
     let conf_stride = grid.conf_stride();
-    let geom = StabiliseFirGeometry {
+    let geom = StabiliseGeometry {
         width,
         height,
         channels: 1,
@@ -86,7 +87,7 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
 
     // Off-centre clip start at frame 0: FrameFront supplies [1, 2, 3, 4], where lags +3 and +4 are
     // out of radius (> 2) and must be filtered to u32::MAX, while duplicate neighbours are deduplicated.
-    // Also test short stream N=3 (frames 0, 1, 2) with per-slot saved_sigma isolation.
+    // Also test short stream N=3 (frames 0, 1, 2).
     let f0 = vec![0.40_f32; frame_elems];
     let f1 = vec![0.40_f32 + 0.5 / 255.0; frame_elems];
     let f2 = vec![0.40_f32 + 1.0 / 255.0; frame_elems];
@@ -99,10 +100,10 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
         .save_fields(&client, 0, &zero_mv, &high_conf, &[1, 1, 2, 3], 0.0)
         .expect("save frame 0");
     stabiliser
-        .save_fields(&client, 1, &zero_mv, &high_conf, &[0, 2, 2, 2], 2.0 / 255.0)
+        .save_fields(&client, 1, &zero_mv, &high_conf, &[0, 2, 2, 2], 0.0)
         .expect("save frame 1");
     stabiliser
-        .save_fields(&client, 2, &zero_mv, &high_conf, &[0, 1, 2, 2], 4.0 / 255.0)
+        .save_fields(&client, 2, &zero_mv, &high_conf, &[0, 1, 2, 2], 0.0)
         .expect("save frame 2");
 
     stabiliser.push_denoised(&client, 0, &f0_gpu).expect("push f0");
@@ -128,11 +129,10 @@ fn stabiliser_state_off_centre_and_short_stream_pairing() {
     ring_host[2 * frame_elems..3 * frame_elems].copy_from_slice(&f2);
     let mv_host = vec![0.0_f32; (neighbours * mv_stride) as usize];
     let conf_host = vec![1.0_f32; (neighbours * conf_stride) as usize];
-    let exp0 = cpu_stabilise_fir(
+    let (_, exp0) = cpu_stabilise(
         &geom,
         StabilizeStrength::HIGH.preset(),
         StabilizeSmoothing::OFF,
-        0.0,
         0,
         &ring_host,
         &mv_host,
@@ -195,7 +195,7 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
         let grid = fine_motion_ctx(width, height, radius, align);
         let mv_stride = grid.mv_stride();
         let conf_stride = grid.conf_stride();
-        let geom = StabiliseFirGeometry {
+        let geom = StabiliseGeometry {
             width,
             height,
             channels: 1,
@@ -248,9 +248,8 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
 
         for t in 0..total_frames {
             let nbs = make_nbs(t);
-            let sigma = (t % 4) as f32 * (0.8 / 255.0);
             stabiliser
-                .save_fields(&client, t as u32, &mv_gpu, &conf_gpu, &nbs, sigma)
+                .save_fields(&client, t as u32, &mv_gpu, &conf_gpu, &nbs, 0.0)
                 .expect("save_fields");
 
             if t >= r {
@@ -310,12 +309,10 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
                     }
                 })
                 .collect();
-            let sigma = (t % 4) as f32 * (0.8 / 255.0);
-            let expected = cpu_stabilise_fir(
+            let (_, expected) = cpu_stabilise(
                 &geom,
                 preset,
                 StabilizeSmoothing::OFF,
-                sigma,
                 (t as u32) % ring_frames,
                 &ring_host,
                 &mv_host,
@@ -336,7 +333,7 @@ fn stabiliser_ring_wraps_cleanly_without_overwriting_live_slots() {
 }
 
 #[test]
-fn stabiliser_state_forwards_nonzero_smoothing_to_fir_kernel() {
+fn stabiliser_state_forwards_nonzero_smoothing_to_mdegrain_kernels() {
     let client = test_gpu_client();
     let align = StorageAlign::from_gpu_client(&client);
     let width = 32_u32;
@@ -347,7 +344,7 @@ fn stabiliser_state_forwards_nonzero_smoothing_to_fir_kernel() {
     let grid = fine_motion_ctx(width, height, radius, align);
     let mv_stride = grid.mv_stride();
     let conf_stride = grid.conf_stride();
-    let geom = StabiliseFirGeometry {
+    let geom = StabiliseGeometry {
         width,
         height,
         channels: 1,
@@ -382,7 +379,6 @@ fn stabiliser_state_forwards_nonzero_smoothing_to_fir_kernel() {
     }
 
     let conf_host = vec![0.45_f32; (neighbours * conf_stride) as usize];
-    let sigma_est = 1.12 / 255.0;
 
     let mv_gpu = client.upload(&mv_host).expect("upload mv");
     let conf_gpu = client.upload(&conf_host).expect("upload conf");
@@ -403,13 +399,13 @@ fn stabiliser_state_forwards_nonzero_smoothing_to_fir_kernel() {
         .expect("build stabiliser");
 
         stabiliser
-            .save_fields(&client, 0, &mv_gpu, &conf_gpu, &[1, 1], sigma_est)
+            .save_fields(&client, 0, &mv_gpu, &conf_gpu, &[1, 1], 0.0)
             .expect("save frame 0");
         stabiliser
-            .save_fields(&client, 1, &mv_gpu, &conf_gpu, &[0, 2], sigma_est)
+            .save_fields(&client, 1, &mv_gpu, &conf_gpu, &[0, 2], 0.0)
             .expect("save frame 1");
         stabiliser
-            .save_fields(&client, 2, &mv_gpu, &conf_gpu, &[1, 1], sigma_est)
+            .save_fields(&client, 2, &mv_gpu, &conf_gpu, &[1, 1], 0.0)
             .expect("save frame 2");
 
         stabiliser.push_denoised(&client, 0, &nb_gpu).expect("push 0");
@@ -434,11 +430,10 @@ fn stabiliser_state_forwards_nonzero_smoothing_to_fir_kernel() {
     ring_host[0..frame_elems].copy_from_slice(&nb);
     ring_host[frame_elems..2 * frame_elems].copy_from_slice(&centre);
     ring_host[2 * frame_elems..3 * frame_elems].copy_from_slice(&nb);
-    let expected_mid = cpu_stabilise_fir(
+    let (_, expected_mid) = cpu_stabilise(
         &geom,
         StabilizeStrength::MEDIUM.preset(),
         smoothing_mid,
-        sigma_est,
         1,
         &ring_host,
         &mv_host,

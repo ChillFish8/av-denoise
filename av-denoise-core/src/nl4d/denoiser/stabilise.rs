@@ -1,9 +1,10 @@
-use super::{AccumClear, CompletedRegion, Nl4dDenoiser, StabiliseStage};
+use super::{AccumClear, CompletedRegion, Nl4dDenoiser};
 use crate::engine::timing::{DeviceTimed, timed};
 use crate::gpu::GpuBuffer;
+use crate::nl4d::post_stage::PostPipeline;
 
-/// Incremental tail state used when draining a stabilised stream without overwriting live ring slots.
-pub(super) struct StabilisedTail {
+/// Incremental tail state used when draining a post-staged stream without overwriting live ring slots.
+pub(super) struct PostTail {
     last_real: u32,
     next_pass: u32,
     next_region: u32,
@@ -11,96 +12,105 @@ pub(super) struct StabilisedTail {
 }
 
 impl Nl4dDenoiser {
-    /// Normalises a completed region (measuring grain on the unstabilised output) and pushes it
-    /// into the active temporal stage, or records its stream frame for `guides_only` lockstep.
-    pub(crate) fn ingest_stabilised_region(&mut self, region: CompletedRegion) -> Result<(), anyhow::Error> {
+    /// Normalises a completed region (measuring grain on the pre-Wiener, unstabilised output) and
+    /// pushes it into the post-denoising pipeline, or records its stream frame for `guides_only`.
+    pub(crate) fn ingest_post_region(&mut self, region: CompletedRegion) -> Result<(), anyhow::Error> {
         let stream_frame = self.front.slot_frame(region.slot);
-        if let Some(StabiliseStage::GuidesDelay(delay)) = self.stabilise_stage.as_mut() {
-            delay.push_back(stream_frame);
+        if let Some(PostPipeline::GuidesDelay { queue, .. }) = self.post_pipeline.as_mut() {
+            queue.push_back(stream_frame);
             return Ok(());
         }
 
         let frame = self.read_region(region)?;
         let client = self.front.client().clone();
 
-        match self.stabilise_stage.as_mut() {
-            Some(StabiliseStage::Fir(stabiliser)) => {
-                stabiliser.push_denoised(&client, stream_frame, &frame)?;
+        match self.post_pipeline.as_mut() {
+            Some(PostPipeline::Active(pipeline)) => {
+                pipeline.push_denoised_stage1(&client, stream_frame, &frame)?;
+                if pipeline.needs_stage1_to_stage2_pump() {
+                    let pump_client = client.clone();
+                    timed(&client, self, move |denoiser| {
+                        let Some(PostPipeline::Active(active)) = denoiser.post_pipeline.as_mut() else {
+                            unreachable!("active post-pipeline checked above");
+                        };
+                        active.pump_stage1_to_stage2(&pump_client)
+                    })?;
+                }
             },
-            Some(StabiliseStage::Delay(delay)) => {
+            Some(PostPipeline::Delay(delay)) => {
                 delay.push(&client, stream_frame, &frame)?;
             },
-            Some(StabiliseStage::GuidesDelay(_)) | None => {
-                unreachable!("stabilised latency allocates Fir or Delay on real passes")
+            Some(PostPipeline::GuidesDelay { .. }) | None => {
+                unreachable!("post-stage latency allocates Active or Delay on real passes")
             },
         }
 
         Ok(())
     }
 
-    /// Runs a priming pass during context ingestion and populates the FIR stabiliser ring
-    /// without measuring grain or queueing an emission.
-    pub(crate) fn prime_stabiliser_pass(&mut self) -> Result<(), anyhow::Error> {
+    /// Runs a priming pass during context ingestion and populates Stage 1's ring without measuring
+    /// grain, touching Stage 2, or queueing an emission.
+    pub(crate) fn prime_post_pass(&mut self) -> Result<(), anyhow::Error> {
         let Some(region) = self.submit_passes()? else {
             return Ok(());
         };
 
-        if matches!(self.stabilise_stage, Some(StabiliseStage::Fir(_))) {
+        if matches!(self.post_pipeline, Some(PostPipeline::Active(_))) {
             let stream_frame = self.front.slot_frame(region.slot);
             let client = self.front.client().clone();
             let (buffer, _) = timed(&client, self, move |denoiser| {
                 denoiser.normalise_region(region.slot)
             })?;
-            let Some(StabiliseStage::Fir(stabiliser)) = self.stabilise_stage.as_mut() else {
-                unreachable!("FIR stabiliser checked above");
+            let Some(PostPipeline::Active(pipeline)) = self.post_pipeline.as_mut() else {
+                unreachable!("active post-pipeline checked above");
             };
-            stabiliser.push_priming_denoised(&client, stream_frame, &buffer)?;
+            pipeline.push_priming(&client, stream_frame, &buffer)?;
         }
 
         Ok(())
     }
 
-    /// Whether the oldest queued stabilised frame has all future neighbours resident.
-    pub(crate) fn can_emit_stabilised(&self) -> bool {
-        match self.stabilise_stage.as_ref() {
-            Some(StabiliseStage::Fir(stabiliser)) => stabiliser.can_emit(),
-            Some(StabiliseStage::Delay(delay)) => delay.can_emit(),
-            Some(StabiliseStage::GuidesDelay(delay)) => delay.len() > self.temporal_radius as usize,
+    /// Whether the oldest queued post-staged frame has all future neighbours resident.
+    pub(crate) fn can_emit_post(&self) -> bool {
+        match self.post_pipeline.as_ref() {
+            Some(PostPipeline::Active(pipeline)) => pipeline.can_emit(),
+            Some(PostPipeline::Delay(delay)) => delay.can_emit(),
+            Some(PostPipeline::GuidesDelay { queue, delay_frames }) => queue.len() > *delay_frames as usize,
             None => false,
         }
     }
 
-    /// Number of denoised frames currently queued in the stabiliser ring or delay queue.
-    pub(crate) fn stabiliser_pending_len(&self) -> usize {
-        match self.stabilise_stage.as_ref() {
-            Some(StabiliseStage::Fir(stabiliser)) => stabiliser.pending_len(),
-            Some(StabiliseStage::Delay(delay)) => delay.pending_len(),
-            Some(StabiliseStage::GuidesDelay(delay)) => delay.len(),
+    /// Number of denoised frames currently queued across the post-denoising pipeline.
+    pub(crate) fn post_pending_len(&self) -> usize {
+        match self.post_pipeline.as_ref() {
+            Some(PostPipeline::Active(pipeline)) => pipeline.pending_len(),
+            Some(PostPipeline::Delay(delay)) => delay.pending_len(),
+            Some(PostPipeline::GuidesDelay { queue, .. }) => queue.len(),
             None => 0,
         }
     }
 
-    /// Emits the oldest queued stabilised frame (`None` buffer for `guides_only`).
-    pub(crate) fn emit_stabilised_next(&mut self) -> Result<Option<(u32, Option<GpuBuffer>)>, anyhow::Error> {
-        match self.stabilise_stage.as_mut() {
-            Some(StabiliseStage::GuidesDelay(delay)) => {
-                let next = delay.pop_front().map(|frame_id| (frame_id, None));
+    /// Emits the oldest queued post-staged frame (`None` buffer for `guides_only`).
+    pub(crate) fn emit_post_next(&mut self) -> Result<Option<(u32, Option<GpuBuffer>)>, anyhow::Error> {
+        match self.post_pipeline.as_mut() {
+            Some(PostPipeline::GuidesDelay { queue, .. }) => {
+                let next = queue.pop_front().map(|frame_id| (frame_id, None));
                 Ok(next)
             },
-            Some(StabiliseStage::Delay(delay)) => {
+            Some(PostPipeline::Delay(delay)) => {
                 let next = delay
                     .pop_next()
                     .map(|(frame_id, buffer)| (frame_id, Some(buffer)));
                 Ok(next)
             },
-            Some(StabiliseStage::Fir(_)) => {
+            Some(PostPipeline::Active(_)) => {
                 let client = self.front.client().clone();
                 let emit_client = client.clone();
                 let emitted = timed(&client, self, move |denoiser| {
-                    let Some(StabiliseStage::Fir(stabiliser)) = denoiser.stabilise_stage.as_mut() else {
-                        unreachable!("FIR stabiliser checked above");
+                    let Some(PostPipeline::Active(pipeline)) = denoiser.post_pipeline.as_mut() else {
+                        unreachable!("active post-pipeline checked above");
                     };
-                    stabiliser.stabilise_next(&emit_client)
+                    pipeline.emit_next(&emit_client)
                 })?;
 
                 Ok(emitted.map(|(frame_id, buffer)| (frame_id, Some(buffer))))
@@ -110,8 +120,8 @@ impl Nl4dDenoiser {
     }
 
     /// Lazily initializes the incremental tail state once the front's lookahead is empty.
-    fn init_stabilised_tail(&mut self) -> Result<(), anyhow::Error> {
-        if self.stabilised_tail.is_some() {
+    fn init_post_tail(&mut self) -> Result<(), anyhow::Error> {
+        if self.post_tail.is_some() {
             return Ok(());
         }
 
@@ -121,7 +131,7 @@ impl Nl4dDenoiser {
 
         let emit = self.flush_target() as u32;
         if emit == 0 {
-            self.stabilised_tail = Some(StabilisedTail {
+            self.post_tail = Some(PostTail {
                 last_real: 0,
                 next_pass: 1,
                 next_region: 1,
@@ -151,7 +161,7 @@ impl Nl4dDenoiser {
             AccumClear::Nothing
         };
 
-        self.stabilised_tail = Some(StabilisedTail {
+        self.post_tail = Some(PostTail {
             last_real,
             next_pass: first_centre,
             next_region: first_region,
@@ -161,24 +171,25 @@ impl Nl4dDenoiser {
         Ok(())
     }
 
-    /// Advances lookahead or tail passes only as far as needed to emit the next stabilised frame.
-    pub(crate) fn step_stabilised_tail(&mut self) -> Result<Option<(u32, Option<GpuBuffer>)>, anyhow::Error> {
-        while !self.can_emit_stabilised() {
+    /// Advances lookahead, NL4D tail passes, and Stage 1 -> Stage 2 tail pumping only as far as
+    /// needed to emit the next post-staged frame.
+    pub(crate) fn step_post_tail(&mut self) -> Result<Option<(u32, Option<GpuBuffer>)>, anyhow::Error> {
+        while !self.can_emit_post() {
             let Some(region) = self.drain_lookahead()? else {
                 break;
             };
-            self.ingest_stabilised_region(region)?;
+            self.ingest_post_region(region)?;
         }
 
-        if self.can_emit_stabilised() {
-            return self.emit_stabilised_next();
+        if self.can_emit_post() {
+            return self.emit_post_next();
         }
 
-        self.init_stabilised_tail()?;
+        self.init_post_tail()?;
 
-        while !self.can_emit_stabilised() {
+        while !self.can_emit_post() {
             let (next_region, last_real) = {
-                let tail = self.stabilised_tail.as_ref().expect("tail initialized");
+                let tail = self.post_tail.as_ref().expect("tail initialized");
                 (tail.next_region, tail.last_real)
             };
 
@@ -189,7 +200,7 @@ impl Nl4dDenoiser {
             let target_centre = (next_region + self.temporal_radius).min(last_real);
             loop {
                 let step = {
-                    let tail = self.stabilised_tail.as_mut().expect("tail initialized");
+                    let tail = self.post_tail.as_mut().expect("tail initialized");
                     if tail.next_pass > target_centre {
                         None
                     } else {
@@ -211,15 +222,35 @@ impl Nl4dDenoiser {
             }
 
             {
-                let tail = self.stabilised_tail.as_mut().expect("tail initialized");
+                let tail = self.post_tail.as_mut().expect("tail initialized");
                 tail.next_region += 1;
             }
 
             let slot = self.front.ring_slot(next_region);
             let next = (next_region < last_real).then(|| self.front.ring_slot(next_region + 1));
-            self.ingest_stabilised_region(CompletedRegion { slot, next })?;
+            self.ingest_post_region(CompletedRegion { slot, next })?;
         }
 
-        self.emit_stabilised_next()
+        // Phase 3: pump remaining Stage 1 tail frames into Stage 2 for 2-stage pipelines and short streams.
+        while !self.can_emit_post() {
+            let has_stage1_tail = matches!(
+                self.post_pipeline.as_ref(),
+                Some(PostPipeline::Active(pipeline)) if pipeline.has_stage1_tail_for_stage2()
+            );
+            if !has_stage1_tail {
+                break;
+            }
+
+            let client = self.front.client().clone();
+            let pump_client = client.clone();
+            timed(&client, self, move |denoiser| {
+                let Some(PostPipeline::Active(pipeline)) = denoiser.post_pipeline.as_mut() else {
+                    unreachable!("active post-pipeline checked above");
+                };
+                pipeline.pump_stage1_to_stage2(&pump_client)
+            })?;
+        }
+
+        self.emit_post_next()
     }
 }

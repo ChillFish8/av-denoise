@@ -47,8 +47,18 @@ fn ring(client: &GpuClient, params: &Nl4dParams) -> LumaMotionRing {
     let grid = fine_motion_ctx(CHROMA_WIDTH, CHROMA_HEIGHT, 0, align);
     let reading_slots = lookahead_frames(params.temporal_radius);
     let radius = params.temporal_radius;
+    let window_slots = LumaMotionRing::window_slots_for(radius, 0);
 
-    LumaMotionRing::new(client, &grid, radius, FOUR_TWO_ZERO, reading_slots, false).expect("luma motion ring")
+    LumaMotionRing::new(
+        client,
+        &grid,
+        radius,
+        FOUR_TWO_ZERO,
+        window_slots,
+        reading_slots,
+        false,
+    )
+    .expect("luma motion ring")
 }
 
 /// Streams a panning luma clip and a flat chroma clip, with the chroma pass reading luma motion when
@@ -196,7 +206,7 @@ fn buffer_sizes_tracks_writer_subpixel_and_lockstep_delay_ring() {
         WIDTH,
         HEIGHT,
         BufferSizeFlags {
-            lockstep_stabilise: true,
+            lockstep_post_stages: 1,
             ..BufferSizeFlags::default()
         },
     );
@@ -208,6 +218,8 @@ fn buffer_sizes_tracks_writer_subpixel_and_lockstep_delay_ring() {
         "stabiliser denoised ring",
         "stabiliser saved vectors",
         "stabiliser saved confidence",
+        "stabiliser block weights",
+        "stabiliser output",
     ] {
         assert!(
             !counts_buffer(&lockstep_delay, forbidden),
@@ -222,7 +234,7 @@ fn buffer_sizes_tracks_writer_subpixel_and_lockstep_delay_ring() {
         HEIGHT,
         BufferSizeFlags {
             guides_only: true,
-            lockstep_stabilise: true,
+            lockstep_post_stages: 2,
             ..BufferSizeFlags::default()
         },
     );
@@ -233,6 +245,85 @@ fn buffer_sizes_tracks_writer_subpixel_and_lockstep_delay_ring() {
     assert!(
         !counts_buffer(&guides_delay, "stabiliser denoised ring"),
         "guides_only pass must not count stabiliser denoised ring"
+    );
+
+    let wiener_only_params = Nl4dParams {
+        wiener: Some(crate::nl4d::WienerStrength::MEDIUM),
+        ..params.clone()
+    };
+    let wiener_only = buffer_sizes(
+        &client,
+        &wiener_only_params,
+        WIDTH,
+        HEIGHT,
+        BufferSizeFlags::default(),
+    );
+    for required in [
+        "gathered subpixel motion field",
+        "post-stage saved vectors",
+        "post-stage saved confidence",
+        "wiener denoised ring",
+        "wiener filtered blocks",
+        "wiener output",
+    ] {
+        assert!(
+            counts_buffer(&wiener_only, required),
+            "wiener-only pass must count {required}"
+        );
+    }
+
+    let wiener_lockstep_2 = buffer_sizes(
+        &client,
+        &wiener_only_params,
+        WIDTH,
+        HEIGHT,
+        BufferSizeFlags {
+            lockstep_post_stages: 2,
+            ..BufferSizeFlags::default()
+        },
+    );
+    assert!(
+        counts_buffer(&wiener_lockstep_2, "stabiliser delay slot"),
+        "1-stage pass under lockstep_post_stages=2 must count stabiliser delay slot"
+    );
+
+    let both_params = Nl4dParams {
+        wiener: Some(crate::nl4d::WienerStrength::MEDIUM),
+        stabilize: Some(crate::nl4d::StabilizeStrength::LOW),
+        ..params
+    };
+    let both_sizes = buffer_sizes(&client, &both_params, WIDTH, HEIGHT, BufferSizeFlags::default());
+    for required in [
+        "post-stage saved vectors",
+        "post-stage saved confidence",
+        "wiener denoised ring",
+        "wiener filtered blocks",
+        "wiener output",
+        "stabiliser denoised ring",
+        "stabiliser block weights",
+        "stabiliser output",
+    ] {
+        assert!(
+            counts_buffer(&both_sizes, required),
+            "two-stage pass must count {required}"
+        );
+    }
+
+    let single_vec = wiener_only
+        .iter()
+        .find(|&&(name, _)| name == "post-stage saved vectors")
+        .and_then(|&(_, count)| count)
+        .expect("single-stage saved vectors");
+    let both_vec = both_sizes
+        .iter()
+        .find(|&&(name, _)| name == "post-stage saved vectors")
+        .and_then(|&(_, count)| count)
+        .expect("two-stage saved vectors");
+    let radius = u64::from(both_params.temporal_radius);
+    assert_eq!(
+        both_vec * (2 * radius + 1),
+        single_vec * (3 * radius + 1),
+        "two-stage saved vectors must scale from 2R+1 to 3R+1 slots"
     );
 }
 

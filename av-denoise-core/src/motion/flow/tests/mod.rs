@@ -2,12 +2,14 @@ mod compose;
 mod consistency;
 mod guide;
 mod patchmatch;
+mod regularization;
 mod repeat;
 mod run;
 mod run_tune;
 mod smooth;
 mod subpixel;
 
+use crate::motion::flow::run::FlowPass;
 use crate::nl4d::harness::Still;
 
 pub(super) fn active_trit_count(descriptor: u32) -> u32 {
@@ -153,4 +155,61 @@ pub(super) fn pack_native_chroma(samples: &[f32], format: crate::SampleFormat) -
     }
 
     packed
+}
+
+pub(super) fn bilinear_shift(plane: &[f32], width: u32, height: u32, dx: f32, dy: f32) -> Vec<f32> {
+    let mut out = vec![0.0_f32; (width * height) as usize];
+    for row in 0..height {
+        for col in 0..width {
+            let sx = (col as f32 - dx).clamp(0.0, (width - 1) as f32);
+            let sy = (row as f32 - dy).clamp(0.0, (height - 1) as f32);
+            let x0 = sx.floor() as u32;
+            let y0 = sy.floor() as u32;
+            let x1 = (x0 + 1).min(width - 1);
+            let y1 = (y0 + 1).min(height - 1);
+            let frac_x = sx - x0 as f32;
+            let frac_y = sy - y0 as f32;
+            let top_left = plane[(y0 * width + x0) as usize];
+            let top_right = plane[(y0 * width + x1) as usize];
+            let bottom_left = plane[(y1 * width + x0) as usize];
+            let bottom_right = plane[(y1 * width + x1) as usize];
+            let top = top_left + (top_right - top_left) * frac_x;
+            let bottom = bottom_left + (bottom_right - bottom_left) * frac_x;
+            out[(row * width + col) as usize] = top + (bottom - top) * frac_y;
+        }
+    }
+
+    out
+}
+
+pub(super) fn gently_shaded_wall(width: u32, height: u32) -> Vec<f32> {
+    let mut wall = vec![0.0_f32; (width * height) as usize];
+    let inv_w = 1.0 / (width - 1) as f32;
+    let inv_h = 1.0 / (height - 1) as f32;
+    for row in 0..height {
+        for col in 0..width {
+            let value = 0.45 + 0.06 * (col as f32 * inv_w) + 0.04 * (row as f32 * inv_h);
+            wall[(row * width + col) as usize] = value.clamp(0.0, 1.0);
+        }
+    }
+
+    wall
+}
+
+pub(super) fn interior_median_conf(pass: &FlowPass, conf: &[f32], pair_frame: u64) -> f32 {
+    let slot = pass.pair_slot(pair_frame).expect("pair slot") as usize;
+    let conf_stride = pass.pair_ring().layout.conf_stride_words() as usize;
+    let l1_w = pass.guide_layout().l1().width as usize;
+    let l1_h = pass.guide_layout().l1().height as usize;
+    let slice = &conf[slot * conf_stride..(slot + 1) * conf_stride];
+
+    let mut interior = Vec::new();
+    for row in 3..(l1_h - 3) {
+        for col in 3..(l1_w - 3) {
+            interior.push(slice[row * l1_w + col]);
+        }
+    }
+    interior.sort_by(f32::total_cmp);
+
+    interior[interior.len() / 2]
 }

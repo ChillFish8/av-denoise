@@ -6,7 +6,7 @@ use std::fmt::Debug;
 pub(crate) use self::pass::{FramePass, build_colour_blocks, build_luma_motion_ring, build_pass};
 #[cfg(not(test))]
 use self::pass::{FramePass, build_colour_blocks, build_luma_motion_ring, build_pass};
-use self::pass::{PlaneGroup, StagedFrame, check_planes, guide_pass_for};
+use self::pass::{PlaneGroup, StagedFrame, check_planes, guide_pass_for, lockstep_post_stages_for};
 use super::passthrough::PassthroughRing;
 use super::{
     ChromaLayout,
@@ -83,12 +83,7 @@ impl PlanarEngine {
         let guide = guide_pass_for(spec);
         let guides_only = guide.is_some();
         let chroma_assisted = luma_motion_ring.is_some() && geometry.chroma != ChromaLayout::Gray;
-        let lockstep_stabilise = matches!(
-            spec,
-            EngineSpec::Nl4d { luma, chroma, .. }
-                if luma.is_some_and(|opts| opts.stabilize.is_some())
-                    || chroma.is_some_and(|opts| opts.stabilize.is_some())
-        );
+        let lockstep_post_stages = lockstep_post_stages_for(spec);
         let luma_pass = luma
             .or(guide)
             .map(|pass| {
@@ -100,7 +95,7 @@ impl PlanarEngine {
                     luma_motion,
                     guides_only,
                     chroma_assisted,
-                    lockstep_stabilise,
+                    lockstep_post_stages,
                 )
             })
             .transpose()?;
@@ -114,7 +109,7 @@ impl PlanarEngine {
                     chroma_motion,
                     false,
                     false,
-                    lockstep_stabilise,
+                    lockstep_post_stages,
                 )
             })
             .transpose()?;

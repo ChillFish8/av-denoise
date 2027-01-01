@@ -319,6 +319,74 @@ fn flow_ic_subpixel_verify_candidate_passes_across_workloads_and_odd_dims() {
         "flat grain frame must have zero active IC blocks to exercise the zero-active guard"
     );
     assert_all_legal_ic_candidates_pass(&client, &flat_site, "flat_zero_active");
+
+    // Noisy active 2D textured pan and slanted 20-deg 1D edge exercising `shrink_ic_flow_pair`
+    // across all legal subgroup variants (`sigma = 6.0 / 255.0` exceeds `IC_SIGMA_FLOOR`).
+    let noisy_tex0 = crate::testing::signals::noisy_field_over(&textured0, 128, 96, 6.0 / 255.0, 301);
+    let noisy_tex1 = crate::testing::signals::noisy_field_over(
+        &bilinear_shift(&textured0, 128, 96, 0.35, 0.25),
+        128,
+        96,
+        6.0 / 255.0,
+        302,
+    );
+    let noisy_tex_fix = IcFixture::new(
+        &client,
+        128,
+        96,
+        &noisy_tex0,
+        &noisy_tex1,
+        |_, _| [0.0, 0.0, 0.25],
+        |_, _| [0.0, 0.0, 0.25],
+    );
+    let noisy_tex_site = noisy_tex_fix.site(&client);
+    let noisy_tex_out = noisy_tex_site.scratch_outputs().expect("noisy tex scratch");
+    noisy_tex_site
+        .launch(noisy_tex_site.baseline(), &noisy_tex_out)
+        .expect("launch noisy tex baseline");
+    let noisy_tex_active: Vec<f32> = client
+        .read(&noisy_tex_out.out_ic_active)
+        .expect("read noisy tex active");
+    assert!(
+        noisy_tex_active.contains(&1.0),
+        "noisy textured pan must activate IC blocks to exercise 2D shrink_ic_flow_pair"
+    );
+    assert_all_legal_ic_candidates_pass(&client, &noisy_tex_site, "noisy_textured_active");
+
+    let theta = 20.0_f32.to_radians();
+    let (nx, ny) = (theta.cos(), theta.sin());
+    let mut slanted0 = vec![0.0_f32; 128 * 96];
+    for row in 0..96_u32 {
+        for col in 0..128_u32 {
+            let signed_dist = (col as f32 - 64.0) * nx + (row as f32 - 48.0) * ny;
+            slanted0[(row * 128 + col) as usize] = 0.25 + 0.50 * ((signed_dist + 1.0) * 0.5).clamp(0.0, 1.0);
+        }
+    }
+    let slanted1 = bilinear_shift(&slanted0, 128, 96, 0.5 * nx, 0.5 * ny);
+    let noisy_edge0 = crate::testing::signals::noisy_field_over(&slanted0, 128, 96, 6.0 / 255.0, 311);
+    let noisy_edge1 = crate::testing::signals::noisy_field_over(&slanted1, 128, 96, 6.0 / 255.0, 312);
+    let noisy_edge_fix = IcFixture::new(
+        &client,
+        128,
+        96,
+        &noisy_edge0,
+        &noisy_edge1,
+        |_, _| [0.0, 0.0, 0.25],
+        |_, _| [0.0, 0.0, 0.25],
+    );
+    let noisy_edge_site = noisy_edge_fix.site(&client);
+    let noisy_edge_out = noisy_edge_site.scratch_outputs().expect("noisy edge scratch");
+    noisy_edge_site
+        .launch(noisy_edge_site.baseline(), &noisy_edge_out)
+        .expect("launch noisy edge baseline");
+    let noisy_edge_active: Vec<f32> = client
+        .read(&noisy_edge_out.out_ic_active)
+        .expect("read noisy edge active");
+    assert!(
+        noisy_edge_active.contains(&1.0),
+        "noisy slanted 1D edge must activate IC blocks to exercise 1D shrink_ic_flow_pair"
+    );
+    assert_all_legal_ic_candidates_pass(&client, &noisy_edge_site, "noisy_slanted_1d_active");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 use super::{ternary_census_dist, unpack_chroma_u16x2};
 use crate::helpers::read_unchecked;
 #[cfg(target_arch = "spirv")]
-use crate::helpers::{fmin, sclamp, unroll, write_unchecked};
+use crate::helpers::{clamp_fast, fmax, fmin, sclamp, unroll, write_unchecked};
 
 /// Workgroup side for coarse-to-fine PatchMatch initialization kernels.
 pub(super) const TILE: u32 = 16;
@@ -39,6 +39,39 @@ pub(super) const INV_CENSUS_3X3: f32 = 1.0 / 288.0;
 
 /// Reciprocal of 9 for 3x3 patch averages.
 pub(super) const INV_9: f32 = 1.0 / 9.0;
+
+/// Lower 12-edge 3x3 Census self-dissimilarity threshold below which a patch is treated as flat
+/// or a smooth linear illumination ramp.
+#[cfg(target_arch = "spirv")]
+const CENSUS_VAR_LO: f32 = 16.0;
+
+/// Reciprocal ramp width (`1 / (40 - 16)`) mapping 12-edge Census variation into `0.0..=1.0`.
+#[cfg(target_arch = "spirv")]
+const CENSUS_VAR_INV_SPAN: f32 = 1.0 / 24.0;
+
+/// Lower 3x3 demeaned perceptual luma MAD threshold below which luma is treated as flat/shaded.
+#[cfg(target_arch = "spirv")]
+const LUMA_STRUCT_LO: f32 = 0.018;
+
+/// Reciprocal ramp width (`1 / (0.045 - 0.018)`) mapping luma MAD into `0.0..=1.0`.
+#[cfg(target_arch = "spirv")]
+const LUMA_STRUCT_INV_SPAN: f32 = 1.0 / 0.027;
+
+/// Lower 3x3 demeaned chroma MAD threshold below which chroma is treated as flat/noisy.
+#[cfg(target_arch = "spirv")]
+const CHROMA_STRUCT_LO: f32 = 0.04;
+
+/// Reciprocal ramp width (`1 / (0.10 - 0.04)`) mapping chroma MAD into `0.0..=1.0`.
+#[cfg(target_arch = "spirv")]
+const CHROMA_STRUCT_INV_SPAN: f32 = 1.0 / 0.06;
+
+/// Upper anchor `data_cost` threshold above which match-quality gating falls back to `weight_smooth`.
+#[cfg(target_arch = "spirv")]
+const MATCH_COST_HI: f32 = 0.025;
+
+/// Reciprocal ramp width (`1 / (0.025 - 0.010)`) mapping `anchor_data_cost` into `0.0..=1.0`.
+#[cfg(target_arch = "spirv")]
+const MATCH_COST_INV_SPAN: f32 = 1.0 / 0.015;
 
 /// Preloaded and mean-removed 3x3 luma + census reference patch.
 #[derive(Clone, Copy)]
@@ -88,6 +121,79 @@ pub(super) fn smooth_penalty(
     let dist = fmin((vx as f32 - med_x).abs() + (vy as f32 - med_y).abs(), smooth_cap);
 
     weight_smooth * dist
+}
+
+/// Maps 3x3 demeaned chroma MAD into a `0.0..=1.0` structure score.
+#[cfg(target_arch = "spirv")]
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn chroma_structure_t(ref_chroma: &RefPatchChroma) -> f32 {
+    let mut chroma_abs_sum = 0.0_f32;
+    unroll!(K in 0..9 => {
+        chroma_abs_sum += read_unchecked(&ref_chroma.cb_d, K).abs()
+            + read_unchecked(&ref_chroma.cr_d, K).abs();
+    });
+    let chroma_mad = chroma_abs_sum * INV_9;
+
+    clamp_fast((chroma_mad - CHROMA_STRUCT_LO) * CHROMA_STRUCT_INV_SPAN, 0.0, 1.0)
+}
+
+/// Computes a per-block smoothness weight interpolating between `weight_smooth_flat` on
+/// well-matched flat walls or smooth linear ramps and `weight_smooth` on textured, edge,
+/// chroma-edge, or high-cost mismatched patches.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(super) fn effective_smooth_weight<const HAS_CHROMA: bool>(
+    ref_luma: &RefPatchLuma,
+    ref_chroma: &RefPatchChroma,
+    anchor_data_cost: f32,
+    weight_smooth: f32,
+    weight_smooth_flat: f32,
+) -> f32 {
+    let c0 = read_unchecked(&ref_luma.census, 0);
+    let c1 = read_unchecked(&ref_luma.census, 1);
+    let c2 = read_unchecked(&ref_luma.census, 2);
+    let c3 = read_unchecked(&ref_luma.census, 3);
+    let c4 = read_unchecked(&ref_luma.census, 4);
+    let c5 = read_unchecked(&ref_luma.census, 5);
+    let c6 = read_unchecked(&ref_luma.census, 6);
+    let c7 = read_unchecked(&ref_luma.census, 7);
+    let c8 = read_unchecked(&ref_luma.census, 8);
+
+    // 12 four-connected edges of the 3x3 reference patch: zero on both flat walls and smooth
+    // linear illumination ramps, and bounded against single-block Census noise flips.
+    let census_var = ternary_census_dist(c0, c1)
+        + ternary_census_dist(c1, c2)
+        + ternary_census_dist(c3, c4)
+        + ternary_census_dist(c4, c5)
+        + ternary_census_dist(c6, c7)
+        + ternary_census_dist(c7, c8)
+        + ternary_census_dist(c0, c3)
+        + ternary_census_dist(c3, c6)
+        + ternary_census_dist(c1, c4)
+        + ternary_census_dist(c4, c7)
+        + ternary_census_dist(c2, c5)
+        + ternary_census_dist(c5, c8);
+
+    let mut luma_abs_sum = 0.0_f32;
+    unroll!(K in 0..9 => {
+        luma_abs_sum += read_unchecked(&ref_luma.luma_d, K).abs();
+    });
+    let luma_mad = luma_abs_sum * INV_9;
+    let luma_mad_struct = clamp_fast((luma_mad - LUMA_STRUCT_LO) * LUMA_STRUCT_INV_SPAN, 0.0, 1.0);
+
+    let census_struct = clamp_fast((census_var as f32 - CENSUS_VAR_LO) * CENSUS_VAR_INV_SPAN, 0.0, 1.0);
+    let luma_struct = fmax(census_struct, luma_mad_struct);
+    let structure_t = if HAS_CHROMA {
+        fmax(luma_struct, chroma_structure_t(ref_chroma))
+    } else {
+        luma_struct
+    };
+    let match_t = clamp_fast((MATCH_COST_HI - anchor_data_cost) * MATCH_COST_INV_SPAN, 0.0, 1.0);
+    let flat_t = (1.0 - structure_t) * match_t;
+    let flat_weight = fmax(weight_smooth, weight_smooth_flat);
+
+    weight_smooth + flat_t * (flat_weight - weight_smooth)
 }
 
 /// Unpacks one luma sample from a horizontally-packed `unorm16x2` shared tile.

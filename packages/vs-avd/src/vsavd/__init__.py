@@ -13,6 +13,7 @@ from ._types import (
     StabilizeSmoothing,
     StabilizeStrength,
     Tune,
+    WienerStrength,
 )
 
 if TYPE_CHECKING:
@@ -30,6 +31,7 @@ __all__ = [
     "ChannelMode",
     "ChannelPlane",
     "Tune",
+    "WienerStrength",
     "StabilizeStrength",
     "StabilizeSmoothing",
 ]
@@ -75,17 +77,8 @@ def _coerce_channel_mode(value: ChannelMode | None) -> str | None:
     return ",".join(value)
 
 
-def _coerce_stabilize_strength(name: str, value: StabilizeStrength | None) -> str | None:
-    """Validates and converts a stabilize strength argument to its plugin string form."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise TypeError(f"{name} must be a string or integer, not bool")
-    return str(value) if isinstance(value, int) else value
-
-
-def _coerce_stabilize_smoothing(name: str, value: StabilizeSmoothing | None) -> str | None:
-    """Validates and converts a stabilize smoothing argument to its plugin string form."""
+def _coerce_level_arg(name: str, value: str | int | None) -> str | None:
+    """Validates and converts a level or preset argument to its plugin string form."""
     if value is None:
         return None
     if isinstance(value, bool):
@@ -262,6 +255,9 @@ def Nl4d(
     lambda_ht_scale: float | None = None,
     luma_lambda_ht_scale: float | None = None,
     chroma_lambda_ht_scale: float | None = None,
+    wiener_strength: WienerStrength | None = None,
+    luma_wiener_strength: WienerStrength | None = None,
+    chroma_wiener_strength: WienerStrength | None = None,
     stabilize_strength: StabilizeStrength | None = None,
     stabilize_smoothing: StabilizeSmoothing | None = None,
     luma_stabilize_strength: StabilizeStrength | None = None,
@@ -288,14 +284,22 @@ def Nl4d(
             fine detail with it. Try it in steps of about 0.05.
         luma_lambda_ht_scale: Replaces `lambda_ht_scale` for the luma plane only.
         chroma_lambda_ht_scale: Replaces `lambda_ht_scale` for the chroma planes only.
+        wiener_strength: Post-denoising frequency-domain temporal Wiener filter strength.
+            Accepts `"off"`, an integer in `1..=10` (or its string form `"1"`..`"10"`), or a
+            named alias (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to
+            `"off"`.
+        luma_wiener_strength: Replaces `wiener_strength` for the luma plane only. Accepts
+            `"off"`, an integer in `1..=10` (or `"1"`..`"10"`), or a named alias.
+        chroma_wiener_strength: Replaces `wiener_strength` for the chroma planes only. Accepts
+            `"off"`, an integer in `1..=10` (or `"1"`..`"10"`), or a named alias.
         stabilize_strength: Post-denoising temporal stabilization strength. Accepts `"off"`,
             an integer in `1..=10` (or its string form `"1"`..`"10"`), or a named alias
             (`"verylow"`, `"low"`, `"medium"`, `"high"`, `"veryhigh"`). Defaults to `"off"`.
-        stabilize_smoothing: Smoothing level relaxing Flow-FIR detail protection toward
-            confidence-weighted temporal averaging. Accepts `"off"`, an integer in `0..=10`
-            (or its string form `"0"`..`"10"`), or a named alias (`"verylow"`, `"low"`,
-            `"medium"`, `"high"`, `"veryhigh"`). `"off"` / `0` (default) preserves sharp
-            Flow-FIR detail protection. Requires `stabilize_strength` when non-zero.
+        stabilize_smoothing: Smoothing level relaxing temporal stabilization thresholds for
+            deeper residual-grain cleanup. Accepts `"off"`, an integer in `0..=10` (or its string
+            form `"0"`..`"10"`), or a named alias (`"verylow"`, `"low"`, `"medium"`, `"high"`,
+            `"veryhigh"`). `"off"` / `0` (default) keeps the preset stabilization thresholds
+            unchanged. Requires `stabilize_strength` when non-zero.
         luma_stabilize_strength: Replaces `stabilize_strength` for the luma plane only.
             Accepts `"off"`, an integer in `1..=10` (or `"1"`..`"10"`), or a named alias.
         chroma_stabilize_strength: Replaces `stabilize_strength` for the chroma planes only.
@@ -330,18 +334,17 @@ def Nl4d(
     if accelerators is not None:
         accelerators_string = ",".join(accelerators)
 
-    stabilize_strength_value = _coerce_stabilize_strength("stabilize_strength", stabilize_strength)
-    luma_stabilize_strength_value = _coerce_stabilize_strength(
-        "luma_stabilize_strength", luma_stabilize_strength
-    )
-    chroma_stabilize_strength_value = _coerce_stabilize_strength(
+    wiener_strength_value = _coerce_level_arg("wiener_strength", wiener_strength)
+    luma_wiener_strength_value = _coerce_level_arg("luma_wiener_strength", luma_wiener_strength)
+    chroma_wiener_strength_value = _coerce_level_arg("chroma_wiener_strength", chroma_wiener_strength)
+    stabilize_strength_value = _coerce_level_arg("stabilize_strength", stabilize_strength)
+    luma_stabilize_strength_value = _coerce_level_arg("luma_stabilize_strength", luma_stabilize_strength)
+    chroma_stabilize_strength_value = _coerce_level_arg(
         "chroma_stabilize_strength", chroma_stabilize_strength
     )
-    stabilize_smoothing_value = _coerce_stabilize_smoothing("stabilize_smoothing", stabilize_smoothing)
-    luma_stabilize_smoothing_value = _coerce_stabilize_smoothing(
-        "luma_stabilize_smoothing", luma_stabilize_smoothing
-    )
-    chroma_stabilize_smoothing_value = _coerce_stabilize_smoothing(
+    stabilize_smoothing_value = _coerce_level_arg("stabilize_smoothing", stabilize_smoothing)
+    luma_stabilize_smoothing_value = _coerce_level_arg("luma_stabilize_smoothing", luma_stabilize_smoothing)
+    chroma_stabilize_smoothing_value = _coerce_level_arg(
         "chroma_stabilize_smoothing", chroma_stabilize_smoothing
     )
 
@@ -361,6 +364,9 @@ def Nl4d(
         lambda_ht_scale=lambda_ht_scale,
         luma_lambda_ht_scale=luma_lambda_ht_scale,
         chroma_lambda_ht_scale=chroma_lambda_ht_scale,
+        wiener_strength=wiener_strength_value,
+        luma_wiener_strength=luma_wiener_strength_value,
+        chroma_wiener_strength=chroma_wiener_strength_value,
         stabilize_strength=stabilize_strength_value,
         stabilize_smoothing=stabilize_smoothing_value,
         luma_stabilize_strength=luma_stabilize_strength_value,

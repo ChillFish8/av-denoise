@@ -1,4 +1,4 @@
-use super::gaussian_noise;
+use super::{bilinear_shift, gaussian_noise};
 use crate::engine::align::StorageAlign;
 use crate::gpu::WORD_BYTES;
 use crate::gpu::shader_index::{
@@ -16,31 +16,6 @@ use crate::motion::flow::ring::{FlowRing, FlowRingLayout};
 use crate::motion::flow::subpixel::run_ic_subpixel;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::testing::test_gpu_client;
-
-fn bilinear_shift(plane: &[f32], width: u32, height: u32, dx: f32, dy: f32) -> Vec<f32> {
-    let mut out = vec![0.0_f32; (width * height) as usize];
-    for y in 0..height {
-        for x in 0..width {
-            let sx = (x as f32 - dx).clamp(0.0, (width - 1) as f32);
-            let sy = (y as f32 - dy).clamp(0.0, (height - 1) as f32);
-            let x0 = sx.floor() as u32;
-            let y0 = sy.floor() as u32;
-            let x1 = (x0 + 1).min(width - 1);
-            let y1 = (y0 + 1).min(height - 1);
-            let fx = sx - x0 as f32;
-            let fy = sy - y0 as f32;
-            let v00 = plane[(y0 * width + x0) as usize];
-            let v10 = plane[(y0 * width + x1) as usize];
-            let v01 = plane[(y1 * width + x0) as usize];
-            let v11 = plane[(y1 * width + x1) as usize];
-            let top = v00 + (v10 - v00) * fx;
-            let bot = v01 + (v11 - v01) * fx;
-            out[(y * width + x) as usize] = top + (bot - top) * fy;
-        }
-    }
-
-    out
-}
 
 fn textured_plane(width: u32, height: u32) -> Vec<f32> {
     let mut luma = vec![0.0_f32; (width * height) as usize];
@@ -304,5 +279,219 @@ fn ic_subpixel_shader_entries_exist_with_expected_geometry_and_bindings() {
 
         #[cfg(not(feature = "vulkan"))]
         let _ = expected_subgroup_size;
+    }
+}
+
+#[test]
+fn shrinks_ic_jitter_on_moderate_grain_shaded_wall() {
+    let (width, height) = (192_u32, 128_u32);
+    // Smooth 2D shaded wall whose gradient crosses the Census structure gate on interior blocks
+    // while keeping low curvature so moderate 3.5/255 grain exercises `shrink_ic_flow_pair`.
+    let mut wall = vec![0.0_f32; (width * height) as usize];
+    let inv_w = 1.0 / (width - 1) as f32;
+    let inv_h = 1.0 / (height - 1) as f32;
+    for row in 0..height {
+        for col in 0..width {
+            let value = 0.18 + 0.24 * (col as f32 * inv_w) + 0.16 * (row as f32 * inv_h);
+            wall[(row * width + col) as usize] = value.clamp(0.0, 1.0);
+        }
+    }
+    let sigma = 3.5 / 255.0;
+    let noise0 = gaussian_noise((width * height) as usize, sigma, 900);
+    let noise1 = gaussian_noise((width * height) as usize, sigma, 901);
+    let frame0: Vec<f32> = wall
+        .iter()
+        .zip(noise0)
+        .map(|(&pixel, noise)| (pixel + noise).clamp(0.0, 1.0))
+        .collect();
+    let frame1: Vec<f32> = wall
+        .iter()
+        .zip(noise1)
+        .map(|(&pixel, noise)| (pixel + noise).clamp(0.0, 1.0))
+        .collect();
+    let (fwd, active) = run_ic_case(&frame0, &frame1, width, height, [0.0, 0.0], [0.0, 0.0]);
+
+    let layout = GuideLayout::new(width, height);
+    let (l1_w, l1_h) = (layout.l1().width, layout.l1().height);
+    let mut active_count = 0_usize;
+    let mut mag_sum = 0.0_f32;
+    let mut gt_half = 0_usize;
+    let mut total = 0_usize;
+    for by in 3..(l1_h - 3) {
+        for bx in 3..(l1_w - 3) {
+            let idx = (by * l1_w + bx) as usize;
+            total += 1;
+            if active[idx] == 1.0 {
+                active_count += 1;
+                let mag = fwd[idx][0].hypot(fwd[idx][1]);
+                mag_sum += mag;
+                if mag > 0.5 {
+                    gt_half += 1;
+                }
+            }
+        }
+    }
+
+    let active_share = active_count as f32 / total as f32;
+    assert!(
+        active_share >= 0.80,
+        "shaded wall IC active share = {:.1}% < 80% (test must exercise IC-GN, not Census skip)",
+        active_share * 100.0
+    );
+
+    let mean_mag = mag_sum / active_count as f32;
+    let gt_half_share = gt_half as f32 / active_count as f32;
+    assert!(
+        mean_mag < 0.30,
+        "shaded wall active IC mean|mv| = {mean_mag:.4} >= 0.30"
+    );
+    assert!(
+        gt_half_share < 0.15,
+        "shaded wall active IC >0.5 px share = {:.2}% >= 15.0%",
+        gt_half_share * 100.0
+    );
+}
+
+#[test]
+fn recovers_slow_subpixel_pan_on_textured_patch_under_moderate_grain() {
+    let (width, height) = (128_u32, 128_u32);
+    let base = textured_plane(width, height);
+    let layout = GuideLayout::new(width, height);
+    let (l1_w, l1_h) = (layout.l1().width, layout.l1().height);
+
+    let shifts = [(0.35_f32, 0.25_f32), (0.50_f32, 0.0_f32)];
+    let grain_levels = [(3.5_f32, 0.12_f32), (10.0_f32, 0.18_f32)];
+
+    for (shift_idx, &(dx, dy)) in shifts.iter().enumerate() {
+        let shifted = bilinear_shift(&base, width, height, dx, dy);
+        for (grain_idx, &(grain, max_median_epe)) in grain_levels.iter().enumerate() {
+            let seed = 950 + (shift_idx * 10 + grain_idx * 2) as u32;
+            let noise0 = gaussian_noise((width * height) as usize, grain / 255.0, seed);
+            let noise1 = gaussian_noise((width * height) as usize, grain / 255.0, seed + 1);
+            let frame0: Vec<f32> = base
+                .iter()
+                .zip(noise0)
+                .map(|(&pixel, noise)| (pixel + noise).clamp(0.0, 1.0))
+                .collect();
+            let frame1: Vec<f32> = shifted
+                .iter()
+                .zip(noise1)
+                .map(|(&pixel, noise)| (pixel + noise).clamp(0.0, 1.0))
+                .collect();
+            let (fwd, active) = run_ic_case(&frame0, &frame1, width, height, [0.0, 0.0], [0.0, 0.0]);
+
+            let mut active_count = 0_usize;
+            let mut total = 0_usize;
+            let mut errors = Vec::new();
+            for by in 4..(l1_h - 4) {
+                for bx in 4..(l1_w - 4) {
+                    let idx = (by * l1_w + bx) as usize;
+                    total += 1;
+                    if active[idx] == 1.0 {
+                        active_count += 1;
+                    }
+                    let epe = (fwd[idx][0] - dx).hypot(fwd[idx][1] - dy);
+                    errors.push(epe);
+                }
+            }
+
+            let active_share = active_count as f32 / total as f32;
+            errors.sort_by(f32::total_cmp);
+            let median_epe = errors[errors.len() / 2];
+
+            assert!(
+                active_share >= 0.95,
+                "shift=[{dx},{dy}] grain={grain}/255 active share {:.1}% < 95%",
+                active_share * 100.0
+            );
+            assert!(
+                median_epe < max_median_epe,
+                "shift=[{dx},{dy}] grain={grain}/255 median EPE {median_epe:.4} >= {max_median_epe}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shrink_ic_preserves_normal_direction_on_slanted_1d_edge_under_grain() {
+    let (width, height) = (128_u32, 128_u32);
+    let theta = 20.0_f32.to_radians();
+    let (nx, ny) = (theta.cos(), theta.sin());
+    let (dx, dy) = (0.5 * nx, 0.5 * ny);
+
+    let mut edge0 = vec![0.0_f32; (width * height) as usize];
+    for row in 0..height {
+        for col in 0..width {
+            let signed_dist = (col as f32 - 64.0) * nx + (row as f32 - 64.0) * ny;
+            edge0[(row * width + col) as usize] = 0.25 + 0.50 * ((signed_dist + 1.0) * 0.5).clamp(0.0, 1.0);
+        }
+    }
+    let edge1 = bilinear_shift(&edge0, width, height, dx, dy);
+
+    let layout = GuideLayout::new(width, height);
+    let (l1_w, l1_h) = (layout.l1().width, layout.l1().height);
+
+    // Test both moderate 3.5/255 and active-shrinkage 6.0/255 grain so `shrink_ic_flow_pair`
+    // is verified on slanted 1D edges above `IC_SIGMA_FLOOR`.
+    for (case_idx, &grain) in [3.5_f32, 6.0].iter().enumerate() {
+        let seed = 1020 + case_idx as u32 * 4;
+        let noise0 = gaussian_noise((width * height) as usize, grain / 255.0, seed);
+        let noise1 = gaussian_noise((width * height) as usize, grain / 255.0, seed + 1);
+        let frame0: Vec<f32> = edge0
+            .iter()
+            .zip(noise0)
+            .map(|(&pixel, noise)| (pixel + noise).clamp(0.0, 1.0))
+            .collect();
+        let frame1: Vec<f32> = edge1
+            .iter()
+            .zip(noise1)
+            .map(|(&pixel, noise)| (pixel + noise).clamp(0.0, 1.0))
+            .collect();
+        let (fwd, active) = run_ic_case(&frame0, &frame1, width, height, [0.0, 0.0], [0.0, 0.0]);
+
+        let mut epes = Vec::new();
+        let mut vys = Vec::new();
+        let mut tangentials = Vec::new();
+        for by in 5..(l1_h - 5) {
+            for bx in 5..(l1_w - 5) {
+                let center_x = (bx * 4 + 2) as f32;
+                let center_y = (by * 4 + 2) as f32;
+                let signed_dist = (center_x - 64.0) * nx + (center_y - 64.0) * ny;
+                let idx = (by * l1_w + bx) as usize;
+                if signed_dist.abs() <= 3.0 && active[idx] == 1.0 {
+                    let vx = fwd[idx][0];
+                    let vy = fwd[idx][1];
+                    epes.push((vx - dx).hypot(vy - dy));
+                    vys.push(vy);
+                    tangentials.push((-vx * ny + vy * nx).abs());
+                }
+            }
+        }
+
+        assert!(
+            epes.len() >= 16,
+            "grain={grain}/255: expected >= 16 active slanted-edge seam blocks, got {}",
+            epes.len()
+        );
+        epes.sort_by(f32::total_cmp);
+        vys.sort_by(f32::total_cmp);
+        tangentials.sort_by(f32::total_cmp);
+
+        let median_epe = epes[epes.len() / 2];
+        let median_vy = vys[vys.len() / 2];
+        let median_tangential = tangentials[tangentials.len() / 2];
+
+        assert!(
+            median_epe < 0.12,
+            "grain={grain}/255 slanted 1D edge median EPE {median_epe:.4} >= 0.12"
+        );
+        assert!(
+            (median_vy - dy).abs() < 0.06 && median_vy > 0.5 * dy,
+            "grain={grain}/255 slanted 1D edge median_vy={median_vy:.4} rotated off-normal (dy={dy:.4})"
+        );
+        assert!(
+            median_tangential < 0.06,
+            "grain={grain}/255 slanted 1D edge median tangential drift {median_tangential:.4} >= 0.06"
+        );
     }
 }

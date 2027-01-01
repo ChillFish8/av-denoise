@@ -13,6 +13,7 @@ use av_denoise_core::{
     NlmeansOptions,
     StabilizeSmoothing,
     StabilizeStrength,
+    WienerStrength,
     validate_stabilize_options,
 };
 
@@ -97,6 +98,16 @@ pub struct DenoiserOptions {
     pub luma_lambda_ht_scale: Option<f32>,
     /// Chroma override for nl4d's `lambda_ht_scale`, which wins over the algorithm's value.
     pub chroma_lambda_ht_scale: Option<f32>,
+    /// Luma override for nl4d's `wiener`.
+    ///
+    /// `None` inherits `nl4d.wiener`, `Some(None)` forces luma Wiener filtering off, and
+    /// `Some(Some(strength))` sets luma Wiener filtering to `strength`.
+    pub luma_wiener: Option<Option<WienerStrength>>,
+    /// Chroma override for nl4d's `wiener`.
+    ///
+    /// `None` inherits `nl4d.wiener`, `Some(None)` forces chroma Wiener filtering off, and
+    /// `Some(Some(strength))` sets chroma Wiener filtering to `strength`.
+    pub chroma_wiener: Option<Option<WienerStrength>>,
     /// Luma override for nl4d's `stabilize`.
     ///
     /// `None` inherits `nl4d.stabilize`, `Some(None)` forces luma stabilization off, and
@@ -249,6 +260,8 @@ impl DenoiserOptions {
         let plane_sigma_scale = Self::per_plane(group, self.luma_sigma_scale, self.chroma_sigma_scale);
         let plane_lambda_ht_scale =
             Self::per_plane(group, self.luma_lambda_ht_scale, self.chroma_lambda_ht_scale);
+        let plane_wiener_override = Self::per_plane(group, self.luma_wiener, self.chroma_wiener);
+        let wiener = plane_wiener_override.unwrap_or(nl4d.wiener);
         let plane_stabilize_override = Self::per_plane(group, self.luma_stabilize, self.chroma_stabilize);
         let plane_smoothing_override = Self::per_plane(
             group,
@@ -267,6 +280,7 @@ impl DenoiserOptions {
             lambda_ht: plane_lambda_ht.or(nl4d.lambda_ht),
             sigma_scale: plane_sigma_scale.unwrap_or(nl4d.sigma_scale),
             lambda_ht_scale: plane_lambda_ht_scale.unwrap_or(nl4d.lambda_ht_scale),
+            wiener,
             stabilize,
             stabilize_smoothing,
             ..nl4d

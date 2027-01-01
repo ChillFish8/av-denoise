@@ -1,5 +1,6 @@
 mod nl4d;
 mod nlmeans;
+mod wiener;
 
 use av_denoise::{ChannelIntent, ChromaSiting, Depth, Subsampling};
 use av_denoise_vs::params::{

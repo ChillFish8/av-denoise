@@ -5,6 +5,7 @@ use crate::nl4d::{
     Nl4dParams,
     StabilizeSmoothing,
     StabilizeStrength,
+    WienerStrength,
     nl4d_default_lambda_ht,
     nl4d_pool_ratio,
     resolve_params,
@@ -282,147 +283,85 @@ fn resolve_params_rejects_smoothing_without_stabilize() {
 #[test]
 fn stabilize_strength_presets_match_spec() {
     let expected = [
-        (
-            StabilizeStrength::ALL[0],
-            0.26_f32,
-            0.12_f32 / 0.26_f32,
-            0.90_f32 / 255.0_f32,
-            1.65_f32 / 255.0_f32,
-            0.15_f32,
-            0.56_f32,
-        ),
-        (
-            StabilizeStrength::ALL[1],
-            0.36_f32,
-            0.18_f32 / 0.36_f32,
-            1.20_f32 / 255.0_f32,
-            2.15_f32 / 255.0_f32,
-            0.20_f32,
-            0.48_f32,
-        ),
-        (
-            StabilizeStrength::ALL[2],
-            0.48_f32,
-            0.25_f32 / 0.48_f32,
-            1.60_f32 / 255.0_f32,
-            2.80_f32 / 255.0_f32,
-            0.27_f32,
-            0.42_f32,
-        ),
-        (
-            StabilizeStrength::ALL[3],
-            0.60_f32,
-            0.32_f32 / 0.60_f32,
-            2.05_f32 / 255.0_f32,
-            3.50_f32 / 255.0_f32,
-            0.35_f32,
-            0.34_f32,
-        ),
-        (
-            StabilizeStrength::ALL[4],
-            0.70_f32,
-            0.40_f32 / 0.70_f32,
-            2.50_f32 / 255.0_f32,
-            4.25_f32 / 255.0_f32,
-            0.44_f32,
-            0.28_f32,
-        ),
-        (
-            StabilizeStrength::ALL[5],
-            0.78_f32,
-            0.48_f32 / 0.78_f32,
-            2.95_f32 / 255.0_f32,
-            5.00_f32 / 255.0_f32,
-            0.52_f32,
-            0.22_f32,
-        ),
-        (
-            StabilizeStrength::ALL[6],
-            0.82_f32,
-            0.56_f32 / 0.82_f32,
-            3.35_f32 / 255.0_f32,
-            5.55_f32 / 255.0_f32,
-            0.58_f32,
-            0.18_f32,
-        ),
-        (
-            StabilizeStrength::ALL[7],
-            0.85_f32,
-            0.64_f32 / 0.85_f32,
-            3.75_f32 / 255.0_f32,
-            6.00_f32 / 255.0_f32,
-            0.63_f32,
-            0.15_f32,
-        ),
-        (
-            StabilizeStrength::ALL[8],
-            0.88_f32,
-            0.70_f32 / 0.88_f32,
-            4.15_f32 / 255.0_f32,
-            6.50_f32 / 255.0_f32,
-            0.69_f32,
-            0.12_f32,
-        ),
-        (
-            StabilizeStrength::ALL[9],
-            0.90_f32,
-            0.76_f32 / 0.90_f32,
-            4.55_f32 / 255.0_f32,
-            7.00_f32 / 255.0_f32,
-            0.75_f32,
-            0.10_f32,
-        ),
+        (StabilizeStrength::ALL[0], 60.0_f32 / 16_320.0, 0.30_f32),
+        (StabilizeStrength::ALL[1], 85.0_f32 / 16_320.0, 0.40_f32),
+        (StabilizeStrength::ALL[2], 110.0_f32 / 16_320.0, 0.50_f32),
+        (StabilizeStrength::ALL[3], 140.0_f32 / 16_320.0, 0.60_f32),
+        (StabilizeStrength::ALL[4], 170.0_f32 / 16_320.0, 0.70_f32),
+        (StabilizeStrength::ALL[5], 200.0_f32 / 16_320.0, 0.78_f32),
+        (StabilizeStrength::ALL[6], 245.0_f32 / 16_320.0, 0.82_f32),
+        (StabilizeStrength::ALL[7], 295.0_f32 / 16_320.0, 0.85_f32),
+        (StabilizeStrength::ALL[8], 355.0_f32 / 16_320.0, 0.88_f32),
+        (StabilizeStrength::ALL[9], 420.0_f32 / 16_320.0, 0.90_f32),
     ];
 
     let presets: Vec<_> = expected
         .iter()
-        .map(
-            |&(strength, max_blend, detail_min_weight, th_mad_min, th_mad_max, sigma_scale, conf_floor)| {
-                let preset = strength.preset();
-                assert!(
-                    (preset.max_blend - max_blend).abs() < f32::EPSILON,
-                    "{strength:?} max_blend: got {}, want {max_blend}",
-                    preset.max_blend
-                );
-                assert!(
-                    (preset.detail_min_weight - detail_min_weight).abs() < 1e-6,
-                    "{strength:?} detail_min_weight: got {}, want {detail_min_weight}",
-                    preset.detail_min_weight
-                );
-                assert!(
-                    (preset.th_mad_min - th_mad_min).abs() < f32::EPSILON,
-                    "{strength:?} th_mad_min: got {}, want {th_mad_min}",
-                    preset.th_mad_min
-                );
-                assert!(
-                    (preset.th_mad_max - th_mad_max).abs() < f32::EPSILON,
-                    "{strength:?} th_mad_max: got {}, want {th_mad_max}",
-                    preset.th_mad_max
-                );
-                assert!(
-                    (preset.sigma_scale - sigma_scale).abs() < f32::EPSILON,
-                    "{strength:?} sigma_scale: got {}, want {sigma_scale}",
-                    preset.sigma_scale
-                );
-                assert!(
-                    (preset.conf_floor - conf_floor).abs() < f32::EPSILON,
-                    "{strength:?} conf_floor: got {}, want {conf_floor}",
-                    preset.conf_floor
-                );
-                preset
-            },
-        )
+        .map(|&(strength, th_mad, max_blend)| {
+            let preset = strength.preset();
+            assert!(
+                (preset.th_mad - th_mad).abs() < f32::EPSILON,
+                "{strength:?} th_mad: got {}, want {th_mad}",
+                preset.th_mad
+            );
+            assert!(
+                (preset.max_blend - max_blend).abs() < f32::EPSILON,
+                "{strength:?} max_blend: got {}, want {max_blend}",
+                preset.max_blend
+            );
+            preset
+        })
         .collect();
 
     for pair in presets.windows(2) {
+        assert!(pair[0].th_mad < pair[1].th_mad);
         assert!(pair[0].max_blend < pair[1].max_blend);
-        assert!(
-            pair[0].max_blend * pair[0].detail_min_weight < pair[1].max_blend * pair[1].detail_min_weight
-        );
-        assert!(pair[0].detail_min_weight < pair[1].detail_min_weight);
-        assert!(pair[0].th_mad_min < pair[1].th_mad_min);
-        assert!(pair[0].th_mad_max < pair[1].th_mad_max);
-        assert!(pair[0].sigma_scale < pair[1].sigma_scale);
-        assert!(pair[0].conf_floor > pair[1].conf_floor);
     }
+}
+
+#[test]
+fn wiener_defaults_propagation_post_stage_count_and_smoothing_rejection() {
+    let defaults = Nl4dOptions::default();
+    assert_eq!(defaults.wiener, None);
+    assert_eq!(Nl4dParams::default().wiener, None);
+    assert_eq!(defaults.post_stage_count(), 0);
+
+    let wiener_only = Nl4dOptions {
+        wiener: Some(WienerStrength::HIGH),
+        ..Nl4dOptions::default()
+    };
+    assert_eq!(wiener_only.post_stage_count(), 1);
+    for channels in ALL_CHANNELS {
+        let params = resolve_params(&wiener_only, channels).expect("resolve wiener_only");
+        assert_eq!(params.wiener, Some(WienerStrength::HIGH), "channels {channels:?}");
+        assert_eq!(params.post_stage_count(), 1);
+    }
+
+    let stabilise_only = Nl4dOptions {
+        stabilize: Some(StabilizeStrength::LOW),
+        ..Nl4dOptions::default()
+    };
+    assert_eq!(stabilise_only.post_stage_count(), 1);
+
+    let both = Nl4dOptions {
+        wiener: Some(WienerStrength::MEDIUM),
+        stabilize: Some(StabilizeStrength::LOW),
+        ..Nl4dOptions::default()
+    };
+    assert_eq!(both.post_stage_count(), 2);
+
+    // Anti-Goal #2: wiener enabled does NOT satisfy stabilize_smoothing requirement.
+    let bad_smoothing = Nl4dOptions {
+        wiener: Some(WienerStrength::MEDIUM),
+        stabilize: None,
+        stabilize_smoothing: StabilizeSmoothing::new(5).expect("level 5"),
+        ..Nl4dOptions::default()
+    };
+    let Err(Error::InvalidOptions(message)) = resolve_params(&bad_smoothing, ChannelMode::Luma) else {
+        panic!("wiener + stabilize_smoothing without stabilize must be rejected");
+    };
+    assert!(
+        message.contains("stabilize_smoothing") && message.contains("stabilize_strength"),
+        "got message: {message}"
+    );
 }

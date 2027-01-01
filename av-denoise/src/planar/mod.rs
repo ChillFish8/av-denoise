@@ -17,6 +17,7 @@ use av_denoise_core::{
     IndexedGrainChunks,
     StabilizeSmoothing,
     StabilizeStrength,
+    WienerStrength,
     WindowSpan,
 };
 
@@ -186,6 +187,16 @@ pub struct PlaneOptions {
     pub luma_lambda_ht_scale: Option<f32>,
     /// Chroma override for nl4d's `lambda_ht_scale`, which wins over `algorithm`'s value.
     pub chroma_lambda_ht_scale: Option<f32>,
+    /// Luma override for nl4d's `wiener`.
+    ///
+    /// `None` inherits `nl4d.wiener`, `Some(None)` forces luma Wiener filtering off, and
+    /// `Some(Some(strength))` sets luma Wiener filtering to `strength`.
+    pub luma_wiener: Option<Option<WienerStrength>>,
+    /// Chroma override for nl4d's `wiener`.
+    ///
+    /// `None` inherits `nl4d.wiener`, `Some(None)` forces chroma Wiener filtering off, and
+    /// `Some(Some(strength))` sets chroma Wiener filtering to `strength`.
+    pub chroma_wiener: Option<Option<WienerStrength>>,
     /// Luma override for nl4d's `stabilize`.
     ///
     /// `None` inherits `nl4d.stabilize`, `Some(None)` forces luma stabilization off, and
@@ -247,6 +258,8 @@ impl PlaneOptions {
             .maybe_chroma_sigma_scale(self.chroma_sigma_scale)
             .maybe_luma_lambda_ht_scale(self.luma_lambda_ht_scale)
             .maybe_chroma_lambda_ht_scale(self.chroma_lambda_ht_scale)
+            .maybe_luma_wiener(self.luma_wiener)
+            .maybe_chroma_wiener(self.chroma_wiener)
             .maybe_luma_stabilize(self.luma_stabilize)
             .maybe_chroma_stabilize(self.chroma_stabilize)
             .maybe_luma_stabilize_smoothing(self.luma_stabilize_smoothing)

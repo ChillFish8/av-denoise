@@ -2,6 +2,8 @@
 mod tests;
 #[cfg(test)]
 mod tests_stabilize;
+#[cfg(test)]
+mod tests_wiener;
 
 use std::path::PathBuf;
 
@@ -13,11 +15,23 @@ use av_denoise::{
     PlaneOptions,
     StabilizeSmoothing,
     StabilizeStrength,
+    WienerStrength,
     parse_stabilize_smoothing,
     parse_stabilize_strength,
+    parse_wiener_strength,
 };
 
 use super::{Args, CommonArgs, Preset, RunOptions, resolve_channel_intent};
+
+/// Parsed value of `--wiener-strength` (`off`, `1..=10`, or a named preset alias).
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct CliWienerStrength(pub Option<WienerStrength>);
+
+fn parse_cli_wiener_strength(raw: &str) -> Result<CliWienerStrength, String> {
+    parse_wiener_strength(raw)
+        .map(CliWienerStrength)
+        .map_err(|err| err.to_string())
+}
 
 /// Parsed value of `--stabilize-strength` (`off`, `1..=10`, or a named preset alias).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -209,6 +223,41 @@ pub struct Nl4dArgs {
     #[arg(long, value_name = "PATH")]
     pub export_avds: Option<PathBuf>,
 
+    /// Post-denoising frequency-domain residual Wiener strength across neighbouring frames.
+    ///
+    /// Accepts `off`, an integer from `1` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). Defaults to `off`.
+    #[arg(
+        long,
+        value_name = "LEVEL",
+        value_parser = parse_cli_wiener_strength,
+    )]
+    pub wiener_strength: Option<CliWienerStrength>,
+
+    /// `--wiener-strength` override for the luma plane only.
+    ///
+    /// Accepts `off`, an integer from `1` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). Falls back to
+    /// `--wiener-strength` when not set. Ignored when luma is not being denoised.
+    #[arg(
+        long,
+        value_name = "LEVEL",
+        value_parser = parse_cli_wiener_strength,
+    )]
+    pub luma_wiener_strength: Option<CliWienerStrength>,
+
+    /// `--wiener-strength` override for the colour planes only.
+    ///
+    /// Accepts `off`, an integer from `1` to `10`, or a named preset alias (`verylow` = 2,
+    /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). Falls back to
+    /// `--wiener-strength` when not set. Ignored when chroma is not being denoised.
+    #[arg(
+        long,
+        value_name = "LEVEL",
+        value_parser = parse_cli_wiener_strength,
+    )]
+    pub chroma_wiener_strength: Option<CliWienerStrength>,
+
     /// Post-denoising temporal stabilization strength across neighbouring frames.
     ///
     /// Accepts `off`, an integer from `1` to `10`, or a named preset alias (`verylow` = 2,
@@ -221,14 +270,14 @@ pub struct Nl4dArgs {
     )]
     pub stabilize_strength: Option<CliStabilizeStrength>,
 
-    /// Smoothing level relaxing temporal stabilization detail protection.
+    /// Smoothing level relaxing temporal stabilization thresholds.
     ///
     /// Accepts `off`, an integer from `0` to `10`, or a named preset alias (`verylow` = 2,
     /// `low` = 4, `medium` = 6, `high` = 8, `veryhigh` = 10). `off` / `0` (default) keeps
-    /// sharp Flow-FIR detail protection. Higher values trade modest sub-pixel softness for
-    /// deeper residual-grain cleanup on moving textures while keeping cut, occlusion, flash,
-    /// parallax, and moving-edge protection intact. Requires `--stabilize-strength` when
-    /// enabled (`1..=10` or a named alias other than `off`).
+    /// the preset stabilization threshold unchanged. Higher values relax the block error
+    /// threshold for deeper residual-grain cleanup on moving textures while keeping cut,
+    /// occlusion, flash, parallax, and moving-edge protection intact. Requires
+    /// `--stabilize-strength` when enabled (`1..=10` or a named alias other than `off`).
     #[arg(
         long,
         alias = "stabilise-smoothing",
@@ -355,6 +404,7 @@ impl Nl4dArgs {
         let temporal_radius = self.temporal_radius(&defaults)?;
 
         let spatial_radius = self.spatial_radius.unwrap_or(defaults.spatial_radius);
+        let wiener = self.wiener_strength.and_then(|value| value.0);
         let stabilize = self.stabilize_strength.and_then(|value| value.0);
         let stabilize_smoothing = self.stabilize_smoothing.unwrap_or(defaults.stabilize_smoothing);
 
@@ -372,6 +422,7 @@ impl Nl4dArgs {
             frame_spectrum: defaults.frame_spectrum && !self.no_frame_spectrum,
             pooled_threshold: defaults.pooled_threshold && !self.no_pooled_threshold,
             grain_data: exports_avds,
+            wiener,
             stabilize,
             stabilize_smoothing,
         };
@@ -394,6 +445,8 @@ impl Nl4dArgs {
             chroma_sigma_scale: self.chroma_sigma_scale,
             luma_lambda_ht_scale: self.luma_lambda_ht_scale,
             chroma_lambda_ht_scale: self.chroma_lambda_ht_scale,
+            luma_wiener: self.luma_wiener_strength.map(|value| value.0),
+            chroma_wiener: self.chroma_wiener_strength.map(|value| value.0),
             luma_stabilize: self.luma_stabilize_strength.map(|value| value.0),
             chroma_stabilize: self.chroma_stabilize_strength.map(|value| value.0),
             luma_stabilize_smoothing: self.luma_stabilize_smoothing,
@@ -420,6 +473,7 @@ impl Nl4dArgs {
             ("--chroma-lambda-ht", self.chroma_lambda_ht.is_some()),
             ("--chroma-lambda-ht-scale", self.chroma_lambda_ht_scale.is_some()),
             ("--chroma-sigma-scale", self.chroma_sigma_scale.is_some()),
+            ("--chroma-wiener-strength", self.chroma_wiener_strength.is_some()),
             (
                 "--chroma-stabilize-strength",
                 self.chroma_stabilize_strength.is_some(),
@@ -433,6 +487,7 @@ impl Nl4dArgs {
             ("--luma-lambda-ht", self.luma_lambda_ht.is_some()),
             ("--luma-lambda-ht-scale", self.luma_lambda_ht_scale.is_some()),
             ("--luma-sigma-scale", self.luma_sigma_scale.is_some()),
+            ("--luma-wiener-strength", self.luma_wiener_strength.is_some()),
             (
                 "--luma-stabilize-strength",
                 self.luma_stabilize_strength.is_some(),

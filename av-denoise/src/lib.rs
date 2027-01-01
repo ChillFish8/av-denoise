@@ -69,6 +69,7 @@ pub use av_denoise_core::{
     StaticGrain,
     TargetUnitWindow,
     UnitMeasurement,
+    WienerStrength,
     WindowSpan,
     build_table,
     format_table,
@@ -81,6 +82,7 @@ pub use av_denoise_core::{
     parse_prefilter,
     parse_stabilize_smoothing,
     parse_stabilize_strength,
+    parse_wiener_strength,
     validate_stabilize_options,
 };
 

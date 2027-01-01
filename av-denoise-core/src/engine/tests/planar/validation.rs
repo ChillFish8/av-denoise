@@ -106,7 +106,7 @@ fn a_chroma_plane_below_the_patch_size_is_rejected() {
     let (_, chroma_pass) = spec.passes();
     let chroma_pass = chroma_pass.expect("the spec cleans chroma");
     let kernels = EngineKernels::default();
-    let pass_result = build_pass(&client, &chroma_pass, kernels, None, false, false, false);
+    let pass_result = build_pass(&client, &chroma_pass, kernels, None, false, false, 0);
     let Err(Error::InvalidGeometry(expected)) = pass_result else {
         panic!("the chroma pass engine accepted a 7 sample wide plane");
     };

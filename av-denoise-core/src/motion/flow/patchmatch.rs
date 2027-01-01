@@ -109,6 +109,7 @@ struct PmInitLevelPush {
     weight_smooth: f32,
     smooth_cap: f32,
     weight_chroma: f32,
+    weight_smooth_flat: f32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -126,6 +127,7 @@ struct PmStepPush {
     weight_smooth: f32,
     smooth_cap: f32,
     weight_chroma: f32,
+    weight_smooth_flat: f32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -210,6 +212,7 @@ fn pm_l1_propagate_push(
         weight_smooth: params.weight_smooth,
         smooth_cap: params.smooth_cap,
         weight_chroma,
+        weight_smooth_flat: params.weight_smooth_flat,
     }
 }
 
@@ -609,6 +612,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
             weight_smooth: params.weight_smooth,
             smooth_cap: params.smooth_cap,
             weight_chroma,
+            weight_smooth_flat: params.weight_smooth,
         };
         let bindings = [
             prev_guide.pyramid_luma.whole(),
@@ -646,6 +650,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
             weight_smooth: params.weight_smooth,
             smooth_cap: params.smooth_cap,
             weight_chroma,
+            weight_smooth_flat: params.weight_smooth,
         };
         let bindings = [
             prev_guide.pyramid_luma.whole(),
@@ -693,6 +698,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                 weight_smooth: params.weight_smooth,
                 smooth_cap: params.smooth_cap,
                 weight_chroma,
+                weight_smooth_flat: params.weight_smooth_flat,
             };
             let bindings = [
                 prev_guide.pyramid_luma.whole(),
@@ -731,6 +737,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                 weight_smooth: params.weight_smooth,
                 smooth_cap: params.smooth_cap,
                 weight_chroma,
+                weight_smooth_flat: params.weight_smooth_flat,
             };
             let bindings = [
                 prev_guide.pyramid_luma.whole(),
@@ -843,6 +850,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                     weight_smooth: params.weight_smooth,
                     smooth_cap: params.smooth_cap,
                     weight_chroma,
+                    weight_smooth_flat: params.weight_smooth_flat,
                 };
                 let bindings = [
                     prev_guide.pyramid_luma.whole(),

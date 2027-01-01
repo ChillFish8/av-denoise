@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use crate::front::BufferSize;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 
-/// Per-slot element count of the `(R + 1)`-slot lockstep denoised delay ring.
+/// Per-slot element count of a lockstep denoised delay ring.
 pub(crate) fn delay_ring_buffer_sizes(width: u32, height: u32, channels: u32) -> Vec<BufferSize> {
     let frame_elems = u64::from(width)
         .checked_mul(u64::from(height))
@@ -12,25 +12,25 @@ pub(crate) fn delay_ring_buffer_sizes(width: u32, height: u32, channels: u32) ->
     vec![("stabiliser delay slot", frame_elems)]
 }
 
-/// Holds `R + 1` normalised denoised frames so an unstabilised pass emits in exact `+R`
-/// lockstep with a stabilised sibling pass without running `nl4d_stabilise_fir`.
+/// Holds `delay_frames + 1` normalised denoised frames so a pass emits in exact `+delay_frames`
+/// lockstep with a sibling pass running additional post-denoising stages.
 pub(crate) struct DenoisedDelayRing {
     slots: Vec<GpuBuffer>,
     frame_bytes: u64,
-    temporal_radius: u32,
+    delay_frames: u32,
     ready_frames: VecDeque<u32>,
 }
 
 impl DenoisedDelayRing {
-    /// Allocates `temporal_radius + 1` separate frame slots sized for `width x height x channels`.
+    /// Allocates `delay_frames + 1` separate frame slots sized for `width x height x channels`.
     pub(crate) fn new(
         client: &GpuClient,
         width: u32,
         height: u32,
         channels: u32,
-        temporal_radius: u32,
+        delay_frames: u32,
     ) -> Result<Self, GpuError> {
-        let slot_count = temporal_radius as usize + 1;
+        let slot_count = delay_frames as usize + 1;
         let frame_bytes = u64::from(width) * u64::from(height) * u64::from(channels) * WORD_BYTES;
         let alloc_bytes = frame_bytes.max(WORD_BYTES);
 
@@ -42,7 +42,7 @@ impl DenoisedDelayRing {
         Ok(Self {
             slots,
             frame_bytes,
-            temporal_radius,
+            delay_frames,
             ready_frames: VecDeque::with_capacity(slot_count),
         })
     }
@@ -71,9 +71,9 @@ impl DenoisedDelayRing {
         Ok(())
     }
 
-    /// Whether the oldest queued frame has waited `R` additional frames and is ready to emit.
+    /// Whether the oldest queued frame has waited `delay_frames` additional frames and is ready to emit.
     pub(crate) fn can_emit(&self) -> bool {
-        self.ready_frames.len() > self.temporal_radius as usize
+        self.ready_frames.len() > self.delay_frames as usize
     }
 
     /// Number of denoised frames currently queued in the delay ring.

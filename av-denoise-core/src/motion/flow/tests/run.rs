@@ -1,4 +1,11 @@
-use super::{ar1_noise, gaussian_noise, pack_native_chroma, rich_still};
+use super::{
+    ar1_noise,
+    bilinear_shift as bilinear_shift_plane,
+    gaussian_noise,
+    interior_median_conf,
+    pack_native_chroma,
+    rich_still,
+};
 use crate::SampleFormat;
 use crate::engine::align::StorageAlign;
 use crate::motion::chroma_map::Subsampling;
@@ -14,29 +21,7 @@ use crate::testing::test_gpu_client;
 use crate::tune::{EngineKernels, KernelSelector, TuneLedger, TunePhase};
 
 fn bilinear_shift(still: &Still, dx: f32, dy: f32) -> Vec<f32> {
-    let (width, height) = (still.width, still.height);
-    let mut out = vec![0.0_f32; (width * height) as usize];
-    for y in 0..height {
-        for x in 0..width {
-            let sx = (x as f32 - dx).clamp(0.0, (width - 1) as f32);
-            let sy = (y as f32 - dy).clamp(0.0, (height - 1) as f32);
-            let x0 = sx.floor() as u32;
-            let y0 = sy.floor() as u32;
-            let x1 = (x0 + 1).min(width - 1);
-            let y1 = (y0 + 1).min(height - 1);
-            let fx = sx - x0 as f32;
-            let fy = sy - y0 as f32;
-            let v00 = still.luma[(y0 * width + x0) as usize];
-            let v10 = still.luma[(y0 * width + x1) as usize];
-            let v01 = still.luma[(y1 * width + x0) as usize];
-            let v11 = still.luma[(y1 * width + x1) as usize];
-            let top = v00 + (v10 - v00) * fx;
-            let bot = v01 + (v11 - v01) * fx;
-            out[(y * width + x) as usize] = top + (bot - top) * fy;
-        }
-    }
-
-    out
+    bilinear_shift_plane(&still.luma, still.width, still.height, dx, dy)
 }
 
 #[test]
@@ -310,23 +295,6 @@ fn dark_still_from_seed(width: u32, height: u32, variant: u32) -> Still {
     }
 
     Still { width, height, luma }
-}
-
-fn interior_median_conf(pass: &FlowPass, conf: &[f32], pair_frame: u64) -> f32 {
-    let slot = pass.pair_slot(pair_frame).expect("pair slot") as usize;
-    let conf_stride = pass.pair_ring().layout.conf_stride_words() as usize;
-    let l1_w = pass.guide_layout().l1().width as usize;
-    let l1_h = pass.guide_layout().l1().height as usize;
-    let slice = &conf[slot * conf_stride..(slot + 1) * conf_stride];
-
-    let mut interior = Vec::new();
-    for row in 3..(l1_h - 3) {
-        for col in 3..(l1_w - 3) {
-            interior.push(slice[row * l1_w + col]);
-        }
-    }
-    interior.sort_by(f32::total_cmp);
-    interior[interior.len() / 2]
 }
 
 #[test]

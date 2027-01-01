@@ -1,879 +1,681 @@
-use super::reference::{assert_fir_gpu_cpu_parity, make_fir_geom};
+use super::reference::{assert_stabilise_gpu_cpu_parity, make_geom, run_stabilise_gpu};
 use crate::nl4d::stabilise::{StabilizeSmoothing, StabilizeStrength};
+use crate::testing::test_gpu_client;
 
-#[test]
-fn parallax_discontinuity_snaps_mv_without_smearing() {
-    let width = 32_u32;
-    let height = 32_u32;
-    let geom = make_fir_geom(width, height, 1, 1);
-    let frame_elems = (width * height) as usize;
+fn build_constant_ring(width: u32, height: u32, channels: u32, values: &[f32]) -> Vec<f32> {
+    let frame_elems = (width * height * channels) as usize;
+    let mut ring = Vec::with_capacity(values.len() * frame_elems);
 
-    // Left half static (0.20); right half sharp foreground (0.80) moving by +6 px in neighbours.
-    // In neighbour, static left (0..16) matches 0.20 + 0.4c, disoccluded wake (16..22) holds 0.50,
-    // and shifted foreground (22..32) matches 0.80 + 0.4c.
-    let mut centre = vec![0.20_f32; frame_elems];
-    let mut nb_matched_fg = vec![0.20_f32; frame_elems];
-    let mut nb_mismatched_fg = vec![0.20_f32; frame_elems];
-    for row in 0..height {
-        for col in 16..width {
-            centre[(row * width + col) as usize] = 0.80;
-        }
-
-        for col in 0..16 {
-            nb_matched_fg[(row * width + col) as usize] = 0.20 + 0.4 / 255.0;
-            nb_mismatched_fg[(row * width + col) as usize] = 0.20 + 0.4 / 255.0;
-        }
-
-        for col in 16..22 {
-            nb_matched_fg[(row * width + col) as usize] = 0.50;
-            nb_mismatched_fg[(row * width + col) as usize] = 0.50;
-        }
-
-        for col in 22..width {
-            nb_matched_fg[(row * width + col) as usize] = 0.80 + 0.4 / 255.0;
-            nb_mismatched_fg[(row * width + col) as usize] = 0.50;
-        }
+    for &val in values {
+        ring.resize(ring.len() + frame_elems, val);
     }
 
-    let mut subpixel_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let mid_bx = geom.blocks_x / 2;
-    for nb_k in 0..geom.neighbours as usize {
-        for by in 0..geom.blocks_y {
-            for bx in mid_bx..geom.blocks_x {
-                let idx = (by * geom.blocks_x + bx) as usize;
-                subpixel_mv[nb_k * geom.mv_stride as usize + idx * 2] = 6.0;
-            }
-        }
-    }
-    let confidence = vec![0.95_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::HIGH.preset();
-    let sigma_est = 1.0 / 255.0;
-
-    // Matched moving foreground: MV-discontinuity snap skips the 0.50 wake so BOTH border pixels
-    //    (col=15 static and col=16 moving) blend cleanly without smearing across the parallax edge.
-    let mut matched_frames = Vec::with_capacity(3 * frame_elems);
-    matched_frames.extend_from_slice(&nb_matched_fg);
-    matched_frames.extend_from_slice(&centre);
-    matched_frames.extend_from_slice(&nb_matched_fg);
-    let matched_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        1,
-        &matched_frames,
-        &subpixel_mv,
-        &confidence,
-        &[0, 2],
-        "parallax_matched_snap",
-    );
-    let left_border = matched_out[(16 * width + 15) as usize];
-    assert!(
-        left_border > 0.20 && left_border < 0.20 + 0.4 / 255.0,
-        "left parallax border (col=15) should blend cleanly under MV snap, got {left_border}"
-    );
-    let right_border = matched_out[(16 * width + 16) as usize];
-    assert!(
-        right_border > 0.80 && right_border < 0.80 + 0.4 / 255.0,
-        "right parallax border (col=16) should snap to +6 and blend cleanly, got {right_border}"
-    );
-
-    // Mismatched foreground: col=16 stays bit-exact centre (0.80) with zero cross-boundary smear.
-    let mut mismatched_frames = Vec::with_capacity(3 * frame_elems);
-    mismatched_frames.extend_from_slice(&nb_mismatched_fg);
-    mismatched_frames.extend_from_slice(&centre);
-    mismatched_frames.extend_from_slice(&nb_mismatched_fg);
-    let mismatched_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        1,
-        &mismatched_frames,
-        &subpixel_mv,
-        &confidence,
-        &[0, 2],
-        "parallax_mismatched_fg",
-    );
-    assert_eq!(
-        mismatched_out[(16 * width + 16) as usize].to_bits(),
-        0.80_f32.to_bits(),
-        "right parallax border with mismatched foreground must have zero smearing"
-    );
+    ring
 }
 
 #[test]
-fn one_px_moving_hair_specular_dot_and_step_edge_rejected() {
-    let width = 32_u32;
-    let height = 32_u32;
-    let geom = make_fir_geom(width, height, 1, 1);
+fn hard_cut_hard_occlusion_and_nan_confidence_produce_exact_zero_weight() {
+    let client = test_gpu_client();
+    let width = 24_u32;
+    let height = 24_u32;
+    let geom = make_geom(width, height, 1, 2);
     let frame_elems = (width * height) as usize;
-    let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let ring = build_constant_ring(width, height, 1, &[0.85, 0.85, 0.30, 0.85, 0.85]);
+    let mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    let slots = [0_u32, 1, 3, 4];
 
-    // 24/255 1-px moving specular dot -> bit-exact centre across all 10 levels at sigma=0 and 10/255.
-    let dot_idx = (16 * width + 16) as usize;
-    let mut dot24_centre = vec![0.35_f32; frame_elems];
-    let mut dot24_nb = vec![0.35_f32; frame_elems];
-    dot24_centre[dot_idx] = 0.35 + 24.0 / 255.0;
-    dot24_nb[(16 * width + 18) as usize] = 0.35 + 24.0 / 255.0;
-    let mut dot24_frames = Vec::with_capacity(3 * frame_elems);
-    dot24_frames.extend_from_slice(&dot24_nb);
-    dot24_frames.extend_from_slice(&dot24_centre);
-    dot24_frames.extend_from_slice(&dot24_nb);
-
-    for strength in StabilizeStrength::ALL {
-        let preset = strength.preset();
-        for sigma_est in [0.0_f32, 10.0 / 255.0] {
-            let out = assert_fir_gpu_cpu_parity(
-                &geom,
-                preset,
-                StabilizeSmoothing::OFF,
-                sigma_est,
-                1,
-                &dot24_frames,
-                &zero_mv,
-                &high_conf,
-                &[0, 2],
-                "specular_dot_24",
-            );
-            assert_eq!(
-                out[dot_idx].to_bits(),
-                dot24_centre[dot_idx].to_bits(),
-                "24/255 1-px dot must be bit-exact centre for {strength:?} sigma={sigma_est}"
-            );
-        }
-    }
-
-    // 40/255 1-px moving hair strand -> bit-exact centre across all 10 levels at sigma=0 and 10/255.
-    let mut hair40_centre = vec![0.35_f32; frame_elems];
-    let mut hair40_nb = vec![0.35_f32; frame_elems];
-    for row in 6..26 {
-        hair40_centre[(row * width + 16) as usize] = 0.35 + 40.0 / 255.0;
-        hair40_nb[(row * width + 18) as usize] = 0.35 + 40.0 / 255.0;
-    }
-    let mut hair40_frames = Vec::with_capacity(3 * frame_elems);
-    hair40_frames.extend_from_slice(&hair40_nb);
-    hair40_frames.extend_from_slice(&hair40_centre);
-    hair40_frames.extend_from_slice(&hair40_nb);
-
-    let strand_px = (16 * width + 16) as usize;
-    for strength in StabilizeStrength::ALL {
-        let preset = strength.preset();
-        for sigma_est in [0.0_f32, 10.0 / 255.0] {
-            let out = assert_fir_gpu_cpu_parity(
-                &geom,
-                preset,
-                StabilizeSmoothing::OFF,
-                sigma_est,
-                1,
-                &hair40_frames,
-                &zero_mv,
-                &high_conf,
-                &[0, 2],
-                "hair_strand_40",
-            );
-            assert_eq!(
-                out[strand_px].to_bits(),
-                hair40_centre[strand_px].to_bits(),
-                "40/255 1-px hair must be bit-exact centre for {strength:?} sigma={sigma_est}"
-            );
-        }
-    }
-
-    // 20/255 1-px moving specular dot -> bit-exact centre across 1..=8 at sigma=0 and 10/255,
-    // and across 9..=10 at Blu-ray 1.9/255.
-    let mut dot_centre = vec![0.35_f32; frame_elems];
-    let mut dot_nb = vec![0.35_f32; frame_elems];
-    dot_centre[dot_idx] = 0.35 + 20.0 / 255.0;
-    dot_nb[(16 * width + 18) as usize] = 0.35 + 20.0 / 255.0;
-    let mut dot_frames = Vec::with_capacity(3 * frame_elems);
-    dot_frames.extend_from_slice(&dot_nb);
-    dot_frames.extend_from_slice(&dot_centre);
-    dot_frames.extend_from_slice(&dot_nb);
-
-    for strength in &StabilizeStrength::ALL[..8] {
-        let preset = strength.preset();
-        for sigma_est in [0.0_f32, 10.0 / 255.0] {
-            let out = assert_fir_gpu_cpu_parity(
-                &geom,
-                preset,
-                StabilizeSmoothing::OFF,
-                sigma_est,
-                1,
-                &dot_frames,
-                &zero_mv,
-                &high_conf,
-                &[0, 2],
-                "specular_dot_20",
-            );
-            assert_eq!(
-                out[dot_idx].to_bits(),
-                dot_centre[dot_idx].to_bits(),
-                "20/255 1-px dot must be bit-exact centre for {strength:?} sigma={sigma_est}"
-            );
-        }
-    }
-
-    for strength in &StabilizeStrength::ALL[8..] {
-        let sigma_est = 1.9 / 255.0;
-        let out = assert_fir_gpu_cpu_parity(
+    for bad_conf in [-1.0_f32, -0.99_f32, f32::NAN] {
+        let conf = vec![bad_conf; (geom.neighbours * geom.conf_stride) as usize];
+        let gpu = run_stabilise_gpu(
+            &client,
             &geom,
-            strength.preset(),
-            StabilizeSmoothing::OFF,
-            sigma_est,
-            1,
-            &dot_frames,
-            &zero_mv,
-            &high_conf,
-            &[0, 2],
-            "specular_dot_20_high_levels",
+            StabilizeStrength::VERY_HIGH.preset(),
+            StabilizeSmoothing::VERY_HIGH,
+            2,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+        );
+
+        let centre = &ring[2 * frame_elems..3 * frame_elems];
+        assert!(
+            gpu.block_weights.iter().all(|&weight| weight == 0.0),
+            "conf={bad_conf:?} must produce exact zero block_weights"
         );
         assert_eq!(
-            out[dot_idx].to_bits(),
-            dot_centre[dot_idx].to_bits(),
-            "20/255 1-px dot must be bit-exact centre for {strength:?} sigma={sigma_est}"
+            gpu.output, centre,
+            "conf={bad_conf:?} must passthrough centre bit-identically with zero cross-cut bleed"
         );
     }
 
-    // 15/255 1-px moving hair strand -> bit-exact centre across 1..=5 at max sigma,
-    // level 6 (MEDIUM) at 2.9c, level 7 at 1.9c, and level 8 (HIGH) at 1.1c.
-    let mut hair_centre = vec![0.35_f32; frame_elems];
-    let mut hair_nb = vec![0.35_f32; frame_elems];
-    for row in 6..26 {
-        hair_centre[(row * width + 16) as usize] = 0.35 + 15.0 / 255.0;
-        hair_nb[(row * width + 18) as usize] = 0.35 + 15.0 / 255.0;
-    }
-    let mut hair_frames = Vec::with_capacity(3 * frame_elems);
-    hair_frames.extend_from_slice(&hair_nb);
-    hair_frames.extend_from_slice(&hair_centre);
-    hair_frames.extend_from_slice(&hair_nb);
+    // Mix valid and cut neighbours: only the cut slots get exact zero weight while valid slots blend.
+    let mixed_ring = build_constant_ring(width, height, 1, &[0.85, 0.30 + 1.0 / 255.0, 0.30, 0.30, 0.85]);
+    let mut mixed_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let conf_stride = geom.conf_stride as usize;
+    mixed_conf[0..conf_stride].fill(-1.0);
+    mixed_conf[3 * conf_stride..4 * conf_stride].fill(-0.99);
 
-    let hair_cases = [
-        (StabilizeStrength::ALL[0], 10.0 / 255.0),
-        (StabilizeStrength::ALL[1], 10.0 / 255.0),
-        (StabilizeStrength::ALL[2], 10.0 / 255.0),
-        (StabilizeStrength::ALL[3], 10.0 / 255.0),
-        (StabilizeStrength::ALL[4], 10.0 / 255.0),
-        (StabilizeStrength::MEDIUM, 2.9 / 255.0),
-        (StabilizeStrength::ALL[6], 1.9 / 255.0),
-        (StabilizeStrength::HIGH, 1.1 / 255.0),
-    ];
-
-    for (strength, sigma_est) in hair_cases {
-        let out = assert_fir_gpu_cpu_parity(
-            &geom,
-            strength.preset(),
-            StabilizeSmoothing::OFF,
-            sigma_est,
-            1,
-            &hair_frames,
-            &zero_mv,
-            &high_conf,
-            &[0, 2],
-            "hair_strand",
-        );
-        assert_eq!(
-            out[strand_px].to_bits(),
-            hair_centre[strand_px].to_bits(),
-            "15/255 1-px hair must be bit-exact centre for {strength:?} sigma={sigma_est}"
-        );
-    }
-
-    // 10/255 1-px moving step edge -> bit-exact centre across 1..=3 at max sigma,
-    // level 4 (LOW) at 2.5c, and level 5 at 1.1c.
-    let mut edge_centre = vec![0.35_f32; frame_elems];
-    let mut edge_nb = vec![0.35_f32; frame_elems];
-    for row in 0..height {
-        for col in 16..width {
-            edge_centre[(row * width + col) as usize] = 0.35 + 10.0 / 255.0;
-        }
-
-        for col in 17..width {
-            edge_nb[(row * width + col) as usize] = 0.35 + 10.0 / 255.0;
-        }
-    }
-    let mut edge_frames = Vec::with_capacity(3 * frame_elems);
-    edge_frames.extend_from_slice(&edge_nb);
-    edge_frames.extend_from_slice(&edge_centre);
-    edge_frames.extend_from_slice(&edge_nb);
-
-    let edge_cases = [
-        (StabilizeStrength::ALL[0], 10.0 / 255.0),
-        (StabilizeStrength::ALL[1], 10.0 / 255.0),
-        (StabilizeStrength::ALL[2], 10.0 / 255.0),
-        (StabilizeStrength::LOW, 2.5 / 255.0),
-        (StabilizeStrength::ALL[4], 1.1 / 255.0),
-    ];
-
-    for (strength, sigma_est) in edge_cases {
-        let out = assert_fir_gpu_cpu_parity(
-            &geom,
-            strength.preset(),
-            StabilizeSmoothing::OFF,
-            sigma_est,
-            1,
-            &edge_frames,
-            &zero_mv,
-            &high_conf,
-            &[0, 2],
-            "step_edge",
-        );
-        let edge_px = (16 * width + 16) as usize;
-        assert_eq!(
-            out[edge_px].to_bits(),
-            edge_centre[edge_px].to_bits(),
-            "10/255 1-px moving step edge must be bit-exact centre for {strength:?} sigma={sigma_est}"
-        );
-    }
-}
-
-#[test]
-fn hard_cut_and_hard_occlusion_zero_bleed() {
-    let width = 32_u32;
-    let height = 32_u32;
-    let geom = make_fir_geom(width, height, 1, 2);
-    let frame_elems = (width * height) as usize;
-    let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-
-    // Slots 0,1 = cut scene (0.90); slot 2 = centre (0.10); slots 3,4 = same scene (0.10 + 0.6/255).
-    let mut frames = Vec::with_capacity(5 * frame_elems);
-    frames.extend(vec![0.90_f32; 2 * frame_elems]);
-    frames.extend(vec![0.10_f32; frame_elems]);
-    frames.extend(vec![0.10_f32 + 0.6 / 255.0; 2 * frame_elems]);
-
-    let mut partial_cut_conf = vec![0.9_f32; (geom.neighbours * geom.conf_stride) as usize];
-    for nb_k in 0..2_usize {
-        let start = nb_k * geom.conf_stride as usize;
-        partial_cut_conf[start..start + geom.conf_stride as usize].fill(-1.0);
-    }
-    let preset = StabilizeStrength::VERY_HIGH.preset();
-    let sigma_est = 2.0 / 255.0;
-
-    let out = assert_fir_gpu_cpu_parity(
+    assert_stabilise_gpu_cpu_parity(
+        &client,
         &geom,
-        preset,
+        StabilizeStrength::HIGH.preset(),
         StabilizeSmoothing::OFF,
-        sigma_est,
         2,
-        &frames,
-        &zero_mv,
-        &partial_cut_conf,
-        &[0, 1, 3, 4],
-        "partial_hard_cut",
-    );
-    let expected_same_scene_val = 0.10_f32 + (2.0 / 3.0) * (0.6 / 255.0);
-    assert!(
-        (out[0] - expected_same_scene_val).abs() < 1e-5,
-        "cut lags must contribute zero bleed while +1/+2 blend cleanly: got {}, expected {expected_same_scene_val}",
-        out[0]
+        &mixed_ring,
+        &mv,
+        &mixed_conf,
+        &slots,
+        1e-5,
     );
 
-    // All 4 lags carrying conf == -1.0 -> bit-exact centre.
-    let all_cut_conf = vec![-1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let all_cut_out = assert_fir_gpu_cpu_parity(
+    let mixed_gpu = run_stabilise_gpu(
+        &client,
         &geom,
-        preset,
+        StabilizeStrength::HIGH.preset(),
         StabilizeSmoothing::OFF,
-        sigma_est,
         2,
-        &frames,
-        &zero_mv,
-        &all_cut_conf,
-        &[0, 1, 3, 4],
-        "all_hard_cut",
+        &mixed_ring,
+        &mv,
+        &mixed_conf,
+        &slots,
     );
-    for (idx, &val) in all_cut_out.iter().enumerate() {
-        assert_eq!(
-            val.to_bits(),
-            0.10_f32.to_bits(),
-            "all-cut output must be bit-exact centre at pixel {idx}"
-        );
-    }
+    assert!(
+        mixed_gpu.block_weights[0..conf_stride]
+            .iter()
+            .all(|&weight| weight == 0.0),
+        "cut neighbour 0 must receive exact zero weight"
+    );
+    assert!(
+        mixed_gpu.block_weights[3 * conf_stride..4 * conf_stride]
+            .iter()
+            .all(|&weight| weight == 0.0),
+        "hard-occluded neighbour 3 must receive exact zero weight"
+    );
+    assert!(
+        mixed_gpu.block_weights[conf_stride..2 * conf_stride]
+            .iter()
+            .all(|&weight| weight > 0.0),
+        "valid neighbour 1 must still receive positive weight"
+    );
 }
 
 #[test]
-fn nan_confidence_and_oob_warp_zero_weight() {
-    let width = 32_u32;
-    let height = 32_u32;
-    let geom = make_fir_geom(width, height, 1, 1);
-    let frame_elems = (width * height) as usize;
-    let preset = StabilizeStrength::VERY_HIGH.preset();
-    let sigma_est = 2.0 / 255.0;
+fn valid_negative_confidence_uses_full_photometric_weight_without_damping() {
+    let client = test_gpu_client();
+    let geom = make_geom(24, 24, 1, 1);
+    let preset = StabilizeStrength::MEDIUM.preset();
+    let ring = build_constant_ring(24, 24, 1, &[0.50 + 0.5 / 255.0, 0.50, 0.50 + 0.5 / 255.0]);
+    let mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    let slots = [0_u32, 2];
 
-    let mut frames = Vec::with_capacity(3 * frame_elems);
-    frames.extend(vec![0.40_f32 + 0.5 / 255.0; frame_elems]);
-    frames.extend(vec![0.40_f32; frame_elems]);
-    frames.extend(vec![0.40_f32 + 0.5 / 255.0; frame_elems]);
+    let conf_levels = [-0.99_f32, -0.98, -0.50, 0.0, 1.0];
+    let mut weights_at = Vec::with_capacity(conf_levels.len());
 
-    // NaN confidence under smooth MV (span <= 0.5) and snapped MV (span > 0.5).
-    let smooth_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let mut snapped_mv = smooth_mv.clone();
-    for nb_k in 0..geom.neighbours as usize {
-        for by in 0..geom.blocks_y {
-            for bx in (geom.blocks_x / 2)..geom.blocks_x {
-                let idx = (by * geom.blocks_x + bx) as usize;
-                snapped_mv[nb_k * geom.mv_stride as usize + idx * 2] = 2.0;
-            }
-        }
-    }
-    let nan_conf = vec![f32::NAN; (geom.neighbours * geom.conf_stride) as usize];
-
-    for (label, mv) in [("nan_smooth", &smooth_mv), ("nan_snapped", &snapped_mv)] {
-        let out = assert_fir_gpu_cpu_parity(
+    for &conf_val in &conf_levels {
+        let conf = vec![conf_val; (geom.neighbours * geom.conf_stride) as usize];
+        assert_stabilise_gpu_cpu_parity(
+            &client,
             &geom,
             preset,
             StabilizeSmoothing::OFF,
-            sigma_est,
             1,
-            &frames,
-            mv,
-            &nan_conf,
-            &[0, 2],
-            label,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+            1e-5,
         );
-        assert!(
-            out.iter().all(|val| val.is_finite()),
-            "{label} must produce finite output"
+
+        let gpu = run_stabilise_gpu(
+            &client,
+            &geom,
+            preset,
+            StabilizeSmoothing::OFF,
+            1,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
         );
-        assert!(
-            out.iter().all(|&val| val.to_bits() == 0.40_f32.to_bits()),
-            "{label} must give exact 0.0 weight"
-        );
+        weights_at.push(gpu.block_weights[0]);
     }
 
-    // OOB warps (sx < -0.5 and sx > width - 0.5) -> zero weight even with conf = 1.0.
-    let mut oob_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let blocks = (geom.blocks_x * geom.blocks_y) as usize;
-    for block_idx in 0..blocks {
-        oob_mv[block_idx * 2] = -64.0;
-        oob_mv[geom.mv_stride as usize + block_idx * 2] = 64.0;
-    }
-    let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let oob_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        1,
-        &frames,
-        &oob_mv,
-        &high_conf,
-        &[0, 2],
-        "oob_warp",
-    );
+    assert_eq!(weights_at[0], 0.0, "conf == -0.99 must be exact 0.0");
     assert!(
-        oob_out.iter().all(|&val| val.to_bits() == 0.40_f32.to_bits()),
-        "OOB warps must have exact 0.0 weight everywhere"
+        weights_at[1] > 0.1,
+        "conf = -0.98 must receive full photometric weight without w_conf damping: got {}",
+        weights_at[1]
     );
+    for (idx, &weight) in weights_at.iter().enumerate().skip(1) {
+        assert_eq!(
+            weight.to_bits(),
+            weights_at[4].to_bits(),
+            "conf={} must match conf=1.0 bit-identically: got {} vs {}",
+            conf_levels[idx],
+            weight,
+            weights_at[4]
+        );
+    }
 }
 
 #[test]
-fn coarse_5x5_grain_averaging_and_no_variance_clamp_pinch() {
-    let width = 32_u32;
-    let height = 32_u32;
-    let geom = make_fir_geom(width, height, 1, 2);
+fn oob_nan_and_infinite_seed_mvs_produce_exact_zero_weight() {
+    let client = test_gpu_client();
+    let width = 24_u32;
+    let height = 24_u32;
+    let geom = make_geom(width, height, 1, 2);
     let frame_elems = (width * height) as usize;
+    let ring = build_constant_ring(width, height, 1, &[0.90, 0.10, 0.45, 0.85, 0.15]);
+    let conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let slots = [0_u32, 1, 3, 4];
 
-    // 4x4 coarse grain blobs (±1.2/255) on a flat base; centre slot 2 has +1.2c in blob (12..16, 12..16)
-    // while neighbours alternate -1.2c, so 5-frame mean is strictly below centre with no 3x3 clamp pinch.
-    let base = 0.50_f32;
-    let amp = 1.2 / 255.0;
-    let mut frames = vec![base; 5 * frame_elems];
-    let slot_signs = [-1.0_f32, -1.0, 1.0, -1.0, -1.0];
-    for (slot, &sign) in slot_signs.iter().enumerate() {
-        let start = slot * frame_elems;
-        for row in 0..height {
-            for col in 0..width {
-                let blob_sign = if ((row / 4) + (col / 4)) % 2 == 0 {
-                    sign
-                } else {
-                    -sign
-                };
-                frames[start + (row * width + col) as usize] = base + blob_sign * amp;
-            }
-        }
-    }
-
-    let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::VERY_HIGH.preset();
-    let sigma_est = 2.0 / 255.0;
-
-    let out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        2,
-        &frames,
-        &zero_mv,
-        &high_conf,
-        &[0, 1, 3, 4],
-        "coarse_5x5_grain",
-    );
-
-    // Inside a 4x4 blob (px=14, py=14), a 3x3 variance clamp around centre (+1.2c, sigma=0) would
-    // pinch; FIR without variance clamp moves cleanly all the way to the 5-frame MVUE (80% toward -1.2c).
-    let blob_center = (14 * width + 14) as usize;
-    let centre_val = frames[2 * frame_elems + blob_center];
-    let expected_mvue = centre_val + 0.80 * ((base - amp) - centre_val);
-    assert!(
-        (out[blob_center] - expected_mvue).abs() < 1e-4,
-        "coarse 4x4 blob interior should reach clean 5-frame mean without variance-clamp pinch: got {}, expected {expected_mvue}",
-        out[blob_center]
-    );
-}
-
-#[test]
-fn detail_cap_invariant_across_radius_r1_to_r8_and_half_pixel_pan() {
-    let width = 32_u32;
-    let height = 32_u32;
-    let frame_elems = (width * height) as usize;
-    let center_px = (16 * width + 16) as usize;
-
-    // Horizontal stripe texture (sigma_max >= 9.5/255) constant along x, all neighbours at f_frac = 0.5.
-    for (strength, expected_cap) in [
-        (StabilizeStrength::MEDIUM, 0.48_f32),
-        (StabilizeStrength::HIGH, 0.64_f32),
-        (StabilizeStrength::VERY_HIGH, 0.76_f32),
-    ] {
-        let preset = strength.preset();
-        let sigma_est = 2.0 / 255.0;
-        for radius in [2_u32, 8_u32] {
-            let geom = make_fir_geom(width, height, 1, radius);
-            let ring_frames = geom.ring_frames as usize;
-            let centre_slot = radius;
-            let mut frames = vec![0.0_f32; ring_frames * frame_elems];
-            for slot in 0..ring_frames {
-                let offset = if slot as u32 == centre_slot {
-                    0.0
-                } else {
-                    -0.5 / 255.0
-                };
-
-                for row in 0..height {
-                    let stripe = if row % 2 == 0 { 0.40 } else { 0.60 };
-                    for col in 0..width {
-                        frames[slot * frame_elems + (row * width + col) as usize] = stripe + offset;
-                    }
-                }
-            }
-
-            let mut frac_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-            let blocks = (geom.blocks_x * geom.blocks_y) as usize;
-            for nb_k in 0..geom.neighbours as usize {
-                for block_idx in 0..blocks {
-                    frac_mv[nb_k * geom.mv_stride as usize + block_idx * 2] = 0.5;
-                }
-            }
-            let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-            let slots: Vec<u32> = (0..geom.ring_frames).filter(|&s| s != centre_slot).collect();
-
-            let out = assert_fir_gpu_cpu_parity(
-                &geom,
-                preset,
-                StabilizeSmoothing::OFF,
-                sigma_est,
-                centre_slot,
-                &frames,
-                &frac_mv,
-                &high_conf,
-                &slots,
-                "detail_cap_r_invariance",
-            );
-            let centre_val = frames[centre_slot as usize * frame_elems + center_px];
-            let blend = (out[center_px] - centre_val) / (-0.5 / 255.0);
-            assert!(
-                blend <= expected_cap + 1e-4,
-                "{strength:?} R={radius} achieved blend {blend} exceeded detail_cap {expected_cap}"
-            );
-        }
-    }
-
-    // Half-pixel pan (R=2): lags ±1 at f_frac=0.5 (offset -0.4c), lags ±2 at f_frac=0.0 (offset +0.4c).
-    // Exact integer lags ±2 keep w_detail=1.0 and must dominate nb_mean (> centre).
-    let geom = make_fir_geom(width, height, 1, 2);
-    let mut frames = vec![0.0_f32; 5 * frame_elems];
-    let slot_offsets = [0.4 / 255.0, -0.4 / 255.0, 0.0, -0.4 / 255.0, 0.4 / 255.0];
-    for (slot, &offset) in slot_offsets.iter().enumerate() {
-        for row in 0..height {
-            let stripe = if row % 2 == 0 { 0.40 } else { 0.60 };
-            for col in 0..width {
-                frames[slot * frame_elems + (row * width + col) as usize] = stripe + offset;
-            }
-        }
-    }
-    let mut pan_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    let bad_mvs = [
+        ((width * 2) as f32, 0.0_f32),
+        (f32::NAN, 0.0_f32),
+        (f32::INFINITY, -0.5_f32),
+        (0.0_f32, f32::NEG_INFINITY),
+    ];
     let blocks = (geom.blocks_x * geom.blocks_y) as usize;
-    let lag_mvs = [-1.0_f32, -0.5, 0.5, 1.0];
-    for (nb_k, &mv_x) in lag_mvs.iter().enumerate() {
+    let mut mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    for (nb_k, &(bad_x, bad_y)) in bad_mvs.iter().enumerate() {
+        let base = nb_k * geom.mv_stride as usize;
         for block_idx in 0..blocks {
-            pan_mv[nb_k * geom.mv_stride as usize + block_idx * 2] = mv_x;
+            mv[base + block_idx * 2] = bad_x;
+            mv[base + block_idx * 2 + 1] = bad_y;
         }
     }
-    let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let sigma_est = 2.0 / 255.0;
-    let centre_val = frames[2 * frame_elems + center_px];
 
-    for (strength, min_shift_codes) in [
-        (StabilizeStrength::MEDIUM, 0.05_f32),
-        (StabilizeStrength::HIGH, 0.03_f32),
-    ] {
-        let pan_out = assert_fir_gpu_cpu_parity(
+    let gpu = run_stabilise_gpu(
+        &client,
+        &geom,
+        StabilizeStrength::VERY_HIGH.preset(),
+        StabilizeSmoothing::VERY_HIGH,
+        2,
+        &ring,
+        &mv,
+        &conf,
+        &slots,
+    );
+
+    let centre = &ring[2 * frame_elems..3 * frame_elems];
+    assert!(
+        gpu.block_weights.iter().all(|&weight| weight == 0.0),
+        "OOB/NaN/Inf seed MVs must produce exact zero block_weights"
+    );
+    assert_eq!(
+        gpu.output, centre,
+        "OOB/NaN/Inf seed MVs must passthrough centre bit-identically"
+    );
+}
+
+#[test]
+fn mdegrain_quadratic_curve_and_max_blend_cap_match_exact_formula() {
+    let client = test_gpu_client();
+    let preset = StabilizeStrength::MEDIUM.preset();
+    let th_mad = preset.th_mad;
+    let th_sq = th_mad * th_mad;
+
+    // Controlled per-neighbour L1 MAD curve across R=2 (base 0.0 avoids f32 rounding at delta == th_mad).
+    let geom_r2 = make_geom(24, 24, 1, 2);
+    let deltas = [0.0_f32, 0.5 * th_mad, 0.9 * th_mad, 1.0 * th_mad];
+    let ring_r2 = build_constant_ring(24, 24, 1, &[deltas[0], deltas[1], 0.0, deltas[2], deltas[3]]);
+    let mv_r2 = vec![0.0_f32; (geom_r2.neighbours * geom_r2.mv_stride) as usize];
+    let conf_r2 = vec![1.0_f32; (geom_r2.neighbours * geom_r2.conf_stride) as usize];
+    let slots_r2 = [0_u32, 1, 3, 4];
+
+    assert_stabilise_gpu_cpu_parity(
+        &client,
+        &geom_r2,
+        preset,
+        StabilizeSmoothing::OFF,
+        2,
+        &ring_r2,
+        &mv_r2,
+        &conf_r2,
+        &slots_r2,
+        1e-5,
+    );
+
+    let gpu_r2 = run_stabilise_gpu(
+        &client,
+        &geom_r2,
+        preset,
+        StabilizeSmoothing::OFF,
+        2,
+        &ring_r2,
+        &mv_r2,
+        &conf_r2,
+        &slots_r2,
+    );
+
+    let raw_expected: Vec<f32> = deltas
+        .iter()
+        .map(|&mad| {
+            let mad_sq = mad * mad;
+            if mad < th_mad {
+                (th_sq - mad_sq) / (th_sq + mad_sq)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let total_raw: f32 = raw_expected.iter().sum();
+    let cap = preset.max_blend / (1.0 - preset.max_blend);
+    let scale = if total_raw > cap { cap / total_raw } else { 1.0 };
+    let norm = scale / (1.0 + total_raw * scale);
+
+    for (nb_k, &raw_w) in raw_expected.iter().enumerate() {
+        let actual = gpu_r2.block_weights[nb_k * geom_r2.conf_stride as usize];
+        let expected = raw_w * norm;
+        assert!(
+            (actual - expected).abs() < 1e-5,
+            "R=2 neighbour {nb_k} weight mismatch: actual={actual} vs expected={expected}"
+        );
+    }
+
+    assert_eq!(
+        gpu_r2.block_weights[3 * geom_r2.conf_stride as usize],
+        0.0,
+        "mad == th_mad must yield exact 0.0 weight"
+    );
+
+    // Above threshold (1.2 * th_mad) must also yield exact 0.0 weight.
+    let over_ring = build_constant_ring(24, 24, 1, &[0.50 + 1.2 * th_mad, 0.50, 0.50 + 1.2 * th_mad]);
+    let geom_r1 = make_geom(24, 24, 1, 1);
+    let over_gpu = run_stabilise_gpu(
+        &client,
+        &geom_r1,
+        preset,
+        StabilizeSmoothing::OFF,
+        1,
+        &over_ring,
+        &vec![0.0_f32; (geom_r1.neighbours * geom_r1.mv_stride) as usize],
+        &vec![1.0_f32; (geom_r1.neighbours * geom_r1.conf_stride) as usize],
+        &[0, 2],
+    );
+    assert!(
+        over_gpu.block_weights.iter().all(|&weight| weight == 0.0),
+        "mad > th_mad (1.2 * th_mad) must yield exact 0.0 weight"
+    );
+
+    // Cap enforcement on both R=2 (total_n = 4.0 > cap) and R=8 (total_n = 16.0 > cap).
+    for radius in [2_u32, 8] {
+        let geom = make_geom(24, 24, 1, radius);
+        let flat_ring = build_constant_ring(24, 24, 1, &vec![0.50_f32; geom.ring_frames as usize]);
+        let mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+        let conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+        let slots: Vec<u32> = (0..geom.ring_frames).filter(|&slot| slot != radius).collect();
+
+        let gpu = run_stabilise_gpu(
+            &client,
+            &geom,
+            preset,
+            StabilizeSmoothing::OFF,
+            radius,
+            &flat_ring,
+            &mv,
+            &conf,
+            &slots,
+        );
+        let weight_sum: f32 = (0..geom.neighbours as usize)
+            .map(|nb_k| gpu.block_weights[nb_k * geom.conf_stride as usize])
+            .sum();
+        assert!(
+            (weight_sum - preset.max_blend).abs() < 1e-5,
+            "R={radius} capped weight sum must equal max_blend ({}): got {weight_sum}",
+            preset.max_blend
+        );
+    }
+}
+
+#[test]
+fn partial_block_hair_rejected_at_medium_and_high_and_wake_rejected_at_max_smoothing() {
+    let client = test_gpu_client();
+    let width = 32_u32;
+    let height = 32_u32;
+    let geom = make_geom(width, height, 1, 1);
+    let frame_elems = (width * height) as usize;
+    let mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    let slots = [0_u32, 2];
+
+    // 1-px moving hair (+86/255) spanning `py in 10..18` at `px = 13` covers >= 4 pixels in each
+    // of the four interior 64-pixel blocks overlapping `(13, 13)`:
+    // L1 MAD >= 4 * 86 / (64 * 255) = 5.375/255, exceeding MEDIUM (3.125/255) and HIGH (4.61/255).
+    let centre = vec![0.30_f32; frame_elems];
+    let mut hair_nb = vec![0.30_f32; frame_elems];
+    for py in 10..18_u32 {
+        hair_nb[(py * width + 13) as usize] = 0.30 + 86.0 / 255.0;
+    }
+
+    let mut hair_ring = Vec::with_capacity(3 * frame_elems);
+    hair_ring.extend_from_slice(&hair_nb);
+    hair_ring.extend_from_slice(&centre);
+    hair_ring.extend_from_slice(&hair_nb);
+
+    let hair_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let hair_probe = (13 * width + 13) as usize;
+
+    for strength in [StabilizeStrength::MEDIUM, StabilizeStrength::HIGH] {
+        let hair_gpu = run_stabilise_gpu(
+            &client,
             &geom,
             strength.preset(),
             StabilizeSmoothing::OFF,
-            sigma_est,
-            2,
-            &frames,
-            &pan_mv,
-            &high_conf,
-            &[0, 1, 3, 4],
-            "half_pixel_pan",
+            1,
+            &hair_ring,
+            &mv,
+            &hair_conf,
+            &slots,
         );
-        assert!(
-            pan_out[center_px] > centre_val + min_shift_codes / 255.0,
-            "{strength:?}: integer lags ±2 (w_detail=1.0) must dominate nb_mean over fractional lags ±1: out={}, centre={centre_val}",
-            pan_out[center_px]
+
+        for &(bx, by) in &[(2_u32, 2_u32), (2, 3), (3, 2), (3, 3)] {
+            let block_idx = (by * geom.blocks_x + bx) as usize;
+            for nb_k in 0..geom.neighbours as usize {
+                assert_eq!(
+                    hair_gpu.block_weights[nb_k * geom.conf_stride as usize + block_idx],
+                    0.0,
+                    "{strength:?}: 4-px hair covering block ({bx},{by}) nb={nb_k} must have exact zero weight"
+                );
+            }
+        }
+
+        assert_eq!(
+            hair_gpu.output[hair_probe].to_bits(),
+            centre[hair_probe].to_bits(),
+            "{strength:?}: 4-px hair pixel must passthrough centre bit-identically"
         );
     }
-}
 
-#[test]
-fn c0_fade_compensation_symmetric_zero_lag_and_flash_rejection() {
-    let width = 32_u32;
-    let height = 32_u32;
-    let geom = make_fir_geom(width, height, 1, 2);
-    let frame_elems = (width * height) as usize;
-    let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::HIGH.preset();
-    let sigma_est = 2.0 / 255.0;
-
-    // Symmetric 2.5/255 per-frame linear fade: ±1 = ∓2.5c, ±2 = ∓5.0c -> residual lag < 1e-4,
-    // and adding symmetric grain noise confirms stabilisation remains active (total_blend > 0.4).
-    let base = 0.45_f32;
-    let step = 2.5 / 255.0;
-    let mut fade_frames = Vec::with_capacity(5 * frame_elems);
-    for lag in [-2_i32, -1, 0, 1, 2] {
-        fade_frames.extend(vec![base + lag as f32 * step; frame_elems]);
-    }
-    let sym_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        2,
-        &fade_frames,
-        &zero_mv,
-        &high_conf,
-        &[0, 1, 3, 4],
-        "symmetric_linear_fade",
-    );
-    assert!(
-        (sym_out[0] - base).abs() < 1e-4,
-        "symmetric linear fade must cancel residual lag to ~0, got {}",
-        (sym_out[0] - base).abs()
-    );
-
-    // Verify active blending during the fade by perturbing a single pixel in centre by +0.5/255.
-    let probe_px = (16 * width + 16) as usize;
-    let mut probe_frames = fade_frames.clone();
-    probe_frames[2 * frame_elems + probe_px] = base + 0.5 / 255.0;
-    let probe_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        2,
-        &probe_frames,
-        &zero_mv,
-        &high_conf,
-        &[0, 1, 3, 4],
-        "symmetric_fade_active_blend",
-    );
-    let achieved_blend = ((base + 0.5 / 255.0) - probe_out[probe_px]) / (0.5 / 255.0);
-    assert!(
-        achieved_blend > 0.4,
-        "blending must stay active during 2.5c/frame fade, got total_blend={achieved_blend}"
-    );
-
-    // Asymmetric single-sided fade (lags +1, +2 only) stays bounded <= max_blend * 1.75 / 255.0.
-    let asym_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        2,
-        &fade_frames,
-        &zero_mv,
-        &high_conf,
-        &[u32::MAX, u32::MAX, 3, 4],
-        "asymmetric_fade",
-    );
-    let asym_lag = (asym_out[0] - base).abs();
-    let max_asym_lag = preset.max_blend * (1.75 / 255.0) + 1e-4;
-    assert!(
-        asym_lag <= max_asym_lag,
-        "asymmetric fade lag {asym_lag} exceeded bound {max_asym_lag}"
-    );
-
-    // 1.5/255 (<= FADE_DEADZONE) tile grain swimming -> fade_shift == 0.0 (exact zero-shift pull).
-    let mut swim_frames = Vec::with_capacity(5 * frame_elems);
-    swim_frames.extend(vec![base - 1.5 / 255.0; 2 * frame_elems]);
-    swim_frames.extend(vec![base; frame_elems]);
-    swim_frames.extend(vec![base - 1.5 / 255.0; 2 * frame_elems]);
-    let swim_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        2,
-        &swim_frames,
-        &zero_mv,
-        &high_conf,
-        &[0, 1, 3, 4],
-        "deadzone_swim",
-    );
-    let expected_blend = (4.0_f32 / 5.0_f32).min(preset.max_blend);
-    let expected_swim = base - expected_blend * (1.5 / 255.0);
-    assert!(
-        (swim_out[0] - expected_swim).abs() < 1e-5,
-        "1.5c swimming below FADE_DEADZONE should have fade_shift=0: got {}, expected {expected_swim}",
-        swim_out[0]
-    );
-
-    // >= 9.0/255 exposure flash -> exact w_fade == 0.0 (bit-exact centre).
-    let mut flash_frames = Vec::with_capacity(5 * frame_elems);
-    flash_frames.extend(vec![base + 10.0 / 255.0; 2 * frame_elems]);
-    flash_frames.extend(vec![base; frame_elems]);
-    flash_frames.extend(vec![base + 10.0 / 255.0; 2 * frame_elems]);
-    let flash_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        2,
-        &flash_frames,
-        &zero_mv,
-        &high_conf,
-        &[0, 1, 3, 4],
-        "exposure_flash",
-    );
-    assert!(
-        flash_out.iter().all(|&val| val.to_bits() == base.to_bits()),
-        "exposure flash >= 9/255 must produce exact w_fade == 0.0 (bit-exact centre)"
-    );
-}
-
-#[test]
-fn chroma_two_channel_couples_d_eff_w_fade_and_sigma_max_across_lanes() {
-    let width = 32_u32;
-    let height = 32_u32;
-    let geom = make_fir_geom(width, height, 2, 1);
-    let frame_elems = (width * height * 2) as usize;
-    let zero_mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
-    let high_conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
-    let preset = StabilizeStrength::HIGH.preset();
-    let sigma_est = 2.0 / 255.0;
-    let target_px = (16 * width + 16) as usize;
-
-    // (a) Lane 0 (Cb) flat & matching (-0.5c in nb); Lane 1 (Cr) has a 20/255 1-px moving dot -> Cb gated to 0.
-    let mut centre = vec![0.50_f32; frame_elems];
-    let mut nb = vec![0.50_f32; frame_elems];
-    for idx in 0..(width * height) as usize {
-        nb[idx * 2] = 0.50 - 0.5 / 255.0;
-    }
-    centre[target_px * 2 + 1] = 0.50 + 20.0 / 255.0;
-    nb[(16 * width + 18) as usize * 2 + 1] = 0.50 + 20.0 / 255.0;
-    let mut dot_frames = Vec::with_capacity(3 * frame_elems);
-    dot_frames.extend_from_slice(&nb);
-    dot_frames.extend_from_slice(&centre);
-    dot_frames.extend_from_slice(&nb);
-
-    let dot_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        1,
-        &dot_frames,
-        &zero_mv,
-        &high_conf,
-        &[0, 2],
-        "chroma_cross_lane_d_eff",
-    );
-    assert_eq!(
-        dot_out[target_px * 2].to_bits(),
-        0.50_f32.to_bits(),
-        "lane 1 20c moving dot must couple d_eff and gate lane 0 to bit-exact centre"
-    );
-
-    // (b) Lane 0 (Cb) flat & matching (-0.5c in nb); Lane 1 (Cr) has a 10/255 tile flash -> Cb gated to 0.
-    let flash_centre = vec![0.50_f32; frame_elems];
-    let mut flash_nb = vec![0.50_f32; frame_elems];
-    for idx in 0..(width * height) as usize {
-        flash_nb[idx * 2] = 0.50 - 0.5 / 255.0;
-        flash_nb[idx * 2 + 1] = 0.50 + 10.0 / 255.0;
-    }
-    let mut flash_frames = Vec::with_capacity(3 * frame_elems);
-    flash_frames.extend_from_slice(&flash_nb);
-    flash_frames.extend_from_slice(&flash_centre);
-    flash_frames.extend_from_slice(&flash_nb);
-
-    let flash_out = assert_fir_gpu_cpu_parity(
-        &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
-        1,
-        &flash_frames,
-        &zero_mv,
-        &high_conf,
-        &[0, 2],
-        "chroma_cross_lane_w_fade",
-    );
-    assert_eq!(
-        flash_out[target_px * 2].to_bits(),
-        0.50_f32.to_bits(),
-        "lane 1 10c flash must couple w_fade and gate lane 0 to bit-exact centre"
-    );
-
-    // (c) Lane 0 (Cb) flat & matching (-0.5c in nb); Lane 1 (Cr) has high-contrast stripe texture (sigma >= 9.5c)
-    // under FB drift (conf = 0.0 <= conf_floor) -> sigma_max disables flat_w rescue for BOTH lanes!
-    let mut tex_centre = vec![0.50_f32; frame_elems];
-    let mut tex_nb = vec![0.50_f32; frame_elems];
-    for row in 0..height {
-        let cr_stripe = if row % 2 == 0 { 0.40 } else { 0.60 };
-        for col in 0..width {
-            let idx = (row * width + col) as usize;
-            tex_centre[idx * 2 + 1] = cr_stripe;
-            tex_nb[idx * 2] = 0.50 - 0.5 / 255.0;
-            tex_nb[idx * 2 + 1] = cr_stripe;
+    // 2-px wide +110/255 wake intrusion spanning `py in 10..18` at `conf=-0.60` covers >= 8 pixels
+    // in each of the four interior 64-pixel blocks overlapping `(13, 13)`:
+    // L1 MAD >= 8 * 110 / (64 * 255) = 13.75/255 > 11.8125/255 (VERY_HIGH + smoothing=10).
+    let mut wake_nb = vec![0.30_f32; frame_elems];
+    for py in 10..18_u32 {
+        for px in 12..14_u32 {
+            wake_nb[(py * width + px) as usize] = 0.30 + 110.0 / 255.0;
         }
     }
-    let mut tex_frames = Vec::with_capacity(3 * frame_elems);
-    tex_frames.extend_from_slice(&tex_nb);
-    tex_frames.extend_from_slice(&tex_centre);
-    tex_frames.extend_from_slice(&tex_nb);
-    let drift_conf = vec![0.0_f32; (geom.neighbours * geom.conf_stride) as usize];
 
-    let tex_out = assert_fir_gpu_cpu_parity(
+    let mut wake_ring = Vec::with_capacity(3 * frame_elems);
+    wake_ring.extend_from_slice(&wake_nb);
+    wake_ring.extend_from_slice(&centre);
+    wake_ring.extend_from_slice(&wake_nb);
+
+    let wake_conf = vec![-0.60_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let wake_gpu = run_stabilise_gpu(
+        &client,
         &geom,
-        preset,
-        StabilizeSmoothing::OFF,
-        sigma_est,
+        StabilizeStrength::VERY_HIGH.preset(),
+        StabilizeSmoothing::VERY_HIGH,
         1,
-        &tex_frames,
-        &zero_mv,
-        &drift_conf,
-        &[0, 2],
-        "chroma_cross_lane_sigma_max",
+        &wake_ring,
+        &mv,
+        &wake_conf,
+        &slots,
     );
+
+    for &(bx, by) in &[(2_u32, 2_u32), (2, 3), (3, 2), (3, 3)] {
+        let block_idx = (by * geom.blocks_x + bx) as usize;
+        for nb_k in 0..geom.neighbours as usize {
+            assert_eq!(
+                wake_gpu.block_weights[nb_k * geom.conf_stride as usize + block_idx],
+                0.0,
+                "8-px wake intrusion covering block ({bx},{by}) nb={nb_k} must have exact zero weight"
+            );
+        }
+    }
+
     assert_eq!(
-        tex_out[target_px * 2].to_bits(),
-        0.50_f32.to_bits(),
-        "lane 1 fine texture must couple sigma_max and disable flat_w rescue for lane 0 under FB drift"
+        wake_gpu.output[hair_probe].to_bits(),
+        centre[hair_probe].to_bits(),
+        "8-px wake intrusion pixel must passthrough centre bit-identically at VERY_HIGH + smoothing=10"
     );
+}
+
+#[test]
+fn symmetric_linear_fade_cancels_lag_and_coarse_4x4_grain_averages_without_pinch() {
+    let client = test_gpu_client();
+    let width = 32_u32;
+    let height = 32_u32;
+    let geom = make_geom(width, height, 1, 2);
+    let frame_elems = (width * height) as usize;
+    let mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    let conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let slots = [0_u32, 1, 3, 4];
+
+    // Symmetric linear fade (+/-2.5/255 per frame) cancels lag while actively blending lags +/-1
+    // (2.5/255 < th_mad at HIGH = 4.61/255) and rejecting lags +/-2 (5.0/255 > th_mad).
+    let step = 2.5 / 255.0;
+    let fade_ring = build_constant_ring(
+        width,
+        height,
+        1,
+        &[
+            0.50 - 2.0 * step,
+            0.50 - step,
+            0.50,
+            0.50 + step,
+            0.50 + 2.0 * step,
+        ],
+    );
+
+    let fade_gpu = run_stabilise_gpu(
+        &client,
+        &geom,
+        StabilizeStrength::HIGH.preset(),
+        StabilizeSmoothing::OFF,
+        2,
+        &fade_ring,
+        &mv,
+        &conf,
+        &slots,
+    );
+    let conf_stride = geom.conf_stride as usize;
+    assert!(
+        fade_gpu.block_weights[0..conf_stride]
+            .iter()
+            .all(|&weight| weight == 0.0)
+            && fade_gpu.block_weights[3 * conf_stride..4 * conf_stride]
+                .iter()
+                .all(|&weight| weight == 0.0),
+        "fade lags +/-2 (5.0/255 > th_mad) must receive exact zero weight"
+    );
+    assert!(
+        fade_gpu.block_weights[conf_stride..2 * conf_stride]
+            .iter()
+            .all(|&weight| weight > 0.1)
+            && fade_gpu.block_weights[2 * conf_stride..3 * conf_stride]
+                .iter()
+                .all(|&weight| weight > 0.1),
+        "fade lags +/-1 (2.5/255 < th_mad) must receive positive weight so lag cancellation is non-trivial"
+    );
+
+    let max_fade_lag = fade_gpu
+        .output
+        .iter()
+        .map(|&value| (value - 0.50).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_fade_lag < 1e-5,
+        "symmetric linear fade must cancel lag within 1e-5: got max_fade_lag={max_fade_lag}"
+    );
+
+    // Adding symmetric zero-mean noise on top of the fade must preserve zero mean lag while reducing noise variance.
+    let noise_amp = 0.8 / 255.0;
+    let mut fade_noisy_ring = fade_ring;
+    for slot in 0..5_usize {
+        let base = slot * frame_elems;
+        let polarity = if slot == 2 { 1.0_f32 } else { -1.0_f32 };
+        for py in 0..height {
+            for px in 0..width {
+                let checker = if ((px + py) & 1) == 0 { 1.0_f32 } else { -1.0_f32 };
+                fade_noisy_ring[base + (py * width + px) as usize] += polarity * checker * noise_amp;
+            }
+        }
+    }
+
+    assert_stabilise_gpu_cpu_parity(
+        &client,
+        &geom,
+        StabilizeStrength::HIGH.preset(),
+        StabilizeSmoothing::OFF,
+        2,
+        &fade_noisy_ring,
+        &mv,
+        &conf,
+        &slots,
+        1e-5,
+    );
+
+    let fade_noisy_gpu = run_stabilise_gpu(
+        &client,
+        &geom,
+        StabilizeStrength::HIGH.preset(),
+        StabilizeSmoothing::OFF,
+        2,
+        &fade_noisy_ring,
+        &mv,
+        &conf,
+        &slots,
+    );
+    let out_mean = fade_noisy_gpu
+        .output
+        .iter()
+        .map(|&val| f64::from(val))
+        .sum::<f64>()
+        / frame_elems as f64;
+    assert!(
+        (out_mean - 0.50).abs() < 1e-5,
+        "noisy symmetric fade must preserve zero mean lag: got mean={out_mean}"
+    );
+
+    let centre_noisy = &fade_noisy_ring[2 * frame_elems..3 * frame_elems];
+    let centre_var: f64 = centre_noisy
+        .iter()
+        .map(|&val| {
+            let diff = f64::from(val) - 0.50;
+            diff * diff
+        })
+        .sum::<f64>()
+        / frame_elems as f64;
+    let out_var: f64 = fade_noisy_gpu
+        .output
+        .iter()
+        .map(|&val| {
+            let diff = f64::from(val) - 0.50;
+            diff * diff
+        })
+        .sum::<f64>()
+        / frame_elems as f64;
+    assert!(
+        out_var < centre_var * 0.6,
+        "symmetric fade must still attenuate zero-mean noise: out_var={out_var} vs centre_var={centre_var}"
+    );
+
+    // Coarse 4x4 grain blob (+1.5/255 on centre, -1.5/255 on neighbours) averages cleanly without pinch.
+    let grain = 1.5 / 255.0;
+    let mut grain_ring = vec![0.50_f32; 5 * frame_elems];
+    for slot in 0..5_usize {
+        let offset = if slot == 2 { grain } else { -grain };
+        let base = slot * frame_elems;
+        for py in 12..16_u32 {
+            for px in 12..16_u32 {
+                grain_ring[base + (py * width + px) as usize] = 0.50 + offset;
+            }
+        }
+    }
+
+    assert_stabilise_gpu_cpu_parity(
+        &client,
+        &geom,
+        StabilizeStrength::HIGH.preset(),
+        StabilizeSmoothing::OFF,
+        2,
+        &grain_ring,
+        &mv,
+        &conf,
+        &slots,
+        1e-5,
+    );
+
+    let grain_gpu = run_stabilise_gpu(
+        &client,
+        &geom,
+        StabilizeStrength::HIGH.preset(),
+        StabilizeSmoothing::OFF,
+        2,
+        &grain_ring,
+        &mv,
+        &conf,
+        &slots,
+    );
+
+    let probe = (13 * width + 13) as usize;
+    let centre_val = 0.50 + grain;
+    let five_frame_mean = 0.50 - 0.6 * grain;
+    assert!(
+        grain_gpu.output[probe] < 0.50 && (grain_gpu.output[probe] - five_frame_mean).abs() < 0.5 * grain,
+        "coarse 4x4 grain blob must average toward 5-frame mean ({five_frame_mean}) without pinch: got {} (centre={centre_val})",
+        grain_gpu.output[probe]
+    );
+}
+
+#[test]
+fn chroma_two_channel_couples_mad_across_cb_and_cr() {
+    let client = test_gpu_client();
+    let width = 24_u32;
+    let height = 24_u32;
+    let geom = make_geom(width, height, 2, 1);
+    let frame_elems = (width * height * 2) as usize;
+    let mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+    let conf = vec![1.0_f32; (geom.neighbours * geom.conf_stride) as usize];
+    let slots = [0_u32, 2];
+
+    for mismatch_lane in [1_usize, 0] {
+        let centre = vec![0.50_f32; frame_elems];
+        let mut nb = vec![0.50_f32; frame_elems];
+        for pixel in 0..(width * height) as usize {
+            nb[pixel * 2 + mismatch_lane] = 0.50 + 25.0 / 255.0;
+        }
+
+        let mut ring = Vec::with_capacity(3 * frame_elems);
+        ring.extend_from_slice(&nb);
+        ring.extend_from_slice(&centre);
+        ring.extend_from_slice(&nb);
+
+        assert_stabilise_gpu_cpu_parity(
+            &client,
+            &geom,
+            StabilizeStrength::VERY_HIGH.preset(),
+            StabilizeSmoothing::VERY_HIGH,
+            1,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+            1e-5,
+        );
+
+        let gpu = run_stabilise_gpu(
+            &client,
+            &geom,
+            StabilizeStrength::VERY_HIGH.preset(),
+            StabilizeSmoothing::VERY_HIGH,
+            1,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+        );
+
+        assert!(
+            gpu.block_weights.iter().all(|&weight| weight == 0.0),
+            "single-lane chroma mismatch on lane {mismatch_lane} must reject via fmax(mad_cb, mad_cr)"
+        );
+        assert_eq!(
+            gpu.output, centre,
+            "single-lane chroma mismatch on lane {mismatch_lane} must keep both lanes bit-exact to centre"
+        );
+    }
 }

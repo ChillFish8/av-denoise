@@ -6,6 +6,7 @@ use super::hash_u32;
 #[cfg(target_arch = "spirv")]
 use super::pm_patch::{
     RefPatchChroma,
+    effective_smooth_weight,
     eval_patch_data_cost_global,
     load_ref_patch_global_luma,
     load_ref_patch_global_with_chroma,
@@ -30,6 +31,7 @@ pub struct PmStepPush {
     pub weight_smooth: f32,
     pub smooth_cap: f32,
     pub weight_chroma: f32,
+    pub weight_smooth_flat: f32,
 }
 
 /// Computes the median of 4 floats (average of the two middle values).
@@ -111,15 +113,6 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
     let mut best_vx = self_vx;
     let mut best_vy = self_vy;
     let mut best_data_cost = self_data_cost;
-    let mut best_cost = self_data_cost
-        + smooth_penalty(
-            self_vx,
-            self_vy,
-            med_x,
-            med_y,
-            push.weight_smooth,
-            push.smooth_cap,
-        );
 
     let n0_x = to_i32_fast(fround(f_n0_x));
     let n0_y = to_i32_fast(fround(f_n0_y));
@@ -187,6 +180,16 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
         )
     };
 
+    let eff_weight_smooth = effective_smooth_weight::<HAS_CHROMA>(
+        &ref_luma,
+        &ref_chroma,
+        self_data_cost,
+        push.weight_smooth,
+        push.weight_smooth_flat,
+    );
+    let mut best_cost =
+        self_data_cost + smooth_penalty(self_vx, self_vy, med_x, med_y, eff_weight_smooth, push.smooth_cap);
+
     let mut step = 0_u32;
     while step < 5 {
         let (cand_x, cand_y, should_eval) = match step {
@@ -233,7 +236,7 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
                 push.weight_chroma,
             );
             let total_cost =
-                data_cost + smooth_penalty(cand_x, cand_y, med_x, med_y, push.weight_smooth, push.smooth_cap);
+                data_cost + smooth_penalty(cand_x, cand_y, med_x, med_y, eff_weight_smooth, push.smooth_cap);
             if total_cost < best_cost {
                 best_cost = total_cost;
                 best_data_cost = data_cost;
@@ -313,15 +316,6 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
     let mut best_vx = self_vx;
     let mut best_vy = self_vy;
     let mut best_data_cost = self_data_cost;
-    let mut best_cost = self_data_cost
-        + smooth_penalty(
-            self_vx,
-            self_vy,
-            med_x,
-            med_y,
-            push.weight_smooth,
-            push.smooth_cap,
-        );
 
     let (ref_luma, ref_chroma) = if HAS_CHROMA {
         load_ref_patch_global_with_chroma(
@@ -355,6 +349,16 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
             RefPatchChroma::zeroed(),
         )
     };
+
+    let eff_weight_smooth = effective_smooth_weight::<HAS_CHROMA>(
+        &ref_luma,
+        &ref_chroma,
+        self_data_cost,
+        push.weight_smooth,
+        push.weight_smooth_flat,
+    );
+    let mut best_cost =
+        self_data_cost + smooth_penalty(self_vx, self_vy, med_x, med_y, eff_weight_smooth, push.smooth_cap);
 
     let n0_x = to_i32_fast(fround(f_n0_x));
     let n0_y = to_i32_fast(fround(f_n0_y));
@@ -461,7 +465,7 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
                 push.weight_chroma,
             );
             let total_cost =
-                data_cost + smooth_penalty(cand_x, cand_y, med_x, med_y, push.weight_smooth, push.smooth_cap);
+                data_cost + smooth_penalty(cand_x, cand_y, med_x, med_y, eff_weight_smooth, push.smooth_cap);
             if total_cost < best_cost {
                 best_cost = total_cost;
                 best_data_cost = data_cost;

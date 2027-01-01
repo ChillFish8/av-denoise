@@ -40,6 +40,11 @@ const CURR_TILE_SIDE: u32 = 20;
 /// Element count of the 20x20 `curr_l0` shared tile (`400` floats = `1,600 B` per block).
 const CURR_TILE_LEN: u32 = CURR_TILE_SIDE * CURR_TILE_SIDE;
 
+/// Minimum `L1` noise sigma above which `L0` noise regularization (`smooth_weight`,
+/// `anchor_weight`, `noise_margin`) engages, calibrated to `sigma_l1 = 0.18 * sigma_0`.
+#[cfg(target_arch = "spirv")]
+const L0_SIGMA_FLOOR: f32 = 0.0035;
+
 /// Push constants for `flow_pm_l0_int_refine` and its tiled and subgroup variants.
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -239,7 +244,7 @@ fn load_block_priors(
     } else {
         sample_sigma_median5(curr_sigma, 0, l1_width, l1_height, bx, by, 4)
     };
-    let excess_sigma = fmax(local_sigma - 0.0035, 0.0);
+    let excess_sigma = fmax(local_sigma - L0_SIGMA_FLOOR, 0.0);
     let smooth_weight = 0.0003 + 0.75 * excess_sigma;
     let anchor_weight = 0.0003 + 0.25 * excess_sigma;
     let noise_margin = 0.85 * excess_sigma;

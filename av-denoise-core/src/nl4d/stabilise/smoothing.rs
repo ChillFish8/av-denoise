@@ -4,24 +4,22 @@ use std::str::FromStr;
 use super::StabilizeStrength;
 use crate::error::Error;
 
-/// Smoothing level (`0..=10`) relaxing Flow-FIR detail protection toward confidence-weighted
-/// temporal averaging.
+/// Smoothing level (`0..=10`) relaxing MDegrain temporal stabilization thresholds.
 ///
-/// `0` preserves sharp Flow-FIR detail protection identically to the default. Higher values
-/// progressively trade modest sub-pixel softness for deeper residual-grain cleanup on moving
-/// textured regions while keeping cut, occlusion, flash, parallax, and moving-edge protection
-/// intact.
+/// `0` keeps the preset `th_mad` value unchanged. Higher values progressively expand `th_mad`
+/// for deeper residual-grain cleanup on moving textured regions while keeping cut, occlusion,
+/// flash, parallax, and moving-edge protection intact.
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StabilizeSmoothing(u8);
 
 impl StabilizeSmoothing {
-    /// Minimum valid smoothing level (`0`, disabled / sharp Flow-FIR).
+    /// Minimum valid smoothing level (`0`, disabled).
     pub const MIN: u8 = 0;
 
-    /// Maximum valid smoothing level (`10`, full confidence-weighted relaxation).
+    /// Maximum valid smoothing level (`10`, full threshold relaxation).
     pub const MAX: u8 = 10;
 
-    /// Disabled smoothing (`0`, default sharp Flow-FIR).
+    /// Disabled smoothing (`0`, default preset thresholds).
     pub const OFF: Self = Self(0);
 
     /// Named preset alias for level `2` (`verylow`).

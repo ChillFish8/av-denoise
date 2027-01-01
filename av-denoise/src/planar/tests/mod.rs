@@ -41,6 +41,9 @@ mod timing;
 // Gated on `vulkan` because only the Vulkan runtime opens an own device.
 #[cfg(feature = "vulkan")]
 mod tune_placement;
+// Gated on `vulkan` because the planar denoiser it builds names the `Vulkan` accelerator variant.
+#[cfg(feature = "vulkan")]
+mod wiener;
 
 use super::*;
 
@@ -79,6 +82,8 @@ mod reseed {
             chroma_sigma_scale: None,
             luma_lambda_ht_scale: None,
             chroma_lambda_ht_scale: None,
+            luma_wiener: None,
+            chroma_wiener: None,
             luma_stabilize: None,
             chroma_stabilize: None,
             luma_stabilize_smoothing: None,
