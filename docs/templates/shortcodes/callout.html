@@ -1,0 +1,87 @@
+{%- component callout(type = "note", title = "") -%}
+{%- set kind = type | default(value="note") | lower -%}
+{%- set heading = title | default(value="") -%}
+{%- if heading == "" -%}
+{%- if kind == "tip" -%}
+{%- set heading = "Tip" -%}
+{%- elif kind == "important" -%}
+{%- set heading = "Important" -%}
+{%- elif kind == "warning" -%}
+{%- set heading = "Warning" -%}
+{%- elif kind == "caution" -%}
+{%- set heading = "Caution" -%}
+{%- else -%}
+{%- set kind = "note" -%}
+{%- set heading = "Note" -%}
+{%- endif -%}
+{%- endif -%}
+<div class="avd-callout avd-callout--{{ kind }}" role="note">
+<div class="avd-callout__header">
+<span class="avd-callout__icon" aria-hidden="true">
+{%- if kind == "tip" -%}
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
+{%- elif kind == "important" -%}
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+{%- elif kind == "warning" -%}
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+{%- elif kind == "caution" -%}
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+{%- else -%}
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+{%- endif -%}
+</span>
+<span class="avd-callout__title">{{ heading }}</span>
+</div>
+<div class="avd-callout__body">
+{{ body | markdown | safe }}
+</div>
+</div>
+<style>
+.avd-callout {
+  --callout-color: var(--ctp-blue, #89b4fa);
+  margin: 1.5rem 0;
+  padding: 0.85rem 1.15rem;
+  border-left: 4px solid var(--callout-color);
+  border-radius: 0.375rem;
+  background: var(--color-bg-surface);
+}
+.avd-callout--note {
+  --callout-color: var(--ctp-blue, #89b4fa);
+}
+.avd-callout--tip {
+  --callout-color: var(--ctp-green, #a6e3a1);
+}
+.avd-callout--important {
+  --callout-color: var(--ctp-mauve, #cba6f7);
+}
+.avd-callout--warning {
+  --callout-color: var(--ctp-yellow, #f9e2af);
+}
+.avd-callout--caution {
+  --callout-color: var(--ctp-red, #f38ba8);
+}
+.avd-callout__header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: 600;
+  color: var(--callout-color);
+}
+.avd-callout__icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.avd-callout__body {
+  color: var(--color-text);
+}
+.avd-callout__body > :first-child {
+  margin-top: 0;
+}
+.avd-callout__body > :last-child {
+  margin-bottom: 0;
+}
+</style>
+{%- endcomponent callout -%}

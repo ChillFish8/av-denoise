@@ -1,0 +1,8 @@
+{% extends "tanuki/templates/page.html" %}
+
+{% block head %}
+{{ super() }}
+<link rel="stylesheet" href="{{ get_url(path='custom.css') | safe }}">
+<link rel="alternate" type="text/markdown" href="{{ get_url(path=page.relative_path) | safe }}">
+<link rel="alternate" type="text/plain" title="llms.txt" href="{{ get_url(path='llms.txt') | safe }}">
+{% endblock %}
