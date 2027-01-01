@@ -3,7 +3,7 @@ use bytemuck::{Pod, Zeroable};
 use super::guide::{GuideFrame, GuideLayout};
 use super::repeat::{IndirectSlot, RepeatScratch};
 use super::ring::FlowRing;
-use crate::gpu::shader_index::FLOW_EDGE_AWARE_SMOOTH;
+use crate::gpu::shader_index::{FLOW_EDGE_AWARE_SMOOTH, FLOW_EDGE_AWARE_SMOOTH_CHROMA};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, IndirectLaunch};
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -18,8 +18,13 @@ struct SmoothPush {
 }
 
 const _: () = assert!(size_of::<SmoothPush>() == FLOW_EDGE_AWARE_SMOOTH.push_bytes as usize);
+const _: () = assert!(size_of::<SmoothPush>() == FLOW_EDGE_AWARE_SMOOTH_CHROMA.push_bytes as usize);
 const _: () = assert!(FLOW_EDGE_AWARE_SMOOTH.workgroup[0] == 16);
 const _: () = assert!(FLOW_EDGE_AWARE_SMOOTH.workgroup[1] == 16);
+const _: () = assert!(FLOW_EDGE_AWARE_SMOOTH_CHROMA.workgroup[0] == 16);
+const _: () = assert!(FLOW_EDGE_AWARE_SMOOTH_CHROMA.workgroup[1] == 16);
+const _: () = assert!(FLOW_EDGE_AWARE_SMOOTH.binding_slots() == 8);
+const _: () = assert!(FLOW_EDGE_AWARE_SMOOTH_CHROMA.binding_slots() == 10);
 
 /// Runs Stage 4 edge-aware cross-bilateral/median smoothness on Forward and Backward flows and
 /// writes the smoothed fields directly into `flow_ring` at `pair_slot`.
@@ -77,11 +82,17 @@ pub(crate) fn run_edge_aware_smooth(
         curr_chroma.whole(),
     ];
 
+    let (kernel, binding_count) = if has_chroma {
+        (&FLOW_EDGE_AWARE_SMOOTH_CHROMA, bindings.len())
+    } else {
+        (&FLOW_EDGE_AWARE_SMOOTH, 8)
+    };
+
     client.dispatch_indirect(&IndirectLaunch {
-        kernel: &FLOW_EDGE_AWARE_SMOOTH,
+        kernel,
         spec: &[],
         push: bytemuck::bytes_of(&push),
-        bindings: &bindings,
+        bindings: &bindings[..binding_count],
         indirect: &repeat_scratch.indirect,
         indirect_offset: IndirectSlot::L1.byte_offset(),
     })

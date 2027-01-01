@@ -818,3 +818,148 @@ pub(crate) fn write_unchecked<T, S: IndexUnchecked<T> + ?Sized>(slice: &mut S, i
         *slice.index_unchecked_mut(index as usize) = value;
     }
 }
+
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+fn sort_fmin(a: f32, b: f32) -> f32 {
+    fmin(a, b)
+}
+
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+fn sort_fmin(a: f32, b: f32) -> f32 {
+    a.min(b)
+}
+
+#[cfg(target_arch = "spirv")]
+#[inline(always)]
+fn sort_fmax(a: f32, b: f32) -> f32 {
+    fmax(a, b)
+}
+
+#[cfg(not(target_arch = "spirv"))]
+#[inline(always)]
+fn sort_fmax(a: f32, b: f32) -> f32 {
+    a.max(b)
+}
+
+#[inline(always)]
+fn cas_f32(a: &mut f32, b: &mut f32) {
+    let lo = sort_fmin(*a, *b);
+    let hi = sort_fmax(*a, *b);
+    *a = lo;
+    *b = hi;
+}
+
+/// Branchless 19-comparator median of 9 `f32` values (zero dynamic indexing).
+#[inline(always)]
+pub(crate) fn median9_f32(vals: [f32; 9]) -> f32 {
+    let [mut v0, mut v1, mut v2, mut v3, mut v4, mut v5, mut v6, mut v7, mut v8] = vals;
+
+    cas_f32(&mut v0, &mut v1);
+    cas_f32(&mut v1, &mut v2);
+    cas_f32(&mut v0, &mut v1);
+
+    cas_f32(&mut v3, &mut v4);
+    cas_f32(&mut v4, &mut v5);
+    cas_f32(&mut v3, &mut v4);
+
+    cas_f32(&mut v6, &mut v7);
+    cas_f32(&mut v7, &mut v8);
+    cas_f32(&mut v6, &mut v7);
+
+    let max_of_mins = sort_fmax(sort_fmax(v0, v3), v6);
+    let min_of_maxes = sort_fmin(sort_fmin(v2, v5), v8);
+
+    cas_f32(&mut v1, &mut v4);
+    cas_f32(&mut v4, &mut v7);
+    cas_f32(&mut v1, &mut v4);
+
+    let mut a = max_of_mins;
+    let mut b = v4;
+    let mut c = min_of_maxes;
+    cas_f32(&mut a, &mut b);
+    cas_f32(&mut b, &mut c);
+    cas_f32(&mut a, &mut b);
+
+    b
+}
+
+/// Branchless 25-comparator full sorting network for 9 `f32` values (zero dynamic indexing).
+#[inline(always)]
+pub(crate) fn sort9_f32(vals: [f32; 9]) -> [f32; 9] {
+    let [mut v0, mut v1, mut v2, mut v3, mut v4, mut v5, mut v6, mut v7, mut v8] = vals;
+
+    cas_f32(&mut v0, &mut v1);
+    cas_f32(&mut v3, &mut v4);
+    cas_f32(&mut v6, &mut v7);
+
+    cas_f32(&mut v1, &mut v2);
+    cas_f32(&mut v4, &mut v5);
+    cas_f32(&mut v7, &mut v8);
+
+    cas_f32(&mut v0, &mut v1);
+    cas_f32(&mut v3, &mut v4);
+    cas_f32(&mut v6, &mut v7);
+    cas_f32(&mut v2, &mut v5);
+
+    cas_f32(&mut v0, &mut v3);
+    cas_f32(&mut v1, &mut v4);
+    cas_f32(&mut v5, &mut v8);
+
+    cas_f32(&mut v3, &mut v6);
+    cas_f32(&mut v4, &mut v7);
+    cas_f32(&mut v2, &mut v5);
+
+    cas_f32(&mut v0, &mut v3);
+    cas_f32(&mut v1, &mut v4);
+    cas_f32(&mut v5, &mut v7);
+    cas_f32(&mut v2, &mut v6);
+
+    cas_f32(&mut v1, &mut v3);
+    cas_f32(&mut v4, &mut v6);
+    cas_f32(&mut v2, &mut v4);
+    cas_f32(&mut v5, &mut v6);
+
+    cas_f32(&mut v2, &mut v3);
+
+    [v0, v1, v2, v3, v4, v5, v6, v7, v8]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{median9_f32, sort9_f32};
+
+    #[test]
+    fn median9_and_sort9_pass_zero_one_principle_and_edge_cases() {
+        // Zero-One Principle: correctness on all 2^9 = 512 binary inputs proves correctness on all inputs.
+        for mask in 0_u32..512 {
+            let mut input = [0.0_f32; 9];
+            for (bit, slot) in input.iter_mut().enumerate() {
+                *slot = if ((mask >> bit) & 1) != 0 { 1.0 } else { 0.0 };
+            }
+            let mut expected = input;
+            expected.sort_by(f32::total_cmp);
+
+            assert_eq!(sort9_f32(input), expected, "sort9 failed on mask {mask:#011b}");
+            assert_eq!(
+                median9_f32(input),
+                expected[4],
+                "median9 failed on mask {mask:#011b}"
+            );
+        }
+
+        let cases: [[f32; 9]; 4] = [
+            [9.0, 1.0, 8.0, 2.0, 7.0, 3.0, 6.0, 4.0, 5.0],
+            [-3.5, -3.5, 0.0, 2.25, -100.0, 100.0, 2.25, 0.0, -0.1],
+            [f32::NEG_INFINITY, f32::INFINITY, 0.0, -1.0, 1.0, f32::MAX, f32::MIN, 0.5, -0.5],
+            [4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0],
+        ];
+        for case in cases {
+            let mut expected = case;
+            expected.sort_by(f32::total_cmp);
+            assert_eq!(sort9_f32(case), expected);
+            assert_eq!(median9_f32(case), expected[4]);
+        }
+    }
+}

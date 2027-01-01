@@ -2,7 +2,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::{ternary_census_dist, unpack_chroma_u16x2};
-use crate::helpers::{fexp, read_unchecked, sclamp, sync_cube, write_unchecked};
+use crate::helpers::{fexp2, median9_f32, read_unchecked, sclamp, sync_cube, unroll, write_unchecked};
 #[cfg(target_arch = "spirv")]
 use crate::helpers::{fmax, fmin};
 
@@ -15,22 +15,25 @@ const HALO: u32 = 2;
 /// Padded shared tile side (`16 + 2 * 2 = 20`).
 const PADDED_SIDE: u32 = TILE + 2 * HALO;
 
-/// Padded shared tile element count (`20 * 20 = 400`, 6 tiles = 9,600 B <= 16 KiB).
+/// Padded shared tile element count (`20 * 20 = 400`, 5 tiles = 8,000 B luma / 6 tiles = 9,600 B chroma).
 const PADDED_LEN: usize = (PADDED_SIDE * PADDED_SIDE) as usize;
 
-/// Reciprocal of `2 * sigma_s^2` with `sigma_s = 1.5`.
-const INV_TWO_SIGMA_S_SQ: f32 = 1.0 / (2.0 * 1.5 * 1.5);
+/// `-log2(e) / (2 * sigma_s^2)` with `sigma_s = 1.5`.
+const NEG_INV_TWO_SIGMA_S_SQ_LOG2E: f32 = -(1.0 / (2.0 * 1.5 * 1.5)) * core::f32::consts::LOG2_E;
 
-/// Reciprocal of `2 * sigma_r^2` with `sigma_r = 0.08` in perceptual luma units.
-const INV_TWO_SIGMA_R_SQ: f32 = 1.0 / (2.0 * 0.08 * 0.08);
+/// `-log2(e) / (2 * sigma_r^2)` with `sigma_r = 0.08` in perceptual luma units.
+const NEG_INV_TWO_SIGMA_R_SQ_LOG2E: f32 = -(1.0 / (2.0 * 0.08 * 0.08)) * core::f32::consts::LOG2_E;
 
-/// Reciprocal of `2 * sigma_c^2` with `sigma_c = 0.06` in normalized `(Cb, Cr)` units.
-const INV_TWO_SIGMA_C_SQ: f32 = 1.0 / (2.0 * 0.06 * 0.06);
+/// `-log2(e) / (2 * sigma_c^2)` with `sigma_c = 0.06` in normalized `(Cb, Cr)` units.
+const NEG_INV_TWO_SIGMA_C_SQ_LOG2E: f32 = -(1.0 / (2.0 * 0.06 * 0.06)) * core::f32::consts::LOG2_E;
+
+/// `-log2(e) / 12` for Census distance decay.
+const NEG_INV_12_LOG2E: f32 = -(1.0 / 12.0) * core::f32::consts::LOG2_E;
 
 /// Squared chroma similarity radius (`0.06^2`) for thin-feature `median9` protection.
 const SIMILAR_CHROMA_SQ: f32 = 0.06 * 0.06;
 
-/// Push constants for `flow_edge_aware_smooth`.
+/// Push constants for `flow_edge_aware_smooth` and `flow_edge_aware_smooth_chroma`.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct SmoothPush {
@@ -40,25 +43,6 @@ pub struct SmoothPush {
     pub flow_base_words: u32,
     pub use_ic_active: u32,
     pub has_chroma: u32,
-}
-
-/// Computes the median of 9 floats via insertion sort.
-#[inline(always)]
-fn median9(mut vals: [f32; 9]) -> f32 {
-    let mut i = 1_u32;
-    while i < 9 {
-        let key = read_unchecked(&vals, i);
-        let mut j = i;
-        while j > 0 && read_unchecked(&vals, j - 1) > key {
-            let prev = read_unchecked(&vals, j - 1);
-            write_unchecked(&mut vals, j, prev);
-            j -= 1;
-        }
-        write_unchecked(&mut vals, j, key);
-        i += 1;
-    }
-
-    read_unchecked(&vals, 4)
 }
 
 /// Computes the median of `count` (`1..=4`) floats stored in `vals[..count]`.
@@ -90,35 +74,33 @@ fn median_small(vals: &[f32; 4], count: u32) -> f32 {
     0.5 * (fmax(min_ab, min_cd) + fmin(max_ab, max_cd))
 }
 
-/// Stage 4: 5x5 edge-aware cross-bilateral smooth with thin-feature-safe median outlier rejection,
-/// chroma edge-stopping, and IC-to-flat sub-pixel diffusion, writing smoothed Forward and Backward
-/// flows directly into `FlowRing`.
+/// Shared Stage 4 5x5 edge-aware cross-bilateral smooth implementation specialized on `HAS_CHROMA`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "SPIR-V compute entry point binds builtins, push constants, buffers, and 6 shared tiles"
+    reason = "SPIR-V compute kernel implementation receives builtins, push constants, buffers, and shared tiles"
 )]
-#[spirv(compute(threads(16, 16, 1)))]
-pub fn flow_edge_aware_smooth(
-    #[spirv(workgroup_id)] group: UVec3,
-    #[spirv(local_invocation_id)] local: UVec3,
-    #[spirv(local_invocation_index)] local_idx: u32,
-    #[spirv(push_constant)] push: &SmoothPush,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flows: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] ic_active: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_flow_fwd: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flow_bwd: &mut [f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] prev_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] curr_chroma: &[u32],
-    #[spirv(workgroup)] tile_vx: &mut [f32; PADDED_LEN],
-    #[spirv(workgroup)] tile_vy: &mut [f32; PADDED_LEN],
-    #[spirv(workgroup)] tile_luma: &mut [f32; PADDED_LEN],
-    #[spirv(workgroup)] tile_census: &mut [u32; PADDED_LEN],
-    #[spirv(workgroup)] tile_ic: &mut [f32; PADDED_LEN],
-    #[spirv(workgroup)] tile_chroma: &mut [u32; PADDED_LEN],
+#[inline(always)]
+fn flow_edge_aware_smooth_impl<const HAS_CHROMA: bool, const CHROMA_TILE_LEN: usize>(
+    group: UVec3,
+    local: UVec3,
+    local_idx: u32,
+    push: &SmoothPush,
+    prev_luma: &[f32],
+    prev_census: &[u32],
+    curr_luma: &[f32],
+    curr_census: &[u32],
+    in_flows: &[f32],
+    ic_active: &[f32],
+    out_flow_fwd: &mut [f32],
+    out_flow_bwd: &mut [f32],
+    prev_chroma: &[u32],
+    curr_chroma: &[u32],
+    tile_vx: &mut [f32; PADDED_LEN],
+    tile_vy: &mut [f32; PADDED_LEN],
+    tile_luma: &mut [f32; PADDED_LEN],
+    tile_census: &mut [u32; PADDED_LEN],
+    tile_ic: &mut [f32; PADDED_LEN],
+    tile_chroma: &mut [u32; CHROMA_TILE_LEN],
 ) {
     let dir = group.z;
     let l1_blocks = push.l1_width * push.l1_height;
@@ -152,7 +134,7 @@ pub fn flow_edge_aware_smooth(
         };
         write_unchecked(tile_luma, load_idx, luma_val);
         write_unchecked(tile_census, load_idx, census_val);
-        if push.has_chroma != 0 {
+        if HAS_CHROMA {
             let chroma_val = if dir == 0 {
                 read_unchecked(prev_chroma, block)
             } else {
@@ -183,7 +165,7 @@ pub fn flow_edge_aware_smooth(
     let center_luma = read_unchecked(tile_luma, center_pos);
     let center_census = read_unchecked(tile_census, center_pos);
     let center_ic = read_unchecked(tile_ic, center_pos);
-    let (center_cb, center_cr) = if push.has_chroma != 0 {
+    let (center_cb, center_cr) = if HAS_CHROMA {
         unpack_chroma_u16x2(read_unchecked(tile_chroma, center_pos))
     } else {
         (0.0, 0.0)
@@ -194,20 +176,21 @@ pub fn flow_edge_aware_smooth(
     let mut sim_vx_arr = [0.0_f32; 4];
     let mut sim_vy_arr = [0.0_f32; 4];
     let mut similar_count = 0_u32;
-    let mut slot = 0_u32;
-    let mut mdy = -1_i32;
-    while mdy <= 1 {
+
+    unroll!(MDY_U in 0..3 => {
+        let mdy = MDY_U as i32 - 1;
         let row = (cy as i32 + mdy) as u32 * PADDED_SIDE;
-        let mut mdx = -1_i32;
-        while mdx <= 1 {
+        unroll!(MDX_U in 0..3 => {
+            const SLOT: u32 = MDY_U * 3 + MDX_U;
+            let mdx = MDX_U as i32 - 1;
             let pos = row + (cx as i32 + mdx) as u32;
             let nvx = read_unchecked(tile_vx, pos);
             let nvy = read_unchecked(tile_vy, pos);
-            write_unchecked(&mut med_vx_arr, slot, nvx);
-            write_unchecked(&mut med_vy_arr, slot, nvy);
+            write_unchecked(&mut med_vx_arr, SLOT, nvx);
+            write_unchecked(&mut med_vy_arr, SLOT, nvy);
 
             let same_luma = (read_unchecked(tile_luma, pos) - center_luma).abs() < 0.08;
-            let same_chroma = if push.has_chroma != 0 {
+            let same_chroma = if HAS_CHROMA {
                 let (ncb, ncr) = unpack_chroma_u16x2(read_unchecked(tile_chroma, pos));
                 let dcb = ncb - center_cb;
                 let dcr = ncr - center_cr;
@@ -223,15 +206,11 @@ pub fn flow_edge_aware_smooth(
                 }
                 similar_count += 1;
             }
-
-            slot += 1;
-            mdx += 1;
-        }
-        mdy += 1;
-    }
+        });
+    });
 
     let (med_x, med_y) = if similar_count >= 5 {
-        (median9(med_vx_arr), median9(med_vy_arr))
+        (median9_f32(med_vx_arr), median9_f32(med_vy_arr))
     } else {
         (
             median_small(&sim_vx_arr, similar_count),
@@ -243,12 +222,12 @@ pub fn flow_edge_aware_smooth(
     let mut sum_vy = 0.0_f32;
     let mut sum_w = 0.0_f32;
 
-    let mut dy = -2_i32;
-    while dy <= 2 {
+    unroll!(DY_U in 0..5 => {
+        let dy = DY_U as i32 - 2;
         let row = (cy as i32 + dy) as u32 * PADDED_SIDE;
         let dy_sq = (dy * dy) as f32;
-        let mut dx = -2_i32;
-        while dx <= 2 {
+        unroll!(DX_U in 0..5 => {
+            let dx = DX_U as i32 - 2;
             let pos = row + (cx as i32 + dx) as u32;
             let nvx = read_unchecked(tile_vx, pos);
             let nvy = read_unchecked(tile_vy, pos);
@@ -260,20 +239,20 @@ pub fn flow_edge_aware_smooth(
 
                 let dluma = nluma - center_luma;
                 let spatial = (dx * dx) as f32 + dy_sq;
-                let chroma_term = if push.has_chroma != 0 {
+                let chroma_term = if HAS_CHROMA {
                     let (ncb, ncr) = unpack_chroma_u16x2(read_unchecked(tile_chroma, pos));
                     let dcb = ncb - center_cb;
                     let dcr = ncr - center_cr;
-                    (dcb * dcb + dcr * dcr) * INV_TWO_SIGMA_C_SQ
+                    (dcb * dcb + dcr * dcr) * NEG_INV_TWO_SIGMA_C_SQ_LOG2E
                 } else {
                     0.0
                 };
                 let c_dist = ternary_census_dist(center_census, ncensus) as f32;
-                let mut weight = fexp(
-                    -spatial * INV_TWO_SIGMA_S_SQ
-                        - dluma * dluma * INV_TWO_SIGMA_R_SQ
-                        - chroma_term
-                        - c_dist * (1.0 / 12.0),
+                let mut weight = fexp2(
+                    spatial * NEG_INV_TWO_SIGMA_S_SQ_LOG2E
+                        + dluma * dluma * NEG_INV_TWO_SIGMA_R_SQ_LOG2E
+                        + chroma_term
+                        + c_dist * NEG_INV_12_LOG2E,
                 );
                 if center_ic < 0.5 && nic > 0.5 {
                     weight *= 4.0;
@@ -283,10 +262,8 @@ pub fn flow_edge_aware_smooth(
                 sum_vy += weight * nvy;
                 sum_w += weight;
             }
-            dx += 1;
-        }
-        dy += 1;
-    }
+        });
+    });
 
     let (out_x, out_y) = if sum_w > 1.0e-6 {
         (sum_vx / sum_w, sum_vy / sum_w)
@@ -302,4 +279,106 @@ pub fn flow_edge_aware_smooth(
         write_unchecked(out_flow_bwd, out_idx, out_x);
         write_unchecked(out_flow_bwd, out_idx + 1, out_y);
     }
+}
+
+/// Stage 4: 5x5 edge-aware cross-bilateral smooth (luma-only, 8 bindings, 5 shared tiles).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SPIR-V compute entry point binds builtins, push constants, buffers, and 5 shared tiles"
+)]
+#[spirv(compute(threads(16, 16, 1)))]
+pub fn flow_edge_aware_smooth(
+    #[spirv(workgroup_id)] group: UVec3,
+    #[spirv(local_invocation_id)] local: UVec3,
+    #[spirv(local_invocation_index)] local_idx: u32,
+    #[spirv(push_constant)] push: &SmoothPush,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flows: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] ic_active: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_flow_fwd: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flow_bwd: &mut [f32],
+    #[spirv(workgroup)] tile_vx: &mut [f32; PADDED_LEN],
+    #[spirv(workgroup)] tile_vy: &mut [f32; PADDED_LEN],
+    #[spirv(workgroup)] tile_luma: &mut [f32; PADDED_LEN],
+    #[spirv(workgroup)] tile_census: &mut [u32; PADDED_LEN],
+    #[spirv(workgroup)] tile_ic: &mut [f32; PADDED_LEN],
+) {
+    let mut dummy_chroma = [0_u32; 1];
+    flow_edge_aware_smooth_impl::<false, 1>(
+        group,
+        local,
+        local_idx,
+        push,
+        prev_luma,
+        prev_census,
+        curr_luma,
+        curr_census,
+        in_flows,
+        ic_active,
+        out_flow_fwd,
+        out_flow_bwd,
+        prev_census,
+        curr_census,
+        tile_vx,
+        tile_vy,
+        tile_luma,
+        tile_census,
+        tile_ic,
+        &mut dummy_chroma,
+    );
+}
+
+/// Stage 4: 5x5 edge-aware cross-bilateral smooth (chroma-assisted, 10 bindings, 6 shared tiles).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SPIR-V compute entry point binds builtins, push constants, buffers, and 6 shared tiles"
+)]
+#[spirv(compute(threads(16, 16, 1)))]
+pub fn flow_edge_aware_smooth_chroma(
+    #[spirv(workgroup_id)] group: UVec3,
+    #[spirv(local_invocation_id)] local: UVec3,
+    #[spirv(local_invocation_index)] local_idx: u32,
+    #[spirv(push_constant)] push: &SmoothPush,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_luma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flows: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] ic_active: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_flow_fwd: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flow_bwd: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] prev_chroma: &[u32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] curr_chroma: &[u32],
+    #[spirv(workgroup)] tile_vx: &mut [f32; PADDED_LEN],
+    #[spirv(workgroup)] tile_vy: &mut [f32; PADDED_LEN],
+    #[spirv(workgroup)] tile_luma: &mut [f32; PADDED_LEN],
+    #[spirv(workgroup)] tile_census: &mut [u32; PADDED_LEN],
+    #[spirv(workgroup)] tile_ic: &mut [f32; PADDED_LEN],
+    #[spirv(workgroup)] tile_chroma: &mut [u32; PADDED_LEN],
+) {
+    flow_edge_aware_smooth_impl::<true, PADDED_LEN>(
+        group,
+        local,
+        local_idx,
+        push,
+        prev_luma,
+        prev_census,
+        curr_luma,
+        curr_census,
+        in_flows,
+        ic_active,
+        out_flow_fwd,
+        out_flow_bwd,
+        prev_chroma,
+        curr_chroma,
+        tile_vx,
+        tile_vy,
+        tile_luma,
+        tile_census,
+        tile_ic,
+        tile_chroma,
+    );
 }

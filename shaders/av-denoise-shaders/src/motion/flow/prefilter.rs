@@ -16,6 +16,7 @@ use crate::helpers::{
     plane_shuffle_xor,
     read_unchecked,
     sclamp,
+    sort9_f32,
     sync_cube,
     unroll,
     workgroup_atomic_add_u32,
@@ -351,22 +352,7 @@ fn finish_sigma_and_write(
             by += 1;
         }
 
-        let mut i = 1_u32;
-        while i < 9 {
-            let key = read_unchecked(&quads, i);
-            let mut j = i;
-            while j > 0 {
-                let prev = read_unchecked(&quads, j - 1);
-                if prev > key {
-                    write_unchecked(&mut quads, j, prev);
-                    j -= 1;
-                } else {
-                    break;
-                }
-            }
-            write_unchecked(&mut quads, j, key);
-            i += 1;
-        }
+        let quads = sort9_f32(quads);
 
         // Middle-5 trimmed mean of 9 half-normal samples (E[mean(q[2..=6])] = 0.697 * sigma)
         // cuts tile-to-tile variance roughly in half compared to the median of 9.
