@@ -13,6 +13,7 @@ use crate::tune::sites::{AccumulateCandidate, AccumulateSite, NLM_ACCUMULATE};
 use crate::tune::{
     CandidateRecord,
     CompileProgress,
+    DeviceClass,
     DeviceIdentity,
     EngineKernels,
     Families,
@@ -24,6 +25,7 @@ use crate::tune::{
     KernelSelector,
     LaunchShape,
     PipelineProfile,
+    PriorityTable,
     SiteCandidate,
     SiteKey,
     SiteRanking,
@@ -35,6 +37,7 @@ use crate::tune::{
     entries_hash,
     fit_candidates,
     legal_candidates,
+    priority_for,
 };
 
 fn selector_with(plan: KernelPlan) -> KernelSelector {
@@ -595,6 +598,32 @@ fn selector_from_store_validates_entries_hashes() {
     stale_hashes.insert(key.clone(), expected_hash ^ 1);
     let stale = KernelSelector::from_store(&client, &store, &stale_hashes, "profile", false);
     assert_eq!(stale.plan().get(&key), None);
+}
+
+#[test]
+fn selector_from_store_defaults_to_neutral_priority_and_accepts_override() {
+    let client = test_client();
+    let temp = TempDir::new().expect("temp dir");
+    let store = TuneStore::at(temp.path());
+    let hashes = BTreeMap::new();
+
+    let selector = KernelSelector::from_store(&client, &store, &hashes, "profile", false);
+    assert!(
+        std::ptr::eq(selector.priority(), PriorityTable::neutral()),
+        "from_store must default to PriorityTable::neutral()"
+    );
+
+    let non_neutral = priority_for(DeviceClass::Amd, "vulkan");
+    assert!(
+        !std::ptr::eq(non_neutral, PriorityTable::neutral()),
+        "AMD Vulkan table must be non-neutral"
+    );
+
+    let updated = selector.with_priority(non_neutral);
+    assert!(
+        std::ptr::eq(updated.priority(), non_neutral),
+        "with_priority must replace the selector priority table"
+    );
 }
 
 #[test]

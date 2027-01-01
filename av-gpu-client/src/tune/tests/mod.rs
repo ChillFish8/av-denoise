@@ -8,5 +8,6 @@ mod ledger;
 mod legality;
 mod lock;
 mod plan;
+mod priority;
 mod result;
 mod store;

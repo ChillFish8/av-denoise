@@ -42,7 +42,7 @@ pub struct CommonArgs {
     ///
     /// `1` is valid and useful for debugging. When unset, defaults to 1 for 4K
     /// inputs or GPUs with 4 GiB or less of working memory, and 2 otherwise.
-    #[arg(short = 'W', long)]
+    #[arg(short = 'W', long, value_parser = parse_workers)]
     pub workers: Option<usize>,
 
     /// How much memory frames in flight may occupy.
@@ -109,8 +109,17 @@ pub struct CommonArgs {
     pub no_index_cache: bool,
 }
 
-fn parse_tuning_mode(raw: &str) -> Result<TuningMode, String> {
+pub(super) fn parse_tuning_mode(raw: &str) -> Result<TuningMode, String> {
     raw.parse()
+}
+
+pub(super) fn parse_workers(raw: &str) -> Result<usize, String> {
+    let workers: usize = raw.parse().map_err(|_| format!("{raw} is not a whole number"))?;
+    if workers == 0 {
+        return Err("--workers must be at least 1".to_owned());
+    }
+
+    Ok(workers)
 }
 
 impl CommonArgs {
