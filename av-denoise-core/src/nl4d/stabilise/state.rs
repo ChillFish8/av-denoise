@@ -105,38 +105,32 @@ impl StabiliserCore {
         })
     }
 
-    /// Copies one denoised frame into the `2R + 1` ring and queues it for stabilised emission.
-    pub(crate) fn push_denoised(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        frame: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        self.store_denoised(client, stream_frame, frame)?;
-        self.ready_frames.push_back(stream_frame);
-        Ok(())
+    /// The `2R + 1` denoised-frame ring buffer, for zero-copy writes via `output_offset_elems`.
+    pub(crate) fn frames_buffer(&self) -> &GpuBuffer {
+        &self.frames
     }
 
-    /// Copies one priming denoised frame into the `2R + 1` ring without queueing it for emission.
-    pub(crate) fn push_priming_denoised(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        frame: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        self.store_denoised(client, stream_frame, frame)
+    /// Starting `f32` element offset inside [Self::frames_buffer] for `stream_frame`.
+    pub(crate) fn slot_offset_elems(&self, stream_frame: u32) -> u32 {
+        let slot = stream_frame % self.geom.ring_frames;
+        slot * self.geom.width * self.geom.height * self.geom.channels
     }
 
-    fn store_denoised(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        frame: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        let slot = u64::from(stream_frame % self.geom.ring_frames);
-        let src = frame.range(0, self.frame_bytes);
-        let dst = self.frames.range(slot * self.frame_bytes, self.frame_bytes);
-        client.copy_range(src, dst)?;
+    /// Records that `stream_frame` has been written directly into its ring slot and optionally
+    /// queues it for stabilised emission.
+    pub(crate) fn mark_resident(&mut self, stream_frame: u32, enqueue: bool) {
+        #[cfg(debug_assertions)]
+        for &queued in &self.ready_frames {
+            let win_lo = queued.saturating_sub(self.temporal_radius);
+            let win_hi = queued.saturating_add(self.temporal_radius);
+            if stream_frame > win_hi {
+                let overwritten = stream_frame.saturating_sub(self.geom.ring_frames);
+                debug_assert!(
+                    overwritten < win_lo,
+                    "stabiliser ring slot collision: frame {stream_frame} overwrites {overwritten} inside queued frame {queued}'s window [{win_lo}..={win_hi}]"
+                );
+            }
+        }
 
         let ring_span = self.geom.ring_frames - 1;
         self.resident_range = Some(match self.resident_range {
@@ -147,6 +141,45 @@ impl StabiliserCore {
                 (new_min, new_max)
             },
         });
+
+        if enqueue {
+            self.ready_frames.push_back(stream_frame);
+        }
+    }
+
+    /// Copies one denoised frame into the `2R + 1` ring and queues it for stabilised emission.
+    pub(crate) fn push_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        self.store_denoised(client, stream_frame, frame, true)
+    }
+
+    /// Copies one priming denoised frame into the `2R + 1` ring without queueing it for emission.
+    #[cfg(test)]
+    pub(crate) fn push_priming_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        self.store_denoised(client, stream_frame, frame, false)
+    }
+
+    fn store_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+        enqueue: bool,
+    ) -> Result<(), GpuError> {
+        let slot = u64::from(stream_frame % self.geom.ring_frames);
+        let src = frame.range(0, self.frame_bytes);
+        let dst = self.frames.range(slot * self.frame_bytes, self.frame_bytes);
+        client.copy_range(src, dst)?;
+        self.mark_resident(stream_frame, enqueue);
 
         Ok(())
     }

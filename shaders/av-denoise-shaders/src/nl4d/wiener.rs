@@ -96,6 +96,8 @@ pub struct WienerOverlapParams {
     pub centre_slot: u32,
     /// Non-zero when at least one neighbour slot is active.
     pub has_active: u32,
+    /// Starting `f32` element index in `output` (`0` for standalone frames, `slot * frame_elems` for ring slots).
+    pub output_offset_elems: u32,
 }
 
 #[inline(always)]
@@ -817,6 +819,7 @@ pub fn nl4d_wiener_overlap(
     let frame_elems = width * height * channels;
     let centre_base = params.centre_slot * frame_elems;
     let out_pixel = (py * width + px) * channels;
+    let out_write_base = params.output_offset_elems + out_pixel;
     let mut current_val = [0.0_f32; 2];
 
     unroll!(LANE in 0..2 => {
@@ -829,7 +832,7 @@ pub fn nl4d_wiener_overlap(
     if params.has_active == 0 {
         unroll!(LANE in 0..2 => {
             if LANE < channels {
-                write_unchecked(output, out_pixel + LANE, read_unchecked(&current_val, LANE));
+                write_unchecked(output, out_write_base + LANE, read_unchecked(&current_val, LANE));
             }
         });
 
@@ -888,7 +891,7 @@ pub fn nl4d_wiener_overlap(
             } else {
                 current
             };
-            write_unchecked(output, out_pixel + LANE, out_val);
+            write_unchecked(output, out_write_base + LANE, out_val);
         }
     });
 }

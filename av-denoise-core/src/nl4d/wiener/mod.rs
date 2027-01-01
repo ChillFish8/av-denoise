@@ -16,8 +16,10 @@ use std::str::FromStr;
 pub(crate) use self::fields::{SavedFieldRing, saved_field_ring_buffer_sizes};
 #[cfg(any(test, feature = "vulkan", feature = "metal"))]
 pub(crate) use self::preset::WienerPreset;
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::state::wiener_buffer_sizes;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-pub(crate) use self::state::{WienerStage, wiener_buffer_sizes};
+pub(crate) use self::state::{WienerStage, wiener_buffer_sizes_for};
 use crate::error::Error;
 
 /// Strength level (`1..=10`) for post-denoising frequency-domain residual Wiener filtering.

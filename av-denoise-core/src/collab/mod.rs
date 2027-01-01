@@ -49,12 +49,23 @@ pub trait CollabClientExt {
         pixels: u32,
     ) -> Result<(), GpuError>;
 
+    #[cfg(any(test, feature = "bench-api"))]
     fn run_collab_normalise(
         &self,
         accumulators: &CollabAccumulators,
         kaiser: &GpuBuffer,
         output: &GpuBuffer,
         frame_offset: u32,
+        frame: CollabFrame,
+    ) -> Result<(), GpuError>;
+
+    fn run_collab_normalise_at(
+        &self,
+        accumulators: &CollabAccumulators,
+        kaiser: &GpuBuffer,
+        output: &GpuBuffer,
+        frame_offset: u32,
+        output_offset_elems: u32,
         frame: CollabFrame,
     ) -> Result<(), GpuError>;
 
@@ -94,6 +105,7 @@ impl CollabClientExt for GpuClient {
         aggregate::run_collab_zero_wsum(self, accumulators, frame_offset, pixels)
     }
 
+    #[cfg(any(test, feature = "bench-api"))]
     fn run_collab_normalise(
         &self,
         accumulators: &CollabAccumulators,
@@ -103,6 +115,26 @@ impl CollabClientExt for GpuClient {
         frame: CollabFrame,
     ) -> Result<(), GpuError> {
         aggregate::run_collab_normalise(self, accumulators, kaiser, output, frame_offset, frame)
+    }
+
+    fn run_collab_normalise_at(
+        &self,
+        accumulators: &CollabAccumulators,
+        kaiser: &GpuBuffer,
+        output: &GpuBuffer,
+        frame_offset: u32,
+        output_offset_elems: u32,
+        frame: CollabFrame,
+    ) -> Result<(), GpuError> {
+        aggregate::run_collab_normalise_at(
+            self,
+            accumulators,
+            kaiser,
+            output,
+            frame_offset,
+            output_offset_elems,
+            frame,
+        )
     }
 
     fn run_collab_fused(&self, launch: &CollabFusedLaunch, variant: CollabVariant) -> Result<(), GpuError> {

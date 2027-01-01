@@ -21,6 +21,10 @@ const _: () = assert!(
     COLLAB_NORMALISE.workgroup[0] == NORMALISE_BLOCK_X && COLLAB_NORMALISE.workgroup[1] == NORMALISE_BLOCK_Y,
     "collab_normalise runs on the kernel's 2D block"
 );
+const _: () = assert!(
+    COLLAB_NORMALISE.push_bytes as usize == 2 * std::mem::size_of::<u32>(),
+    "collab_normalise push constants carry frame_offset and output_offset_elems"
+);
 
 /// The accumulator ring of a collab pass, one region per ring frame.
 pub struct CollabAccumulators<'a> {
@@ -134,17 +138,20 @@ pub(crate) fn run_collab_zero_wsum(
     client.dispatch(&launch)
 }
 
-/// Queues the weighted mean of one accumulator region into `output`, then zeroes its `accum`.
+/// Queues the weighted mean of one accumulator region into `output` starting at
+/// `output_offset_elems`, then zeroes its `accum`.
 ///
 /// `frame_offset` is the region's first pixel. `kaiser` holds the 8 window taps the scatter
-/// used. `output` receives one frame, `channels` words per pixel. The region's `wsum` is left
-/// as it is, so the caller clears it with [run_collab_zero_wsum] afterwards.
-pub(crate) fn run_collab_normalise(
+/// used. `output` receives one frame, `channels` words per pixel, starting at `output_offset_elems`
+/// `f32` elements from the start of `output`. The region's `wsum` is left as it is, so the caller
+/// clears it with [run_collab_zero_wsum] afterwards.
+pub(crate) fn run_collab_normalise_at(
     client: &GpuClient,
     accumulators: &CollabAccumulators,
     kaiser: &GpuBuffer,
     output: &GpuBuffer,
     frame_offset: u32,
+    output_offset_elems: u32,
     frame: CollabFrame,
 ) -> Result<(), GpuError> {
     let kernel = &COLLAB_NORMALISE;
@@ -154,7 +161,8 @@ pub(crate) fn run_collab_normalise(
     let accum_bytes = region_end_bytes(frame_offset, pixels, frame.channels);
     let wsum_bytes = region_end_bytes(frame_offset, pixels, 1);
     let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
-    let output_bytes = region_end_bytes(0, pixels, frame.channels);
+    let output_end_elems = u64::from(output_offset_elems) + u64::from(pixels) * u64::from(frame.channels);
+    let output_bytes = output_end_elems * WORD_BYTES;
     let accum_range = accumulators.accum.whole();
     let wsum_range = accumulators.wsum.whole();
     let kaiser_range = kaiser.whole();
@@ -169,7 +177,7 @@ pub(crate) fn run_collab_normalise(
     }
 
     let spec = [frame.width, frame.height, frame.channels];
-    let push = [frame_offset];
+    let push = [frame_offset, output_offset_elems];
     let bindings = [
         accumulators.accum.range(0, accum_bytes),
         accumulators.wsum.range(0, wsum_bytes),
@@ -187,4 +195,18 @@ pub(crate) fn run_collab_normalise(
     };
 
     client.dispatch(&launch)
+}
+
+/// Queues the weighted mean of one accumulator region into `output` at element offset 0, then
+/// zeroes its `accum`.
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) fn run_collab_normalise(
+    client: &GpuClient,
+    accumulators: &CollabAccumulators,
+    kaiser: &GpuBuffer,
+    output: &GpuBuffer,
+    frame_offset: u32,
+    frame: CollabFrame,
+) -> Result<(), GpuError> {
+    run_collab_normalise_at(client, accumulators, kaiser, output, frame_offset, 0, frame)
 }

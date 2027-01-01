@@ -120,6 +120,7 @@ struct WienerFilterPush {
 struct WienerOverlapPush {
     centre_slot: u32,
     has_active: u32,
+    output_offset_elems: u32,
 }
 
 /// Plane, block grid, and ring geometry for frequency-domain Wiener passes.
@@ -481,16 +482,19 @@ pub(crate) fn launch_wiener_filter_sub(
     )
 }
 
-/// Dispatches [NL4D_WIENER_OVERLAP] to reconstruct Wiener-filtered pixels via overlap-add.
-pub(crate) fn launch_wiener_overlap(
+/// Dispatches [NL4D_WIENER_OVERLAP] to reconstruct Wiener-filtered pixels via overlap-add,
+/// writing into `bindings.output` starting at `output_offset_elems` `f32` elements.
+pub(crate) fn launch_wiener_overlap_at(
     client: &GpuClient,
     geom: &WienerGeometry,
     centre_slot: u32,
     has_active: bool,
+    output_offset_elems: u32,
     bindings: WienerOverlapBindings<'_>,
 ) -> Result<(), GpuError> {
     let kernel = &NL4D_WIENER_OVERLAP;
     let common = validate_common_geometry(kernel, geom, centre_slot)?;
+    let output_end_bytes = u64::from(output_offset_elems) * WORD_BYTES + common.frame_bytes;
 
     check_bytes(
         kernel.name,
@@ -504,12 +508,13 @@ pub(crate) fn launch_wiener_overlap(
         common.filtered_blocks_bytes,
         bindings.filtered_blocks,
     )?;
-    check_bytes(kernel.name, "output bytes", common.frame_bytes, bindings.output)?;
+    check_bytes(kernel.name, "output bytes", output_end_bytes, bindings.output)?;
 
     let spec = overlap_spec_values(kernel, geom);
     let push = WienerOverlapPush {
         centre_slot,
         has_active: u32::from(has_active),
+        output_offset_elems,
     };
     let groups = [
         geom.width.div_ceil(OVERLAP_TILE),
@@ -528,13 +533,27 @@ pub(crate) fn launch_wiener_overlap(
     client.dispatch(&launch)
 }
 
-/// Dispatches [NL4D_WIENER_FILTER] followed by [NL4D_WIENER_OVERLAP].
-pub(crate) fn launch_wiener(
+/// Dispatches [NL4D_WIENER_OVERLAP] writing at element offset 0.
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) fn launch_wiener_overlap(
+    client: &GpuClient,
+    geom: &WienerGeometry,
+    centre_slot: u32,
+    has_active: bool,
+    bindings: WienerOverlapBindings<'_>,
+) -> Result<(), GpuError> {
+    launch_wiener_overlap_at(client, geom, centre_slot, has_active, 0, bindings)
+}
+
+/// Dispatches [NL4D_WIENER_FILTER_SUB] (or fallback) followed by [NL4D_WIENER_OVERLAP] writing at
+/// `output_offset_elems`.
+pub(crate) fn launch_wiener_at(
     client: &GpuClient,
     geom: &WienerGeometry,
     preset: WienerPreset,
     centre_slot: u32,
     neighbour_slots: &[u32],
+    output_offset_elems: u32,
     bindings: WienerBindings<'_>,
 ) -> Result<(), GpuError> {
     launch_wiener_filter(
@@ -556,15 +575,30 @@ pub(crate) fn launch_wiener(
         .take(geom.neighbours as usize)
         .any(|&slot| slot != u32::MAX);
 
-    launch_wiener_overlap(
+    launch_wiener_overlap_at(
         client,
         geom,
         centre_slot,
         has_active,
+        output_offset_elems,
         WienerOverlapBindings {
             frames: bindings.frames,
             filtered_blocks: bindings.filtered_blocks,
             output: bindings.output,
         },
     )
+}
+
+/// Dispatches [NL4D_WIENER_FILTER_SUB] (or fallback) followed by [NL4D_WIENER_OVERLAP] writing at
+/// element offset 0.
+#[cfg(any(test, feature = "bench-api"))]
+pub(crate) fn launch_wiener(
+    client: &GpuClient,
+    geom: &WienerGeometry,
+    preset: WienerPreset,
+    centre_slot: u32,
+    neighbour_slots: &[u32],
+    bindings: WienerBindings<'_>,
+) -> Result<(), GpuError> {
+    launch_wiener_at(client, geom, preset, centre_slot, neighbour_slots, 0, bindings)
 }

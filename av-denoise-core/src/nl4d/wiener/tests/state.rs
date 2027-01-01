@@ -2,6 +2,7 @@ use super::reference::cpu_wiener;
 use crate::engine::align::StorageAlign;
 use crate::front::check_u32_indexable;
 use crate::motion::pass::grid::fine_motion_ctx;
+use crate::nl4d::stabilise::{StabiliserCore, StabilizeSmoothing, StabilizeStrength};
 use crate::nl4d::wiener::kernels::WienerGeometry;
 use crate::nl4d::wiener::{
     SavedFieldRing,
@@ -399,6 +400,215 @@ fn saved_field_ring_stores_clamps_wraps_and_resets_scene_sigma() {
                 0.0_f32.to_bits(),
                 "field_ring_frames={field_ring_frames} reset slot={slot}"
             );
+        }
+    }
+}
+
+#[test]
+fn wiener_next_into_chained_stabiliser_matches_copy_path_bit_exact_on_non_aligned_dims() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let width = 37_u32;
+    let height = 23_u32;
+    let radius = 2_u32;
+    let field_ring_frames = 3 * radius + 1;
+    let neighbours = 2 * radius;
+    let grid = fine_motion_ctx(width, height, radius, align);
+    let blocks = (grid.blocks_x * grid.blocks_y) as usize;
+    let total_frames = 11_u32;
+
+    for channels in [1_u32, 2] {
+        let frame_elems = (width * height * channels) as usize;
+
+        let mut fields_copy = SavedFieldRing::new(&client, radius, field_ring_frames, &grid).expect("fields");
+        let mut wiener_copy = WienerStage::new(
+            &client,
+            WienerStrength::MEDIUM,
+            width,
+            height,
+            channels,
+            radius,
+            &grid,
+        )
+        .expect("wiener_copy");
+        let mut stab_copy = StabiliserCore::new(
+            &client,
+            StabilizeStrength::MEDIUM,
+            StabilizeSmoothing::OFF,
+            width,
+            height,
+            channels,
+            radius,
+            &grid,
+        )
+        .expect("stab_copy");
+
+        let mut fields_direct =
+            SavedFieldRing::new(&client, radius, field_ring_frames, &grid).expect("fields_direct");
+        let mut wiener_direct = WienerStage::new_chained(
+            &client,
+            WienerStrength::MEDIUM,
+            width,
+            height,
+            channels,
+            radius,
+            &grid,
+        )
+        .expect("wiener_direct");
+        let mut stab_direct = StabiliserCore::new(
+            &client,
+            StabilizeStrength::MEDIUM,
+            StabilizeSmoothing::OFF,
+            width,
+            height,
+            channels,
+            radius,
+            &grid,
+        )
+        .expect("stab_direct");
+
+        let mut emitted_copy = Vec::new();
+        let mut emitted_direct = Vec::new();
+
+        for frame_idx in 0..total_frames {
+            let mut host_frame = vec![0.0_f32; frame_elems];
+            for (elem_idx, sample) in host_frame.iter_mut().enumerate() {
+                let wave = ((frame_idx as usize * 17 + elem_idx * 13) % 251) as f32 / 255.0;
+                *sample = (0.15 + 0.70 * wave).clamp(0.0, 1.0);
+            }
+            let frame_gpu = client.upload(&host_frame).expect("upload frame");
+
+            let mut mv = vec![0.0_f32; (neighbours * grid.mv_stride()) as usize];
+            let conf = vec![0.92_f32; (neighbours * grid.conf_stride()) as usize];
+            for nb_k in 0..neighbours as usize {
+                let vx = 0.25 * (((frame_idx as usize + nb_k) % 5) as f32 - 2.0);
+                let vy = -0.30 * (((frame_idx as usize + nb_k) % 3) as f32 - 1.0);
+                for blk in 0..blocks {
+                    mv[nb_k * grid.mv_stride() as usize + blk * 2] = vx;
+                    mv[nb_k * grid.mv_stride() as usize + blk * 2 + 1] = vy;
+                }
+            }
+            let mv_gpu = client.upload(&mv).expect("upload mv");
+            let conf_gpu = client.upload(&conf).expect("upload conf");
+
+            let nb_ids: Vec<u32> = [-2_i32, -1, 1, 2]
+                .into_iter()
+                .map(|off| (frame_idx as i32 + off).clamp(0, total_frames as i32 - 1) as u32)
+                .collect();
+
+            fields_copy
+                .save_fields(&client, frame_idx, &mv_gpu, &conf_gpu, &nb_ids, 0.0)
+                .expect("save copy");
+            fields_direct
+                .save_fields(&client, frame_idx, &mv_gpu, &conf_gpu, &nb_ids, 0.0)
+                .expect("save direct");
+
+            wiener_copy
+                .push_denoised(&client, frame_idx, &frame_gpu)
+                .expect("push copy");
+            wiener_direct
+                .push_denoised(&client, frame_idx, &frame_gpu)
+                .expect("push direct");
+
+            if wiener_copy.can_emit() {
+                let (id, out) = wiener_copy
+                    .wiener_next(&client, &fields_copy)
+                    .expect("wiener copy")
+                    .expect("some");
+                stab_copy
+                    .push_denoised(&client, id, &out)
+                    .expect("stab push copy");
+            }
+            if wiener_direct.can_emit() {
+                let next_id = wiener_direct.peek_next_frame().expect("peek direct");
+                let offset = stab_direct.slot_offset_elems(next_id);
+                let emitted_id = wiener_direct
+                    .wiener_next_into(&client, &fields_direct, stab_direct.frames_buffer(), offset)
+                    .expect("wiener_next_into")
+                    .expect("some");
+                assert_eq!(emitted_id, next_id);
+                stab_direct.mark_resident(emitted_id, true);
+            }
+
+            if stab_copy.can_emit() {
+                let (id, out) = stab_copy
+                    .stabilise_next(&client, &fields_copy)
+                    .expect("stab copy")
+                    .expect("some");
+                emitted_copy.push((id, client.read::<f32>(&out).expect("read copy")));
+            }
+            if stab_direct.can_emit() {
+                let (id, out) = stab_direct
+                    .stabilise_next(&client, &fields_direct)
+                    .expect("stab direct")
+                    .expect("some");
+                emitted_direct.push((id, client.read::<f32>(&out).expect("read direct")));
+            }
+        }
+
+        while wiener_copy.pending_len() > 0 {
+            let (id, out) = wiener_copy
+                .wiener_next(&client, &fields_copy)
+                .expect("tail wiener copy")
+                .expect("some");
+            stab_copy
+                .push_denoised(&client, id, &out)
+                .expect("tail stab push copy");
+            if stab_copy.can_emit() {
+                let (sid, sout) = stab_copy
+                    .stabilise_next(&client, &fields_copy)
+                    .expect("tail stab copy")
+                    .expect("some");
+                emitted_copy.push((sid, client.read::<f32>(&sout).expect("read tail copy")));
+            }
+        }
+        while wiener_direct.pending_len() > 0 {
+            let next_id = wiener_direct.peek_next_frame().expect("tail peek direct");
+            let offset = stab_direct.slot_offset_elems(next_id);
+            let emitted_id = wiener_direct
+                .wiener_next_into(&client, &fields_direct, stab_direct.frames_buffer(), offset)
+                .expect("tail wiener_next_into")
+                .expect("some");
+            assert_eq!(emitted_id, next_id);
+            stab_direct.mark_resident(emitted_id, true);
+            if stab_direct.can_emit() {
+                let (sid, sout) = stab_direct
+                    .stabilise_next(&client, &fields_direct)
+                    .expect("tail stab direct")
+                    .expect("some");
+                emitted_direct.push((sid, client.read::<f32>(&sout).expect("read tail direct")));
+            }
+        }
+
+        while let Some((sid, sout)) = stab_copy
+            .stabilise_next(&client, &fields_copy)
+            .expect("drain copy")
+        {
+            emitted_copy.push((sid, client.read::<f32>(&sout).expect("read drain copy")));
+        }
+        while let Some((sid, sout)) = stab_direct
+            .stabilise_next(&client, &fields_direct)
+            .expect("drain direct")
+        {
+            emitted_direct.push((sid, client.read::<f32>(&sout).expect("read drain direct")));
+        }
+
+        assert_eq!(emitted_copy.len(), total_frames as usize);
+        assert_eq!(emitted_direct.len(), total_frames as usize);
+        for ((id_c, frame_c), (id_d, frame_d)) in emitted_copy.iter().zip(emitted_direct.iter()) {
+            assert_eq!(id_c, id_d, "ch={channels}: emitted frame IDs must match");
+            assert_eq!(
+                frame_c.len(),
+                frame_d.len(),
+                "ch={channels}: frame {id_c} length mismatch"
+            );
+            for (px_idx, (&copy_val, &direct_val)) in frame_c.iter().zip(frame_d.iter()).enumerate() {
+                assert_eq!(
+                    copy_val.to_bits(),
+                    direct_val.to_bits(),
+                    "ch={channels}: frame {id_c} px {px_idx} zero-copy must be bit-identical"
+                );
+            }
         }
     }
 }
