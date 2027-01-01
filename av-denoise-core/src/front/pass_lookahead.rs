@@ -92,7 +92,9 @@ impl FrameFront {
             && self.reads_pass_fields()
         {
             if self.scene.is_some() {
-                return ring.scene_pass_ring(u64::from(frame)).is_some();
+                let frame_u64 = u64::from(frame);
+                return ring.composed_scene_lags(frame_u64).is_some()
+                    || ring.scene_pass_ring(frame_u64).is_some();
             }
 
             let shared = ring.read_reading(frame);
@@ -164,6 +166,33 @@ impl FrameFront {
         if let Some(RingRole::Reader(ring)) = self.luma_motion.clone()
             && reads_ring
         {
+            if let Some(shared) = ring.composed_scene_lags(stream_frame) {
+                let lags = &shared.lags;
+                let scene_ring = PassRing {
+                    vectors: &lags.vectors,
+                    offsets: &lags.offsets,
+                    confidence: &lags.confidence,
+                    stats: &lags.stats,
+                    layout: &lags.layout,
+                };
+                let follows_a_frame = frame > 0 && shared.held.contains(&-1);
+                let pair_stats = follows_a_frame.then(|| {
+                    let offset = lags.layout.stats_offset(0, -1) as u64;
+                    lags.stats.range(offset, PAIR_STATS_WORDS * WORD_BYTES)
+                });
+
+                let scene = self.scene.as_mut().expect("checked scene.is_some()");
+                return scene.queue_frame_with_grid(
+                    &self.client,
+                    &scene_ring,
+                    &shared.vector_grid,
+                    0,
+                    stream_frame,
+                    &shared.held,
+                    pair_stats,
+                );
+            }
+
             let shared = ring.scene_pass_ring(stream_frame).with_context(|| {
                 format!("the luma pass has not shared the motion pass of stream frame {frame}")
             })?;
@@ -209,12 +238,46 @@ impl FrameFront {
         }
 
         let client = self.client.clone();
+        let writer_ring = match self.luma_motion.as_ref() {
+            Some(RingRole::Writer(ring)) => Some(ring.clone()),
+            _ => None,
+        };
+        let width = self.width;
+        let height = self.height;
         let pass = self
             .frame_pass
             .as_mut()
             .expect("a front with a scene reading runs the motion pass");
         let centre = pass.pass_frame(frame);
         let held = pass.held_lags(centre);
+
+        if let Some(ring) = writer_ring {
+            let vector_grid = crate::motion::pass::grid::PassGrid::for_level(
+                width,
+                height,
+                &crate::motion::pass::params::FINE,
+            );
+            let slot = ring.acquire_scene_lags_slot(&client, vector_grid, stream_frame)?;
+            pass.compose_scene_lags_into(&client, centre, &held, &slot)?;
+            ring.publish_scene_lags(stream_frame, vector_grid, held.clone());
+
+            let scene_ring = PassRing {
+                vectors: &slot.vectors,
+                offsets: &slot.offsets,
+                confidence: &slot.confidence,
+                stats: &slot.stats,
+                layout: &slot.layout,
+            };
+            let follows_a_frame = frame > 0 && held.contains(&-1);
+            let pair_stats = follows_a_frame.then(|| {
+                let offset = slot.layout.stats_offset(0, -1) as u64;
+                slot.stats.range(offset, PAIR_STATS_WORDS * WORD_BYTES)
+            });
+
+            let scene = self.scene.as_mut().expect("checked scene.is_some()");
+            return scene.queue_frame(&self.client, &scene_ring, 0, stream_frame, &held, pair_stats);
+        }
+
         pass.compose_scene_lags(&client, centre, &held)?;
 
         let own = pass.own();

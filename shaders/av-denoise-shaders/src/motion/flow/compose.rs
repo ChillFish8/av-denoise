@@ -125,6 +125,7 @@ pub fn flow_compose_lags(
     let mut px = bx as f32;
     let mut py = by as f32;
     let mut conf = 1.0_f32;
+    let mut at_integer_origin = true;
     let mut s = 0_u32;
     while s < steps {
         let slot = read_unchecked(lag_table, entry_base + 6 + s);
@@ -141,17 +142,36 @@ pub fn flow_compose_lags(
 
         let flow_base = slot * push.flow_stride_words;
         let conf_base = slot * push.conf_stride_words;
-        let (vx, vy) = if is_fwd {
-            bilinear_sample_vec2(flow_fwd, flow_base, push.l1_width, push.l1_height, px, py)
-        } else {
-            bilinear_sample_vec2(flow_bwd, flow_base, push.l1_width, push.l1_height, px, py)
-        };
 
-        let c_step = if is_fwd {
-            bilinear_sample_f32(conf_fwd, conf_base, push.l1_width, push.l1_height, px, py)
+        let vx;
+        let vy;
+        let c_step;
+        if at_integer_origin {
+            at_integer_origin = false;
+            let vec_idx = flow_base + block * 2;
+            let conf_idx = conf_base + block;
+            if is_fwd {
+                vx = read_unchecked(flow_fwd, vec_idx);
+                vy = read_unchecked(flow_fwd, vec_idx + 1);
+                c_step = read_unchecked(conf_fwd, conf_idx);
+            } else {
+                vx = read_unchecked(flow_bwd, vec_idx);
+                vy = read_unchecked(flow_bwd, vec_idx + 1);
+                c_step = read_unchecked(conf_bwd, conf_idx);
+            }
+        } else if is_fwd {
+            let (sampled_x, sampled_y) =
+                bilinear_sample_vec2(flow_fwd, flow_base, push.l1_width, push.l1_height, px, py);
+            vx = sampled_x;
+            vy = sampled_y;
+            c_step = bilinear_sample_f32(conf_fwd, conf_base, push.l1_width, push.l1_height, px, py);
         } else {
-            bilinear_sample_f32(conf_bwd, conf_base, push.l1_width, push.l1_height, px, py)
-        };
+            let (sampled_x, sampled_y) =
+                bilinear_sample_vec2(flow_bwd, flow_base, push.l1_width, push.l1_height, px, py);
+            vx = sampled_x;
+            vy = sampled_y;
+            c_step = bilinear_sample_f32(conf_bwd, conf_base, push.l1_width, push.l1_height, px, py);
+        }
 
         px += vx * 0.25;
         py += vy * 0.25;

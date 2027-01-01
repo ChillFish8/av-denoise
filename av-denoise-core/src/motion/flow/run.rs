@@ -495,6 +495,33 @@ impl FlowPass {
         )
     }
 
+    /// Composes a single reading lag (`neighbour - centre`) directly into `out_vectors`,
+    /// `out_confidence`, and `out_stats` in one dispatch.
+    pub(crate) fn compose_reading(
+        &mut self,
+        client: &GpuClient,
+        centre: u64,
+        neighbour: u64,
+        out_vectors: &GpuBuffer,
+        out_confidence: &GpuBuffer,
+        out_stats: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        let lag = (neighbour as i64 - centre as i64) as i32;
+        let entry = self.build_lag_entry(centre, lag, 0, 0, 0);
+
+        compose_lags(
+            client,
+            self.flow_ring.buffers(),
+            &[entry],
+            &self.compose_scratch,
+            out_vectors,
+            None,
+            out_confidence,
+            Some(out_stats),
+            OffsetMode::None,
+        )
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "coordinates selector, planned candidate, guides, and flow buffers"

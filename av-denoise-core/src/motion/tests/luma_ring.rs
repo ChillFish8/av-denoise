@@ -171,3 +171,43 @@ fn window_slots_for_scales_with_lockstep_post_stages() {
         );
     }
 }
+
+#[test]
+fn shared_composed_scene_lags_respect_lockstep_post_stage_slot_count() {
+    use crate::motion::pass::grid::PassGrid;
+    use crate::motion::pass::params::FINE;
+
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let chroma = fine_motion_ctx(64, 48, 0, align);
+    let luma_grid = PassGrid::for_level(128, 96, &FINE);
+    let subsampling = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
+    let slots = LumaMotionRing::window_slots_for(RADIUS, 2);
+    assert!(
+        slots > READING_SLOTS,
+        "test exercises window_slots > reading_slots"
+    );
+
+    let ring = LumaMotionRing::new(&client, &chroma, RADIUS, subsampling, slots, READING_SLOTS, false)
+        .expect("luma motion ring allocates");
+
+    for frame in 0..u64::from(slots) {
+        let held = vec![-1, 1];
+        ring.acquire_scene_lags_slot(&client, luma_grid, frame)
+            .expect("acquire scene lag slot");
+        ring.publish_scene_lags(frame, luma_grid, held);
+    }
+
+    for frame in 0..u64::from(slots) {
+        let shared = ring
+            .composed_scene_lags(frame)
+            .expect("shared scene lags must not be overwritten across lockstep post-stage slots");
+        assert_eq!(shared.held, vec![-1, 1]);
+    }
+
+    ring.clear_readings();
+    assert!(ring.composed_scene_lags(0).is_none());
+}

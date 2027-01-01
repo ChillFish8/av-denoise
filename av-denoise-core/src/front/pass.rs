@@ -388,36 +388,24 @@ impl FramePass {
         )
     }
 
-    /// Composes lag `neighbour - centre` of `centre` into `reading_vectors` and copies its stats
-    /// into `reading_pair_stats`.
+    /// Composes lag `neighbour - centre` of `centre` directly into `reading_vectors`,
+    /// `reading_confidence`, and `reading_pair_stats` in a single dispatch.
     pub(super) fn gather_reading(
         &mut self,
         client: &GpuClient,
         centre: u64,
         neighbour: u64,
     ) -> Result<GpuBuffer, anyhow::Error> {
-        let lag = (neighbour as i64 - centre as i64) as i32;
-        let grid = self.grid.clone();
         let reading_vectors = self.reading_vectors.clone();
         let own = self.own_mut();
 
-        own.pass.compose_window(
+        own.pass.compose_reading(
             client,
             centre,
-            &[neighbour],
-            &grid,
+            neighbour,
             &reading_vectors,
             &own.reading_confidence,
-            None,
-        )?;
-        own.pass
-            .compose_scene_lags(client, centre, &[lag], &own.scene_lags)?;
-
-        let stats_offset = own.scene_lags.layout.stats_offset(0, lag) as u64;
-        let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
-        client.copy_range(
-            own.scene_lags.stats.range(stats_offset, stats_bytes),
-            own.reading_pair_stats.range(0, stats_bytes),
+            &own.reading_pair_stats,
         )?;
 
         Ok(own.reading_pair_stats.clone())
@@ -478,14 +466,23 @@ impl FramePass {
         centre: u64,
         held: &[i32],
     ) -> Result<(), GpuError> {
-        let scene_lags: Vec<i32> = held
-            .iter()
-            .copied()
-            .filter(|&lag| lag != 0 && lag.unsigned_abs() <= 2)
-            .collect();
+        let scene_lags = filter_scene_lags(held);
         let own = self.own_mut();
         own.pass
             .compose_scene_lags(client, centre, &scene_lags, &own.scene_lags)
+    }
+
+    /// Composes `held` scene lags (`±1, ±2`) of `centre` into `out`.
+    pub(super) fn compose_scene_lags_into(
+        &mut self,
+        client: &GpuClient,
+        centre: u64,
+        held: &[i32],
+        out: &ComposedSceneLags,
+    ) -> Result<(), GpuError> {
+        let scene_lags = filter_scene_lags(held);
+        let own = self.own_mut();
+        own.pass.compose_scene_lags(client, centre, &scene_lags, out)
     }
 
     /// The stats range for lag `-1` of `own.scene_lags` (valid after `compose_scene_lags`).
@@ -496,4 +493,11 @@ impl FramePass {
 
         lags.stats.range(offset, bytes)
     }
+}
+
+fn filter_scene_lags(held: &[i32]) -> Vec<i32> {
+    held.iter()
+        .copied()
+        .filter(|&lag| lag != 0 && lag.unsigned_abs() <= 2)
+        .collect()
 }

@@ -926,40 +926,147 @@ pub(crate) fn sort9_f32(vals: [f32; 9]) -> [f32; 9] {
     [v0, v1, v2, v3, v4, v5, v6, v7, v8]
 }
 
+#[inline(always)]
+fn cas_i32(a: &mut i32, b: &mut i32) {
+    let lo = (*a).min(*b);
+    let hi = (*a).max(*b);
+    *a = lo;
+    *b = hi;
+}
+
+/// Branchless 19-comparator median of 9 `i32` values (zero dynamic indexing).
+#[inline(always)]
+pub(crate) fn median9_i32(vals: [i32; 9]) -> i32 {
+    let [mut v0, mut v1, mut v2, mut v3, mut v4, mut v5, mut v6, mut v7, mut v8] = vals;
+
+    cas_i32(&mut v0, &mut v1);
+    cas_i32(&mut v1, &mut v2);
+    cas_i32(&mut v0, &mut v1);
+
+    cas_i32(&mut v3, &mut v4);
+    cas_i32(&mut v4, &mut v5);
+    cas_i32(&mut v3, &mut v4);
+
+    cas_i32(&mut v6, &mut v7);
+    cas_i32(&mut v7, &mut v8);
+    cas_i32(&mut v6, &mut v7);
+
+    let max_of_mins = v0.max(v3).max(v6);
+    let min_of_maxes = v2.min(v5).min(v8);
+
+    cas_i32(&mut v1, &mut v4);
+    cas_i32(&mut v4, &mut v7);
+    cas_i32(&mut v1, &mut v4);
+
+    let mut a = max_of_mins;
+    let mut b = v4;
+    let mut c = min_of_maxes;
+    cas_i32(&mut a, &mut b);
+    cas_i32(&mut b, &mut c);
+    cas_i32(&mut a, &mut b);
+
+    b
+}
+
+/// Branchless 25-comparator full sorting network for 9 `i32` values (zero dynamic indexing).
+#[inline(always)]
+pub(crate) fn sort9_i32(vals: [i32; 9]) -> [i32; 9] {
+    let [mut v0, mut v1, mut v2, mut v3, mut v4, mut v5, mut v6, mut v7, mut v8] = vals;
+
+    cas_i32(&mut v0, &mut v1);
+    cas_i32(&mut v3, &mut v4);
+    cas_i32(&mut v6, &mut v7);
+
+    cas_i32(&mut v1, &mut v2);
+    cas_i32(&mut v4, &mut v5);
+    cas_i32(&mut v7, &mut v8);
+
+    cas_i32(&mut v0, &mut v1);
+    cas_i32(&mut v3, &mut v4);
+    cas_i32(&mut v6, &mut v7);
+    cas_i32(&mut v2, &mut v5);
+
+    cas_i32(&mut v0, &mut v3);
+    cas_i32(&mut v1, &mut v4);
+    cas_i32(&mut v5, &mut v8);
+
+    cas_i32(&mut v3, &mut v6);
+    cas_i32(&mut v4, &mut v7);
+    cas_i32(&mut v2, &mut v5);
+
+    cas_i32(&mut v0, &mut v3);
+    cas_i32(&mut v1, &mut v4);
+    cas_i32(&mut v5, &mut v7);
+    cas_i32(&mut v2, &mut v6);
+
+    cas_i32(&mut v1, &mut v3);
+    cas_i32(&mut v4, &mut v6);
+    cas_i32(&mut v2, &mut v4);
+    cas_i32(&mut v5, &mut v6);
+
+    cas_i32(&mut v2, &mut v3);
+
+    [v0, v1, v2, v3, v4, v5, v6, v7, v8]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{median9_f32, sort9_f32};
+    use super::{median9_f32, median9_i32, sort9_f32, sort9_i32};
 
     #[test]
     fn median9_and_sort9_pass_zero_one_principle_and_edge_cases() {
         // Zero-One Principle: correctness on all 2^9 = 512 binary inputs proves correctness on all inputs.
         for mask in 0_u32..512 {
-            let mut input = [0.0_f32; 9];
-            for (bit, slot) in input.iter_mut().enumerate() {
-                *slot = if ((mask >> bit) & 1) != 0 { 1.0 } else { 0.0 };
+            let mut input_f32 = [0.0_f32; 9];
+            let mut input_i32 = [0_i32; 9];
+            for bit in 0..9 {
+                let is_one = ((mask >> bit) & 1) != 0;
+                input_f32[bit] = if is_one { 1.0 } else { 0.0 };
+                input_i32[bit] = i32::from(is_one);
             }
-            let mut expected = input;
-            expected.sort_by(f32::total_cmp);
 
-            assert_eq!(sort9_f32(input), expected, "sort9 failed on mask {mask:#011b}");
+            let mut expected_f32 = input_f32;
+            expected_f32.sort_by(f32::total_cmp);
+            assert_eq!(sort9_f32(input_f32), expected_f32, "sort9_f32 failed on mask {mask:#011b}");
             assert_eq!(
-                median9_f32(input),
-                expected[4],
-                "median9 failed on mask {mask:#011b}"
+                median9_f32(input_f32),
+                expected_f32[4],
+                "median9_f32 failed on mask {mask:#011b}"
+            );
+
+            let mut expected_i32 = input_i32;
+            expected_i32.sort();
+            assert_eq!(sort9_i32(input_i32), expected_i32, "sort9_i32 failed on mask {mask:#011b}");
+            assert_eq!(
+                median9_i32(input_i32),
+                expected_i32[4],
+                "median9_i32 failed on mask {mask:#011b}"
             );
         }
 
-        let cases: [[f32; 9]; 4] = [
+        let cases_f32: [[f32; 9]; 4] = [
             [9.0, 1.0, 8.0, 2.0, 7.0, 3.0, 6.0, 4.0, 5.0],
             [-3.5, -3.5, 0.0, 2.25, -100.0, 100.0, 2.25, 0.0, -0.1],
             [f32::NEG_INFINITY, f32::INFINITY, 0.0, -1.0, 1.0, f32::MAX, f32::MIN, 0.5, -0.5],
             [4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0],
         ];
-        for case in cases {
+        for case in cases_f32 {
             let mut expected = case;
             expected.sort_by(f32::total_cmp);
             assert_eq!(sort9_f32(case), expected);
             assert_eq!(median9_f32(case), expected[4]);
+        }
+
+        let cases_i32: [[i32; 9]; 3] = [
+            [9, 1, 8, 2, 7, 3, 6, 4, 5],
+            [i32::MIN, i32::MAX, 0, -1, 1, -42, 42, -1, i32::MAX],
+            [7, 7, 7, 7, 7, 7, 7, 7, 7],
+        ];
+        for case in cases_i32 {
+            let mut expected = case;
+            expected.sort();
+            assert_eq!(sort9_i32(case), expected);
+            assert_eq!(median9_i32(case), expected[4]);
         }
     }
 }

@@ -259,3 +259,129 @@ fn compose_reports_cut_even_when_block_zero_exits_frame_before_cut_hop() {
     assert_eq!((vecs[0], vecs[1]), (0, 0), "block 0 must emit zero mv on cut");
     assert_eq!(confs[0], -1.0, "block 0 must emit conf -1.0 on cut");
 }
+
+#[test]
+fn compose_leading_repeat_hops_preserve_integer_origin_bit_exact() {
+    let client = test_gpu_client();
+    let (width, height) = (64u32, 64u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 4, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+    let blocks_x = ring_layout.blocks_x as usize;
+    let blocks_y = ring_layout.blocks_y as usize;
+    let flow_stride = ring_layout.flow_stride_words() as usize;
+    let conf_stride = ring_layout.conf_stride_words() as usize;
+    let flag_stride = ring_layout.flags_stride_words() as usize;
+
+    // Slots 0 and 1 are REPEAT; slot 2 has spatially varying flow; slot 3 has constant flow.
+    // A chain [0, 1, 2, 3] must produce bit-exact results identical to [2, 3].
+    let mut fwd = vec![0.0_f32; flow_stride * 4];
+    let mut bwd = vec![0.0_f32; flow_stride * 4];
+    let mut conf_f = vec![1.0_f32; conf_stride * 4];
+    let mut conf_b = vec![1.0_f32; conf_stride * 4];
+    let mut flags = vec![0_u32; flag_stride * 4];
+    flags[0] = PAIR_FLAG_REPEAT;
+    flags[flag_stride] = PAIR_FLAG_REPEAT;
+
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let block = by * blocks_x + bx;
+            let vx2 = ((bx % 5) as f32 - 2.0) * 1.25;
+            let vy2 = ((by % 3) as f32 - 1.0) * 0.75;
+            let cf2 = 0.65 + 0.02 * (bx % 7) as f32;
+            let cb2 = 0.70 + 0.015 * (by % 5) as f32;
+
+            fwd[2 * flow_stride + block * 2] = vx2;
+            fwd[2 * flow_stride + block * 2 + 1] = vy2;
+            bwd[2 * flow_stride + block * 2] = -vx2;
+            bwd[2 * flow_stride + block * 2 + 1] = -vy2;
+            conf_f[2 * conf_stride + block] = cf2;
+            conf_b[2 * conf_stride + block] = cb2;
+
+            fwd[3 * flow_stride + block * 2] = 1.5;
+            fwd[3 * flow_stride + block * 2 + 1] = -0.5;
+            bwd[3 * flow_stride + block * 2] = -1.5;
+            bwd[3 * flow_stride + block * 2 + 1] = 0.5;
+            conf_f[3 * conf_stride + block] = 0.85;
+            conf_b[3 * conf_stride + block] = 0.80;
+        }
+    }
+
+    client.upload_into(&ring.flow_fwd, &fwd).expect("upload fwd");
+    client.upload_into(&ring.flow_bwd, &bwd).expect("upload bwd");
+    client.upload_into(&ring.conf_fwd, &conf_f).expect("upload cf");
+    client.upload_into(&ring.conf_bwd, &conf_b).expect("upload cb");
+    client.upload_into(&ring.flags, &flags).expect("upload flags");
+
+    let vec_stride = grid.mv_stride();
+    let conf_out_stride = grid.conf_stride();
+    let out_vectors = client
+        .alloc(4 * grid.mv_field_bytes_per_neighbour())
+        .expect("out_v");
+    let out_offsets = client
+        .alloc(4 * grid.mv_field_bytes_per_neighbour())
+        .expect("out_o");
+    let out_conf = client
+        .alloc(4 * grid.confidence_bytes_per_neighbour())
+        .expect("out_c");
+    let scratch = ComposeScratch::new(&client, 4).expect("compose scratch");
+
+    // Pair A (steps < 3): leading repeat + [2] vs direct [2].
+    // Pair B (steps >= 3): 2 leading repeats + [2, 3] vs [2, 3] + 2 trailing repeats (both run FB check).
+    let entries = [
+        ComposeLagEntry::present(2, &[0, 2], 0, 0, 0),
+        ComposeLagEntry::present(1, &[2], vec_stride, conf_out_stride, 0),
+        ComposeLagEntry::present(4, &[0, 1, 2, 3], 2 * vec_stride, 2 * conf_out_stride, 0),
+        ComposeLagEntry::present(4, &[2, 3, 0, 1], 3 * vec_stride, 3 * conf_out_stride, 0),
+    ];
+
+    compose_lags(
+        &client,
+        ring.buffers(),
+        &entries,
+        &scratch,
+        &out_vectors,
+        Some(&out_offsets),
+        &out_conf,
+        None,
+        OffsetMode::Total,
+    )
+    .expect("compose leading repeats");
+
+    let vecs: Vec<i32> = client.read(&out_vectors).expect("read vecs");
+    let offs: Vec<f32> = client.read(&out_offsets).expect("read offs");
+    let confs: Vec<f32> = client.read(&out_conf).expect("read confs");
+
+    let total_blocks = blocks_x * blocks_y;
+    for (pair_idx, (entry_a, entry_b)) in [(0_usize, 1_usize), (2_usize, 3_usize)].into_iter().enumerate() {
+        for block in 0..total_blocks {
+            let base_a = entry_a * vec_stride as usize + block * 2;
+            let base_b = entry_b * vec_stride as usize + block * 2;
+            assert_eq!(
+                vecs[base_a], vecs[base_b],
+                "pair {pair_idx} mv_x mismatch at block {block}"
+            );
+            assert_eq!(
+                vecs[base_a + 1],
+                vecs[base_b + 1],
+                "pair {pair_idx} mv_y mismatch at block {block}"
+            );
+            assert_eq!(
+                offs[base_a].to_bits(),
+                offs[base_b].to_bits(),
+                "pair {pair_idx} subpixel_x mismatch at block {block}"
+            );
+            assert_eq!(
+                offs[base_a + 1].to_bits(),
+                offs[base_b + 1].to_bits(),
+                "pair {pair_idx} subpixel_y mismatch at block {block}"
+            );
+            assert_eq!(
+                confs[entry_a * conf_out_stride as usize + block].to_bits(),
+                confs[entry_b * conf_out_stride as usize + block].to_bits(),
+                "pair {pair_idx} conf mismatch at block {block}"
+            );
+        }
+    }
+}
