@@ -366,6 +366,38 @@ impl HostDenoiser {
         self.poison_on_error(result)
     }
 
+    /// Blocks until the oldest frame in flight lands and passes its mapped plane slices to `reader`.
+    ///
+    /// Returns `Ok(None)` when nothing is in flight.
+    pub fn recv_with<R>(&mut self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<Option<R>, DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        let result = self.clocked(|denoiser| denoiser.recv_with_inner(reader));
+        self.poison_on_error(result)
+    }
+
+    /// Blocks until the oldest frame in flight lands and copies its planes into `dst`, reusing
+    /// existing vector capacities.
+    ///
+    /// Returns `Ok(false)` when nothing is in flight.
+    pub fn recv_into(&mut self, dst: &mut [Vec<u8>]) -> Result<bool, DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        let plane_count = self.plane_lengths.len();
+        if dst.len() != plane_count {
+            let message = format!("expected {plane_count} planes, got {}", dst.len());
+            let error = av_denoise_core::Error::PlaneMismatch(message);
+            return Err(DenoiserError::Engine(error));
+        }
+
+        let result = self.clocked(|denoiser| denoiser.recv_into_inner(dst));
+        self.poison_on_error(result)
+    }
+
     fn recv_inner(&mut self) -> Result<Option<Vec<Vec<u8>>>, DenoiserError> {
         let Some(pending) = self.pending.pop_front() else {
             return Ok(None);
@@ -373,6 +405,26 @@ impl HostDenoiser {
 
         let planes = self.wait_for_output(pending)?;
         Ok(Some(planes))
+    }
+
+    fn recv_with_inner<R>(&mut self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<Option<R>, DenoiserError> {
+        let Some(pending) = self.pending.pop_front() else {
+            return Ok(None);
+        };
+
+        let value = self.wait_for_output_with(pending, reader)?;
+        Ok(Some(value))
+    }
+
+    fn recv_into_inner(&mut self, dst: &mut [Vec<u8>]) -> Result<bool, DenoiserError> {
+        let Some(pending) = self.pending.pop_front() else {
+            return Ok(false);
+        };
+
+        self.output_clocked(|| pending.wait_into(dst))?;
+        self.frames_emitted += 1;
+
+        Ok(true)
     }
 
     /// Drains the frames in flight and the temporal tail, handing each frame to `sink`.
@@ -498,6 +550,18 @@ impl HostDenoiser {
         self.frames_emitted += 1;
 
         Ok(planes)
+    }
+
+    /// Blocks until `pending` lands, passing its mapped plane slices to `reader`.
+    fn wait_for_output_with<R>(
+        &mut self,
+        pending: Pending,
+        reader: impl FnOnce(&[&[u8]]) -> R,
+    ) -> Result<R, DenoiserError> {
+        let value = self.output_clocked(|| pending.wait_with(reader))?;
+        self.frames_emitted += 1;
+
+        Ok(value)
     }
 
     /// Hands one frame to `sink`, adding the time it takes to the sink clock.

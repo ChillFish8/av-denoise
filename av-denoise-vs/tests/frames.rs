@@ -81,3 +81,40 @@ fn clipped_windows_are_full_mid_clip() {
 fn a_short_clip_window_is_the_whole_clip() {
     assert_eq!(clipped_window_range(1, 4, 4, 2), 0..=2);
 }
+
+#[test]
+fn pack_and_unpack_contiguous_stride_matches_padded_stride() {
+    let (width_bytes, height, padded_stride) = (12_usize, 5_usize, 16_usize);
+    let contiguous_src = strided(width_bytes, height, width_bytes);
+    let padded_src = strided(width_bytes, height, padded_stride);
+
+    let packed_contiguous = pack_plane(&contiguous_src, width_bytes, width_bytes, height);
+    let packed_padded = pack_plane(&padded_src, padded_stride, width_bytes, height);
+    assert_eq!(
+        packed_contiguous, packed_padded,
+        "contiguous fast path must match padded row loop bit-for-bit"
+    );
+
+    let mut contiguous_dst = vec![0x55_u8; width_bytes * height];
+    unpack_plane_into(
+        &mut contiguous_dst,
+        width_bytes,
+        width_bytes,
+        height,
+        &packed_contiguous,
+    );
+    assert_eq!(contiguous_dst, contiguous_src, "contiguous unpack mismatch");
+
+    let mut padded_dst = vec![0xAA_u8; padded_stride * height];
+    unpack_plane_into(
+        &mut padded_dst,
+        padded_stride,
+        width_bytes,
+        height,
+        &packed_padded,
+    );
+    assert_eq!(
+        padded_dst, padded_src,
+        "padded unpack must preserve padding bytes untouched"
+    );
+}

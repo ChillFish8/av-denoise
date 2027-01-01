@@ -5,7 +5,12 @@ use std::ops::RangeInclusive;
 /// `width_bytes` is `width * bytes_per_sample`, not a pixel count, so this works the same at any bit
 /// depth. Passing a pixel count here packs the wrong number of bytes per row.
 pub fn pack_plane(src: &[u8], stride: usize, width_bytes: usize, height: usize) -> Vec<u8> {
-    let mut packed = Vec::with_capacity(width_bytes * height);
+    let total_bytes = width_bytes * height;
+    if stride == width_bytes {
+        return src[..total_bytes].to_vec();
+    }
+
+    let mut packed = Vec::with_capacity(total_bytes);
     for row in src.chunks(stride).take(height) {
         packed.extend_from_slice(&row[..width_bytes]);
     }
@@ -18,6 +23,12 @@ pub fn pack_plane(src: &[u8], stride: usize, width_bytes: usize, height: usize) 
 /// The reverse of [pack_plane]. `width_bytes` is `width * bytes_per_sample`, not a pixel count.
 /// Padding bytes in `dst` are left untouched.
 pub fn unpack_plane_into(dst: &mut [u8], stride: usize, width_bytes: usize, height: usize, src: &[u8]) {
+    let total_bytes = width_bytes * height;
+    if stride == width_bytes {
+        dst[..total_bytes].copy_from_slice(&src[..total_bytes]);
+        return;
+    }
+
     for (y, row) in dst.chunks_mut(stride).take(height).enumerate() {
         let packed_row = &src[y * width_bytes..(y + 1) * width_bytes];
         row[..width_bytes].copy_from_slice(packed_row);
