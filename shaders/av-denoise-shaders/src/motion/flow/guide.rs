@@ -1,7 +1,7 @@
-use spirv_std::arch::IndexUnchecked;
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
+use super::prefilter::accumulate_hist_subhist;
 use super::{pack_chroma_u16x2, sample_sigma_median5, unpack_chroma_u16x2};
 use crate::helpers::{
     clamp_fast,
@@ -10,7 +10,7 @@ use crate::helpers::{
     read_unchecked,
     sclamp,
     sync_cube,
-    workgroup_atomic_add_u32,
+    unroll,
     write_unchecked,
 };
 #[cfg(target_arch = "spirv")]
@@ -21,6 +21,32 @@ const TILE: u32 = 16;
 
 /// Workgroup shared element count (`16 * 16 = 256`).
 const TILE_LEN: usize = (TILE * TILE) as usize;
+
+/// Padded shared luma tile side for `flow_census` (`16 + 2 * 2 = 20`).
+const CENSUS_TILE_SIDE: u32 = TILE + 4;
+
+/// Padded shared luma tile element count for `flow_census` (`20 * 20 = 400`, `1,600 B`).
+const CENSUS_TILE_LEN: usize = (CENSUS_TILE_SIDE * CENSUS_TILE_SIDE) as usize;
+
+/// 16-neighbour Ternary Census tap offsets `(dx, dy)` in `-2..=2`.
+const CENSUS_OFFSETS: [(i32, i32); 16] = [
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-1, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+    (-2, -2),
+    (0, -2),
+    (2, -2),
+    (-2, 0),
+    (2, 0),
+    (-2, 2),
+    (0, 2),
+    (2, 2),
+];
 
 /// Number of log-spaced bins used for workgroup median noise estimation.
 pub(super) const HIST_BINS: usize = 64;
@@ -175,6 +201,8 @@ pub fn flow_guide_chroma_l1(
     let step_x = 4_u32 >> push.shift_x;
     let step_y = 4_u32 >> push.shift_y;
     let tile_pos = local.y * TILE + local.x;
+    let mut nat_active = false;
+    let mut bin_nat = 0_u32;
 
     if bx < push.l1_width && by < push.l1_height {
         let x0 = bx * step_x;
@@ -256,19 +284,18 @@ pub fn flow_guide_chroma_l1(
             let d_cb = ((cb00 - cb01) - (cb10 - cb11)).abs();
             let d_cr = ((cr00 - cr01) - (cr10 - cr11)).abs();
             let d_nat = 0.25 * (d_cb + d_cr);
-            let bin_nat = bin_log_hist(d_nat);
-            // SAFETY: `bin_log_hist` clamps into `0..64`, strictly within `HIST_BINS`.
-            unsafe {
-                workgroup_atomic_add_u32(hist_nat.index_unchecked_mut(bin_nat as usize), 1);
-            }
+            bin_nat = bin_log_hist(d_nat);
+            nat_active = true;
         }
     }
 
+    accumulate_hist_subhist(hist_nat, nat_active, bin_nat);
     sync_cube();
 
     let valid_w = (push.l1_width - group.x * TILE).min(TILE);
     let valid_h = (push.l1_height - group.y * TILE).min(TILE);
-    if local.x + 1 < valid_w && local.y + 1 < valid_h {
+    let l1_active = local.x + 1 < valid_w && local.y + 1 < valid_h;
+    let bin_l1 = if l1_active {
         let idx00 = local.y * TILE + local.x;
         let idx01 = idx00 + 1;
         let idx10 = idx00 + TILE;
@@ -280,13 +307,12 @@ pub fn flow_guide_chroma_l1(
             - (read_unchecked(cr_tile, idx10) - read_unchecked(cr_tile, idx11)))
         .abs();
         let d_l1 = 0.25 * (d_cb + d_cr);
-        let bin_l1 = bin_log_hist(d_l1);
-        // SAFETY: `bin_log_hist` clamps into `0..64`, strictly within `HIST_BINS`.
-        unsafe {
-            workgroup_atomic_add_u32(hist_l1.index_unchecked_mut(bin_l1 as usize), 1);
-        }
-    }
+        bin_log_hist(d_l1)
+    } else {
+        0
+    };
 
+    accumulate_hist_subhist(hist_l1, l1_active, bin_l1);
     sync_cube();
 
     if local_idx == 0 {
@@ -391,22 +417,49 @@ pub fn flow_guide_downsample(
 }
 
 /// Encodes one packed `u32` 16-neighbour Ternary Census descriptor per pixel at a coarse level.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SPIR-V compute entry point binds builtins, push constants, storage buffers, and shared tile"
+)]
 #[spirv(compute(threads(16, 16, 1)))]
 pub fn flow_census(
     #[spirv(global_invocation_id)] global: UVec3,
+    #[spirv(workgroup_id)] group: UVec3,
+    #[spirv(local_invocation_id)] local: UVec3,
+    #[spirv(local_invocation_index)] local_idx: u32,
     #[spirv(push_constant)] push: &CensusPush,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] pyramid_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] pyramid_sigma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] pyramid_census: &mut [u32],
+    #[spirv(workgroup)] tile_luma: &mut [f32; CENSUS_TILE_LEN],
 ) {
+    let wg_x0 = (group.x * TILE) as i32 - 2;
+    let wg_y0 = (group.y * TILE) as i32 - 2;
+    let max_x = push.width as i32 - 1;
+    let max_y = push.height as i32 - 1;
+
+    let mut load_idx = local_idx;
+    while load_idx < CENSUS_TILE_LEN as u32 {
+        let ty = load_idx / CENSUS_TILE_SIDE;
+        let tx = load_idx - ty * CENSUS_TILE_SIDE;
+        let gx = sclamp(wg_x0 + tx as i32, 0, max_x) as u32;
+        let gy = sclamp(wg_y0 + ty as i32, 0, max_y) as u32;
+        let val = read_unchecked(pyramid_luma, push.level_offset + gy * push.width + gx);
+        write_unchecked(tile_luma, load_idx, val);
+        load_idx += TILE_LEN as u32;
+    }
+
+    sync_cube();
+
     let px = global.x;
     let py = global.y;
     if px >= push.width || py >= push.height {
         return;
     }
 
-    let center_idx = push.level_offset + py * push.width + px;
-    let center = read_unchecked(pyramid_luma, center_idx);
+    let cx = (local.x + 2) as i32;
+    let cy = (local.y + 2) as i32;
+    let center = read_unchecked(tile_luma, (cy as u32) * CENSUS_TILE_SIDE + (cx as u32));
     let sigma = sample_sigma_median5(
         pyramid_sigma,
         push.level_offset,
@@ -418,37 +471,11 @@ pub fn flow_census(
     );
     let tau = fmax(push.tau_min, push.tau_scale * sigma);
 
-    let max_x = push.width as i32 - 1;
-    let max_y = push.height as i32 - 1;
-    let ix = px as i32;
-    let iy = py as i32;
-
-    let offsets: [(i32, i32); 16] = [
-        (-1, -1),
-        (0, -1),
-        (1, -1),
-        (-1, 0),
-        (1, 0),
-        (-1, 1),
-        (0, 1),
-        (1, 1),
-        (-2, -2),
-        (0, -2),
-        (2, -2),
-        (-2, 0),
-        (2, 0),
-        (-2, 2),
-        (0, 2),
-        (2, 2),
-    ];
-
     let mut packed = 0_u32;
-    let mut k = 0_u32;
-    while k < 16 {
-        let (dx, dy) = offsets[k as usize];
-        let nx = sclamp(ix + dx, 0, max_x) as u32;
-        let ny = sclamp(iy + dy, 0, max_y) as u32;
-        let sample = read_unchecked(pyramid_luma, push.level_offset + ny * push.width + nx);
+    unroll!(K in 0..16 => {
+        let (dx, dy) = CENSUS_OFFSETS[K as usize];
+        let tile_idx = ((cy + dy) as u32) * CENSUS_TILE_SIDE + ((cx + dx) as u32);
+        let sample = read_unchecked(tile_luma, tile_idx);
         let diff = sample - center;
         let trit = if diff > tau {
             1_u32
@@ -457,9 +484,9 @@ pub fn flow_census(
         } else {
             0_u32
         };
-        packed |= trit << (k * 2);
-        k += 1;
-    }
+        packed |= trit << (K * 2);
+    });
 
+    let center_idx = push.level_offset + py * push.width + px;
     write_unchecked(pyramid_census, center_idx, packed);
 }

@@ -141,7 +141,7 @@ fn accumulate_hist_atomic(
 /// Coalesces equal histogram bin increments across the subgroup before issuing one atomic add per
 /// unique active bin.
 #[inline(always)]
-fn accumulate_hist_subhist(hist: &mut [u32; HIST_BINS], in_bounds: bool, bin: u32) {
+pub(super) fn accumulate_hist_subhist(hist: &mut [u32; HIST_BINS], in_bounds: bool, bin: u32) {
     let mut remaining = if in_bounds { bin } else { HIST_BINS as u32 };
     loop {
         let target = plane_min_u32(remaining);
