@@ -404,15 +404,16 @@ fn fetch_error_recovery_rescues_chunks_and_abort_cleans_up() {
     }
 
     let fail_once = AtomicBool::new(true);
-    driver.register(6);
-    let err_result = driver.render(6, |index| {
+    let recover_fail_frame = 6 + av_denoise::MAX_PENDING;
+    driver.register(recover_fail_frame);
+    let err_result = driver.render(recover_fail_frame, |index| {
         if fail_once.swap(false, Ordering::SeqCst) {
             bail!("synthetic upstream fetch failure at {index}");
         }
 
         Ok(frames[index].clone())
     });
-    driver.finish(6);
+    driver.finish(recover_fail_frame);
     assert!(err_result.is_err(), "injected fetch error must surface");
 
     for frame_index in 6..frame_count {
@@ -434,7 +435,7 @@ fn fetch_error_recovery_rescues_chunks_and_abort_cleans_up() {
         let _ = request(&abort_driver, &frames, 0);
 
         // Request past the `lead` buffer so the driver must fetch new source frames.
-        let fail_frame = 5;
+        let fail_frame = 2 + av_denoise::MAX_PENDING;
         abort_driver.register(fail_frame);
         let failed = abort_driver.render(fail_frame, |_| bail!("fatal upstream fetch failure"));
         abort_driver.finish(fail_frame);

@@ -33,16 +33,17 @@ use crate::backend::accelerate::Accelerator;
 use crate::backend::{Device, DevicePlacement, build_engine};
 
 /// How many readbacks a [HostDenoiser] keeps in flight at once.
-pub const MAX_PENDING: usize = 2;
+pub const MAX_PENDING: usize = 3;
 
 /// How many output frames a [HostDenoiser] rotates through, each holding every plane.
-const OUTPUT_SETS: usize = 2;
+const OUTPUT_SETS: usize = 3;
 
 /// How many input frames a [HostDenoiser] rotates through, each holding every plane.
-const INPUT_SETS: usize = 4;
+const INPUT_SETS: usize = 5;
 
 /// Each frame in flight reads its own output set, so a set is never rewritten before its readback lands.
 const _: () = assert!(OUTPUT_SETS >= MAX_PENDING);
+const _: () = assert!(INPUT_SETS > MAX_PENDING);
 
 /// Errors reported by a [HostDenoiser].
 #[derive(Debug, thiserror::Error)]

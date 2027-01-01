@@ -54,15 +54,18 @@ fn queue_full_retry_does_not_repeat_the_passthrough_plane() {
     let mut denoiser = PlanarDenoiser::create(&options, layout).expect("denoiser construction failed");
     let mut outputs = Vec::new();
 
-    // Spatial mode runs a depth-2 pipeline, so the first two pushes land directly.
-    let first = marked_planes(layout, 10);
-    let second = marked_planes(layout, 11);
-    let third = marked_planes(layout, 12);
-    denoiser.push(&first).expect("first push should land");
-    denoiser.push(&second).expect("second push should land");
+    // Spatial mode runs a depth-MAX_PENDING pipeline, so the first MAX_PENDING pushes land directly.
+    let count = crate::MAX_PENDING + 1;
+    let sources: Vec<_> = (0..count)
+        .map(|index| marked_planes(layout, 10 + index as u16))
+        .collect();
+    for source in &sources[..crate::MAX_PENDING] {
+        denoiser.push(source).expect("initial push should land");
+    }
 
-    // The third push hits QueueFull.
-    let err = denoiser.push(&third).expect_err("expected QueueFull");
+    // The next push hits QueueFull.
+    let overflow = &sources[crate::MAX_PENDING];
+    let err = denoiser.push(overflow).expect_err("expected QueueFull");
     assert!(
         matches!(err, DenoiserError::QueueFull),
         "expected QueueFull, got {err:?}"
@@ -71,16 +74,19 @@ fn queue_full_retry_does_not_repeat_the_passthrough_plane() {
     // Drain one output, then retry the whole push for the same frame.
     let received = denoiser.recv().expect("recv after drain failed");
     outputs.extend(received);
-    denoiser.push(&third).expect("retry push should land after drain");
+    denoiser
+        .push(overflow)
+        .expect("retry push should land after drain");
     denoiser
         .flush(|planes| outputs.push(planes))
         .expect("flush failed");
 
-    // Three frames were accepted, so three come out, each with its own luma plane and none repeated.
+    // Every accepted frame comes out once, each with its own luma plane and none repeated.
+    let expected_markers: Vec<u8> = (0..count).map(|index| 10 + index as u8).collect();
     let markers: Vec<u8> = outputs.iter().map(|planes| planes.y[0]).collect();
-    assert_eq!(markers, [10, 11, 12]);
+    assert_eq!(markers, expected_markers);
 
-    for (planes, source) in outputs.iter().zip([&first, &second, &third]) {
+    for (planes, source) in outputs.iter().zip(&sources) {
         assert_eq!(planes.y, source.y, "luma should pass through unchanged");
     }
 }

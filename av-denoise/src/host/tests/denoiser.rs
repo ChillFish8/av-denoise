@@ -19,7 +19,15 @@ use av_denoise_core::{
     WindowSpan,
 };
 
-use crate::host::{Algorithm, ChannelIntent, DenoiserError, DenoiserOptions, HostDenoiser, OUTPUT_SETS};
+use crate::host::{
+    Algorithm,
+    ChannelIntent,
+    DenoiserError,
+    DenoiserOptions,
+    HostDenoiser,
+    MAX_PENDING,
+    OUTPUT_SETS,
+};
 
 fn luma_options(mode: DenoisingMode) -> DenoiserOptions {
     DenoiserOptions::builder()
@@ -641,8 +649,9 @@ fn push_after_pending_returns_queue_full() {
     let mut denoiser = luma_denoiser(DenoisingMode::Spacial);
     let plane = frame(16, 16);
 
-    denoiser.push(&[&plane]).unwrap();
-    denoiser.push(&[&plane]).unwrap();
+    for _ in 0..MAX_PENDING {
+        denoiser.push(&[&plane]).unwrap();
+    }
     let error = denoiser.push(&[&plane]).expect_err("expected QueueFull");
     assert!(matches!(error, DenoiserError::QueueFull));
 
@@ -660,8 +669,9 @@ fn queue_full_does_not_poison() {
     let mut denoiser = luma_denoiser(DenoisingMode::Spacial);
     let plane = frame(16, 16);
 
-    denoiser.push(&[&plane]).unwrap();
-    denoiser.push(&[&plane]).unwrap();
+    for _ in 0..MAX_PENDING {
+        denoiser.push(&[&plane]).unwrap();
+    }
     let error = denoiser.push(&[&plane]).expect_err("expected QueueFull");
     assert!(matches!(error, DenoiserError::QueueFull));
     assert!(!denoiser.poisoned, "QueueFull must not poison the denoiser");
