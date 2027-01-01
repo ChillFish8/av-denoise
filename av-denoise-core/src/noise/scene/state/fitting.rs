@@ -138,6 +138,7 @@ impl SceneReading {
         current_snapshots: &[CalibrationSnapshot],
     ) -> Result<WindowFit, anyhow::Error> {
         let Some(prefetched) = self.prefetched.take() else {
+            self.prefetch_misses += 1;
             return Ok(self.fit_now(centre, current_snapshots));
         };
 
@@ -145,10 +146,7 @@ impl SceneReading {
             && prefetched.last == last
             && prefetched.cal_snapshots == current_snapshots
         {
-            #[cfg(test)]
-            {
-                self.prefetch_hits += 1;
-            }
+            self.prefetch_hits += 1;
             let worker = self
                 .prefetch_worker
                 .as_ref()
@@ -156,10 +154,7 @@ impl SceneReading {
             return worker.wait(prefetched.centre);
         }
 
-        #[cfg(test)]
-        {
-            self.stale_prefetch_discards += 1;
-        }
+        self.stale_prefetch_discards += 1;
 
         if let Some(worker) = self.prefetch_worker.as_ref() {
             let _ = worker.wait(prefetched.centre);
@@ -331,10 +326,7 @@ impl SceneReading {
 
         self.check_window(centre, last)?;
         if self.prefetched.is_some() {
-            #[cfg(test)]
-            {
-                self.stale_prefetch_discards += 1;
-            }
+            self.stale_prefetch_discards += 1;
             self.join_prefetched();
         }
 
@@ -352,7 +344,10 @@ impl SceneReading {
         }
 
         let limits = self.limits;
-        let worker = self.prefetch_worker.get_or_insert_with(PrefetchWorker::spawn);
+        let channels = self.cells.len();
+        let worker = self
+            .prefetch_worker
+            .get_or_insert_with(|| PrefetchWorker::spawn(channels));
         #[cfg(test)]
         let thread_id = worker.thread_id;
         let job = PrefetchJob {

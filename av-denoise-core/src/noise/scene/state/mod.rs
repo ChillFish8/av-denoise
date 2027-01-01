@@ -170,9 +170,8 @@ pub(crate) struct SceneReading {
     fit_scratch: [SceneFitScratch; 2],
     /// The window of the last fit and the frame sigmas it gave.
     fitted: Option<FittedCentre>,
-    #[cfg(test)]
     prefetch_hits: u64,
-    #[cfg(test)]
+    prefetch_misses: u64,
     stale_prefetch_discards: u64,
 }
 
@@ -255,9 +254,8 @@ impl SceneReading {
             prefetched: None,
             fit_scratch: [SceneFitScratch::new(), SceneFitScratch::new()],
             fitted: None,
-            #[cfg(test)]
             prefetch_hits: 0,
-            #[cfg(test)]
+            prefetch_misses: 0,
             stale_prefetch_discards: 0,
         })
     }
@@ -344,11 +342,9 @@ impl SceneReading {
             calibrator.reset();
         }
 
-        #[cfg(test)]
-        {
-            self.prefetch_hits = 0;
-            self.stale_prefetch_discards = 0;
-        }
+        self.prefetch_hits = 0;
+        self.prefetch_misses = 0;
+        self.stale_prefetch_discards = 0;
     }
 
     /// Copies stream frame `frame`'s interleaved plane from `source` at element `offset`.
@@ -652,6 +648,17 @@ impl SceneReading {
 impl Drop for SceneReading {
     fn drop(&mut self) {
         self.join_prefetched();
+
+        let total = self.prefetch_hits + self.prefetch_misses + self.stale_prefetch_discards;
+        if total > 0 {
+            tracing::debug!(
+                channels = self.shape.channels,
+                prefetch_hits = self.prefetch_hits,
+                prefetch_misses = self.prefetch_misses,
+                stale_prefetch_discards = self.stale_prefetch_discards,
+                "scene fit prefetch summary"
+            );
+        }
     }
 }
 
@@ -668,6 +675,12 @@ impl SceneReading {
         let prefetched = self.prefetched.as_ref()?;
 
         Some((prefetched.centre, prefetched.last, prefetched.thread_id))
+    }
+
+    pub(crate) fn prefetch_helper_thread_id_for_test(&self) -> Option<std::thread::ThreadId> {
+        self.prefetch_worker
+            .as_ref()
+            .and_then(|worker| worker.helper_thread_id)
     }
 
     pub(crate) fn drain_ready_for_test(&mut self) -> Result<(), GpuError> {

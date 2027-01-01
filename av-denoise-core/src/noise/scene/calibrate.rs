@@ -15,6 +15,7 @@ use super::fit_math::{
     median_u32_in_place,
     quantile_u32_in_place,
 };
+use crate::noise::NOISE_WINDOW_RADIUS;
 
 /// Upper tolerance multiplier on calibrated spatial sigma inside [softmin_log].
 pub(crate) const GAMMA_TOL: f64 = 1.15;
@@ -42,6 +43,8 @@ pub(crate) const CALM_BASELINE_MIN: f32 = 0.50;
 
 /// Rolling ring capacity for `alpha_spatial` and calm baseline trackers.
 const RING_CAPACITY: usize = 32;
+
+const _: () = assert!(2 * RING_CAPACITY >= 2 * NOISE_WINDOW_RADIUS as usize + 8);
 
 /// Number of `8x8` DCT coefficients in the mid-band (`u + v` in `2..=5`).
 const MID_BAND_COEFFS: f64 = 18.0;

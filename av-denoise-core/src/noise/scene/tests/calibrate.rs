@@ -743,3 +743,51 @@ fn constant_graphic_and_gradient_roundoff_cells_do_not_corrupt_r_coarse() {
         "clean CG spatial_grain_sigma_hint must be 0.0"
     );
 }
+
+#[test]
+fn calibrator_retains_entries_across_window_plus_lookahead() {
+    use crate::noise::NOISE_WINDOW_RADIUS;
+
+    let mut noise = Noise::new(707);
+    let make_calm_frame = |noise: &mut Noise, sigma: f64| -> Vec<CellSample> {
+        let variance = sigma * sigma;
+        (0..2_000)
+            .map(|_| {
+                let luma = noise.uniform(22.0, 228.0);
+                let mut sample = plain_sample(variance * chi2_sample(noise, 142.0), luma);
+                sample.spatial_mid = (variance * chi2_sample(noise, 18.0)) as f32;
+                sample.spatial_fine = (variance * chi2_sample(noise, 40.0)) as f32;
+                sample.looks = 5.0;
+                sample.conf_mean = 1.0;
+                sample
+            })
+            .collect()
+    };
+
+    let mut calibrator = SpatialCalibrator::new();
+    let total_frames = 2 * u64::from(NOISE_WINDOW_RADIUS) + 8;
+
+    // Frame 0 has a distinct calm sigma (~2.0), while later frames have sigma (~5.0).
+    let frame0 = make_calm_frame(&mut noise, 2.0);
+    calibrator.observe_frame(0, &frame0, LIMITS, false);
+
+    for frame in 1..total_frames {
+        let samples = make_calm_frame(&mut noise, 5.0);
+        calibrator.observe_frame(frame, &samples, LIMITS, false);
+    }
+
+    // Frame 0 must still be retained after 2 * NOISE_WINDOW_RADIUS + 8 consecutive frames.
+    let frame0_calm = calibrator
+        .calm_sigma_in_window(0, 0)
+        .expect("frame 0 entry must still be retained in calibrator");
+    assert!(
+        frame0_calm < 3.0,
+        "frame 0 calm sigma {frame0_calm:.3} should reflect frame 0 (~2.0), not evicted"
+    );
+
+    let alpha0 = calibrator.alpha_spatial_in_window(0, 0, 1.0);
+    assert!(
+        alpha0.is_finite() && alpha0 > 0.0,
+        "frame 0 alpha_spatial {alpha0} should remain valid"
+    );
+}

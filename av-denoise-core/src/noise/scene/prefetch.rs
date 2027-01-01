@@ -45,6 +45,70 @@ pub(super) struct PrefetchedFit {
     pub(super) thread_id: ThreadId,
 }
 
+/// Result of fitting one channel's window: `(fit, sigma, persist_sigma, calm_weight, readable)`.
+type ChannelFitResult = (SceneFit, f32, f32, f32, bool);
+
+/// Persistent helper thread for parallel channel-1 chroma fits.
+struct ChannelHelper {
+    sender: Option<mpsc::Sender<(ChannelJob, (f32, f32))>>,
+    receiver: mpsc::Receiver<ChannelFitResult>,
+    handle: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    thread_id: ThreadId,
+}
+
+impl ChannelHelper {
+    fn spawn() -> Self {
+        let (job_tx, job_rx) = mpsc::channel::<(ChannelJob, (f32, f32))>();
+        let (result_tx, result_rx) = mpsc::channel::<ChannelFitResult>();
+        let handle = std::thread::Builder::new()
+            .name("scene-prefetch-ch1".to_string())
+            .spawn(move || {
+                let mut scratch_samples: Vec<CellSample> = Vec::new();
+                let mut fit_scratch = SceneFitScratch::new();
+                while let Ok((channel_job, limits)) = job_rx.recv() {
+                    let fitted =
+                        fit_prefetch_channel(&channel_job, &mut scratch_samples, &mut fit_scratch, limits);
+                    if result_tx.send(fitted).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("scene prefetch channel-1 helper spawns");
+        #[cfg(test)]
+        let thread_id = handle.thread().id();
+
+        Self {
+            sender: Some(job_tx),
+            receiver: result_rx,
+            handle: Some(handle),
+            #[cfg(test)]
+            thread_id,
+        }
+    }
+
+    fn submit(&self, job: ChannelJob, limits: (f32, f32)) {
+        if let Some(sender) = self.sender.as_ref() {
+            let _ = sender.send((job, limits));
+        }
+    }
+
+    fn recv(&self) -> ChannelFitResult {
+        self.receiver
+            .recv()
+            .expect("chroma prefetch helper thread panicked")
+    }
+}
+
+impl Drop for ChannelHelper {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Persistent worker thread that runs prefetched window fits.
 pub(super) struct PrefetchWorker {
     sender: Option<mpsc::Sender<PrefetchJob>>,
@@ -52,20 +116,24 @@ pub(super) struct PrefetchWorker {
     handle: Option<JoinHandle<()>>,
     #[cfg(test)]
     pub(super) thread_id: ThreadId,
+    #[cfg(test)]
+    pub(super) helper_thread_id: Option<ThreadId>,
 }
 
 impl PrefetchWorker {
-    pub(super) fn spawn() -> Self {
+    pub(super) fn spawn(channels: usize) -> Self {
         let (job_tx, job_rx) = mpsc::channel::<PrefetchJob>();
         let (result_tx, result_rx) = mpsc::channel::<WindowFit>();
+        let mut helper = (channels >= 2).then(ChannelHelper::spawn);
+        #[cfg(test)]
+        let helper_thread_id = helper.as_ref().map(|channel_helper| channel_helper.thread_id);
         let handle = std::thread::Builder::new()
             .name("scene-prefetch".to_string())
             .spawn(move || {
-                let mut scratch_samples: [Vec<CellSample>; 2] = [Vec::new(), Vec::new()];
-                let mut fit_scratches: [SceneFitScratch; 2] =
-                    [SceneFitScratch::new(), SceneFitScratch::new()];
+                let mut scratch_samples: Vec<CellSample> = Vec::new();
+                let mut fit_scratch = SceneFitScratch::new();
                 while let Ok(job) = job_rx.recv() {
-                    let fitted = run_prefetch_job(&job, &mut scratch_samples, &mut fit_scratches);
+                    let fitted = run_prefetch_job(job, &mut scratch_samples, &mut fit_scratch, &mut helper);
                     if result_tx.send(fitted).is_err() {
                         break;
                     }
@@ -81,6 +149,8 @@ impl PrefetchWorker {
             handle: Some(handle),
             #[cfg(test)]
             thread_id,
+            #[cfg(test)]
+            helper_thread_id,
         }
     }
 
@@ -108,23 +178,20 @@ impl Drop for PrefetchWorker {
 }
 
 fn run_prefetch_job(
-    job: &PrefetchJob,
-    scratch_samples: &mut [Vec<CellSample>; 2],
-    fit_scratches: &mut [SceneFitScratch; 2],
+    job: PrefetchJob,
+    scratch_samples: &mut Vec<CellSample>,
+    fit_scratch: &mut SceneFitScratch,
+    helper: &mut Option<ChannelHelper>,
 ) -> WindowFit {
     if job.channels.len() == 2 {
-        let [scratch_first, scratch_second] = scratch_samples;
-        let [fit_first, fit_second] = fit_scratches;
-        let (first, second) = std::thread::scope(|scope| {
-            let second_job = &job.channels[1];
-            let limits = job.limits;
-            let second_handle =
-                scope.spawn(move || fit_prefetch_channel(second_job, scratch_second, fit_second, limits));
-            let first = fit_prefetch_channel(&job.channels[0], scratch_first, fit_first, limits);
-            let second = second_handle.join().expect("chroma prefetch fit thread panicked");
+        let mut channels = job.channels.into_iter();
+        let first_job = channels.next().expect("channel 0 job exists");
+        let second_job = channels.next().expect("channel 1 job exists");
+        let channel_helper = helper.get_or_insert_with(ChannelHelper::spawn);
+        channel_helper.submit(second_job, job.limits);
 
-            (first, second)
-        });
+        let first = fit_prefetch_channel(&first_job, scratch_samples, fit_scratch, job.limits);
+        let second = channel_helper.recv();
 
         return WindowFit {
             fits: vec![first.0, second.0],
@@ -142,12 +209,8 @@ fn run_prefetch_job(
     let mut readable = false;
 
     for (channel, channel_job) in job.channels.iter().enumerate() {
-        let (fit, sigma, persist_sigma, ch_calm, channel_readable) = fit_prefetch_channel(
-            channel_job,
-            &mut scratch_samples[0],
-            &mut fit_scratches[0],
-            job.limits,
-        );
+        let (fit, sigma, persist_sigma, ch_calm, channel_readable) =
+            fit_prefetch_channel(channel_job, scratch_samples, fit_scratch, job.limits);
         fits.push(fit);
         sigmas[channel] = sigma;
         persist_sigmas[channel] = persist_sigma;

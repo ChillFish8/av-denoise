@@ -1008,3 +1008,102 @@ fn first_frame_after_pair_cut_does_not_bleed_previous_scene_calm_baseline() {
         "first frame after PAIR_CUT must not be clamped to Scene A's calm baseline (~2.7), got {scene_b_sigma}"
     );
 }
+
+#[test]
+fn chroma_prefetch_reuses_persistent_worker_threads() {
+    use crate::noise::scene::cells::cell_fields::{
+        CB,
+        CONF_MEAN,
+        CR,
+        FIELDS,
+        LEVEL,
+        LOOKS,
+        LUMA,
+        LUMA_MAX,
+        LUMA_MIN,
+        MOTION,
+        SPATIAL_FINE,
+        SPATIAL_MID,
+    };
+
+    let gpu = test_gpu_client();
+    let radius = u64::from(NOISE_WINDOW_RADIUS);
+    let shape = SceneShape {
+        width: 128,
+        height: 128,
+        channels: 2,
+        subsampling: Subsampling {
+            shift_x: 1,
+            shift_y: 1,
+        },
+        reach: 2,
+        delay: NOISE_WINDOW_RADIUS + 4,
+        bit_depth: 8,
+        full_range: true,
+    };
+    let mut scene = SceneReading::new(&gpu, shape).expect("gpu 2-channel scene reading");
+    let readings_len = crate::noise::scene::cells::cell_readings_len(shape.width, shape.height);
+    let fields = FIELDS as usize;
+
+    let make_channel = |level: f32| {
+        let mut readings = vec![0.0_f32; readings_len];
+        for (idx, cell) in readings.chunks_exact_mut(fields).enumerate() {
+            let luma = 30.0 + (idx % 190) as f32;
+            cell[LEVEL as usize] = level;
+            cell[SPATIAL_MID as usize] = level;
+            cell[SPATIAL_FINE as usize] = level;
+            cell[MOTION as usize] = 0.0;
+            cell[CONF_MEAN as usize] = 1.0;
+            cell[LUMA as usize] = luma;
+            cell[LUMA_MIN as usize] = luma - 1.0;
+            cell[LUMA_MAX as usize] = luma + 1.0;
+            cell[CB as usize] = 128.0;
+            cell[CR as usize] = 128.0;
+            cell[LOOKS as usize] = 5.0;
+        }
+        readings
+    };
+
+    let cb_readings = make_channel(4.0);
+    let cr_readings = make_channel(16.0);
+    let total_frames = radius + 4;
+    for frame in 0..total_frames {
+        let cut = (frame > 0).then_some(false);
+        scene
+            .record_channels_for_test(&gpu, frame, &[&cb_readings, &cr_readings], cut)
+            .expect("record chroma frame");
+    }
+
+    // Fit centre 0 (schedules prefetch for centre 1), then fit centres 1 and 2 (both prefetch hits).
+    let newest = total_frames - 1;
+    let _ = scene.fit_centre(&gpu, 0, newest).expect("fit centre 0");
+    let (_, _, worker_1) = scene.prefetched_for_test().expect("centre 1 prefetched");
+    let helper_1 = scene
+        .prefetch_helper_thread_id_for_test()
+        .expect("persistent channel-1 helper thread exists");
+
+    let _ = scene.fit_centre(&gpu, 1, newest).expect("fit centre 1");
+    let (_, _, worker_2) = scene.prefetched_for_test().expect("centre 2 prefetched");
+    let helper_2 = scene
+        .prefetch_helper_thread_id_for_test()
+        .expect("persistent channel-1 helper thread exists");
+
+    let _ = scene.fit_centre(&gpu, 2, newest).expect("fit centre 2");
+
+    assert_eq!(
+        worker_1, worker_2,
+        "primary prefetch worker thread must be reused"
+    );
+    assert_eq!(helper_1, helper_2, "channel-1 helper thread must be reused");
+    assert_ne!(worker_1, helper_1, "channel-1 helper must run on its own thread");
+    assert!(
+        scene.prefetch_hits_for_test() >= 2,
+        "expected >= 2 prefetch hits, got {}",
+        scene.prefetch_hits_for_test()
+    );
+    assert_eq!(
+        scene.stale_prefetch_discards_for_test(),
+        0,
+        "expected 0 stale prefetch discards"
+    );
+}
