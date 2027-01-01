@@ -679,3 +679,208 @@ fn chroma_two_channel_couples_mad_across_cb_and_cr() {
         );
     }
 }
+
+fn static_wall_noise(px: u32, py: u32, slot: u32) -> f32 {
+    let mut hash = px.wrapping_mul(0x8DA6_B343) ^ py.wrapping_mul(0xD816_3841);
+    hash ^= slot.wrapping_mul(0x9E37_79B9);
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x2C1B_3C6D);
+    hash ^= hash >> 12;
+
+    (hash as f32 / u32::MAX as f32 - 0.5) * (2.0 / 255.0)
+}
+
+fn textured_scene_value(world_x: f32, world_y: f32) -> f32 {
+    let wave = 0.25 * (world_x * 0.45).sin() * (world_y * 0.37).cos();
+    let stripe = if (world_x.floor() as i32).rem_euclid(8) < 4 {
+        0.12
+    } else {
+        -0.12
+    };
+
+    (0.50 + wave + stripe).clamp(0.05, 0.95)
+}
+
+#[test]
+fn zero_mv_preference_snaps_wandering_vectors_on_static_wall_and_keeps_real_motion() {
+    let client = test_gpu_client();
+    let width = 64_u32;
+    let height = 64_u32;
+    let frame_elems = (width * height) as usize;
+    let preset = StabilizeStrength::MEDIUM.preset();
+
+    // (a) Static noisy wall with wandering +/-6..15 px MVs: every block snaps to (0, 0)
+    // (negative block_weights) and output matches exact zero-MV temporal averaging.
+    let geom_static = make_geom(width, height, 1, 2);
+    let slots_static = [0_u32, 1, 3, 4];
+    let mut static_ring = vec![0.0_f32; geom_static.ring_frames as usize * frame_elems];
+    let inv_w = 1.0 / (width - 1) as f32;
+    let inv_h = 1.0 / (height - 1) as f32;
+
+    for slot in 0..geom_static.ring_frames as usize {
+        let base = slot * frame_elems;
+        for py in 0..height {
+            for px in 0..width {
+                let wall = 0.50 + 0.015 * (px as f32 * inv_w) + 0.010 * (py as f32 * inv_h);
+                let noise = static_wall_noise(px, py, slot as u32 + 1);
+                static_ring[base + (py * width + px) as usize] = (wall + noise).clamp(0.05, 0.95);
+            }
+        }
+    }
+
+    let blocks_x = geom_static.blocks_x;
+    let blocks_y = geom_static.blocks_y;
+    let mut wandering_mv = vec![0.0_f32; (geom_static.neighbours * geom_static.mv_stride) as usize];
+    for nb_k in 0..geom_static.neighbours as usize {
+        let mv_base = nb_k * geom_static.mv_stride as usize;
+        for by in 0..blocks_y {
+            for bx in 0..blocks_x {
+                let block_idx = (by * blocks_x + bx) as usize;
+                let mag_x = 6.0 + ((bx * 3 + by + nb_k as u32 * 5) % 10) as f32;
+                let mag_y = 6.0 + ((by * 3 + bx + nb_k as u32 * 7) % 10) as f32;
+                let sign_x = if bx * 4 < width / 2 { 1.0_f32 } else { -1.0_f32 };
+                let sign_y = if by * 4 < height / 2 { 1.0_f32 } else { -1.0_f32 };
+                wandering_mv[mv_base + block_idx * 2] = sign_x * mag_x;
+                wandering_mv[mv_base + block_idx * 2 + 1] = sign_y * mag_y;
+            }
+        }
+    }
+
+    let zero_mv = vec![0.0_f32; wandering_mv.len()];
+    let conf_static = vec![1.0_f32; (geom_static.neighbours * geom_static.conf_stride) as usize];
+
+    assert_stabilise_gpu_cpu_parity(
+        &client,
+        &geom_static,
+        preset,
+        StabilizeSmoothing::OFF,
+        2,
+        &static_ring,
+        &wandering_mv,
+        &conf_static,
+        &slots_static,
+        1e-5,
+    );
+
+    let wandering_gpu = run_stabilise_gpu(
+        &client,
+        &geom_static,
+        preset,
+        StabilizeSmoothing::OFF,
+        2,
+        &static_ring,
+        &wandering_mv,
+        &conf_static,
+        &slots_static,
+    );
+    let zero_gpu = run_stabilise_gpu(
+        &client,
+        &geom_static,
+        preset,
+        StabilizeSmoothing::OFF,
+        2,
+        &static_ring,
+        &zero_mv,
+        &conf_static,
+        &slots_static,
+    );
+
+    for (idx, &weight) in wandering_gpu.block_weights.iter().enumerate() {
+        assert!(
+            weight < 0.0,
+            "static wall with wandering +/-6..15 px MVs must snap block_weights[{idx}] to (0, 0) via negative weight: got {weight}"
+        );
+    }
+
+    let max_static_diff = wandering_gpu
+        .output
+        .iter()
+        .zip(zero_gpu.output.iter())
+        .map(|(actual, expected)| (actual - expected).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_static_diff < 1e-5,
+        "snapped wandering-MV output must match zero-MV temporal average within 1e-5: got {max_static_diff}"
+    );
+
+    // (b) Shifted high-contrast textured scene with true MV: interior blocks keep positive
+    // weights and warp cleanly with zero ghosting.
+    let geom_motion = make_geom(width, height, 1, 1);
+    let slots_motion = [0_u32, 2];
+    let true_mvs = [(4.0_f32, 2.0_f32), (-4.0_f32, -2.0_f32)];
+    let slot_shifts = [(-4.0_f32, -2.0_f32), (0.0_f32, 0.0_f32), (4.0_f32, 2.0_f32)];
+
+    let mut motion_ring = vec![0.0_f32; geom_motion.ring_frames as usize * frame_elems];
+    for (slot, &(shift_x, shift_y)) in slot_shifts.iter().enumerate() {
+        let base = slot * frame_elems;
+        for py in 0..height {
+            for px in 0..width {
+                motion_ring[base + (py * width + px) as usize] =
+                    textured_scene_value(px as f32 + shift_x, py as f32 + shift_y);
+            }
+        }
+    }
+
+    let mut motion_mv = vec![0.0_f32; (geom_motion.neighbours * geom_motion.mv_stride) as usize];
+    for (nb_k, &(vx, vy)) in true_mvs.iter().enumerate() {
+        let mv_base = nb_k * geom_motion.mv_stride as usize;
+        for block_idx in 0..(geom_motion.blocks_x * geom_motion.blocks_y) as usize {
+            motion_mv[mv_base + block_idx * 2] = vx;
+            motion_mv[mv_base + block_idx * 2 + 1] = vy;
+        }
+    }
+
+    let conf_motion = vec![1.0_f32; (geom_motion.neighbours * geom_motion.conf_stride) as usize];
+
+    assert_stabilise_gpu_cpu_parity(
+        &client,
+        &geom_motion,
+        preset,
+        StabilizeSmoothing::OFF,
+        1,
+        &motion_ring,
+        &motion_mv,
+        &conf_motion,
+        &slots_motion,
+        1e-5,
+    );
+
+    let motion_gpu = run_stabilise_gpu(
+        &client,
+        &geom_motion,
+        preset,
+        StabilizeSmoothing::OFF,
+        1,
+        &motion_ring,
+        &motion_mv,
+        &conf_motion,
+        &slots_motion,
+    );
+
+    for nb_k in 0..geom_motion.neighbours as usize {
+        for by in 2..(geom_motion.blocks_y - 2) {
+            for bx in 2..(geom_motion.blocks_x - 2) {
+                let block_idx = (by * geom_motion.blocks_x + bx) as usize;
+                let weight = motion_gpu.block_weights[nb_k * geom_motion.conf_stride as usize + block_idx];
+                assert!(
+                    weight > 0.0,
+                    "moving textured interior block ({bx},{by}) nb={nb_k} must keep positive MV weight: got {weight}"
+                );
+            }
+        }
+    }
+
+    let centre = &motion_ring[frame_elems..2 * frame_elems];
+    let mut max_ghost_err = 0.0_f32;
+    for py in 8..(height - 8) {
+        for px in 8..(width - 8) {
+            let idx = (py * width + px) as usize;
+            max_ghost_err = max_ghost_err.max((motion_gpu.output[idx] - centre[idx]).abs());
+        }
+    }
+
+    assert!(
+        max_ghost_err < 1e-5,
+        "true-MV moving textured scene must have zero ghosting in interior: got max_ghost_err={max_ghost_err}"
+    );
+}
