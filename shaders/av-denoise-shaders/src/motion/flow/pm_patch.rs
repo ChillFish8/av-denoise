@@ -547,139 +547,159 @@ pub(super) fn load_ref_patch_tiled_chroma(
     RefPatchChroma { cb_d, cr_d }
 }
 
-/// Evaluates pure luma 3x3 `data_cost` from `flow_pm_init_coarse` shared tiles.
+/// One 3-row target column of unpacked luma and Census values for sliding `flow_pm_init_coarse`.
+#[cfg_attr(
+    not(target_arch = "spirv"),
+    expect(dead_code, reason = "fields are read inside gpu_only coarse init helpers")
+)]
+#[derive(Clone, Copy)]
+pub(super) struct CoarseColLuma {
+    pub luma: [f32; 3],
+    pub census: [u32; 3],
+    pub luma_sum: f32,
+}
+
+/// One 3-row target column of unpacked chroma `(Cb, Cr)` values for sliding `flow_pm_init_coarse_chroma`.
+#[cfg_attr(
+    not(target_arch = "spirv"),
+    expect(dead_code, reason = "fields are read inside gpu_only coarse init helpers")
+)]
+#[derive(Clone, Copy)]
+pub(super) struct CoarseColChroma {
+    pub cb: [f32; 3],
+    pub cr: [f32; 3],
+    pub cb_sum: f32,
+    pub cr_sum: f32,
+}
+
+/// Loads one 3-row luma + Census target column at `(t_x, t_y0..t_y0+3)` from shared tiles.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "evaluates 3x3 luma patch cost against preloaded reference from shared memory tiles"
-)]
-pub(super) fn eval_patch_data_cost_tiled_luma(
-    ref_luma: &RefPatchLuma,
+pub(super) fn load_coarse_col_luma(
     tgt_luma_packed: &[u32; TGT_LUMA_WORDS],
     tgt_census: &[u32; TGT_LEN],
-    local_x: u32,
-    local_y: u32,
-    vx: i32,
-    vy: i32,
+    t_x: u32,
+    t_y0: u32,
+) -> CoarseColLuma {
+    let mut luma = [0.0_f32; 3];
+    let mut census = [0_u32; 3];
+    let mut luma_sum = 0.0_f32;
+
+    unroll!(ROW in 0..3 => {
+        let t_y = t_y0 + ROW;
+        let dl = unpack_tiled_luma(tgt_luma_packed, TGT_LUMA_ROW_WORDS, t_x, t_y);
+        let dc = read_unchecked(tgt_census, t_y * TGT_SIDE + t_x);
+        write_unchecked(&mut luma, ROW, dl);
+        write_unchecked(&mut census, ROW, dc);
+        luma_sum += dl;
+    });
+
+    CoarseColLuma {
+        luma,
+        census,
+        luma_sum,
+    }
+}
+
+/// Loads one 3-row chroma target column at `(t_x, t_y0..t_y0+3)` from shared tiles.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(super) fn load_coarse_col_chroma(
+    tgt_chroma: &[u32; TGT_LEN],
+    t_x: u32,
+    t_y0: u32,
+) -> CoarseColChroma {
+    let mut cb = [0.0_f32; 3];
+    let mut cr = [0.0_f32; 3];
+    let mut cb_sum = 0.0_f32;
+    let mut cr_sum = 0.0_f32;
+
+    unroll!(ROW in 0..3 => {
+        let t_y = t_y0 + ROW;
+        let (tcb, tcr) = unpack_chroma_u16x2(read_unchecked(tgt_chroma, t_y * TGT_SIDE + t_x));
+        write_unchecked(&mut cb, ROW, tcb);
+        write_unchecked(&mut cr, ROW, tcr);
+        cb_sum += tcb;
+        cr_sum += tcr;
+    });
+
+    CoarseColChroma {
+        cb,
+        cr,
+        cb_sum,
+        cr_sum,
+    }
+}
+
+/// Evaluates pure luma 3x3 `data_cost` from three sliding target columns.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(super) fn eval_coarse_cols_luma(
+    ref_luma: &RefPatchLuma,
+    col0: &CoarseColLuma,
+    col1: &CoarseColLuma,
+    col2: &CoarseColLuma,
     weight_census: f32,
     weight_mrsad: f32,
 ) -> f32 {
-    let tgt_cx = (local_x + 1) as i32 + COARSE_RADIUS + vx;
-    let tgt_cy = (local_y + 1) as i32 + COARSE_RADIUS + vy;
-
+    let dst_mean = (col0.luma_sum + col1.luma_sum + col2.luma_sum) * INV_9;
     let mut census_sum = 0_u32;
-    let mut dst_vals = [0.0_f32; 9];
-    let mut dst_sum = 0.0_f32;
-
-    unroll!(DY_U in 0..3 => {
-        let t_y = (tgt_cy + DY_U as i32 - 1) as u32;
-        let t_row = t_y * TGT_SIDE;
-
-        unroll!(DX_U in 0..3 => {
-            const SLOT: u32 = DY_U * 3 + DX_U;
-            let t_x = (tgt_cx + DX_U as i32 - 1) as u32;
-            let t_idx = t_row + t_x;
-            census_sum += ternary_census_dist(
-                read_unchecked(&ref_luma.census, SLOT),
-                read_unchecked(tgt_census, t_idx),
-            );
-            let dl = unpack_tiled_luma(tgt_luma_packed, TGT_LUMA_ROW_WORDS, t_x, t_y);
-            write_unchecked(&mut dst_vals, SLOT, dl);
-            dst_sum += dl;
-        });
-    });
-
-    let dst_mean = dst_sum * INV_9;
     let mut sad_sum = 0.0_f32;
-    unroll!(K in 0..9 => {
-        let ds = read_unchecked(&ref_luma.luma_d, K);
-        let dd = read_unchecked(&dst_vals, K) - dst_mean;
-        sad_sum += (ds - dd).abs();
+
+    unroll!(ROW in 0..3 => {
+        const S0: u32 = ROW * 3;
+        const S1: u32 = ROW * 3 + 1;
+        const S2: u32 = ROW * 3 + 2;
+
+        census_sum += ternary_census_dist(read_unchecked(&ref_luma.census, S0), read_unchecked(&col0.census, ROW));
+        census_sum += ternary_census_dist(read_unchecked(&ref_luma.census, S1), read_unchecked(&col1.census, ROW));
+        census_sum += ternary_census_dist(read_unchecked(&ref_luma.census, S2), read_unchecked(&col2.census, ROW));
+
+        sad_sum += (read_unchecked(&ref_luma.luma_d, S0) - (read_unchecked(&col0.luma, ROW) - dst_mean)).abs();
+        sad_sum += (read_unchecked(&ref_luma.luma_d, S1) - (read_unchecked(&col1.luma, ROW) - dst_mean)).abs();
+        sad_sum += (read_unchecked(&ref_luma.luma_d, S2) - (read_unchecked(&col2.luma, ROW) - dst_mean)).abs();
     });
 
     weight_census * ((census_sum as f32) * INV_CENSUS_3X3) + weight_mrsad * (sad_sum * INV_9)
 }
 
-/// Evaluates pure luma + chroma 3x3 `data_cost` from `flow_pm_init_coarse_chroma` shared tiles.
+/// Evaluates luma + chroma 3x3 `data_cost` from three sliding target columns.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "evaluates 3x3 luma and chroma patch cost against preloaded reference from shared tiles"
+    reason = "evaluates 3x3 luma and chroma patch cost from three sliding target columns"
 )]
-pub(super) fn eval_patch_data_cost_tiled_chroma(
+pub(super) fn eval_coarse_cols_chroma(
     ref_luma: &RefPatchLuma,
     ref_chroma: &RefPatchChroma,
-    tgt_luma_packed: &[u32; TGT_LUMA_WORDS],
-    tgt_census: &[u32; TGT_LEN],
-    tgt_chroma: &[u32; TGT_LEN],
-    local_x: u32,
-    local_y: u32,
-    vx: i32,
-    vy: i32,
+    l0: &CoarseColLuma,
+    l1: &CoarseColLuma,
+    l2: &CoarseColLuma,
+    c0: &CoarseColChroma,
+    c1: &CoarseColChroma,
+    c2: &CoarseColChroma,
     weight_census: f32,
     weight_mrsad: f32,
     weight_chroma: f32,
 ) -> f32 {
-    let tgt_cx = (local_x + 1) as i32 + COARSE_RADIUS + vx;
-    let tgt_cy = (local_y + 1) as i32 + COARSE_RADIUS + vy;
-
-    let mut census_sum = 0_u32;
-    let mut dst_vals = [0.0_f32; 9];
-    let mut dst_sum = 0.0_f32;
-
-    let mut dst_cb = [0.0_f32; 9];
-    let mut dst_cr = [0.0_f32; 9];
-    let mut dst_cb_sum = 0.0_f32;
-    let mut dst_cr_sum = 0.0_f32;
-
-    unroll!(DY_U in 0..3 => {
-        let t_y = (tgt_cy + DY_U as i32 - 1) as u32;
-        let t_row = t_y * TGT_SIDE;
-
-        unroll!(DX_U in 0..3 => {
-            const SLOT: u32 = DY_U * 3 + DX_U;
-            let t_x = (tgt_cx + DX_U as i32 - 1) as u32;
-            let t_idx = t_row + t_x;
-            census_sum += ternary_census_dist(
-                read_unchecked(&ref_luma.census, SLOT),
-                read_unchecked(tgt_census, t_idx),
-            );
-            let dl = unpack_tiled_luma(tgt_luma_packed, TGT_LUMA_ROW_WORDS, t_x, t_y);
-            write_unchecked(&mut dst_vals, SLOT, dl);
-            dst_sum += dl;
-
-            let (tcb, tcr) = unpack_chroma_u16x2(read_unchecked(tgt_chroma, t_idx));
-            write_unchecked(&mut dst_cb, SLOT, tcb);
-            write_unchecked(&mut dst_cr, SLOT, tcr);
-            dst_cb_sum += tcb;
-            dst_cr_sum += tcr;
-        });
-    });
-
-    let dst_mean = dst_sum * INV_9;
-    let mut sad_sum = 0.0_f32;
-    unroll!(K in 0..9 => {
-        let ds = read_unchecked(&ref_luma.luma_d, K);
-        let dd = read_unchecked(&dst_vals, K) - dst_mean;
-        sad_sum += (ds - dd).abs();
-    });
-
-    let dst_cb_mean = dst_cb_sum * INV_9;
-    let dst_cr_mean = dst_cr_sum * INV_9;
+    let luma_cost = eval_coarse_cols_luma(ref_luma, l0, l1, l2, weight_census, weight_mrsad);
+    let dst_cb_mean = (c0.cb_sum + c1.cb_sum + c2.cb_sum) * INV_9;
+    let dst_cr_mean = (c0.cr_sum + c1.cr_sum + c2.cr_sum) * INV_9;
     let mut c_sad = 0.0_f32;
-    unroll!(K in 0..9 => {
-        let d_cb = read_unchecked(&ref_chroma.cb_d, K)
-            - (read_unchecked(&dst_cb, K) - dst_cb_mean);
-        let d_cr = read_unchecked(&ref_chroma.cr_d, K)
-            - (read_unchecked(&dst_cr, K) - dst_cr_mean);
-        c_sad += d_cb.abs() + d_cr.abs();
+
+    unroll!(ROW in 0..3 => {
+        const S0: u32 = ROW * 3;
+        const S1: u32 = ROW * 3 + 1;
+        const S2: u32 = ROW * 3 + 2;
+
+        c_sad += (read_unchecked(&ref_chroma.cb_d, S0) - (read_unchecked(&c0.cb, ROW) - dst_cb_mean)).abs()
+            + (read_unchecked(&ref_chroma.cr_d, S0) - (read_unchecked(&c0.cr, ROW) - dst_cr_mean)).abs();
+        c_sad += (read_unchecked(&ref_chroma.cb_d, S1) - (read_unchecked(&c1.cb, ROW) - dst_cb_mean)).abs()
+            + (read_unchecked(&ref_chroma.cr_d, S1) - (read_unchecked(&c1.cr, ROW) - dst_cr_mean)).abs();
+        c_sad += (read_unchecked(&ref_chroma.cb_d, S2) - (read_unchecked(&c2.cb, ROW) - dst_cb_mean)).abs()
+            + (read_unchecked(&ref_chroma.cr_d, S2) - (read_unchecked(&c2.cr, ROW) - dst_cr_mean)).abs();
     });
 
-    let census_cost = (census_sum as f32) * INV_CENSUS_3X3;
-    let mrsad_cost = sad_sum * INV_9;
-    let chroma_cost = weight_chroma * (c_sad * INV_9);
-
-    weight_census * census_cost + weight_mrsad * mrsad_cost + chroma_cost
+    luma_cost + weight_chroma * (c_sad * INV_9)
 }

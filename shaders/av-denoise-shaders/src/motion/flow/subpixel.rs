@@ -229,7 +229,7 @@ pub fn flow_ic_subpixel(
     let dir = group.z;
     let l1_blocks = push.l1_width * push.l1_height;
     let block_idx = by * push.l1_width + bx;
-    let flow_idx = dir * push.dir_stride_words + block_idx * 3;
+    let flow_idx = dir * push.dir_stride_words + block_idx * 2;
     let active_idx = dir * l1_blocks + block_idx;
 
     if local_idx == 0 {
@@ -259,13 +259,11 @@ pub fn flow_ic_subpixel(
 
     let base_vx = read_unchecked(in_flows, flow_idx);
     let base_vy = read_unchecked(in_flows, flow_idx + 1);
-    let prev_cost = read_unchecked(in_flows, flow_idx + 2);
 
     if read_unchecked(gate, 0) == 0 {
         if local_idx == 0 {
             write_unchecked(out_flows, flow_idx, base_vx);
             write_unchecked(out_flows, flow_idx + 1, base_vy);
-            write_unchecked(out_flows, flow_idx + 2, prev_cost);
             write_unchecked(out_ic_active, active_idx, 0.0);
         }
 
@@ -421,7 +419,6 @@ pub fn flow_ic_subpixel(
             shrink_ic_flow_pair(base_vx, base_vy, vx, vy, sigma_l1, h00, h11, l_max, is_1d, eig_x, eig_y);
         write_unchecked(out_flows, flow_idx, out_vx);
         write_unchecked(out_flows, flow_idx + 1, out_vy);
-        write_unchecked(out_flows, flow_idx + 2, prev_cost);
         write_unchecked(out_ic_active, active_idx, 1.0);
     }
 }
@@ -472,7 +469,7 @@ macro_rules! define_ic_subpixel_subgroup {
             let dir = group.z;
             let l1_blocks = push.l1_width * push.l1_height;
             let block_idx = by * push.l1_width + bx;
-            let flow_idx = dir * push.dir_stride_words + block_idx * 3;
+            let flow_idx = dir * push.dir_stride_words + block_idx * 2;
             let active_idx = dir * l1_blocks + block_idx;
 
             let is_active = if in_bounds {
@@ -511,10 +508,8 @@ macro_rules! define_ic_subpixel_subgroup {
                 if in_bounds && lane == 0 {
                     let base_vx = read_unchecked(in_flows, flow_idx);
                     let base_vy = read_unchecked(in_flows, flow_idx + 1);
-                    let prev_cost = read_unchecked(in_flows, flow_idx + 2);
                     write_unchecked(out_flows, flow_idx, base_vx);
                     write_unchecked(out_flows, flow_idx + 1, base_vy);
-                    write_unchecked(out_flows, flow_idx + 2, prev_cost);
                     write_unchecked(out_ic_active, active_idx, 0.0);
                 }
 
@@ -580,10 +575,8 @@ macro_rules! define_ic_subpixel_subgroup {
 
             if !is_active {
                 if lane == 0 {
-                    let prev_cost = read_unchecked(in_flows, flow_idx + 2);
                     write_unchecked(out_flows, flow_idx, base_vx);
                     write_unchecked(out_flows, flow_idx + 1, base_vy);
-                    write_unchecked(out_flows, flow_idx + 2, prev_cost);
                     write_unchecked(out_ic_active, active_idx, 0.0);
                 }
 
@@ -710,10 +703,8 @@ macro_rules! define_ic_subpixel_subgroup {
                 let (out_vx, out_vy) = shrink_ic_flow_pair(
                     base_vx, base_vy, vx, vy, sigma_l1, h00, h11, l_max, is_1d, eig_x, eig_y,
                 );
-                let prev_cost = read_unchecked(in_flows, flow_idx + 2);
                 write_unchecked(out_flows, flow_idx, out_vx);
                 write_unchecked(out_flows, flow_idx + 1, out_vy);
-                write_unchecked(out_flows, flow_idx + 2, prev_cost);
                 write_unchecked(out_ic_active, active_idx, 1.0);
             }
         }

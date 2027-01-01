@@ -64,8 +64,10 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
     prev_census: &[u32],
     curr_luma: &[f32],
     curr_census: &[u32],
-    in_flow: &[f32],
-    out_flow: &mut [f32],
+    in_xy: &[f32],
+    in_cost: &[f32],
+    out_xy: &mut [f32],
+    out_cost: &mut [f32],
     prev_chroma: &[u32],
     curr_chroma: &[u32],
 ) {
@@ -78,6 +80,7 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
     let dir = global.z;
     let other_dir = 1 - dir;
     let base = dir * push.dir_stride_words;
+    let cost_base = dir * (push.dir_stride_words >> 1);
     let max_x = push.width as i32 - 1;
     let max_y = push.height as i32 - 1;
     let stride = push.stride as i32;
@@ -89,28 +92,30 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
     let uy = sclamp(ipy - stride, 0, max_y) as u32;
     let dy = sclamp(ipy + stride, 0, max_y) as u32;
 
-    let idx_l = base + (py * push.width + lx) * 3;
-    let idx_r = base + (py * push.width + rx) * 3;
-    let idx_u = base + (uy * push.width + px) * 3;
-    let idx_d = base + (dy * push.width + px) * 3;
+    let idx_l = base + (py * push.width + lx) * 2;
+    let idx_r = base + (py * push.width + rx) * 2;
+    let idx_u = base + (uy * push.width + px) * 2;
+    let idx_d = base + (dy * push.width + px) * 2;
 
-    let f_n0_x = read_unchecked(in_flow, idx_l);
-    let f_n1_x = read_unchecked(in_flow, idx_r);
-    let f_n2_x = read_unchecked(in_flow, idx_u);
-    let f_n3_x = read_unchecked(in_flow, idx_d);
+    let f_n0_x = read_unchecked(in_xy, idx_l);
+    let f_n1_x = read_unchecked(in_xy, idx_r);
+    let f_n2_x = read_unchecked(in_xy, idx_u);
+    let f_n3_x = read_unchecked(in_xy, idx_d);
 
-    let f_n0_y = read_unchecked(in_flow, idx_l + 1);
-    let f_n1_y = read_unchecked(in_flow, idx_r + 1);
-    let f_n2_y = read_unchecked(in_flow, idx_u + 1);
-    let f_n3_y = read_unchecked(in_flow, idx_d + 1);
+    let f_n0_y = read_unchecked(in_xy, idx_l + 1);
+    let f_n1_y = read_unchecked(in_xy, idx_r + 1);
+    let f_n2_y = read_unchecked(in_xy, idx_u + 1);
+    let f_n3_y = read_unchecked(in_xy, idx_d + 1);
 
     let med_x = median4(f_n0_x, f_n1_x, f_n2_x, f_n3_x);
     let med_y = median4(f_n0_y, f_n1_y, f_n2_y, f_n3_y);
 
-    let self_idx = base + (py * push.width + px) * 3;
-    let self_vx = to_i32_fast(fround(read_unchecked(in_flow, self_idx)));
-    let self_vy = to_i32_fast(fround(read_unchecked(in_flow, self_idx + 1)));
-    let self_data_cost = read_unchecked(in_flow, self_idx + 2);
+    let self_block = py * push.width + px;
+    let self_idx = base + self_block * 2;
+    let self_cost_idx = cost_base + self_block;
+    let self_vx = to_i32_fast(fround(read_unchecked(in_xy, self_idx)));
+    let self_vy = to_i32_fast(fround(read_unchecked(in_xy, self_idx + 1)));
+    let self_data_cost = read_unchecked(in_cost, self_cost_idx);
 
     let mut best_vx = self_vx;
     let mut best_vy = self_vy;
@@ -138,13 +143,13 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
     if !(n0_diff || n1_diff || n2_diff || n3_diff) {
         let ox = sclamp(ipx + self_vx, 0, max_x) as u32;
         let oy = sclamp(ipy + self_vy, 0, max_y) as u32;
-        let other_idx = other_dir * push.dir_stride_words + (oy * push.width + ox) * 3;
-        let cross_x = -to_i32_fast(fround(read_unchecked(in_flow, other_idx)));
-        let cross_y = -to_i32_fast(fround(read_unchecked(in_flow, other_idx + 1)));
+        let other_idx = other_dir * push.dir_stride_words + (oy * push.width + ox) * 2;
+        let cross_x = -to_i32_fast(fround(read_unchecked(in_xy, other_idx)));
+        let cross_y = -to_i32_fast(fround(read_unchecked(in_xy, other_idx + 1)));
         if cross_x == self_vx && cross_y == self_vy {
-            write_unchecked(out_flow, self_idx, self_vx as f32);
-            write_unchecked(out_flow, self_idx + 1, self_vy as f32);
-            write_unchecked(out_flow, self_idx + 2, self_data_cost);
+            write_unchecked(out_xy, self_idx, self_vx as f32);
+            write_unchecked(out_xy, self_idx + 1, self_vy as f32);
+            write_unchecked(out_cost, self_cost_idx, self_data_cost);
             return;
         }
     }
@@ -202,9 +207,9 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
             _ => {
                 let ox = sclamp(ipx + best_vx, 0, max_x) as u32;
                 let oy = sclamp(ipy + best_vy, 0, max_y) as u32;
-                let other_idx = other_dir * push.dir_stride_words + (oy * push.width + ox) * 3;
-                let cross_x = -to_i32_fast(fround(read_unchecked(in_flow, other_idx)));
-                let cross_y = -to_i32_fast(fround(read_unchecked(in_flow, other_idx + 1)));
+                let other_idx = other_dir * push.dir_stride_words + (oy * push.width + ox) * 2;
+                let cross_x = -to_i32_fast(fround(read_unchecked(in_xy, other_idx)));
+                let cross_y = -to_i32_fast(fround(read_unchecked(in_xy, other_idx + 1)));
                 let unique = (cross_x != self_vx || cross_y != self_vy)
                     && (cross_x != n0_x || cross_y != n0_y)
                     && (cross_x != n1_x || cross_y != n1_y)
@@ -250,9 +255,9 @@ fn pm_propagate_impl<const HAS_CHROMA: bool>(
         step += 1;
     }
 
-    write_unchecked(out_flow, self_idx, best_vx as f32);
-    write_unchecked(out_flow, self_idx + 1, best_vy as f32);
-    write_unchecked(out_flow, self_idx + 2, best_data_cost);
+    write_unchecked(out_xy, self_idx, best_vx as f32);
+    write_unchecked(out_xy, self_idx + 1, best_vy as f32);
+    write_unchecked(out_cost, self_cost_idx, best_data_cost);
 }
 
 /// Preloaded `5x5` target window around `(ipx + fine_x, ipy + fine_y)` for `flow_pm_refine`.
@@ -467,8 +472,10 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
     prev_census: &[u32],
     curr_luma: &[f32],
     curr_census: &[u32],
-    in_flow: &[f32],
-    out_flow: &mut [f32],
+    in_xy: &[f32],
+    in_cost: &[f32],
+    out_xy: &mut [f32],
+    out_cost: &mut [f32],
     prev_chroma: &[u32],
     curr_chroma: &[u32],
 ) {
@@ -480,6 +487,7 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
 
     let dir = global.z;
     let base = dir * push.dir_stride_words;
+    let cost_base = dir * (push.dir_stride_words >> 1);
     let max_x = push.width as i32 - 1;
     let max_y = push.height as i32 - 1;
     let ipx = px as i32;
@@ -490,28 +498,30 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
     let uy = sclamp(ipy - 1, 0, max_y) as u32;
     let dy = sclamp(ipy + 1, 0, max_y) as u32;
 
-    let idx_l = base + (py * push.width + lx) * 3;
-    let idx_r = base + (py * push.width + rx) * 3;
-    let idx_u = base + (uy * push.width + px) * 3;
-    let idx_d = base + (dy * push.width + px) * 3;
+    let idx_l = base + (py * push.width + lx) * 2;
+    let idx_r = base + (py * push.width + rx) * 2;
+    let idx_u = base + (uy * push.width + px) * 2;
+    let idx_d = base + (dy * push.width + px) * 2;
 
-    let f_n0_x = read_unchecked(in_flow, idx_l);
-    let f_n1_x = read_unchecked(in_flow, idx_r);
-    let f_n2_x = read_unchecked(in_flow, idx_u);
-    let f_n3_x = read_unchecked(in_flow, idx_d);
+    let f_n0_x = read_unchecked(in_xy, idx_l);
+    let f_n1_x = read_unchecked(in_xy, idx_r);
+    let f_n2_x = read_unchecked(in_xy, idx_u);
+    let f_n3_x = read_unchecked(in_xy, idx_d);
 
-    let f_n0_y = read_unchecked(in_flow, idx_l + 1);
-    let f_n1_y = read_unchecked(in_flow, idx_r + 1);
-    let f_n2_y = read_unchecked(in_flow, idx_u + 1);
-    let f_n3_y = read_unchecked(in_flow, idx_d + 1);
+    let f_n0_y = read_unchecked(in_xy, idx_l + 1);
+    let f_n1_y = read_unchecked(in_xy, idx_r + 1);
+    let f_n2_y = read_unchecked(in_xy, idx_u + 1);
+    let f_n3_y = read_unchecked(in_xy, idx_d + 1);
 
     let med_x = median4(f_n0_x, f_n1_x, f_n2_x, f_n3_x);
     let med_y = median4(f_n0_y, f_n1_y, f_n2_y, f_n3_y);
 
-    let self_idx = base + (py * push.width + px) * 3;
-    let self_vx = to_i32_fast(fround(read_unchecked(in_flow, self_idx)));
-    let self_vy = to_i32_fast(fround(read_unchecked(in_flow, self_idx + 1)));
-    let self_data_cost = read_unchecked(in_flow, self_idx + 2);
+    let self_block = py * push.width + px;
+    let self_idx = base + self_block * 2;
+    let self_cost_idx = cost_base + self_block;
+    let self_vx = to_i32_fast(fround(read_unchecked(in_xy, self_idx)));
+    let self_vy = to_i32_fast(fround(read_unchecked(in_xy, self_idx + 1)));
+    let self_data_cost = read_unchecked(in_cost, self_cost_idx);
 
     let mut best_vx = self_vx;
     let mut best_vy = self_vy;
@@ -832,9 +842,9 @@ fn pm_refine_impl<const HAS_CHROMA: bool>(
         }
     }
 
-    write_unchecked(out_flow, self_idx, best_vx as f32);
-    write_unchecked(out_flow, self_idx + 1, best_vy as f32);
-    write_unchecked(out_flow, self_idx + 2, best_data_cost);
+    write_unchecked(out_xy, self_idx, best_vx as f32);
+    write_unchecked(out_xy, self_idx + 1, best_vy as f32);
+    write_unchecked(out_cost, self_cost_idx, best_data_cost);
 }
 
 macro_rules! define_pm_step_entry {
@@ -851,10 +861,12 @@ macro_rules! define_pm_step_entry {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_flow: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] out_flow: &mut [f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] prev_chroma: &[u32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] curr_chroma: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] in_xy: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] in_cost: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_xy: &mut [f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_cost: &mut [f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] prev_chroma: &[u32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] curr_chroma: &[u32],
         ) {
             $impl_fn::<$has_chroma>(
                 global,
@@ -863,8 +875,10 @@ macro_rules! define_pm_step_entry {
                 prev_census,
                 curr_luma,
                 curr_census,
-                in_flow,
-                out_flow,
+                in_xy,
+                in_cost,
+                out_xy,
+                out_cost,
                 prev_chroma,
                 curr_chroma,
             );

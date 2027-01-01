@@ -12,7 +12,7 @@ use super::constants::PAIR_FLAG_CUT;
 use super::constants::PAIR_FLAG_REPEAT;
 use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame_with_selector};
 use super::params::FlowParams;
-use super::patchmatch::{PatchMatchScratch, run_patchmatch_with_selector};
+use super::patchmatch::{FlowSoaBuffers, PatchMatchScratch, run_patchmatch_with_selector};
 use super::repeat::{PlannedFlowGroups, RepeatScratch, run_repeat_check_with_groups};
 use super::ring::{FlowRing, FlowRingBuffers, FlowRingLayout};
 use super::smooth::run_edge_aware_smooth;
@@ -67,7 +67,8 @@ pub(crate) struct FlowPass {
     guides: GuideRing,
     repeat_scratch: RepeatScratch,
     pm_scratch: PatchMatchScratch,
-    ic_active: GpuBuffer,
+    #[cfg(test)]
+    last_ic_active_is_ping: bool,
     flow_ring: FlowRing,
     compose_scratch: ComposeScratch,
     params: FlowParams,
@@ -112,9 +113,6 @@ impl FlowPass {
         let repeat_scratch = RepeatScratch::new(client, &guide_layout)?;
         repeat_scratch.reset(client)?;
         let pm_scratch = PatchMatchScratch::new(client, &guide_layout)?;
-        let l1 = guide_layout.l1();
-        let ic_active_bytes = u64::from(l1.width) * u64::from(l1.height) * 2 * WORD_BYTES;
-        let ic_active = client.alloc(ic_active_bytes)?;
         let flow_ring = FlowRing::new(client, ring_layout)?;
         let max_lags = (2 * temporal_radius.max(2)) as usize;
         let compose_scratch = ComposeScratch::new(client, max_lags)?;
@@ -125,7 +123,8 @@ impl FlowPass {
             guides,
             repeat_scratch,
             pm_scratch,
-            ic_active,
+            #[cfg(test)]
+            last_ic_active_is_ping: false,
             flow_ring,
             compose_scratch,
             params,
@@ -166,7 +165,12 @@ impl FlowPass {
 
     #[cfg(test)]
     pub(crate) fn ic_active_fraction_for_test(&self, client: &GpuClient) -> f32 {
-        let values: Vec<f32> = client.read(&self.ic_active).expect("read ic_active");
+        let ic_buf = if self.last_ic_active_is_ping {
+            &self.pm_scratch.ping.cost
+        } else {
+            &self.pm_scratch.pong.cost
+        };
+        let values: Vec<f32> = client.read(ic_buf).expect("read ic_active");
         if values.is_empty() {
             return 0.0;
         }
@@ -324,14 +328,16 @@ impl FlowPass {
                 curr_guide,
                 pm_out,
             )?;
+            #[cfg(test)]
+            let smooth_in_is_ping = std::ptr::eq(smooth_in, &self.pm_scratch.ping);
 
             run_edge_aware_smooth(
                 client,
                 prev_guide,
                 curr_guide,
                 &self.guide_layout,
-                smooth_in,
-                &self.ic_active,
+                &smooth_in.xy,
+                &smooth_in.cost,
                 self.pm_scratch.dir_stride_words(),
                 self.subpixel_enabled,
                 &self.flow_ring,
@@ -340,6 +346,11 @@ impl FlowPass {
                 self.has_chroma,
                 &self.placeholder,
             )?;
+
+            #[cfg(test)]
+            {
+                self.last_ic_active_is_ping = smooth_in_is_ping;
+            }
 
             run_fb_consistency_and_cut(
                 client,
@@ -480,8 +491,8 @@ impl FlowPass {
         skip_indirect_tuning: bool,
         prev_guide: &GuideFrame,
         curr_guide: &GuideFrame,
-        pm_out: &'a GpuBuffer,
-    ) -> Result<&'a GpuBuffer, anyhow::Error> {
+        pm_out: &'a FlowSoaBuffers,
+    ) -> Result<&'a FlowSoaBuffers, anyhow::Error> {
         if !self.subpixel_enabled {
             return Ok(pm_out);
         }
@@ -500,9 +511,9 @@ impl FlowPass {
                 prev_guide,
                 curr_guide,
                 &self.guide_layout,
-                pm_out,
-                ic_out,
-                &self.ic_active,
+                &pm_out.xy,
+                &ic_out.xy,
+                &ic_out.cost,
                 dir_stride_words,
                 &self.repeat_scratch,
                 &self.params,
@@ -515,9 +526,9 @@ impl FlowPass {
             prev_guide,
             curr_guide,
             layout: &self.guide_layout,
-            in_flows: pm_out,
-            out_flows: ic_out,
-            out_ic_active: &self.ic_active,
+            in_flows: &pm_out.xy,
+            out_flows: &ic_out.xy,
+            out_ic_active: &ic_out.cost,
             dir_stride_words,
             params: self.params,
         };
@@ -530,9 +541,9 @@ impl FlowPass {
                     prev_guide,
                     curr_guide,
                     &self.guide_layout,
-                    pm_out,
-                    ic_out,
-                    &self.ic_active,
+                    &pm_out.xy,
+                    &ic_out.xy,
+                    &ic_out.cost,
                     dir_stride_words,
                     &self.repeat_scratch,
                     &self.params,
@@ -544,9 +555,9 @@ impl FlowPass {
                     prev_guide,
                     curr_guide,
                     &self.guide_layout,
-                    pm_out,
-                    ic_out,
-                    &self.ic_active,
+                    &pm_out.xy,
+                    &ic_out.xy,
+                    &ic_out.cost,
                     dir_stride_words,
                     &self.params,
                 )
@@ -611,13 +622,10 @@ impl FlowPass {
         let guide_layout = GuideLayout::new(width, height);
         let grid = fine_motion_ctx(width, height, 2, align);
         let ring_layout = FlowRingLayout::new(&grid, ring_depth.max(2), align);
-        let l1 = guide_layout.l1();
-        let ic_active_bytes = u64::from(l1.width) * u64::from(l1.height) * 2 * WORD_BYTES;
 
         2 * guide_layout.slot_bytes(has_chroma)
             + RepeatScratch::memory_bytes(&guide_layout)
             + PatchMatchScratch::memory_bytes(&guide_layout)
-            + ic_active_bytes
             + ring_layout.total_bytes()
             + ComposeScratch::memory_bytes(MAX_COMPOSE_STEPS)
     }

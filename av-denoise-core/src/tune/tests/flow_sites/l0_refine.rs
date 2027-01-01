@@ -8,7 +8,7 @@ use crate::motion::flow::guide::{
     pack_l0_unorm16x2_host,
 };
 use crate::motion::flow::params::FlowParams;
-use crate::motion::flow::patchmatch::PatchMatchScratch;
+use crate::motion::flow::patchmatch::{FlowSoaBuffers, PatchMatchScratch};
 use crate::testing::test_gpu_client;
 use crate::tune::sites::{
     FLOW_L0_REFINE,
@@ -79,25 +79,30 @@ impl L0RefineFixture {
 
         let l1 = layout.l1();
         let dir_stride = pm_scratch.dir_stride_words() as usize;
-        let mut init_data = vec![0.0_f32; dir_stride * 2];
+        let cost_stride = pm_scratch.cost_dir_stride_words() as usize;
+        let mut init_xy = vec![0.0_f32; dir_stride * 2];
+        let mut init_cost = vec![0.0_f32; cost_stride * 2];
 
         for by in 0..l1.height {
             for bx in 0..l1.width {
                 let block = (by * l1.width + bx) as usize;
                 let fwd = init_fwd(bx, by);
                 let bwd = init_bwd(bx, by);
-                init_data[block * 3] = fwd[0];
-                init_data[block * 3 + 1] = fwd[1];
-                init_data[block * 3 + 2] = fwd[2];
-                init_data[dir_stride + block * 3] = bwd[0];
-                init_data[dir_stride + block * 3 + 1] = bwd[1];
-                init_data[dir_stride + block * 3 + 2] = bwd[2];
+                init_xy[block * 2] = fwd[0];
+                init_xy[block * 2 + 1] = fwd[1];
+                init_cost[block] = fwd[2];
+                init_xy[dir_stride + block * 2] = bwd[0];
+                init_xy[dir_stride + block * 2 + 1] = bwd[1];
+                init_cost[cost_stride + block] = bwd[2];
             }
         }
 
         client
-            .upload_into(&pm_scratch.ping, &init_data)
-            .expect("upload init flows");
+            .upload_into(&pm_scratch.ping.xy, &init_xy)
+            .expect("upload init xy");
+        client
+            .upload_into(&pm_scratch.ping.cost, &init_cost)
+            .expect("upload init cost");
 
         Self {
             layout,
@@ -112,7 +117,7 @@ impl L0RefineFixture {
             prev_guide: self.guides.slot(0),
             curr_guide: self.guides.slot(1),
             layout: &self.layout,
-            in_flows: &self.pm_scratch.ping,
+            in_xy: &self.pm_scratch.ping.xy,
             out_flows: &self.pm_scratch.pong,
             dir_stride_words: self.pm_scratch.dir_stride_words(),
         }
@@ -319,17 +324,21 @@ fn flow_l0_refine_verify_candidate_rejects_corrupted_outputs() {
     let base_out = site.scratch_outputs().expect("baseline scratch");
     site.launch(site.baseline(), &base_out).expect("launch baseline");
 
-    let base_flows: Vec<f32> = client.read(&base_out).expect("read base flows");
-    let make_perturbed = |flows: &[f32]| -> crate::gpu::GpuBuffer {
+    let base_xy: Vec<f32> = client.read(&base_out.xy).expect("read base xy");
+    let base_cost: Vec<f32> = client.read(&base_out.cost).expect("read base cost");
+    let make_perturbed = |xy: &[f32], cost: &[f32]| -> FlowSoaBuffers {
         let out = site.scratch_outputs().expect("perturbed scratch");
-        client.upload_into(&out, flows).expect("upload perturbed flows");
+        client.upload_into(&out.xy, xy).expect("upload perturbed xy");
+        client
+            .upload_into(&out.cost, cost)
+            .expect("upload perturbed cost");
         out
     };
 
     // Matched block with sad error > 1e-5 must fail.
-    let mut matched_sad = base_flows.clone();
-    matched_sad[2] += 5.0e-5;
-    let matched_out = make_perturbed(&matched_sad);
+    let mut matched_cost = base_cost.clone();
+    matched_cost[0] += 5.0e-5;
+    let matched_out = make_perturbed(&base_xy, &matched_cost);
     let matched_verdict = site
         .verify_candidate(FlowL0RefineCandidate::Sub32B4, &base_out, &matched_out)
         .expect("verify matched sad");
@@ -339,10 +348,11 @@ fn flow_l0_refine_verify_candidate_rejects_corrupted_outputs() {
     );
 
     // Tie-broken block with sad error > 2e-4 must fail.
-    let mut tie_sad = base_flows.clone();
-    tie_sad[0] += 1.0;
-    tie_sad[2] += 5.0e-4;
-    let tie_out = make_perturbed(&tie_sad);
+    let mut tie_xy = base_xy.clone();
+    let mut tie_cost = base_cost.clone();
+    tie_xy[0] += 1.0;
+    tie_cost[0] += 5.0e-4;
+    let tie_out = make_perturbed(&tie_xy, &tie_cost);
     let tie_verdict = site
         .verify_candidate(FlowL0RefineCandidate::Sub32B4, &base_out, &tie_out)
         .expect("verify tie sad");
@@ -355,11 +365,11 @@ fn flow_l0_refine_verify_candidate_rejects_corrupted_outputs() {
     let l1 = fixture.layout.l1();
     let total_blocks = (l1.width * l1.height * 2) as usize;
     let excessive_ties = total_blocks / 200 + 2;
-    let mut many_ties = base_flows.clone();
+    let mut many_ties = base_xy.clone();
     for block in 0..excessive_ties {
-        many_ties[block * 3] += 1.0;
+        many_ties[block * 2] += 1.0;
     }
-    let many_ties_out = make_perturbed(&many_ties);
+    let many_ties_out = make_perturbed(&many_ties, &base_cost);
     let many_ties_verdict = site
         .verify_candidate(FlowL0RefineCandidate::Sub32B4, &base_out, &many_ties_out)
         .expect("verify many ties");
@@ -372,23 +382,40 @@ fn flow_l0_refine_verify_candidate_rejects_corrupted_outputs() {
 #[test]
 fn flow_l0_refine_verify_candidate_tolerates_src_mad_threshold_boundary() {
     // Direct verifier checks on matched vectors when one side takes the flat early-out (sad == 0.0).
-    let base_flat = [4.0_f32, -2.0, 0.0, 0.0, 0.0, 0.0];
-    let cand_active = [4.0_f32, -2.0, 0.0012, 0.0, 0.0, 0.0];
+    let base_xy = [4.0_f32, -2.0, 0.0, 0.0];
+    let base_flat_cost = [0.0_f32, 0.0];
+    let cand_active_cost = [0.0012_f32, 0.0];
     assert_eq!(
-        compare_l0_refine_outputs(&base_flat, &cand_active, 1, 3, false),
+        compare_l0_refine_outputs(
+            &base_xy,
+            &base_flat_cost,
+            &base_xy,
+            &cand_active_cost,
+            1,
+            2,
+            false
+        ),
         CompareResult::Pass,
         "matched vectors with base_sad == 0.0 and cand_sad == 0.0012 should pass boundary check"
     );
     assert_eq!(
-        compare_l0_refine_outputs(&cand_active, &base_flat, 1, 3, false),
+        compare_l0_refine_outputs(
+            &base_xy,
+            &cand_active_cost,
+            &base_xy,
+            &base_flat_cost,
+            1,
+            2,
+            false
+        ),
         CompareResult::Pass,
         "matched vectors with cand_sad == 0.0 and base_sad == 0.0012 should pass boundary check"
     );
 
-    let cand_large = [4.0_f32, -2.0, 0.02, 0.0, 0.0, 0.0];
+    let cand_large_cost = [0.02_f32, 0.0];
     assert!(
         matches!(
-            compare_l0_refine_outputs(&base_flat, &cand_large, 1, 3, false),
+            compare_l0_refine_outputs(&base_xy, &base_flat_cost, &base_xy, &cand_large_cost, 1, 2, false),
             CompareResult::Fail(_)
         ),
         "matched vectors with base_sad == 0.0 and cand_sad == 0.02 must still fail"

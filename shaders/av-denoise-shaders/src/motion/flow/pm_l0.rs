@@ -255,18 +255,18 @@ fn load_block_priors(
     let dy = sclamp(by as i32 + 1, 0, l1_max_y) as u32;
     let med_x = to_i32_fast(fround(
         median4(
-            read_unchecked(in_flow_l1, base + (by * l1_width + lx) * 3),
-            read_unchecked(in_flow_l1, base + (by * l1_width + rx) * 3),
-            read_unchecked(in_flow_l1, base + (uy * l1_width + bx) * 3),
-            read_unchecked(in_flow_l1, base + (dy * l1_width + bx) * 3),
+            read_unchecked(in_flow_l1, base + (by * l1_width + lx) * 2),
+            read_unchecked(in_flow_l1, base + (by * l1_width + rx) * 2),
+            read_unchecked(in_flow_l1, base + (uy * l1_width + bx) * 2),
+            read_unchecked(in_flow_l1, base + (dy * l1_width + bx) * 2),
         ) * 4.0,
     ));
     let med_y = to_i32_fast(fround(
         median4(
-            read_unchecked(in_flow_l1, base + (by * l1_width + lx) * 3 + 1),
-            read_unchecked(in_flow_l1, base + (by * l1_width + rx) * 3 + 1),
-            read_unchecked(in_flow_l1, base + (uy * l1_width + bx) * 3 + 1),
-            read_unchecked(in_flow_l1, base + (dy * l1_width + bx) * 3 + 1),
+            read_unchecked(in_flow_l1, base + (by * l1_width + lx) * 2 + 1),
+            read_unchecked(in_flow_l1, base + (by * l1_width + rx) * 2 + 1),
+            read_unchecked(in_flow_l1, base + (uy * l1_width + bx) * 2 + 1),
+            read_unchecked(in_flow_l1, base + (dy * l1_width + bx) * 2 + 1),
         ) * 4.0,
     ));
 
@@ -402,9 +402,10 @@ pub fn flow_pm_l0_int_refine(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] in_flow_l1: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_xy: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] curr_sigma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_cost: &mut [f32],
 ) {
     let bx = global.x;
     let by = global.y;
@@ -415,7 +416,8 @@ pub fn flow_pm_l0_int_refine(
     let dir = global.z;
     let base = dir * push.dir_stride_words;
     let block_idx = by * push.l1_width + bx;
-    let self_idx = base + block_idx * 3;
+    let self_idx = base + block_idx * 2;
+    let cost_idx = dir * (push.dir_stride_words >> 1) + block_idx;
     let priors = load_block_priors(
         dir,
         bx,
@@ -476,9 +478,9 @@ pub fn flow_pm_l0_int_refine(
 
     let src_mad = src_abs_sum * INV_PATCH_PIXELS;
     if src_mad < 0.001 {
-        write_unchecked(out_flow, self_idx, priors.anchor_x as f32);
-        write_unchecked(out_flow, self_idx + 1, priors.anchor_y as f32);
-        write_unchecked(out_flow, self_idx + 2, 0.0_f32);
+        write_unchecked(out_xy, self_idx, priors.anchor_x as f32);
+        write_unchecked(out_xy, self_idx + 1, priors.anchor_y as f32);
+        write_unchecked(out_cost, cost_idx, 0.0_f32);
 
         return;
     }
@@ -487,9 +489,9 @@ pub fn flow_pm_l0_int_refine(
         eval_l0_mrsad_14x14(ctx, prev_l0, curr_l0, vx, vy, src_sum)
     });
 
-    write_unchecked(out_flow, self_idx, best_vx as f32);
-    write_unchecked(out_flow, self_idx + 1, best_vy as f32);
-    write_unchecked(out_flow, self_idx + 2, best_sad);
+    write_unchecked(out_xy, self_idx, best_vx as f32);
+    write_unchecked(out_xy, self_idx + 1, best_vy as f32);
+    write_unchecked(out_cost, cost_idx, best_sad);
 }
 
 /// Exact deterministic 8x8 workgroup variant of `flow_pm_l0_int_refine` with a shared 42x42
@@ -507,9 +509,10 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] in_flow_l1: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_xy: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] curr_sigma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_cost: &mut [f32],
     #[spirv(workgroup)] prev_tile: &mut [f32; PREV_TILE_LEN_8X8 as usize],
 ) {
     let dir = group.z;
@@ -543,7 +546,8 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
 
     let base = dir * push.dir_stride_words;
     let block_idx = by * push.l1_width + bx;
-    let self_idx = base + block_idx * 3;
+    let self_idx = base + block_idx * 2;
+    let cost_idx = dir * (push.dir_stride_words >> 1) + block_idx;
     let priors = load_block_priors(
         dir,
         bx,
@@ -595,9 +599,9 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
 
     let src_mad = src_abs_sum * INV_PATCH_PIXELS;
     if src_mad < 0.001 {
-        write_unchecked(out_flow, self_idx, priors.anchor_x as f32);
-        write_unchecked(out_flow, self_idx + 1, priors.anchor_y as f32);
-        write_unchecked(out_flow, self_idx + 2, 0.0_f32);
+        write_unchecked(out_xy, self_idx, priors.anchor_x as f32);
+        write_unchecked(out_xy, self_idx + 1, priors.anchor_y as f32);
+        write_unchecked(out_cost, cost_idx, 0.0_f32);
 
         return;
     }
@@ -608,9 +612,9 @@ pub fn flow_pm_l0_int_refine_wg8x8_tiled(
         )
     });
 
-    write_unchecked(out_flow, self_idx, best_vx as f32);
-    write_unchecked(out_flow, self_idx + 1, best_vy as f32);
-    write_unchecked(out_flow, self_idx + 2, best_sad);
+    write_unchecked(out_xy, self_idx, best_vx as f32);
+    write_unchecked(out_xy, self_idx + 1, best_vy as f32);
+    write_unchecked(out_cost, cost_idx, best_sad);
 }
 
 /// Evaluates one Stage-B global candidate across a subgroup using pre-demeaned `sv_d` in registers.
@@ -725,9 +729,10 @@ macro_rules! define_l0_refine_subgroup {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] prev_l0: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] curr_l0: &[u32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] in_flow_l1: &[f32],
-            #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_flow: &mut [f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] out_xy: &mut [f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_sigma: &[f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] curr_sigma: &[f32],
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_cost: &mut [f32],
             #[spirv(workgroup)] tile: &mut [f32; $tile_words],
         ) {
             const STRIP_W: u32 = ($blocks - 1) * 4 + PATCH_SIDE;
@@ -762,7 +767,8 @@ macro_rules! define_l0_refine_subgroup {
             let in_bounds = bx < push.l1_width && by < push.l1_height;
             let base = dir * push.dir_stride_words;
             let block_idx = by * push.l1_width + bx;
-            let self_idx = base + block_idx * 3;
+            let self_idx = base + block_idx * 2;
+            let cost_idx = dir * (push.dir_stride_words >> 1) + block_idx;
 
             let mut priors = L0Priors {
                 smooth_weight: 0.0,
@@ -836,9 +842,9 @@ macro_rules! define_l0_refine_subgroup {
 
             if src_mad < 0.001 {
                 if lane == 0 {
-                    write_unchecked(out_flow, self_idx, priors.anchor_x as f32);
-                    write_unchecked(out_flow, self_idx + 1, priors.anchor_y as f32);
-                    write_unchecked(out_flow, self_idx + 2, 0.0_f32);
+                    write_unchecked(out_xy, self_idx, priors.anchor_x as f32);
+                    write_unchecked(out_xy, self_idx + 1, priors.anchor_y as f32);
+                    write_unchecked(out_cost, cost_idx, 0.0_f32);
                 }
 
                 return;
@@ -1004,9 +1010,9 @@ macro_rules! define_l0_refine_subgroup {
             }
 
             if lane == 0 {
-                write_unchecked(out_flow, self_idx, best_vx as f32);
-                write_unchecked(out_flow, self_idx + 1, best_vy as f32);
-                write_unchecked(out_flow, self_idx + 2, best_sad);
+                write_unchecked(out_xy, self_idx, best_vx as f32);
+                write_unchecked(out_xy, self_idx + 1, best_vy as f32);
+                write_unchecked(out_cost, cost_idx, best_sad);
             }
         }
     };

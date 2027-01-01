@@ -48,33 +48,51 @@ use crate::tune::sites::{
     FlowPmRefineSite,
 };
 
-/// Double-buffered ping-pong flow storage shared across Stage 2 PatchMatch and Stage 3 IC.
-///
-/// Each buffer holds `2 * l1_blocks * 3` `f32` words: `(vx, vy, cost)` for Forward (`z = 0`) and
-/// Backward (`z = 1`).
+/// SoA pair of GPU buffers storing `2 * l1_blocks * 2` `(vx, vy)` words and `2 * l1_blocks`
+/// scalar `cost` (or `ic_active`) words across Forward (`z = 0`) and Backward (`z = 1`).
+#[derive(Clone)]
+pub(crate) struct FlowSoaBuffers {
+    pub xy: GpuBuffer,
+    pub cost: GpuBuffer,
+}
+
+/// Double-buffered SoA ping-pong flow storage shared across Stage 2 PatchMatch and Stage 3 IC.
 pub(crate) struct PatchMatchScratch {
-    pub ping: GpuBuffer,
-    pub pong: GpuBuffer,
-    dir_stride_words: u32,
+    pub ping: FlowSoaBuffers,
+    pub pong: FlowSoaBuffers,
+    xy_dir_stride_words: u32,
 }
 
 impl PatchMatchScratch {
     pub(crate) fn new(client: &GpuClient, layout: &GuideLayout) -> Result<Self, GpuError> {
         let l1 = layout.l1();
-        let dir_stride_words = l1.width * l1.height * 3;
-        let bytes = u64::from(dir_stride_words) * 2 * WORD_BYTES;
-        let ping = client.alloc(bytes)?;
-        let pong = client.alloc(bytes)?;
+        let cost_dir_stride_words = l1.width * l1.height;
+        let xy_dir_stride_words = cost_dir_stride_words * 2;
+        let xy_bytes = u64::from(xy_dir_stride_words) * 2 * WORD_BYTES;
+        let cost_bytes = u64::from(cost_dir_stride_words) * 2 * WORD_BYTES;
+        let ping = FlowSoaBuffers {
+            xy: client.alloc(xy_bytes)?,
+            cost: client.alloc(cost_bytes)?,
+        };
+        let pong = FlowSoaBuffers {
+            xy: client.alloc(xy_bytes)?,
+            cost: client.alloc(cost_bytes)?,
+        };
 
         Ok(Self {
             ping,
             pong,
-            dir_stride_words,
+            xy_dir_stride_words,
         })
     }
 
     pub(crate) fn dir_stride_words(&self) -> u32 {
-        self.dir_stride_words
+        self.xy_dir_stride_words
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cost_dir_stride_words(&self) -> u32 {
+        self.xy_dir_stride_words / 2
     }
 
     /// Total GPU bytes held by [PatchMatchScratch].
@@ -175,28 +193,28 @@ const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB32
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB16_B8.push_bytes as usize);
 const _: () = assert!(size_of::<PmL0RefinePush>() == FLOW_PM_L0_INT_REFINE_SUB64_B4.push_bytes as usize);
 
-const _: () = assert!(FLOW_PM_INIT_COARSE.binding_slots() == 9);
-const _: () = assert!(FLOW_PM_INIT_COARSE_CHROMA.binding_slots() == 9);
-const _: () = assert!(FLOW_PM_INIT_LEVEL.binding_slots() == 8);
-const _: () = assert!(FLOW_PM_INIT_LEVEL_CHROMA.binding_slots() == 8);
-const _: () = assert!(FLOW_PM_REFINE.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_REFINE_CHROMA.binding_slots() == 8);
-const _: () = assert!(FLOW_PM_REFINE_32X8.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_REFINE_32X8_CHROMA.binding_slots() == 8);
-const _: () = assert!(FLOW_PM_REFINE_8X8.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_REFINE_8X8_CHROMA.binding_slots() == 8);
-const _: () = assert!(FLOW_PM_PROPAGATE.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_PROPAGATE_CHROMA.binding_slots() == 8);
-const _: () = assert!(FLOW_PM_PROPAGATE_32X8.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_PROPAGATE_32X8_CHROMA.binding_slots() == 8);
-const _: () = assert!(FLOW_PM_PROPAGATE_8X8.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_PROPAGATE_8X8_CHROMA.binding_slots() == 8);
-const _: () = assert!(FLOW_PM_L0_INT_REFINE.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_L0_INT_REFINE_WG8X8_TILED.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B4.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B8.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB16_B8.binding_slots() == 6);
-const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB64_B4.binding_slots() == 6);
+const _: () = assert!(FLOW_PM_INIT_COARSE.binding_slots() == 10);
+const _: () = assert!(FLOW_PM_INIT_COARSE_CHROMA.binding_slots() == 10);
+const _: () = assert!(FLOW_PM_INIT_LEVEL.binding_slots() == 9);
+const _: () = assert!(FLOW_PM_INIT_LEVEL_CHROMA.binding_slots() == 9);
+const _: () = assert!(FLOW_PM_REFINE.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_REFINE_CHROMA.binding_slots() == 10);
+const _: () = assert!(FLOW_PM_REFINE_32X8.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_REFINE_32X8_CHROMA.binding_slots() == 10);
+const _: () = assert!(FLOW_PM_REFINE_8X8.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_REFINE_8X8_CHROMA.binding_slots() == 10);
+const _: () = assert!(FLOW_PM_PROPAGATE.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_PROPAGATE_CHROMA.binding_slots() == 10);
+const _: () = assert!(FLOW_PM_PROPAGATE_32X8.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_PROPAGATE_32X8_CHROMA.binding_slots() == 10);
+const _: () = assert!(FLOW_PM_PROPAGATE_8X8.binding_slots() == 8);
+const _: () = assert!(FLOW_PM_PROPAGATE_8X8_CHROMA.binding_slots() == 10);
+const _: () = assert!(FLOW_PM_L0_INT_REFINE.binding_slots() == 7);
+const _: () = assert!(FLOW_PM_L0_INT_REFINE_WG8X8_TILED.binding_slots() == 7);
+const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B4.binding_slots() == 7);
+const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB32_B8.binding_slots() == 7);
+const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB16_B8.binding_slots() == 7);
+const _: () = assert!(FLOW_PM_L0_INT_REFINE_SUB64_B4.binding_slots() == 7);
 
 /// Returns the `L1` PatchMatch propagation shader entry for `candidate` and `has_chroma`.
 pub(crate) fn pm_propagate_kernel(candidate: FlowPmL1Candidate, has_chroma: bool) -> &'static KernelEntry {
@@ -254,11 +272,11 @@ fn pm_l1_step_push(
 fn pm_step_bindings<'a>(
     prev_guide: &'a GuideFrame,
     curr_guide: &'a GuideFrame,
-    in_flows: &'a GpuBuffer,
-    out_flows: &'a GpuBuffer,
+    in_flows: &'a FlowSoaBuffers,
+    out_flows: &'a FlowSoaBuffers,
     has_chroma: bool,
     placeholder: &'a GpuBuffer,
-) -> ([BufferRange<'a>; 8], usize) {
+) -> ([BufferRange<'a>; 10], usize) {
     let prev_chroma = if has_chroma {
         prev_guide.pyramid_chroma.as_ref().unwrap_or(placeholder)
     } else {
@@ -274,12 +292,14 @@ fn pm_step_bindings<'a>(
         prev_guide.pyramid_census.whole(),
         curr_guide.pyramid_luma.whole(),
         curr_guide.pyramid_census.whole(),
-        in_flows.whole(),
-        out_flows.whole(),
+        in_flows.xy.whole(),
+        in_flows.cost.whole(),
+        out_flows.xy.whole(),
+        out_flows.cost.whole(),
         prev_chroma.whole(),
         curr_chroma.whole(),
     ];
-    let len = if has_chroma { 8 } else { 6 };
+    let len = if has_chroma { 10 } else { 8 };
 
     (bindings, len)
 }
@@ -295,8 +315,8 @@ pub(crate) fn run_pm_l1_propagate_direct(
     prev_guide: &GuideFrame,
     curr_guide: &GuideFrame,
     layout: &GuideLayout,
-    in_flows: &GpuBuffer,
-    out_flows: &GpuBuffer,
+    in_flows: &FlowSoaBuffers,
+    out_flows: &FlowSoaBuffers,
     dir_stride_words: u32,
     stride: u32,
     frame_idx: u32,
@@ -336,8 +356,8 @@ pub(crate) fn run_pm_l1_propagate_indirect(
     prev_guide: &GuideFrame,
     curr_guide: &GuideFrame,
     layout: &GuideLayout,
-    in_flows: &GpuBuffer,
-    out_flows: &GpuBuffer,
+    in_flows: &FlowSoaBuffers,
+    out_flows: &FlowSoaBuffers,
     dir_stride_words: u32,
     stride: u32,
     frame_idx: u32,
@@ -377,8 +397,8 @@ pub(crate) fn run_pm_l1_refine_direct(
     prev_guide: &GuideFrame,
     curr_guide: &GuideFrame,
     layout: &GuideLayout,
-    in_flows: &GpuBuffer,
-    out_flows: &GpuBuffer,
+    in_flows: &FlowSoaBuffers,
+    out_flows: &FlowSoaBuffers,
     dir_stride_words: u32,
     frame_idx: u32,
     iter_flags: u32,
@@ -426,8 +446,8 @@ pub(crate) fn run_pm_l1_refine_indirect(
     prev_guide: &GuideFrame,
     curr_guide: &GuideFrame,
     layout: &GuideLayout,
-    in_flows: &GpuBuffer,
-    out_flows: &GpuBuffer,
+    in_flows: &FlowSoaBuffers,
+    out_flows: &FlowSoaBuffers,
     dir_stride_words: u32,
     frame_idx: u32,
     iter_flags: u32,
@@ -491,16 +511,17 @@ fn l0_refine_push(layout: &GuideLayout, dir_stride_words: u32) -> PmL0RefinePush
 fn l0_refine_bindings<'a>(
     prev_guide: &'a GuideFrame,
     curr_guide: &'a GuideFrame,
-    in_flows: &'a GpuBuffer,
-    out_flows: &'a GpuBuffer,
-) -> [BufferRange<'a>; 6] {
+    in_xy: &'a GpuBuffer,
+    out_flows: &'a FlowSoaBuffers,
+) -> [BufferRange<'a>; 7] {
     [
         prev_guide.l0.whole(),
         curr_guide.l0.whole(),
-        in_flows.whole(),
-        out_flows.whole(),
+        in_xy.whole(),
+        out_flows.xy.whole(),
         prev_guide.pyramid_sigma.whole(),
         curr_guide.pyramid_sigma.whole(),
+        out_flows.cost.whole(),
     ]
 }
 
@@ -515,13 +536,13 @@ pub(crate) fn run_l0_refine_direct(
     prev_guide: &GuideFrame,
     curr_guide: &GuideFrame,
     layout: &GuideLayout,
-    in_flows: &GpuBuffer,
-    out_flows: &GpuBuffer,
+    in_xy: &GpuBuffer,
+    out_flows: &FlowSoaBuffers,
     dir_stride_words: u32,
 ) -> Result<(), GpuError> {
     let l1 = layout.l1();
     let push = l0_refine_push(layout, dir_stride_words);
-    let bindings = l0_refine_bindings(prev_guide, curr_guide, in_flows, out_flows);
+    let bindings = l0_refine_bindings(prev_guide, curr_guide, in_xy, out_flows);
 
     client.dispatch(&Launch {
         kernel: l0_refine_kernel(candidate),
@@ -544,13 +565,13 @@ pub(crate) fn run_l0_refine_indirect(
     prev_guide: &GuideFrame,
     curr_guide: &GuideFrame,
     layout: &GuideLayout,
-    in_flows: &GpuBuffer,
-    out_flows: &GpuBuffer,
+    in_xy: &GpuBuffer,
+    out_flows: &FlowSoaBuffers,
     dir_stride_words: u32,
     repeat_scratch: &RepeatScratch,
 ) -> Result<(), GpuError> {
     let push = l0_refine_push(layout, dir_stride_words);
-    let bindings = l0_refine_bindings(prev_guide, curr_guide, in_flows, out_flows);
+    let bindings = l0_refine_bindings(prev_guide, curr_guide, in_xy, out_flows);
 
     client.dispatch_indirect(&IndirectLaunch {
         kernel: l0_refine_kernel(candidate),
@@ -577,7 +598,7 @@ fn select_coarse_kernels(has_chroma: bool) -> CoarseKernels {
             init_level: &FLOW_PM_INIT_LEVEL_CHROMA,
             propagate: &FLOW_PM_PROPAGATE_CHROMA,
             refine: &FLOW_PM_REFINE_CHROMA,
-            step_binding_len: 8,
+            step_binding_len: 10,
         }
     } else {
         CoarseKernels {
@@ -585,7 +606,7 @@ fn select_coarse_kernels(has_chroma: bool) -> CoarseKernels {
             init_level: &FLOW_PM_INIT_LEVEL,
             propagate: &FLOW_PM_PROPAGATE,
             refine: &FLOW_PM_REFINE,
-            step_binding_len: 6,
+            step_binding_len: 8,
         }
     }
 }
@@ -619,7 +640,7 @@ pub(crate) fn run_patchmatch<'a>(
     params: &FlowParams,
     has_chroma: bool,
     placeholder: &GpuBuffer,
-) -> Result<&'a GpuBuffer, anyhow::Error> {
+) -> Result<&'a FlowSoaBuffers, anyhow::Error> {
     let baseline = KernelSelector::baseline(client);
 
     run_patchmatch_with_selector(
@@ -665,10 +686,10 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
     planned_l0: FlowL0RefineCandidate,
     planned_pm_l1: FlowPmL1Candidate,
     planned_pm_refine: FlowPmRefineCandidate,
-) -> Result<&'a GpuBuffer, anyhow::Error> {
+) -> Result<&'a FlowSoaBuffers, anyhow::Error> {
     let levels = layout.coarse_levels();
     let l1 = layout.l1();
-    let dir_stride = pm_scratch.dir_stride_words;
+    let dir_stride = pm_scratch.xy_dir_stride_words;
     let coarsest_idx = levels.len() - 1;
     let coarsest = levels[coarsest_idx];
     let coarsest_slot = indirect_slot_for_level(coarsest_idx);
@@ -686,7 +707,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
     };
 
     let mut active_is_ping = true;
-    let active_pair = |is_ping: bool| -> (&'a GpuBuffer, &'a GpuBuffer) {
+    let active_pair = |is_ping: bool| -> (&'a FlowSoaBuffers, &'a FlowSoaBuffers) {
         if is_ping {
             (&pm_scratch.ping, &pm_scratch.pong)
         } else {
@@ -719,9 +740,10 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
         curr_guide.pyramid_census.whole(),
         prev_chroma.whole(),
         curr_chroma.whole(),
-        pm_scratch.ping.whole(),
+        pm_scratch.ping.xy.whole(),
         prev_guide.pyramid_sigma.whole(),
         curr_guide.pyramid_sigma.whole(),
+        pm_scratch.ping.cost.whole(),
     ];
     client.dispatch_indirect(&IndirectLaunch {
         kernel: coarse_kernels.init_coarse,
@@ -750,16 +772,8 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
             weight_chroma,
             weight_smooth_flat: params.weight_smooth,
         };
-        let bindings = [
-            prev_guide.pyramid_luma.whole(),
-            prev_guide.pyramid_census.whole(),
-            curr_guide.pyramid_luma.whole(),
-            curr_guide.pyramid_census.whole(),
-            in_buf.whole(),
-            out_buf.whole(),
-            prev_chroma.whole(),
-            curr_chroma.whole(),
-        ];
+        let (bindings, _) =
+            pm_step_bindings(prev_guide, curr_guide, in_buf, out_buf, has_chroma, placeholder);
         client.dispatch_indirect(&IndirectLaunch {
             kernel: coarse_kernels.propagate,
             spec: &[],
@@ -788,16 +802,8 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
             weight_chroma,
             weight_smooth_flat: params.weight_smooth,
         };
-        let bindings = [
-            prev_guide.pyramid_luma.whole(),
-            prev_guide.pyramid_census.whole(),
-            curr_guide.pyramid_luma.whole(),
-            curr_guide.pyramid_census.whole(),
-            in_buf.whole(),
-            out_buf.whole(),
-            prev_chroma.whole(),
-            curr_chroma.whole(),
-        ];
+        let (bindings, _) =
+            pm_step_bindings(prev_guide, curr_guide, in_buf, out_buf, has_chroma, placeholder);
         client.dispatch_indirect(&IndirectLaunch {
             kernel: coarse_kernels.refine,
             spec: &[],
@@ -841,10 +847,11 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                 prev_guide.pyramid_census.whole(),
                 curr_guide.pyramid_luma.whole(),
                 curr_guide.pyramid_census.whole(),
-                in_buf.whole(),
+                in_buf.xy.whole(),
                 prev_chroma.whole(),
                 curr_chroma.whole(),
-                out_buf.whole(),
+                out_buf.xy.whole(),
+                out_buf.cost.whole(),
             ];
             client.dispatch_indirect(&IndirectLaunch {
                 kernel: coarse_kernels.init_level,
@@ -1052,16 +1059,8 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                     weight_chroma,
                     weight_smooth_flat: params.weight_smooth_flat,
                 };
-                let bindings = [
-                    prev_guide.pyramid_luma.whole(),
-                    prev_guide.pyramid_census.whole(),
-                    curr_guide.pyramid_luma.whole(),
-                    curr_guide.pyramid_census.whole(),
-                    in_buf.whole(),
-                    out_buf.whole(),
-                    prev_chroma.whole(),
-                    curr_chroma.whole(),
-                ];
+                let (bindings, _) =
+                    pm_step_bindings(prev_guide, curr_guide, in_buf, out_buf, has_chroma, placeholder);
                 client.dispatch_indirect(&IndirectLaunch {
                     kernel: coarse_kernels.propagate,
                     spec: &[],
@@ -1087,7 +1086,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                 prev_guide,
                 curr_guide,
                 layout,
-                in_buf,
+                &in_buf.xy,
                 out_buf,
                 dir_stride,
                 repeat_scratch,
@@ -1098,7 +1097,7 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                 prev_guide,
                 curr_guide,
                 layout,
-                in_flows: in_buf,
+                in_xy: &in_buf.xy,
                 out_flows: out_buf,
                 dir_stride_words: dir_stride,
             };
@@ -1111,14 +1110,14 @@ pub(crate) fn run_patchmatch_with_selector<'a>(
                         prev_guide,
                         curr_guide,
                         layout,
-                        in_buf,
+                        &in_buf.xy,
                         out_buf,
                         dir_stride,
                         repeat_scratch,
                     )
                 } else {
                     run_l0_refine_direct(
-                        client, candidate, prev_guide, curr_guide, layout, in_buf, out_buf, dir_stride,
+                        client, candidate, prev_guide, curr_guide, layout, &in_buf.xy, out_buf, dir_stride,
                     )
                 }
             })?;

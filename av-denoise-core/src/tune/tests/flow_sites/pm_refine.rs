@@ -127,25 +127,30 @@ impl PmRefineFixture {
 
         let l1 = layout.l1();
         let dir_stride = pm_scratch.dir_stride_words() as usize;
-        let mut init_data = vec![0.0_f32; dir_stride * 2];
+        let cost_stride = pm_scratch.cost_dir_stride_words() as usize;
+        let mut init_xy = vec![0.0_f32; dir_stride * 2];
+        let mut init_cost = vec![0.0_f32; cost_stride * 2];
 
         for by in 0..l1.height {
             for bx in 0..l1.width {
                 let block = (by * l1.width + bx) as usize;
                 let vx = if (bx + by) % 2 == 0 { 1.0_f32 } else { 2.0_f32 };
                 let vy = if bx % 3 == 0 { -1.0_f32 } else { 0.0_f32 };
-                init_data[block * 3] = vx;
-                init_data[block * 3 + 1] = vy;
-                init_data[block * 3 + 2] = 0.25;
-                init_data[dir_stride + block * 3] = -vx;
-                init_data[dir_stride + block * 3 + 1] = -vy;
-                init_data[dir_stride + block * 3 + 2] = 0.30;
+                init_xy[block * 2] = vx;
+                init_xy[block * 2 + 1] = vy;
+                init_cost[block] = 0.25;
+                init_xy[dir_stride + block * 2] = -vx;
+                init_xy[dir_stride + block * 2 + 1] = -vy;
+                init_cost[cost_stride + block] = 0.30;
             }
         }
 
         client
-            .upload_into(&pm_scratch.ping, &init_data)
-            .expect("upload init flows");
+            .upload_into(&pm_scratch.ping.xy, &init_xy)
+            .expect("upload init xy");
+        client
+            .upload_into(&pm_scratch.ping.cost, &init_cost)
+            .expect("upload init cost");
 
         Self {
             layout,
@@ -275,10 +280,10 @@ fn flow_pm_refine_verify_candidate_rejects_corrupted_output() {
     let corrupted_outputs = site.scratch_outputs().expect("corrupted scratch");
     site.launch(FlowPmRefineCandidate::Wg32x8, &corrupted_outputs)
         .expect("launch candidate");
-    let mut data: Vec<f32> = client.read(&corrupted_outputs).expect("read candidate");
+    let mut data: Vec<f32> = client.read(&corrupted_outputs.xy).expect("read candidate");
     data[0] += 1.0;
     client
-        .upload_into(&corrupted_outputs, &data)
+        .upload_into(&corrupted_outputs.xy, &data)
         .expect("upload corrupted");
 
     let verdict = site

@@ -118,7 +118,7 @@ fn flow_edge_aware_smooth_impl<const HAS_CHROMA: bool, const CHROMA_TILE_LEN: us
         let sx = sclamp(base_x + tx as i32, 0, max_x) as u32;
         let sy = sclamp(base_y + ty as i32, 0, max_y) as u32;
         let block = sy * push.l1_width + sx;
-        let f_idx = flow_dir_base + block * 3;
+        let f_idx = flow_dir_base + block * 2;
         write_unchecked(tile_vx, load_idx, read_unchecked(in_flows, f_idx));
         write_unchecked(tile_vy, load_idx, read_unchecked(in_flows, f_idx + 1));
         let (luma_val, census_val) = if dir == 0 {

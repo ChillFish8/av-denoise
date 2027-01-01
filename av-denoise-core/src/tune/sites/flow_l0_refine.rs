@@ -18,7 +18,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, zero_words};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::flow::guide::{GuideFrame, GuideLayout};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::flow::patchmatch::{l0_refine_kernel, run_l0_refine_direct};
+use crate::motion::flow::patchmatch::{FlowSoaBuffers, l0_refine_kernel, run_l0_refine_direct};
 
 /// Stage 2 full-resolution `L0` integer refinement site.
 pub const FLOW_L0_REFINE: &str = "flow_l0_refine";
@@ -188,15 +188,15 @@ pub(crate) struct FlowL0RefineSite<'a> {
     pub(crate) prev_guide: &'a GuideFrame,
     pub(crate) curr_guide: &'a GuideFrame,
     pub(crate) layout: &'a GuideLayout,
-    pub(crate) in_flows: &'a GpuBuffer,
-    pub(crate) out_flows: &'a GpuBuffer,
+    pub(crate) in_xy: &'a GpuBuffer,
+    pub(crate) out_flows: &'a FlowSoaBuffers,
     pub(crate) dir_stride_words: u32,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 impl VariantSite for FlowL0RefineSite<'_> {
     type Candidate = FlowL0RefineCandidate;
-    type Outputs = GpuBuffer;
+    type Outputs = FlowSoaBuffers;
 
     fn client(&self) -> &GpuClient {
         self.client
@@ -230,89 +230,97 @@ impl VariantSite for FlowL0RefineSite<'_> {
         candidate.legal_for(limits)
     }
 
-    fn launch(&self, candidate: FlowL0RefineCandidate, outputs: &GpuBuffer) -> Result<(), GpuError> {
+    fn launch(&self, candidate: FlowL0RefineCandidate, outputs: &FlowSoaBuffers) -> Result<(), GpuError> {
         run_l0_refine_direct(
             self.client,
             candidate,
             self.prev_guide,
             self.curr_guide,
             self.layout,
-            self.in_flows,
+            self.in_xy,
             outputs,
             self.dir_stride_words,
         )
     }
 
-    fn real_outputs(&self) -> GpuBuffer {
+    fn real_outputs(&self) -> FlowSoaBuffers {
         self.out_flows.clone()
     }
 
-    fn scratch_outputs(&self) -> Result<GpuBuffer, GpuError> {
-        let out_flows = self.client.alloc(self.out_flows.bytes())?;
-        self.clear_outputs(&out_flows)?;
+    fn scratch_outputs(&self) -> Result<FlowSoaBuffers, GpuError> {
+        let outputs = FlowSoaBuffers {
+            xy: self.client.alloc(self.out_flows.xy.bytes())?,
+            cost: self.client.alloc(self.out_flows.cost.bytes())?,
+        };
+        self.clear_outputs(&outputs)?;
 
-        Ok(out_flows)
+        Ok(outputs)
     }
 
-    fn clear_outputs(&self, outputs: &GpuBuffer) -> Result<(), GpuError> {
-        zero_words(self.client, outputs.whole())
+    fn clear_outputs(&self, outputs: &FlowSoaBuffers) -> Result<(), GpuError> {
+        zero_words(self.client, outputs.xy.whole())?;
+        zero_words(self.client, outputs.cost.whole())
     }
 
-    fn read_planes(&self, outputs: &GpuBuffer) -> Result<Vec<Vec<f32>>, GpuError> {
-        let flows: Vec<f32> = self.client.read(outputs)?;
+    fn read_planes(&self, outputs: &FlowSoaBuffers) -> Result<Vec<Vec<f32>>, GpuError> {
+        let xy: Vec<f32> = self.client.read(&outputs.xy)?;
+        let cost: Vec<f32> = self.client.read(&outputs.cost)?;
 
-        Ok(vec![flows])
+        Ok(vec![xy, cost])
     }
 
     fn verify_candidate(
         &self,
         candidate: FlowL0RefineCandidate,
-        baseline_outputs: &GpuBuffer,
-        candidate_outputs: &GpuBuffer,
+        baseline_outputs: &FlowSoaBuffers,
+        candidate_outputs: &FlowSoaBuffers,
     ) -> Result<CompareResult, GpuError> {
-        let base_flows: Vec<f32> = self.client.read(baseline_outputs)?;
-        let cand_flows: Vec<f32> = self.client.read(candidate_outputs)?;
+        let base_xy: Vec<f32> = self.client.read(&baseline_outputs.xy)?;
+        let base_cost: Vec<f32> = self.client.read(&baseline_outputs.cost)?;
+        let cand_xy: Vec<f32> = self.client.read(&candidate_outputs.xy)?;
+        let cand_cost: Vec<f32> = self.client.read(&candidate_outputs.cost)?;
         let l1 = self.layout.l1();
         let l1_blocks = (l1.width * l1.height) as usize;
         let dir_stride = self.dir_stride_words as usize;
         let exact = candidate.fidelity().class() == FidelityClass::Exact;
 
         Ok(compare_l0_refine_outputs(
-            &base_flows,
-            &cand_flows,
-            l1_blocks,
-            dir_stride,
-            exact,
+            &base_xy, &base_cost, &cand_xy, &cand_cost, l1_blocks, dir_stride, exact,
         ))
     }
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) fn compare_l0_refine_outputs(
-    base_flows: &[f32],
-    cand_flows: &[f32],
+    base_xy: &[f32],
+    base_cost: &[f32],
+    cand_xy: &[f32],
+    cand_cost: &[f32],
     l1_blocks: usize,
     dir_stride: usize,
     exact: bool,
 ) -> CompareResult {
-    if base_flows.len() != cand_flows.len() {
+    if base_xy.len() != cand_xy.len() || base_cost.len() != cand_cost.len() {
         return CompareResult::Fail("flow_l0_refine output buffer lengths differ".to_string());
     }
 
     let total_blocks = l1_blocks * 2;
+    let cost_stride = dir_stride / 2;
     let mut tie_breaks = 0_usize;
 
     for dir in 0..2_usize {
         let dir_base = dir * dir_stride;
+        let cost_base = dir * cost_stride;
 
         for block in 0..l1_blocks {
-            let idx = dir_base + block * 3;
-            let base_vx = base_flows[idx];
-            let base_vy = base_flows[idx + 1];
-            let base_sad = base_flows[idx + 2];
-            let cand_vx = cand_flows[idx];
-            let cand_vy = cand_flows[idx + 1];
-            let cand_sad = cand_flows[idx + 2];
+            let idx = dir_base + block * 2;
+            let cost_idx = cost_base + block;
+            let base_vx = base_xy[idx];
+            let base_vy = base_xy[idx + 1];
+            let base_sad = base_cost[cost_idx];
+            let cand_vx = cand_xy[idx];
+            let cand_vy = cand_xy[idx + 1];
+            let cand_sad = cand_cost[cost_idx];
 
             if exact {
                 if base_vx.to_bits() != cand_vx.to_bits()
