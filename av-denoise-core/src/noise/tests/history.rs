@@ -103,3 +103,27 @@ fn a_ring_slot_past_the_readings_is_refused() {
         "a slot past the readings gave {refused:?}"
     );
 }
+
+#[test]
+fn reading_history_covers_full_window_through_tail_flush_with_extra_lookahead() {
+    for temporal_radius in 0..=16_u32 {
+        let lookahead = crate::front::lookahead_frames(temporal_radius);
+        let required = crate::noise::NOISE_WINDOW_RADIUS + temporal_radius + lookahead;
+        let capacity = history_capacity(temporal_radius);
+
+        assert!(
+            capacity >= required,
+            "temporal_radius={temporal_radius}: history_capacity ({capacity}) < required tail-flush span ({required})"
+        );
+    }
+
+    assert_eq!(
+        crate::front::lookahead_frames(2),
+        12,
+        "lookahead_frames(2) must include two extra frames past NOISE_WINDOW_RADIUS + temporal_radius"
+    );
+    assert!(
+        history_capacity(2) >= 22,
+        "history_capacity(2) must cover at least 22 slots for tail flush with lookahead=12"
+    );
+}

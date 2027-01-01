@@ -251,7 +251,7 @@ fn the_default_budget_feeds_the_default_workers_at_4k_10_bit() {
 
 #[test]
 fn an_explicit_budget_below_the_floor_is_still_rejected_at_4k_10_bit() {
-    // 1 GiB affords 43 frames here, below the floor of 44 for nl4d's default radius.
+    // 1 GiB affords 43 frames here, below the floor of 54 for nl4d's default radius with 2 workers.
     let held_frames = nl4d_held_frames(2);
     let permits = checked_frame_permits(
         1 << 30,

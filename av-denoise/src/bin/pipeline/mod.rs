@@ -47,8 +47,8 @@ const EIGHT_GIB: u64 = 8 << 30;
 /// Scene workers used when `--workers` is not given and no memory or resolution cap applies.
 pub(crate) const DEFAULT_WORKERS: usize = 2;
 
-/// Frame budget in bytes used when `--frame-budget` is not given on GPUs above 8 GiB, 1.5 GiB.
-pub(crate) const DEFAULT_FRAME_BUDGET_BYTES: u64 = 1536 << 20;
+/// Frame budget in bytes used when `--frame-budget` is not given on GPUs above 8 GiB, 1.625 GiB.
+pub(crate) const DEFAULT_FRAME_BUDGET_BYTES: u64 = 1664 << 20;
 
 /// Frame budget in bytes used when `--frame-budget` is not given on GPUs at or below 8 GiB, 1 GiB.
 const LOW_MEMORY_FRAME_BUDGET_BYTES: u64 = 1024 << 20;

@@ -44,7 +44,9 @@ pub(crate) const CALM_BASELINE_MIN: f32 = 0.50;
 /// Rolling ring capacity for `alpha_spatial` and calm baseline trackers.
 const RING_CAPACITY: usize = 32;
 
-const _: () = assert!(2 * RING_CAPACITY >= 2 * NOISE_WINDOW_RADIUS as usize + 8);
+const _: () = assert!(
+    2 * RING_CAPACITY >= NOISE_WINDOW_RADIUS as usize + 8 + crate::front::lookahead_frames(8) as usize
+);
 
 /// Number of `8x8` DCT coefficients in the mid-band (`u + v` in `2..=5`).
 const MID_BAND_COEFFS: f64 = 18.0;

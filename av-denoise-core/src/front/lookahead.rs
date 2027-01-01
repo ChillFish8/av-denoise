@@ -16,10 +16,11 @@ use crate::noise::NOISE_WINDOW_RADIUS;
 /// The frames the look-ahead of a front with a `temporal_radius` window holds before releasing the
 /// oldest into the frame ring.
 ///
-/// The extra frame past `NOISE_WINDOW_RADIUS + temporal_radius` keeps the next centre's full
-/// scene-fit window recorded one frame early so prefetch overlaps GPU work.
+/// The two extra frames past `NOISE_WINDOW_RADIUS + temporal_radius` keep the next centre's full
+/// scene-fit window drained one full GPU frame early under `MAX_PENDING = 3` deferred readbacks so
+/// prefetch overlaps GPU work completely.
 pub(crate) const fn lookahead_frames(temporal_radius: u32) -> u32 {
-    let noise_window = NOISE_WINDOW_RADIUS + temporal_radius + 1;
+    let noise_window = NOISE_WINDOW_RADIUS + temporal_radius + 2;
     let pass_window = 2 * pass_reach(temporal_radius) + 1;
     if pass_window > noise_window {
         return pass_window;

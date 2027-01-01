@@ -60,7 +60,7 @@ pub struct CommonArgs {
     /// itself and the decoder is the bottleneck.
     ///
     /// When unset, defaults to 1 GiB on GPUs with 8 GiB or less of working
-    /// memory, and 1.5 GiB otherwise.
+    /// memory, and 1.625 GiB otherwise.
     #[arg(long, value_name = "SIZE", value_parser = parse_frame_budget)]
     pub frame_budget: Option<u64>,
 

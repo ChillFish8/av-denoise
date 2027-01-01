@@ -68,7 +68,8 @@ fn assert_within(value: f32, reference: f32, tolerance: f32, label: &str) {
 #[test]
 fn held_frames_do_not_enter_the_window() {
     const HELD: [usize; 2] = [3, 7];
-    let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, 16, PAN_SIGMA, PAN_SEED);
+    let frame_count = lookahead_frames(2) as usize + 5;
+    let frames = panning_frames(PAN_WIDTH, PAN_HEIGHT, PAN_SHIFT, frame_count, PAN_SIGMA, PAN_SEED);
     let mut with_held = Vec::new();
     for (index, frame) in frames.iter().enumerate() {
         with_held.push(frame.clone());
