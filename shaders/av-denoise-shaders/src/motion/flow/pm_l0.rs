@@ -665,7 +665,8 @@ macro_rules! eval_l0_sub_global {
     }};
 }
 
-/// Defines a subgroup-cooperative `flow_pm_l0_int_refine` entry point with zero workgroup barriers.
+/// Defines a subgroup-cooperative `flow_pm_l0_int_refine` entry point with cooperative `prev_l0`
+/// strip-tiling and per-subgroup 20x20 target tiles.
 macro_rules! define_l0_refine_subgroup {
     (
         $fn_name:ident,
@@ -675,7 +676,8 @@ macro_rules! define_l0_refine_subgroup {
         k_count = $k_count:literal,
         tile_words = $tile_words:literal
     ) => {
-        /// Subgroup-cooperative 14x14 `L0` integer refinement with a 20x20 shared target tile.
+        /// Subgroup-cooperative 14x14 `L0` integer refinement with cooperative `prev_l0`
+        /// strip-tiling and a 20x20 shared target tile.
         #[expect(
             clippy::too_many_arguments,
             reason = "SPIR-V compute entry point binds builtins, push constants, buffers, and workgroup tile"
@@ -683,6 +685,7 @@ macro_rules! define_l0_refine_subgroup {
         #[spirv(compute(threads($threads, 1, 1)))]
         pub fn $fn_name(
             #[spirv(workgroup_id)] group: UVec3,
+            #[spirv(local_invocation_index)] local_idx: u32,
             #[spirv(subgroup_id)] sub_id: u32,
             #[spirv(subgroup_local_invocation_id)] lane: u32,
             #[spirv(push_constant)] push: &PmL0RefinePush,
@@ -694,13 +697,35 @@ macro_rules! define_l0_refine_subgroup {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] curr_sigma: &[f32],
             #[spirv(workgroup)] tile: &mut [f32; $tile_words],
         ) {
-            let bx = group.x * $blocks + sub_id;
-            let by = group.y;
-            if bx >= push.l1_width || by >= push.l1_height {
-                return;
-            }
+            const STRIP_W: u32 = ($blocks - 1) * 4 + PATCH_SIDE;
+            const STRIP_LEN: u32 = STRIP_W * PATCH_SIDE;
+            const _: () = assert!(STRIP_LEN as usize <= $tile_words);
 
             let dir = group.z;
+            let l0_max_x = push.width as i32 - 1;
+            let l0_max_y = push.height as i32 - 1;
+            let strip_origin_x = (group.x * $blocks * 4) as i32 - 5;
+            let strip_origin_y = (group.y * 4) as i32 - 5;
+
+            let mut strip_idx = local_idx;
+            while strip_idx < STRIP_LEN {
+                let ty = strip_idx / STRIP_W;
+                let tx = strip_idx - ty * STRIP_W;
+                let sx = sclamp(strip_origin_x + tx as i32, 0, l0_max_x) as u32;
+                let sy = sclamp(strip_origin_y + ty as i32, 0, l0_max_y) as u32;
+                let sample = if dir == 0 {
+                    read_unchecked(prev_l0, sy * push.width + sx)
+                } else {
+                    read_unchecked(curr_l0, sy * push.width + sx)
+                };
+                write_unchecked(tile, strip_idx, sample);
+                strip_idx += $threads;
+            }
+            sync_cube();
+
+            let bx = group.x * $blocks + sub_id;
+            let by = group.y;
+            let in_bounds = bx < push.l1_width && by < push.l1_height;
             let base = dir * push.dir_stride_words;
             let block_idx = by * push.l1_width + bx;
             let self_idx = base + block_idx * 3;
@@ -714,70 +739,67 @@ macro_rules! define_l0_refine_subgroup {
                 med_x: 0,
                 med_y: 0,
             };
+            let mut sv_d = [0.0_f32; $k_count];
+            let mut src_mad = 0.0_f32;
 
-            if lane == 0 {
-                priors = load_block_priors(
-                    dir,
-                    bx,
-                    by,
-                    push.l1_width,
-                    push.l1_height,
-                    base,
-                    self_idx,
-                    in_flow_l1,
-                    prev_sigma,
-                    curr_sigma,
-                );
+            if in_bounds {
+                if lane == 0 {
+                    priors = load_block_priors(
+                        dir,
+                        bx,
+                        by,
+                        push.l1_width,
+                        push.l1_height,
+                        base,
+                        self_idx,
+                        in_flow_l1,
+                        prev_sigma,
+                        curr_sigma,
+                    );
+                }
+
+                priors.smooth_weight = plane_broadcast(priors.smooth_weight, 0);
+                priors.anchor_weight = plane_broadcast(priors.anchor_weight, 0);
+                priors.noise_margin = plane_broadcast(priors.noise_margin, 0);
+                priors.anchor_x = plane_broadcast_u32(priors.anchor_x as u32, 0) as i32;
+                priors.anchor_y = plane_broadcast_u32(priors.anchor_y as u32, 0) as i32;
+                priors.med_x = plane_broadcast_u32(priors.med_x as u32, 0) as i32;
+                priors.med_y = plane_broadcast_u32(priors.med_y as u32, 0) as i32;
+
+                let strip_x_off = sub_id * 4;
+                let mut src_part = 0.0_f32;
+                unroll!(STEP in 0..$k_count => {
+                    let p = lane + STEP * $sub_w;
+                    if STEP + 1 < $k_count || p < PATCH_PIXELS {
+                        let row = p / PATCH_SIDE;
+                        let col = p % PATCH_SIDE;
+                        let sample = read_unchecked(tile, row * STRIP_W + strip_x_off + col);
+                        sv_d[STEP as usize] = sample;
+                        src_part += sample;
+                    }
+                });
+
+                let src_mean = plane_sum(src_part) * INV_PATCH_PIXELS;
+                let mut abs_part = 0.0_f32;
+                unroll!(STEP in 0..$k_count => {
+                    let p = lane + STEP * $sub_w;
+                    if STEP + 1 < $k_count || p < PATCH_PIXELS {
+                        let demeaned = sv_d[STEP as usize] - src_mean;
+                        sv_d[STEP as usize] = demeaned;
+                        abs_part += demeaned.abs();
+                    }
+                });
+
+                src_mad = plane_sum(abs_part) * INV_PATCH_PIXELS;
             }
 
-            priors.smooth_weight = plane_broadcast(priors.smooth_weight, 0);
-            priors.anchor_weight = plane_broadcast(priors.anchor_weight, 0);
-            priors.noise_margin = plane_broadcast(priors.noise_margin, 0);
-            priors.anchor_x = plane_broadcast_u32(priors.anchor_x as u32, 0) as i32;
-            priors.anchor_y = plane_broadcast_u32(priors.anchor_y as u32, 0) as i32;
-            priors.med_x = plane_broadcast_u32(priors.med_x as u32, 0) as i32;
-            priors.med_y = plane_broadcast_u32(priors.med_y as u32, 0) as i32;
+            // WAR barrier before any subgroup returns or overwrites `tile` with its 20x20 target tile.
+            sync_cube();
 
-            let ctx = L0BlockCtx {
-                dir,
-                width: push.width,
-                max_x: push.width as i32 - 1,
-                max_y: push.height as i32 - 1,
-                origin_x: (bx * 4) as i32 - 5,
-                origin_y: (by * 4) as i32 - 5,
-            };
+            if !in_bounds {
+                return;
+            }
 
-            let mut sv_d = [0.0_f32; $k_count];
-            let mut src_part = 0.0_f32;
-            unroll!(STEP in 0..$k_count => {
-                let p = lane + STEP * $sub_w;
-                if STEP + 1 < $k_count || p < PATCH_PIXELS {
-                    let row = (p / PATCH_SIDE) as i32;
-                    let col = (p % PATCH_SIDE) as i32;
-                    let sx = sclamp(ctx.origin_x + col, 0, ctx.max_x) as u32;
-                    let sy = sclamp(ctx.origin_y + row, 0, ctx.max_y) as u32;
-                    let sample = if dir == 0 {
-                        read_unchecked(prev_l0, sy * ctx.width + sx)
-                    } else {
-                        read_unchecked(curr_l0, sy * ctx.width + sx)
-                    };
-                    sv_d[STEP as usize] = sample;
-                    src_part += sample;
-                }
-            });
-
-            let src_mean = plane_sum(src_part) * INV_PATCH_PIXELS;
-            let mut abs_part = 0.0_f32;
-            unroll!(STEP in 0..$k_count => {
-                let p = lane + STEP * $sub_w;
-                if STEP + 1 < $k_count || p < PATCH_PIXELS {
-                    let demeaned = sv_d[STEP as usize] - src_mean;
-                    sv_d[STEP as usize] = demeaned;
-                    abs_part += demeaned.abs();
-                }
-            });
-
-            let src_mad = plane_sum(abs_part) * INV_PATCH_PIXELS;
             if src_mad < 0.001 {
                 if lane == 0 {
                     write_unchecked(out_flow, self_idx, priors.anchor_x as f32);
@@ -787,6 +809,15 @@ macro_rules! define_l0_refine_subgroup {
 
                 return;
             }
+
+            let ctx = L0BlockCtx {
+                dir,
+                width: push.width,
+                max_x: l0_max_x,
+                max_y: l0_max_y,
+                origin_x: (bx * 4) as i32 - 5,
+                origin_y: (by * 4) as i32 - 5,
+            };
 
             let anchor_sad = eval_l0_sub_global!(
                 $sub_w, $k_count, lane, ctx, prev_l0, curr_l0, sv_d, priors.anchor_x, priors.anchor_y

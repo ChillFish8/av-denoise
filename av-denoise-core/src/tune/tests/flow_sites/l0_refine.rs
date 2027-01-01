@@ -219,8 +219,22 @@ fn flow_l0_refine_legality_and_deterministic_filter() {
 fn flow_l0_refine_verify_candidate_passes_exact_and_tie_aware_rounding() {
     let client = test_gpu_client();
 
-    for (width, height, label) in [(33_u32, 17_u32, "odd_33x17"), (70_u32, 45_u32, "odd_70x45")] {
-        let base = textured_frame(width, height);
+    for (width, height, label) in [
+        (33_u32, 17_u32, "odd_33x17"),
+        (70_u32, 45_u32, "odd_70x45"),
+        (333_u32, 217_u32, "odd_333x217"),
+    ] {
+        let mut base = textured_frame(width, height);
+        if width == 333 {
+            // Mix flat (src_mad < 0.001) strips with textured strips across trailing OOB subgroups.
+            for row in 0..height {
+                for col in 0..width {
+                    if (col / 32) % 2 == 1 {
+                        base[(row * width + col) as usize] = 0.5;
+                    }
+                }
+            }
+        }
         let shifted = bilinear_shift(&base, width, height, 6.0, -3.0);
         let fixture = L0RefineFixture::new(
             &client,
