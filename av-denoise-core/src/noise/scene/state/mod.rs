@@ -512,7 +512,7 @@ impl SceneReading {
         }
 
         if !ranges.is_empty() {
-            let batch = client.read_async_batch(&ranges)?;
+            let batch = client.read_async_batch_deferred(&ranges)?;
             let pending = PendingFrameRead {
                 frame,
                 channels: channel_count,

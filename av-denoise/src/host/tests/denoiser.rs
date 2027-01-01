@@ -879,3 +879,61 @@ fn flush_sink_time_is_left_out_of_submit_time() {
         timing.submit
     );
 }
+
+#[test]
+fn push_priming_and_lookahead_flushes_deferred_scene_readbacks() {
+    use av_denoise_core::Nl4dOptions;
+
+    use crate::Algorithm;
+
+    let run_once = || {
+        let options = DenoiserOptions::builder()
+            .intent(ChannelIntent::LumaChroma)
+            .chroma(ChromaLayout::Yuv420)
+            .mode(DenoisingMode::Temporal { radius: 2 })
+            .algorithm(Algorithm::Nl4d(Nl4dOptions::default()))
+            .deterministic(true)
+            .build();
+        let mut denoiser = create(64, 64, options).expect("nl4d denoiser creation failed");
+
+        let priming_y = ramp(64, 64, 10);
+        let priming_u = ramp(32, 32, 20);
+        let priming_v = ramp(32, 32, 30);
+        for _ in 0..2 {
+            denoiser
+                .push_priming(&[&priming_y, &priming_u, &priming_v])
+                .expect("push_priming failed");
+        }
+
+        let mut outputs: Vec<Vec<Vec<u8>>> = Vec::new();
+        for index in 0..6_u8 {
+            let y_plane = ramp(64, 64, 40 + index * 11);
+            let u_plane = ramp(32, 32, 50 + index * 7);
+            let v_plane = ramp(32, 32, 60 + index * 5);
+            loop {
+                match denoiser.push(&[&y_plane, &u_plane, &v_plane]) {
+                    Ok(()) => break,
+                    Err(DenoiserError::QueueFull) => {
+                        let received = denoiser.recv().expect("recv failed");
+                        outputs.extend(received);
+                    },
+                    Err(error) => panic!("unexpected push error: {error:?}"),
+                }
+            }
+        }
+
+        denoiser
+            .flush(|planes| outputs.push(planes))
+            .expect("flush failed");
+
+        outputs
+    };
+
+    let first = run_once();
+    let second = run_once();
+    assert_eq!(first.len(), 6, "expected 6 emitted frames");
+    assert_eq!(
+        first, second,
+        "deterministic primed nl4d outputs must be bit-identical"
+    );
+}

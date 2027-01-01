@@ -315,12 +315,16 @@ impl HostDenoiser {
             return Err(DenoiserError::Other(error));
         }
 
-        for _ in 0..ready {
-            let slot = self.next_output;
-            self.next_output = (slot + 1) % OUTPUT_SETS;
+        if ready == 0 {
+            self.client.flush().map_err(av_denoise_core::Error::from)?;
+        } else {
+            for _ in 0..ready {
+                let slot = self.next_output;
+                self.next_output = (slot + 1) % OUTPUT_SETS;
 
-            let pending = self.emit_into_slot(slot)?;
-            self.pending.push_back(pending);
+                let pending = self.emit_into_slot(slot)?;
+                self.pending.push_back(pending);
+            }
         }
 
         Ok(())
@@ -344,6 +348,7 @@ impl HostDenoiser {
         let buffers = self.upload_frame(planes)?;
         let device_planes = device_planes(&buffers, &self.plane_dims);
         self.engine.push_context(&device_planes)?;
+        self.client.flush().map_err(av_denoise_core::Error::from)?;
 
         Ok(())
     }
