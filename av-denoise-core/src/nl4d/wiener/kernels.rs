@@ -1,14 +1,24 @@
 use bytemuck::{Pod, Zeroable};
 
 use super::WienerPreset;
-use crate::gpu::shader_index::{NL4D_WIENER_FILTER, NL4D_WIENER_OVERLAP};
+use crate::gpu::shader_index::{NL4D_WIENER_FILTER, NL4D_WIENER_FILTER_SUB, NL4D_WIENER_OVERLAP};
 use crate::gpu::{BufferRange, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::motion::spec_values;
 use crate::nl4d::stabilise::kernels::{MAX_RING_FRAMES, pack_neighbour_slots};
 use crate::noise::check_bytes;
+use crate::tune::DeviceLimits;
 
 /// Workgroup side for [NL4D_WIENER_FILTER].
 const FILTER_BLOCK: u32 = 8;
+
+/// Workgroup threads for [NL4D_WIENER_FILTER_SUB] (8 lanes per block, 8 blocks per workgroup).
+const FILTER_SUB_THREADS: u32 = 64;
+
+/// Number of 8x8 blocks dispatched per workgroup in [NL4D_WIENER_FILTER_SUB].
+const FILTER_SUB_BLOCKS: u32 = 8;
+
+/// Minimum subgroup size required for [NL4D_WIENER_FILTER_SUB].
+const FILTER_SUB_MIN_PLANE: u32 = 8;
 
 /// Workgroup side for [NL4D_WIENER_OVERLAP].
 const OVERLAP_TILE: u32 = 16;
@@ -47,6 +57,29 @@ const _: () = assert!(
 const _: () = assert!(
     !NL4D_WIENER_FILTER.needs_f16,
     "nl4d_wiener_filter must not require f16 support"
+);
+
+const _: () = assert!(
+    NL4D_WIENER_FILTER_SUB.workgroup[0] == FILTER_SUB_THREADS
+        && NL4D_WIENER_FILTER_SUB.workgroup[1] == 1
+        && NL4D_WIENER_FILTER_SUB.workgroup[2] == 1,
+    "nl4d_wiener_filter_sub runs a 64x1x1 workgroup"
+);
+const _: () = assert!(
+    NL4D_WIENER_FILTER_SUB.binding_slots() == FILTER_SLOTS,
+    "nl4d_wiener_filter_sub binds four storage buffers"
+);
+const _: () = assert!(
+    NL4D_WIENER_FILTER_SUB.spec_ids.len() == FILTER_SPEC_COUNT,
+    "nl4d_wiener_filter_sub retains all eight spec constants"
+);
+const _: () = assert!(
+    NL4D_WIENER_FILTER_SUB.push_bytes as usize == std::mem::size_of::<WienerFilterPush>(),
+    "WienerFilterPush byte layout must match compiled subgroup shader"
+);
+const _: () = assert!(
+    !NL4D_WIENER_FILTER_SUB.needs_f16,
+    "nl4d_wiener_filter_sub must not require f16 support"
 );
 
 const _: () = assert!(
@@ -306,16 +339,20 @@ fn overlap_spec_values(kernel: &KernelEntry, geom: &WienerGeometry) -> Vec<u32> 
     )
 }
 
-/// Dispatches [NL4D_WIENER_FILTER] to compute frequency-domain residual Wiener deltas.
-pub(crate) fn launch_wiener_filter(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper shared by subgroup and fallback Wiener filter dispatch"
+)]
+fn launch_wiener_filter_kernel(
     client: &GpuClient,
+    kernel: &'static KernelEntry,
+    groups: [u32; 3],
     geom: &WienerGeometry,
     preset: WienerPreset,
     centre_slot: u32,
     neighbour_slots: &[u32],
     bindings: WienerFilterBindings<'_>,
 ) -> Result<(), GpuError> {
-    let kernel = &NL4D_WIENER_FILTER;
     let common = validate_common_geometry(kernel, geom, centre_slot)?;
     let strides = validate_filter_strides(kernel, geom)?;
     let neighbour_slots_packed = validate_and_pack_slots(kernel, geom, neighbour_slots)?;
@@ -353,7 +390,6 @@ pub(crate) fn launch_wiener_filter(
         ac_damp: preset.ac_damp,
         neighbour_slots_packed,
     };
-    let groups = [geom.blocks_x, geom.blocks_y, 1];
     let binding_slice = [
         bindings.frames,
         bindings.subpixel_mv,
@@ -369,6 +405,80 @@ pub(crate) fn launch_wiener_filter(
     };
 
     client.dispatch(&launch)
+}
+
+/// Dispatches [NL4D_WIENER_FILTER_SUB] when the device supports subgroups of width 8 or wider,
+/// falling back to [NL4D_WIENER_FILTER] otherwise.
+pub(crate) fn launch_wiener_filter(
+    client: &GpuClient,
+    geom: &WienerGeometry,
+    preset: WienerPreset,
+    centre_slot: u32,
+    neighbour_slots: &[u32],
+    bindings: WienerFilterBindings<'_>,
+) -> Result<(), GpuError> {
+    let use_subgroup = DeviceLimits::from_gpu_client(client).plane_size_min >= FILTER_SUB_MIN_PLANE;
+    let (kernel, groups) = if use_subgroup {
+        (
+            &NL4D_WIENER_FILTER_SUB,
+            [geom.blocks_x.div_ceil(FILTER_SUB_BLOCKS), geom.blocks_y, 1],
+        )
+    } else {
+        (&NL4D_WIENER_FILTER, [geom.blocks_x, geom.blocks_y, 1])
+    };
+
+    launch_wiener_filter_kernel(
+        client,
+        kernel,
+        groups,
+        geom,
+        preset,
+        centre_slot,
+        neighbour_slots,
+        bindings,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn launch_wiener_filter_fallback(
+    client: &GpuClient,
+    geom: &WienerGeometry,
+    preset: WienerPreset,
+    centre_slot: u32,
+    neighbour_slots: &[u32],
+    bindings: WienerFilterBindings<'_>,
+) -> Result<(), GpuError> {
+    launch_wiener_filter_kernel(
+        client,
+        &NL4D_WIENER_FILTER,
+        [geom.blocks_x, geom.blocks_y, 1],
+        geom,
+        preset,
+        centre_slot,
+        neighbour_slots,
+        bindings,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn launch_wiener_filter_sub(
+    client: &GpuClient,
+    geom: &WienerGeometry,
+    preset: WienerPreset,
+    centre_slot: u32,
+    neighbour_slots: &[u32],
+    bindings: WienerFilterBindings<'_>,
+) -> Result<(), GpuError> {
+    launch_wiener_filter_kernel(
+        client,
+        &NL4D_WIENER_FILTER_SUB,
+        [geom.blocks_x.div_ceil(FILTER_SUB_BLOCKS), geom.blocks_y, 1],
+        geom,
+        preset,
+        centre_slot,
+        neighbour_slots,
+        bindings,
+    )
 }
 
 /// Dispatches [NL4D_WIENER_OVERLAP] to reconstruct Wiener-filtered pixels via overlap-add.
