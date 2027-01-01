@@ -88,6 +88,10 @@ pub struct RepeatDecidePush {
     pub ic_groups_y: u32,
     pub subpixel_enabled: u32,
     pub has_l4: u32,
+    pub l0_groups_x: u32,
+    pub l0_groups_y: u32,
+    pub pm_l1_groups_x: u32,
+    pub pm_l1_groups_y: u32,
 }
 
 /// Push constants for `flow_emit_zero`.
@@ -178,7 +182,7 @@ fn write_indirect(indirect: &mut [u32], slot: u32, x: u32, y: u32, z: u32) {
 }
 
 /// Decides whether the adjacent pair is a held repeat, updates the 8-entry non-repeat rolling
-/// reference, resets cut counters, and populates all 7 indirect dispatch triples.
+/// reference, resets cut counters, and populates all 9 indirect dispatch triples.
 #[expect(
     clippy::too_many_arguments,
     reason = "SPIR-V compute entry point binds builtins, push constants, storage buffers, and workgroup memory"
@@ -286,6 +290,8 @@ pub fn flow_repeat_decide(
             write_indirect(indirect, 4, 0, 1, 1);
             write_indirect(indirect, 5, 0, 1, 1);
             write_indirect(indirect, 6, 0, 1, 1);
+            write_indirect(indirect, 7, 0, 1, 1);
+            write_indirect(indirect, 8, 0, 1, 1);
         } else {
             write_indirect(indirect, 0, 0, 1, 1);
             if push.has_l4 != 0 {
@@ -302,6 +308,8 @@ pub fn flow_repeat_decide(
                 write_indirect(indirect, 5, 0, 1, 1);
             }
             write_indirect(indirect, 6, 1, 1, 1);
+            write_indirect(indirect, 7, push.l0_groups_x, push.l0_groups_y, 2);
+            write_indirect(indirect, 8, push.pm_l1_groups_x, push.pm_l1_groups_y, 2);
         }
     }
 }

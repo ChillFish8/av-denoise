@@ -13,6 +13,7 @@ use spirv_std::arch::{
     subgroup_f_add,
     subgroup_f_max,
     subgroup_f_min,
+    subgroup_i_add,
     subgroup_inclusive_i_add,
     subgroup_shuffle,
     subgroup_shuffle_down,
@@ -93,6 +94,13 @@ pub(crate) fn fmin(a: f32, b: f32) -> f32 {
 #[inline(always)]
 pub(crate) fn fexp(value: f32) -> f32 {
     glsl_unary::<GLSL_EXP>(value)
+}
+
+/// `2` raised to `value`, as `GLSL.std.450` `Exp2`.
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+pub(crate) fn fexp2(value: f32) -> f32 {
+    glsl_unary::<GLSL_EXP2>(value)
 }
 
 /// The square root of `value`, as `GLSL.std.450` `Sqrt`.
@@ -176,6 +184,9 @@ const GLSL_EXP: u32 = 27;
 
 /// `GLSL.std.450` instruction number for `Log`.
 const GLSL_LOG: u32 = 28;
+
+/// `GLSL.std.450` instruction number for `Exp2`.
+const GLSL_EXP2: u32 = 29;
 
 /// `GLSL.std.450` instruction number for `Sqrt`.
 const GLSL_SQRT: u32 = 31;
@@ -675,6 +686,12 @@ pub(crate) fn plane_any(vote: bool) -> bool {
 #[inline(always)]
 pub(crate) fn plane_sum(value: f32) -> f32 {
     subgroup_f_add(value)
+}
+
+/// Sums `value` across the subgroup.
+#[inline(always)]
+pub(crate) fn plane_sum_u32(value: u32) -> u32 {
+    subgroup_i_add(value)
 }
 
 /// The lowest `value` across the subgroup.

@@ -176,6 +176,35 @@ impl KernelSelector {
         self.priority
     }
 
+    /// Resolves the candidate `run_with` will pick for `key` given `fits`, without observing or
+    /// triggering tuning.
+    ///
+    /// Falls back to the baseline candidate when no planned choice is legal or fits.
+    pub fn resolve_candidate<C: SiteCandidate>(
+        &self,
+        key: &SiteKey,
+        fits: impl Fn(C, &DeviceLimits, &Legality) -> bool,
+    ) -> C {
+        if self.ledger.is_none() && self.plan.is_empty() {
+            return C::baseline();
+        }
+
+        let baseline = C::baseline();
+        let fitted: Vec<C> = C::ALL
+            .iter()
+            .copied()
+            .filter(|&candidate| candidate == baseline || fits(candidate, &self.limits, &self.legality))
+            .collect();
+
+        let Some(ledger) = self.ledger.as_ref() else {
+            let named = self.plan.get(key);
+            return pick_planned(baseline, &fitted, named);
+        };
+
+        let allowed = filter_allowed(&fitted, ledger.deterministic());
+        self.ledger_planned(baseline, key, &allowed, ledger)
+    }
+
     /// Launches the chosen candidate of `site` on its real outputs.
     ///
     /// A key with no choice, an unknown name, or a candidate that is illegal under the selector's
@@ -207,28 +236,28 @@ impl KernelSelector {
 
         let Some(ledger) = self.ledger.as_ref() else {
             let named = self.plan.get(&key);
-            let candidate = planned(site, &fitted, named);
+            let candidate = pick_planned(site.baseline(), &fitted, named);
             launch(candidate)?;
             return Ok(());
         };
 
-        let allowed = allowed_candidates::<S>(&fitted, ledger.deterministic());
+        let allowed = filter_allowed(&fitted, ledger.deterministic());
         let mode = ledger.search_mode();
         let timed = first_timed(&allowed, self.priority, mode);
         let observed = ledger.observe(&key, timed);
 
         match observed {
             Observed::Idle => {
-                let candidate = self.ledger_planned(site, &key, &allowed, ledger);
+                let candidate = self.ledger_planned(site.baseline(), &key, &allowed, ledger);
                 launch(candidate)?;
             },
             Observed::Census => {
-                let candidate = self.ledger_planned(site, &key, &allowed, ledger);
+                let candidate = self.ledger_planned(site.baseline(), &key, &allowed, ledger);
                 self.census_launch(site, &key, candidate, timed, ledger, launch)?;
             },
             Observed::Tune => {
                 self.tune_key(site, &key, &allowed, ledger, mode);
-                let candidate = self.ledger_planned(site, &key, &allowed, ledger);
+                let candidate = self.ledger_planned(site.baseline(), &key, &allowed, ledger);
                 launch(candidate)?;
             },
         }
@@ -315,13 +344,13 @@ impl KernelSelector {
         }
     }
 
-    fn ledger_planned<S: VariantSite>(
+    fn ledger_planned<C: SiteCandidate>(
         &self,
-        site: &S,
+        baseline: C,
         key: &SiteKey,
-        allowed: &[S::Candidate],
+        allowed: &[C],
         ledger: &TuneLedger,
-    ) -> S::Candidate {
+    ) -> C {
         let choice = ledger.choice(key);
         let named = match &choice {
             LedgerChoice::Baseline => None,
@@ -329,7 +358,7 @@ impl KernelSelector {
             LedgerChoice::Unplanned => self.plan.get(key),
         };
 
-        planned(site, allowed, named)
+        pick_planned(baseline, allowed, named)
     }
 }
 
@@ -394,16 +423,16 @@ fn family_label(search: Option<&SiteSearch>, name: &str) -> String {
     ids.join("+")
 }
 
-fn planned<S: VariantSite>(site: &S, allowed: &[S::Candidate], named: Option<&str>) -> S::Candidate {
-    let parsed = named.and_then(S::Candidate::from_name);
+fn pick_planned<C: SiteCandidate>(baseline: C, allowed: &[C], named: Option<&str>) -> C {
+    let parsed = named.and_then(C::from_name);
 
     match parsed {
         Some(candidate) if allowed.contains(&candidate) => candidate,
-        _ => site.baseline(),
+        _ => baseline,
     }
 }
 
-fn allowed_candidates<S: VariantSite>(fitted: &[S::Candidate], deterministic: bool) -> Vec<S::Candidate> {
+fn filter_allowed<C: SiteCandidate>(fitted: &[C], deterministic: bool) -> Vec<C> {
     fitted
         .iter()
         .copied()

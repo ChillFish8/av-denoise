@@ -9,18 +9,55 @@ use super::compose::{
 use super::consistency::run_fb_consistency_and_cut;
 #[cfg(test)]
 use super::constants::PAIR_FLAG_CUT;
-use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame};
+use super::constants::PAIR_FLAG_REPEAT;
+use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame_with_selector};
 use super::params::FlowParams;
-use super::patchmatch::{PatchMatchScratch, run_patchmatch};
-use super::repeat::{RepeatScratch, run_repeat_check};
+use super::patchmatch::{PatchMatchScratch, run_patchmatch_with_selector};
+use super::repeat::{PlannedFlowGroups, RepeatScratch, run_repeat_check_with_groups};
 use super::ring::{FlowRing, FlowRingBuffers, FlowRingLayout};
 use super::smooth::run_edge_aware_smooth;
-use super::subpixel::run_ic_subpixel;
+use super::subpixel::{run_ic_subpixel_direct, run_ic_subpixel_indirect};
 use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 use crate::motion::MotionCtx;
 use crate::motion::pass::grid::fine_motion_ctx;
 use crate::motion::pass::ring::lag_slice;
+use crate::tune::sites::{
+    FlowIcSubpixelCandidate,
+    FlowIcSubpixelSite,
+    FlowL0RefineCandidate,
+    FlowPmL1Candidate,
+    flow_ic_subpixel_key,
+    flow_l0_refine_key,
+    flow_pm_l1_key,
+};
+use crate::tune::{KernelSelector, TunePhase};
+
+/// Returns whether Stages 2 and 3 should skip autotuner census/tuning for `pair_slot`.
+///
+/// Outside `TunePhase::Census` and `TunePhase::Tune` this performs zero GPU-to-host readbacks
+/// and returns `false`. During active tuning it reads `ring.flags` and returns `true` for held
+/// repeat pairs so indirect-skipped stages never record bogus zero-workgroup timings.
+pub(crate) fn pair_skips_indirect_tuning(
+    client: &GpuClient,
+    kernels: &KernelSelector,
+    ring: &FlowRing,
+    pair_slot: u32,
+) -> Result<bool, GpuError> {
+    if kernels
+        .ledger()
+        .is_none_or(|ledger| ledger.phase() == TunePhase::Idle)
+    {
+        return Ok(false);
+    }
+
+    let word_idx = (pair_slot * ring.layout.flags_stride_words()) as usize;
+    let flag = client.read_with(&ring.flags, |bytes| {
+        bytemuck::cast_slice::<u8, u32>(bytes)[word_idx]
+    })?;
+
+    Ok((flag & PAIR_FLAG_REPEAT) != 0)
+}
 
 /// Adjacent-pair bidirectional optical flow engine with on-demand multi-lag composition.
 pub(crate) struct FlowPass {
@@ -125,6 +162,17 @@ impl FlowPass {
             .count()
     }
 
+    #[cfg(test)]
+    pub(crate) fn ic_active_fraction_for_test(&self, client: &GpuClient) -> f32 {
+        let values: Vec<f32> = client.read(&self.ic_active).expect("read ic_active");
+        if values.is_empty() {
+            return 0.0;
+        }
+
+        let active = values.iter().filter(|&&flag| flag > 0.5).count();
+        active as f32 / values.len() as f32
+    }
+
     /// Allocates a depth-1, span-4 scratch buffer set for `compose_scene_lags`.
     #[cfg(test)]
     pub(crate) fn alloc_scene_lags(&self, client: &GpuClient) -> Result<ComposedSceneLags, GpuError> {
@@ -137,16 +185,29 @@ impl FlowPass {
         ComposedSceneLags::new(client, &grid, align)
     }
 
-    /// Ingests frame `frame`'s luma plane, building its Stage 0 guide and solving Stages 1 to 5
-    /// for adjacent pair `(frame - 1, frame)` when `frame > 0`.
+    /// Ingests frame `frame`'s luma plane using the baseline kernel selector, building its Stage 0
+    /// guide and solving Stages 1 to 5 for adjacent pair `(frame - 1, frame)` when `frame > 0`.
     #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn add_frame(
         &mut self,
         client: &GpuClient,
         frame: u64,
         plane: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        self.add_frame_with_chroma(client, frame, plane, ChromaInput::None)
+    ) -> Result<(), anyhow::Error> {
+        self.add_frame_with_selector(client, &KernelSelector::baseline(client), frame, plane)
+    }
+
+    /// Ingests frame `frame`'s luma plane using `kernels`, building its Stage 0 guide and solving
+    /// Stages 1 to 5 for adjacent pair `(frame - 1, frame)` when `frame > 0`.
+    #[cfg(any(test, feature = "bench-api"))]
+    pub(crate) fn add_frame_with_selector(
+        &mut self,
+        client: &GpuClient,
+        kernels: &KernelSelector,
+        frame: u64,
+        plane: &GpuBuffer,
+    ) -> Result<(), anyhow::Error> {
+        self.add_frame_with_chroma(client, kernels, frame, plane, ChromaInput::None)
     }
 
     /// Ingests frame `frame`'s luma plane and optional native chroma planes, building its Stage 0
@@ -154,10 +215,11 @@ impl FlowPass {
     pub(crate) fn add_frame_with_chroma(
         &mut self,
         client: &GpuClient,
+        kernels: &KernelSelector,
         frame: u64,
         plane: &GpuBuffer,
         chroma: ChromaInput<'_>,
-    ) -> Result<(), GpuError> {
+    ) -> Result<(), anyhow::Error> {
         debug_assert_eq!(
             self.has_chroma,
             !matches!(chroma, ChromaInput::None),
@@ -167,8 +229,9 @@ impl FlowPass {
 
         let curr_slot = (frame as usize) & 1;
         let prev_slot_opt = self.last_frame.map(|prev| (prev as usize) & 1);
-        build_guide_frame(
+        build_guide_frame_with_selector(
             client,
+            kernels,
             plane,
             curr_slot,
             prev_slot_opt,
@@ -185,21 +248,46 @@ impl FlowPass {
             let pair_slot = (frame % u64::from(self.flow_ring.layout.depth)) as u32;
             let prev_guide = self.guides.slot(prev_slot);
             let curr_guide = self.guides.slot(curr_slot);
+            let l1 = self.guide_layout.l1();
+            let ic_key = flow_ic_subpixel_key(
+                self.guide_layout.width,
+                self.guide_layout.height,
+                self.params.ic_iters,
+            );
+            let planned_ic = kernels
+                .resolve_candidate::<FlowIcSubpixelCandidate>(&ic_key, FlowIcSubpixelCandidate::fits_device);
+            let ic_groups = planned_ic.groups(l1.width, l1.height);
+            let l0_key = flow_l0_refine_key(self.guide_layout.width, self.guide_layout.height);
+            let planned_l0 = kernels
+                .resolve_candidate::<FlowL0RefineCandidate>(&l0_key, FlowL0RefineCandidate::fits_device);
+            let l0_groups = planned_l0.groups(l1.width, l1.height);
+            let pm_l1_key = flow_pm_l1_key(l1.width, l1.height, self.has_chroma);
+            let planned_pm_l1 =
+                kernels.resolve_candidate::<FlowPmL1Candidate>(&pm_l1_key, FlowPmL1Candidate::fits_device);
+            let pm_l1_groups = planned_pm_l1.groups(l1.width, l1.height);
+            let mut planned = PlannedFlowGroups::baseline(&self.guide_layout);
+            planned.ic = [ic_groups[0], ic_groups[1]];
+            planned.l0_refine = [l0_groups[0], l0_groups[1]];
+            planned.pm_l1 = [pm_l1_groups[0], pm_l1_groups[1]];
 
-            run_repeat_check(
+            run_repeat_check_with_groups(
                 client,
                 prev_guide,
                 curr_guide,
                 &self.guide_layout,
                 pair_slot,
                 self.subpixel_enabled,
+                planned,
                 &self.flow_ring,
                 &self.repeat_scratch,
                 self.has_chroma,
                 &self.placeholder,
             )?;
 
-            let pm_out = run_patchmatch(
+            let skip_indirect_tuning =
+                pair_skips_indirect_tuning(client, kernels, &self.flow_ring, pair_slot)?;
+
+            let pm_out = run_patchmatch_with_selector(
                 client,
                 prev_guide,
                 curr_guide,
@@ -211,9 +299,21 @@ impl FlowPass {
                 &self.params,
                 self.has_chroma,
                 &self.placeholder,
+                kernels,
+                skip_indirect_tuning,
+                planned_l0,
+                planned_pm_l1,
             )?;
 
-            let smooth_in = self.maybe_run_ic_subpixel(client, prev_guide, curr_guide, pm_out)?;
+            let smooth_in = self.maybe_run_ic_subpixel(
+                client,
+                kernels,
+                planned_ic,
+                skip_indirect_tuning,
+                prev_guide,
+                curr_guide,
+                pm_out,
+            )?;
 
             run_edge_aware_smooth(
                 client,
@@ -358,13 +458,20 @@ impl FlowPass {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "coordinates selector, planned candidate, guides, and flow buffers"
+    )]
     fn maybe_run_ic_subpixel<'a>(
         &'a self,
         client: &GpuClient,
+        kernels: &KernelSelector,
+        planned_ic: FlowIcSubpixelCandidate,
+        skip_indirect_tuning: bool,
         prev_guide: &GuideFrame,
         curr_guide: &GuideFrame,
         pm_out: &'a GpuBuffer,
-    ) -> Result<&'a GpuBuffer, GpuError> {
+    ) -> Result<&'a GpuBuffer, anyhow::Error> {
         if !self.subpixel_enabled {
             return Ok(pm_out);
         }
@@ -374,18 +481,68 @@ impl FlowPass {
         } else {
             &self.pm_scratch.ping
         };
-        run_ic_subpixel(
+        let dir_stride_words = self.pm_scratch.dir_stride_words();
+
+        if skip_indirect_tuning {
+            run_ic_subpixel_indirect(
+                client,
+                planned_ic,
+                prev_guide,
+                curr_guide,
+                &self.guide_layout,
+                pm_out,
+                ic_out,
+                &self.ic_active,
+                dir_stride_words,
+                &self.repeat_scratch,
+                &self.params,
+            )?;
+            return Ok(ic_out);
+        }
+
+        let site = FlowIcSubpixelSite {
             client,
             prev_guide,
             curr_guide,
-            &self.guide_layout,
-            pm_out,
-            ic_out,
-            &self.ic_active,
-            self.pm_scratch.dir_stride_words(),
-            &self.repeat_scratch,
-            &self.params,
-        )?;
+            layout: &self.guide_layout,
+            in_flows: pm_out,
+            out_flows: ic_out,
+            out_ic_active: &self.ic_active,
+            dir_stride_words,
+            params: self.params,
+        };
+
+        kernels.run_with(&site, |candidate| {
+            if candidate == planned_ic {
+                run_ic_subpixel_indirect(
+                    client,
+                    candidate,
+                    prev_guide,
+                    curr_guide,
+                    &self.guide_layout,
+                    pm_out,
+                    ic_out,
+                    &self.ic_active,
+                    dir_stride_words,
+                    &self.repeat_scratch,
+                    &self.params,
+                )
+            } else {
+                run_ic_subpixel_direct(
+                    client,
+                    candidate,
+                    prev_guide,
+                    curr_guide,
+                    &self.guide_layout,
+                    pm_out,
+                    ic_out,
+                    &self.ic_active,
+                    dir_stride_words,
+                    &self.params,
+                )
+            }
+        })?;
+
         Ok(ic_out)
     }
 

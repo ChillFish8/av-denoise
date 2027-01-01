@@ -4,6 +4,7 @@ mod guide;
 mod patchmatch;
 mod repeat;
 mod run;
+mod run_tune;
 mod smooth;
 mod subpixel;
 
