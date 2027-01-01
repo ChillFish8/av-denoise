@@ -7,6 +7,7 @@ use crate::helpers::{
     ffloor,
     fsqrt,
     plane_broadcast,
+    plane_broadcast_u32,
     plane_sum,
     plane_sum_u32,
     read_unchecked,
@@ -57,6 +58,9 @@ const IC_SIGMA_FLOOR: f32 = 0.0020;
 /// threshold.
 #[cfg(target_arch = "spirv")]
 const IC_SHRINK_SCALE: f32 = 2.5;
+
+/// L1 update threshold below which IC-GN iterations exit early as converged.
+const IC_CONVERGE_EPS: f32 = 1.0e-4;
 
 /// Push constants for `flow_ic_subpixel` and its subgroup variants.
 #[derive(Clone, Copy)]
@@ -401,8 +405,13 @@ pub fn flow_ic_subpixel(
 
         let (dvx, dvy) = solve_ic_step(h00, h01, h11, reg, l_max, is_1d, eig_x, eig_y, rhs_x, rhs_y);
 
+        let prev_vx = vx;
+        let prev_vy = vy;
         vx = clamp_fast(vx + dvx, base_vx - 1.0, base_vx + 1.0);
         vy = clamp_fast(vy + dvy, base_vy - 1.0, base_vy + 1.0);
+        if (vx - prev_vx).abs() + (vy - prev_vy).abs() < IC_CONVERGE_EPS {
+            break;
+        }
         iter += 1;
     }
 
@@ -416,7 +425,8 @@ pub fn flow_ic_subpixel(
     }
 }
 
-/// Defines a subgroup-cooperative `flow_ic_subpixel` entry point with zero workgroup barriers.
+/// Defines a subgroup-cooperative `flow_ic_subpixel` entry point with uniform active pre-check
+/// and cooperative `prev_l0` strip-tiling.
 macro_rules! define_ic_subpixel_subgroup {
     (
         $fn_name:ident,
@@ -434,6 +444,7 @@ macro_rules! define_ic_subpixel_subgroup {
         #[spirv(compute(threads($threads, 1, 1)))]
         pub fn $fn_name(
             #[spirv(workgroup_id)] group: UVec3,
+            #[spirv(local_invocation_index)] local_idx: u32,
             #[spirv(subgroup_id)] sub_id: u32,
             #[spirv(subgroup_local_invocation_id)] lane: u32,
             #[spirv(push_constant)] push: &IcSubpixelPush,
@@ -447,12 +458,15 @@ macro_rules! define_ic_subpixel_subgroup {
             #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flows: &mut [f32],
             #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] out_ic_active: &mut [f32],
             #[spirv(workgroup)] tile: &mut [f32; $tile_words],
+            #[spirv(workgroup)] active_flags: &mut [u32; $blocks],
         ) {
+            const STRIP_W: u32 = ($blocks - 1) * 4 + PREV_TILE_SIDE;
+            const STRIP_LEN: u32 = STRIP_W * PREV_TILE_SIDE;
+            const _: () = assert!(STRIP_LEN as usize <= $tile_words);
+
             let bx = group.x * $blocks + sub_id;
             let by = group.y;
-            if bx >= push.l1_width || by >= push.l1_height {
-                return;
-            }
+            let in_bounds = bx < push.l1_width && by < push.l1_height;
 
             let dir = group.z;
             let l1_blocks = push.l1_width * push.l1_height;
@@ -460,28 +474,109 @@ macro_rules! define_ic_subpixel_subgroup {
             let flow_idx = dir * push.dir_stride_words + block_idx * 3;
             let active_idx = dir * l1_blocks + block_idx;
 
-            let local_trits = if lane < 9 {
-                let l1_max_x = push.l1_width as i32 - 1;
-                let l1_max_y = push.l1_height as i32 - 1;
-                let ny = (lane / 3) as i32 - 1;
-                let nx = (lane % 3) as i32 - 1;
-                let cx = sclamp(bx as i32 + nx, 0, l1_max_x) as u32;
-                let cy = sclamp(by as i32 + ny, 0, l1_max_y) as u32;
-                let census = if dir == 0 {
-                    read_unchecked(prev_census, cy * push.l1_width + cx)
+            let is_active = if in_bounds {
+                let local_trits = if lane < 9 {
+                    let l1_max_x = push.l1_width as i32 - 1;
+                    let l1_max_y = push.l1_height as i32 - 1;
+                    let ny = (lane / 3) as i32 - 1;
+                    let nx = (lane % 3) as i32 - 1;
+                    let cx = sclamp(bx as i32 + nx, 0, l1_max_x) as u32;
+                    let cy = sclamp(by as i32 + ny, 0, l1_max_y) as u32;
+                    let census = if dir == 0 {
+                        read_unchecked(prev_census, cy * push.l1_width + cx)
+                    } else {
+                        read_unchecked(curr_census, cy * push.l1_width + cx)
+                    };
+                    active_trit_count(census)
                 } else {
-                    read_unchecked(curr_census, cy * push.l1_width + cx)
+                    0_u32
                 };
-                active_trit_count(census)
+                plane_sum_u32(local_trits) >= push.ic_min_active_trits
             } else {
-                0_u32
+                false
             };
-            let active_trits = plane_sum_u32(local_trits);
+
+            if lane == 0 {
+                write_unchecked(active_flags, sub_id, u32::from(is_active));
+            }
+            sync_cube();
+
+            let mut any_active = 0_u32;
+            unroll!(SLOT in 0..$blocks => {
+                any_active |= read_unchecked(active_flags, SLOT);
+            });
+
+            if any_active == 0 {
+                if in_bounds && lane == 0 {
+                    let base_vx = read_unchecked(in_flows, flow_idx);
+                    let base_vy = read_unchecked(in_flows, flow_idx + 1);
+                    let prev_cost = read_unchecked(in_flows, flow_idx + 2);
+                    write_unchecked(out_flows, flow_idx, base_vx);
+                    write_unchecked(out_flows, flow_idx + 1, base_vy);
+                    write_unchecked(out_flows, flow_idx + 2, prev_cost);
+                    write_unchecked(out_ic_active, active_idx, 0.0);
+                }
+
+                return;
+            }
+
+            let max_x = push.width as i32 - 1;
+            let max_y = push.height as i32 - 1;
+            let strip_origin_x = (group.x * $blocks * 4) as i32 - 7;
+            let strip_origin_y = (group.y * 4) as i32 - 7;
+
+            let mut strip_idx = local_idx;
+            while strip_idx < STRIP_LEN {
+                let ty = strip_idx / STRIP_W;
+                let tx = strip_idx - ty * STRIP_W;
+                let sx = sclamp(strip_origin_x + tx as i32, 0, max_x) as u32;
+                let sy = sclamp(strip_origin_y + ty as i32, 0, max_y) as u32;
+                let val = if dir == 0 {
+                    read_unchecked(prev_l0, sy * push.width + sx)
+                } else {
+                    read_unchecked(curr_l0, sy * push.width + sx)
+                };
+                write_unchecked(tile, strip_idx, val);
+                strip_idx += $threads;
+            }
+            sync_cube();
+
+            let mut t_vals = [0.0_f32; $pixels];
+            let mut gx_vals = [0.0_f32; $pixels];
+            let mut gy_vals = [0.0_f32; $pixels];
+            let mut t_sum = 0.0_f32;
+
+            if is_active {
+                let strip_x_off = sub_id * 4;
+                unroll!(K in 0..$pixels => {
+                    let p = lane + K * $sub_w;
+                    let tx = strip_x_off + (p & 15) + 1;
+                    let ty = (p >> 4) + 1;
+                    let row = ty * STRIP_W;
+                    let center = read_unchecked(tile, row + tx);
+                    let left = read_unchecked(tile, row + tx - 1);
+                    let right = read_unchecked(tile, row + tx + 1);
+                    let up = read_unchecked(tile, row - STRIP_W + tx);
+                    let down = read_unchecked(tile, row + STRIP_W + tx);
+
+                    t_vals[K as usize] = center;
+                    gx_vals[K as usize] = 0.5 * (right - left);
+                    gy_vals[K as usize] = 0.5 * (down - up);
+                    t_sum += center;
+                });
+            }
+
+            // WAR barrier before inactive/OOB subgroups return or active subgroups overwrite `tile`.
+            sync_cube();
+
+            if !in_bounds {
+                return;
+            }
 
             let base_vx = read_unchecked(in_flows, flow_idx);
             let base_vy = read_unchecked(in_flows, flow_idx + 1);
 
-            if active_trits < push.ic_min_active_trits {
+            if !is_active {
                 if lane == 0 {
                     let prev_cost = read_unchecked(in_flows, flow_idx + 2);
                     write_unchecked(out_flows, flow_idx, base_vx);
@@ -495,47 +590,7 @@ macro_rules! define_ic_subpixel_subgroup {
 
             let origin_x = (bx * 4) as i32 - 6;
             let origin_y = (by * 4) as i32 - 6;
-            let max_x = push.width as i32 - 1;
-            let max_y = push.height as i32 - 1;
             let tile_base_offset = sub_id * CURR_TILE_LEN;
-
-            load_prev_tile(
-                tile,
-                tile_base_offset,
-                lane,
-                $sub_w,
-                prev_l0,
-                curr_l0,
-                dir,
-                push.width,
-                max_x,
-                max_y,
-                origin_x,
-                origin_y,
-            );
-            sync_plane();
-
-            let mut t_vals = [0.0_f32; $pixels];
-            let mut gx_vals = [0.0_f32; $pixels];
-            let mut gy_vals = [0.0_f32; $pixels];
-            let mut t_sum = 0.0_f32;
-
-            unroll!(K in 0..$pixels => {
-                let p = lane + K * $sub_w;
-                let tx = (p & 15) + 1;
-                let ty = (p >> 4) + 1;
-                let row = tile_base_offset + ty * PREV_TILE_SIDE;
-                let center = read_unchecked(tile, row + tx);
-                let left = read_unchecked(tile, row + tx - 1);
-                let right = read_unchecked(tile, row + tx + 1);
-                let up = read_unchecked(tile, row - PREV_TILE_SIDE + tx);
-                let down = read_unchecked(tile, row + PREV_TILE_SIDE + tx);
-
-                t_vals[K as usize] = center;
-                gx_vals[K as usize] = 0.5 * (right - left);
-                gy_vals[K as usize] = 0.5 * (down - up);
-                t_sum += center;
-            });
 
             let mean_t = plane_sum(t_sum) * (1.0 / 256.0);
             let mut h00_part = 0.0_f32;
@@ -586,10 +641,6 @@ macro_rules! define_ic_subpixel_subgroup {
                 (eig_x, eig_y) = principal_eigenvector_2x2(h00, h01, h11, l_max);
             }
 
-            // WAR barrier: `plane_sum` has no workgroup-memory barrier semantics, so wait for all
-            // lanes to finish reading `prev_l0` from `tile` before overwriting it with `curr_l0`.
-            sync_plane();
-
             let ivx = to_i32_fast(ffloor(base_vx));
             let ivy = to_i32_fast(ffloor(base_vy));
             load_curr_tile(
@@ -634,15 +685,22 @@ macro_rules! define_ic_subpixel_subgroup {
                 let rhs_x = plane_sum(raw_bx) - delta_mean_w * gx_sum;
                 let rhs_y = plane_sum(raw_by) - delta_mean_w * gy_sum;
 
+                let mut converged = 0_u32;
                 if lane == 0 {
+                    let prev_vx = vx;
+                    let prev_vy = vy;
                     let (dvx, dvy) =
                         solve_ic_step(h00, h01, h11, reg, l_max, is_1d, eig_x, eig_y, rhs_x, rhs_y);
                     vx = clamp_fast(vx + dvx, base_vx - 1.0, base_vx + 1.0);
                     vy = clamp_fast(vy + dvy, base_vy - 1.0, base_vy + 1.0);
+                    converged = u32::from((vx - prev_vx).abs() + (vy - prev_vy).abs() < IC_CONVERGE_EPS);
                 }
 
                 vx = plane_broadcast(vx, 0);
                 vy = plane_broadcast(vy, 0);
+                if plane_broadcast_u32(converged, 0) != 0 {
+                    break;
+                }
                 iter += 1;
             }
 

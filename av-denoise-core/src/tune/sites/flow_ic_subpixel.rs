@@ -95,10 +95,9 @@ impl FlowIcSubpixelCandidate {
     pub const fn shared_bytes(self) -> usize {
         match self {
             Self::Wg64Tiled => 2_216,
-            Self::Sub32B4 => 5_776,
-            Self::Sub32B8 => 11_552,
-            Self::Sub16B8 => 11_552,
-            Self::Sub16B16 => 23_104,
+            Self::Sub32B4 => 5_792,
+            Self::Sub32B8 | Self::Sub16B8 => 11_584,
+            Self::Sub16B16 => 23_168,
         }
     }
 

@@ -195,7 +195,7 @@ fn flow_ic_subpixel_legality_filters_by_subgroup_width_and_slm() {
             FlowIcSubpixelCandidate::Sub32B8,
             FlowIcSubpixelCandidate::Sub16B8,
         ],
-        "16 KiB SLM must reject Sub16B16 (23,104 B)"
+        "16 KiB SLM must reject Sub16B16 (23,168 B)"
     );
     assert!(
         !FlowIcSubpixelCandidate::Sub16B16.fits_device(&xe2_16k, &legality),
@@ -239,8 +239,25 @@ fn flow_ic_subpixel_legality_filters_by_subgroup_width_and_slm() {
 fn flow_ic_subpixel_verify_candidate_passes_across_workloads_and_odd_dims() {
     let client = test_gpu_client();
 
-    for (width, height, label) in [(33_u32, 17_u32, "odd_33x17"), (70_u32, 45_u32, "odd_70x45")] {
-        let base = textured_frame(width, height);
+    for (width, height, label) in [
+        (33_u32, 17_u32, "odd_33x17"),
+        (70_u32, 45_u32, "odd_70x45"),
+        (333_u32, 217_u32, "odd_333x217_mixed_active"),
+    ] {
+        let mut base = textured_frame(width, height);
+        if width == 333 {
+            // Top half smooth all-inactive (exercises `any_active == 0` early-out); bottom half
+            // alternating 16-pixel vertical stripes (exercises mixed active/inactive subgroups
+            // inside the same workgroup plus WAR `sync_cube()`).
+            for row in 0..height {
+                for col in 0..width {
+                    let is_smooth_region = row < height / 2 || (col / 16).is_multiple_of(2);
+                    if is_smooth_region {
+                        base[(row * width + col) as usize] = 0.5;
+                    }
+                }
+            }
+        }
         let shifted = bilinear_shift(&base, width, height, 2.5, -0.25);
         let fixture = IcFixture::new(
             &client,
@@ -253,6 +270,26 @@ fn flow_ic_subpixel_verify_candidate_passes_across_workloads_and_odd_dims() {
         );
         let site = fixture.site(&client);
         assert_all_legal_ic_candidates_pass(&client, &site, label);
+    }
+
+    // Subtle sub-pixel shifts (0.25 px, 0.5 px) on textured patches verify convergence early-out
+    // preserves half-pixel accuracy and passes `compare_ic_outputs`.
+    let subtle0 = textured_frame(128, 96);
+    for (dx, dy, label) in [
+        (0.25_f32, 0.0_f32, "subtle_025px"),
+        (0.5_f32, -0.5_f32, "subtle_050px"),
+    ] {
+        let subtle1 = bilinear_shift(&subtle0, 128, 96, dx, dy);
+        let subtle_fix = IcFixture::new(
+            &client,
+            128,
+            96,
+            &subtle0,
+            &subtle1,
+            |_, _| [0.0, 0.0, 0.2],
+            |_, _| [0.0, 0.0, 0.2],
+        );
+        assert_all_legal_ic_candidates_pass(&client, &subtle_fix.site(&client), label);
     }
 
     let textured0 = textured_frame(128, 96);
