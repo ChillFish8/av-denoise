@@ -33,6 +33,7 @@ impl PrefilterFixture {
         FlowGuidePrefilterSite {
             client,
             input_plane: &self.input,
+            input_offset: 0,
             layout: &self.layout,
             slot: self.guides.slot(0),
         }
@@ -278,4 +279,74 @@ fn flow_guide_prefilter_verify_candidate_rejects_perturbed_outputs() {
         matches!(sigma_verdict, CompareResult::Fail(_)),
         "pyramid_sigma perturbation above 0.5% of tiles must fail verify_candidate"
     );
+}
+
+#[test]
+fn flow_guide_prefilter_nonzero_input_offset_matches_zero_offset_bit_exact() {
+    let client = test_gpu_client();
+    let limits = DeviceLimits::from_gpu_client(&client);
+    let (width, height) = (133_u32, 91_u32);
+    let frame = textured_frame(width, height);
+    let frame_len = frame.len();
+    let input_offset = (frame_len * 2 + 17) as u32;
+
+    let mut ring = vec![0.123_f32; input_offset as usize + frame_len + 31];
+    ring[input_offset as usize..input_offset as usize + frame_len].copy_from_slice(&frame);
+
+    let layout = GuideLayout::new(width, height);
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let standalone_buf = client.upload(&frame).expect("upload standalone");
+    let ring_buf = client.upload(&ring).expect("upload ring");
+
+    let zero_site = FlowGuidePrefilterSite {
+        client: &client,
+        input_plane: &standalone_buf,
+        input_offset: 0,
+        layout: &layout,
+        slot: guides.slot(0),
+    };
+    let offset_site = FlowGuidePrefilterSite {
+        client: &client,
+        input_plane: &ring_buf,
+        input_offset,
+        layout: &layout,
+        slot: guides.slot(0),
+    };
+
+    let candidates = fit_candidates(&zero_site, &limits).expect("fit prefilter candidates");
+    let zero_out = zero_site.scratch_outputs().expect("zero scratch");
+    let offset_out = offset_site.scratch_outputs().expect("offset scratch");
+
+    for candidate in candidates {
+        zero_site.clear_outputs(&zero_out).expect("clear zero");
+        offset_site.clear_outputs(&offset_out).expect("clear offset");
+        zero_site.launch(candidate, &zero_out).expect("launch zero");
+        offset_site.launch(candidate, &offset_out).expect("launch offset");
+
+        let l0_zero: Vec<u32> = client.read(&zero_out.l0).expect("read l0 zero");
+        let l0_off: Vec<u32> = client.read(&offset_out.l0).expect("read l0 offset");
+        let luma_zero: Vec<f32> = client.read(&zero_out.pyramid_luma).expect("read luma zero");
+        let luma_off: Vec<f32> = client.read(&offset_out.pyramid_luma).expect("read luma offset");
+        let sigma_zero: Vec<f32> = client.read(&zero_out.pyramid_sigma).expect("read sigma zero");
+        let sigma_off: Vec<f32> = client.read(&offset_out.pyramid_sigma).expect("read sigma offset");
+
+        assert_eq!(
+            l0_zero,
+            l0_off,
+            "candidate {} l0 mismatch for non-zero input_offset",
+            candidate.name()
+        );
+        assert_eq!(
+            luma_zero.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            luma_off.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "candidate {} pyramid_luma mismatch for non-zero input_offset",
+            candidate.name()
+        );
+        assert_eq!(
+            sigma_zero.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            sigma_off.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "candidate {} pyramid_sigma mismatch for non-zero input_offset",
+            candidate.name()
+        );
+    }
 }

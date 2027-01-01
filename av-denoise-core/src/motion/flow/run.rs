@@ -10,7 +10,7 @@ use super::consistency::run_fb_consistency_and_cut;
 #[cfg(test)]
 use super::constants::PAIR_FLAG_CUT;
 use super::constants::PAIR_FLAG_REPEAT;
-use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame_with_selector};
+use super::guide::{ChromaInput, GuideFrame, GuideLayout, GuideRing, build_guide_frame_with_offset};
 use super::params::FlowParams;
 use super::patchmatch::{FlowSoaBuffers, PatchMatchScratch, run_patchmatch_with_selector};
 use super::repeat::{PlannedFlowGroups, RepeatScratch, run_repeat_check_with_groups};
@@ -218,12 +218,27 @@ impl FlowPass {
 
     /// Ingests frame `frame`'s luma plane and optional native chroma planes, building its Stage 0
     /// guide and solving Stages 1 to 5 for adjacent pair `(frame - 1, frame)` when `frame > 0`.
+    #[cfg(any(test, feature = "bench-api"))]
     pub(crate) fn add_frame_with_chroma(
         &mut self,
         client: &GpuClient,
         kernels: &KernelSelector,
         frame: u64,
         plane: &GpuBuffer,
+        chroma: ChromaInput<'_>,
+    ) -> Result<(), anyhow::Error> {
+        self.add_frame_with_chroma_offset(client, kernels, frame, plane, 0, chroma)
+    }
+
+    /// Ingests frame `frame`'s luma plane at `input_offset` elements in `plane` alongside optional
+    /// native chroma planes, building its Stage 0 guide and solving Stages 1 to 5 when `frame > 0`.
+    pub(crate) fn add_frame_with_chroma_offset(
+        &mut self,
+        client: &GpuClient,
+        kernels: &KernelSelector,
+        frame: u64,
+        plane: &GpuBuffer,
+        input_offset: u32,
         chroma: ChromaInput<'_>,
     ) -> Result<(), anyhow::Error> {
         debug_assert_eq!(
@@ -235,10 +250,11 @@ impl FlowPass {
 
         let curr_slot = (frame as usize) & 1;
         let prev_slot_opt = self.last_frame.map(|prev| (prev as usize) & 1);
-        build_guide_frame_with_selector(
+        build_guide_frame_with_offset(
             client,
             kernels,
             plane,
+            input_offset,
             curr_slot,
             prev_slot_opt,
             &self.guide_layout,

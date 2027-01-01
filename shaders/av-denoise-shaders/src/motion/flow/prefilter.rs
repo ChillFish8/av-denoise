@@ -54,6 +54,7 @@ pub struct PrefilterPush {
     pub l1_height: u32,
     pub l1_offset: u32,
     pub sigma_offset: u32,
+    pub input_offset: u32,
 }
 
 /// Evaluates the 3x3 Immerkaer noise response at `stride` pixels inside `perc_tile`.
@@ -105,7 +106,7 @@ fn init_hist_and_load_perc_tile<const STRIDE: u32>(
         let tile_x = load_idx - tile_y * PADDED_SIDE;
         let sample_x = sclamp(base_x + tile_x as i32, 0, max_x) as u32;
         let sample_y = sclamp(base_y + tile_y as i32, 0, max_y) as u32;
-        let raw = read_unchecked(input, sample_y * push.width + sample_x);
+        let raw = read_unchecked(input, push.input_offset + sample_y * push.width + sample_x);
         write_unchecked(perc_tile, load_idx, luma_perceptual(raw));
         load_idx += STRIDE;
     }

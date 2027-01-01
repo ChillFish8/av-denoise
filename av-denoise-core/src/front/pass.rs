@@ -95,8 +95,8 @@ pub(crate) fn motion_pass_sizes(
 /// The [FlowPass] a front runs itself, and the buffers only that pass reads.
 pub(super) struct GpuOwnPass {
     pub(super) pass: FlowPass,
-    /// The single plane a frame is averaged into before the pass reads it.
-    pub(super) plane: GpuBuffer,
+    /// The averaged single plane used only when `channels == 2`; `None` for 1-channel luma.
+    pub(super) plane: Option<GpuBuffer>,
     /// Each neighbour's block confidence, absent on a front with no neighbours.
     confidence: Option<GpuBuffer>,
     /// Depth-1, span-4 composed lag scratch for `scene_cell_readings` (`±1, ±2`).
@@ -228,7 +228,7 @@ impl FramePass {
     }
 
     /// Builds the front's own [FlowPass] and its buffers.
-    pub(super) fn start(&mut self, client: &GpuClient) -> Result<(), anyhow::Error> {
+    pub(super) fn start(&mut self, client: &GpuClient, alloc_plane: bool) -> Result<(), anyhow::Error> {
         let radius = self.radius as u32;
         let lookahead = self.lookahead as u32;
         let depth = ring_depth(radius, lookahead);
@@ -245,7 +245,6 @@ impl FramePass {
         pass.set_subpixel(self.ic_subpixel);
 
         let neighbours = gathered_neighbours(radius);
-        let plane_bytes = u64::from(self.width) * u64::from(self.height) * WORD_BYTES;
         let fine_grid = PassGrid::for_level(self.width, self.height, &FINE);
 
         let confidence = match neighbours {
@@ -260,7 +259,12 @@ impl FramePass {
         let scene_lags = ComposedSceneLags::new(client, &fine_grid, align)?;
         let reading_confidence = client.alloc(self.grid.confidence_bytes_per_neighbour())?;
         let reading_pair_stats = client.alloc(PAIR_STATS_WORDS * WORD_BYTES)?;
-        let plane = client.alloc(plane_bytes)?;
+        let plane = if alloc_plane {
+            let plane_bytes = u64::from(self.width) * u64::from(self.height) * WORD_BYTES;
+            Some(client.alloc(plane_bytes)?)
+        } else {
+            None
+        };
 
         self.own = Some(GpuOwnPass {
             pass,

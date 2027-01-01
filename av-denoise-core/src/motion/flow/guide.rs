@@ -241,6 +241,7 @@ pub(crate) struct PrefilterPush {
     pub(crate) l1_height: u32,
     pub(crate) l1_offset: u32,
     pub(crate) sigma_offset: u32,
+    pub(crate) input_offset: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -316,10 +317,15 @@ pub(crate) fn prefilter_kernel(candidate: FlowGuidePrefilterCandidate) -> &'stat
 }
 
 /// Dispatches one [FlowGuidePrefilterCandidate] into `l0_out`, `pyramid_luma`, and `pyramid_sigma`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "binds input plane, element offset, layout, and three Stage 0 output buffers"
+)]
 pub(crate) fn run_prefilter_candidate(
     client: &GpuClient,
     candidate: FlowGuidePrefilterCandidate,
     input_plane: &GpuBuffer,
+    input_offset: u32,
     layout: &GuideLayout,
     l0_out: &GpuBuffer,
     pyramid_luma: &GpuBuffer,
@@ -333,6 +339,7 @@ pub(crate) fn run_prefilter_candidate(
         l1_height: l1.height,
         l1_offset: l1.offset_words,
         sigma_offset: l1.offset_words,
+        input_offset,
     };
     let prefilter_groups = [
         layout.width.div_ceil(GUIDE_TILE),
@@ -390,6 +397,7 @@ pub(crate) fn build_guide_frame(
 
 /// Builds the perceptual `L0` guide, coarse `L1..L3[/L4]` pyramid, optional coarse chroma pyramid,
 /// and Ternary Census descriptors into `guide_ring.slot(frame_slot)` using `kernels`.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "Stage 0 guide builder takes selector, input plane, slots, layout, guide ring, chroma input, and thresholds"
@@ -407,12 +415,50 @@ pub(crate) fn build_guide_frame_with_selector(
     tau_min: f32,
     tau_scale: f32,
 ) -> Result<(), anyhow::Error> {
+    build_guide_frame_with_offset(
+        client,
+        kernels,
+        input_plane,
+        0,
+        frame_slot,
+        prev_frame_slot,
+        layout,
+        guide_ring,
+        chroma,
+        placeholder,
+        tau_min,
+        tau_scale,
+    )
+}
+
+/// Builds the perceptual `L0` guide, coarse `L1..L3[/L4]` pyramid, optional coarse chroma pyramid,
+/// and Ternary Census descriptors into `guide_ring.slot(frame_slot)` reading `input_plane` at
+/// `input_offset` elements.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Stage 0 guide builder takes selector, input plane, offset, slots, layout, guide ring, chroma input, and thresholds"
+)]
+pub(crate) fn build_guide_frame_with_offset(
+    client: &GpuClient,
+    kernels: &KernelSelector,
+    input_plane: &GpuBuffer,
+    input_offset: u32,
+    frame_slot: usize,
+    prev_frame_slot: Option<usize>,
+    layout: &GuideLayout,
+    guide_ring: &GuideRing,
+    chroma: ChromaInput<'_>,
+    placeholder: &GpuBuffer,
+    tau_min: f32,
+    tau_scale: f32,
+) -> Result<(), anyhow::Error> {
     let slot = guide_ring.slot(frame_slot);
     let l1 = layout.l1();
 
     let prefilter_site = FlowGuidePrefilterSite {
         client,
         input_plane,
+        input_offset,
         layout,
         slot,
     };

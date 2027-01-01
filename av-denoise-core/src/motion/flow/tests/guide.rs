@@ -766,8 +766,8 @@ fn guide_prefilter_shader_entries_exist_with_expected_geometry_and_bindings() {
             kernel.name
         );
         assert_eq!(
-            kernel.push_bytes, 24,
-            "{} must take 24-byte push constants",
+            kernel.push_bytes, 28,
+            "{} must take 28-byte push constants",
             kernel.name
         );
         assert_eq!(

@@ -145,6 +145,7 @@ pub(crate) struct FlowGuidePrefilterOutputs {
 pub(crate) struct FlowGuidePrefilterSite<'a> {
     pub(crate) client: &'a GpuClient,
     pub(crate) input_plane: &'a GpuBuffer,
+    pub(crate) input_offset: u32,
     pub(crate) layout: &'a GuideLayout,
     pub(crate) slot: &'a GuideFrame,
 }
@@ -222,6 +223,7 @@ impl VariantSite for FlowGuidePrefilterSite<'_> {
             self.client,
             candidate,
             self.input_plane,
+            self.input_offset,
             self.layout,
             &outputs.l0,
             &outputs.pyramid_luma,
