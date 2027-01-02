@@ -586,7 +586,15 @@ fn compute_cell_fields(
     let temporal_mean = frame_total / frame_count;
 
     // Unfiltered spatial MAD over per-pixel temporal standard deviations.
-    let mad_level = spatial_mad_variance(rows, ctx.unit, pixel_level, looks);
+    let mad_level = spatial_mad_variance(
+        rows,
+        ctx.unit,
+        ctx.planes,
+        ctx.subgroup,
+        ctx.plane_lane,
+        pixel_level,
+        looks,
+    );
 
     // Multi-scale 8x8 orthonormal DCT on the centre frame cell.
     let centre_pixel = aligned[CENTRE as usize];

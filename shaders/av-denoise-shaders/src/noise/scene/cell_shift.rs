@@ -101,35 +101,32 @@ fn periodic_sinc(distance: f32, tile_size: f32) -> f32 {
 
 /// Convolves one staged `25x25` shift tile using the taps already written at `rows[TAPS_BASE..]`.
 #[inline(always)]
-fn convolve_staged_tile(
-    tile: &[f32; TILE_PIXELS as usize],
-    rows: &mut [f32; ROW_WORDS],
-    unit: u32,
-) -> f32 {
-    let mut index = unit;
-    loop {
-        let row = index >> 3;
-        let column = index & (CELL_SIZE - 1);
-        let row_start = row * SHIFT_TILE;
-        let mut total = 0.0_f32;
+fn convolve_staged_tile(tile: &[f32; TILE_PIXELS as usize], rows: &mut [f32; ROW_WORDS], unit: u32) -> f32 {
+    // Each lane filters three rows with one set of horizontal taps. The first eight lanes also
+    // cover the 25th row of the odd-sized shift tile.
+    let first_row_base = (unit >> 3) * SHIFT_TILE;
+    let column = unit & (CELL_SIZE - 1);
+    let mut sums = [0.0_f32; 4];
 
-        unroll!(SOURCE in 0..25 => {
-            let weight = read_unchecked(rows, TAPS_BASE + column + SHIFT_TILE - 1 - SOURCE);
-            let value = read_unchecked(tile, row_start + SOURCE);
-            total = ffma(value, weight, total);
+    unroll!(SOURCE in 0..25 => {
+        let weight = read_unchecked(rows, TAPS_BASE + column + SHIFT_TILE - 1 - SOURCE);
+        unroll!(ROW in 0..4 => {
+            if ROW < 3 || unit < CELL_SIZE {
+                let index = first_row_base + ROW * CELL_SIZE * SHIFT_TILE + SOURCE;
+                let value = read_unchecked(tile, index);
+                sums[ROW as usize] = ffma(value, weight, sums[ROW as usize]);
+            }
         });
+    });
 
-        write_unchecked(rows, index, total);
-        index += CELL_UNITS;
-
-        if index >= ROW_PIXELS {
-            break;
+    unroll!(ROW in 0..4 => {
+        if ROW < 3 || unit < CELL_SIZE {
+            write_unchecked(rows, unit + ROW * CELL_UNITS, sums[ROW as usize]);
         }
-    }
+    });
 
     sync_cube();
 
-    let column = unit & (CELL_SIZE - 1);
     let row = unit >> 3;
     let mut total = 0.0_f32;
 
@@ -140,6 +137,7 @@ fn convolve_staged_tile(
         total = ffma(value, weight, total);
     });
 
+    // Every thread has read the tile and taps before the next member overwrites them.
     sync_cube();
 
     total
@@ -175,30 +173,22 @@ pub(super) fn shifted_sample(
     let weight = periodic_sinc(distance, frame.tile_size);
     write_unchecked(scratch.rows, TAPS_BASE + unit, weight);
 
-    let ge_one = u32::from(unit >= SHIFT_TILE);
-    let ge_two = u32::from(unit >= 2 * SHIFT_TILE);
-    let mut tile_row = ge_one + ge_two;
-    let mut tile_column = unit - tile_row * SHIFT_TILE;
-    let mut pixel = unit;
-    let first_source = tile_source(place, tile_column, tile_row, frame);
-    let mut value = read_unchecked(plane, first_source);
-    loop {
-        write_unchecked(scratch.tile, pixel, value * CODE_SCALE);
-        pixel += CELL_UNITS;
-
-        if pixel >= TILE_PIXELS {
-            break;
-        }
-
-        tile_row += 2;
-        tile_column += 14;
-        if tile_column >= SHIFT_TILE {
-            tile_column -= SHIFT_TILE;
-            tile_row += 1;
-        }
-
-        let source = tile_source(place, tile_column, tile_row, frame);
-        value = read_unchecked(plane, source);
+    // Each half of the workgroup stages a contiguous row. Clamp x once and advance the two rows
+    // independently down the tile.
+    let tile_x = unit & (SHIFT_TAPS - 1);
+    if tile_x < SHIFT_TILE {
+        let sample_x = clamp_to(place.tile_x + tile_x as i32, frame.width);
+        let col_offset = sample_x * frame.channel_stride + frame.channel_offset;
+        let row_stride = frame.width * frame.channel_stride;
+        let first_row = unit / SHIFT_TAPS;
+        unroll!(PAIR in 0..13 => {
+            let row = first_row + PAIR * 2;
+            if row < SHIFT_TILE {
+                let sample_y = clamp_to(place.tile_y + row as i32, frame.height);
+                let value = read_unchecked(plane, sample_y * row_stride + col_offset);
+                write_unchecked(scratch.tile, row * SHIFT_TILE + tile_x, value * CODE_SCALE);
+            }
+        });
     }
 
     sync_cube();
@@ -239,33 +229,26 @@ pub(super) fn shifted_sample_c2(
     let weight = periodic_sinc(distance, frame.tile_size);
     write_unchecked(rows, TAPS_BASE + unit, weight);
 
-    let ge_one = u32::from(unit >= SHIFT_TILE);
-    let ge_two = u32::from(unit >= 2 * SHIFT_TILE);
-    let mut tile_row = ge_one + ge_two;
-    let mut tile_column = unit - tile_row * SHIFT_TILE;
-    let mut pixel = unit;
-    let first_source = tile_source(place, tile_column, tile_row, frame);
-    let mut cb_val = read_unchecked(plane, first_source);
-    let mut cr_val = read_unchecked(plane, first_source + 1);
-    loop {
-        write_unchecked(tile_cb, pixel, cb_val * CODE_SCALE);
-        write_unchecked(tile_cr, pixel, cr_val * CODE_SCALE);
-        pixel += CELL_UNITS;
-
-        if pixel >= TILE_PIXELS {
-            break;
-        }
-
-        tile_row += 2;
-        tile_column += 14;
-        if tile_column >= SHIFT_TILE {
-            tile_column -= SHIFT_TILE;
-            tile_row += 1;
-        }
-
-        let source = tile_source(place, tile_column, tile_row, frame);
-        cb_val = read_unchecked(plane, source);
-        cr_val = read_unchecked(plane, source + 1);
+    // Each half of the workgroup stages a contiguous row. Clamp x once and advance the two rows
+    // independently down the tile.
+    let tile_x = unit & (SHIFT_TAPS - 1);
+    if tile_x < SHIFT_TILE {
+        let sample_x = clamp_to(place.tile_x + tile_x as i32, frame.width);
+        let col_offset = sample_x * 2;
+        let row_stride = frame.width * 2;
+        let first_row = unit / SHIFT_TAPS;
+        unroll!(PAIR in 0..13 => {
+            let row = first_row + PAIR * 2;
+            if row < SHIFT_TILE {
+                let sample_y = clamp_to(place.tile_y + row as i32, frame.height);
+                let source = sample_y * row_stride + col_offset;
+                let cb_value = read_unchecked(plane, source);
+                let cr_value = read_unchecked(plane, source + 1);
+                let dst = row * SHIFT_TILE + tile_x;
+                write_unchecked(tile_cb, dst, cb_value * CODE_SCALE);
+                write_unchecked(tile_cr, dst, cr_value * CODE_SCALE);
+            }
+        });
     }
 
     sync_cube();
@@ -274,13 +257,4 @@ pub(super) fn shifted_sample_c2(
     let cr = convolve_staged_tile(tile_cr, rows, unit);
 
     (cb, cr)
-}
-
-#[inline(always)]
-fn tile_source(place: MemberPlace, tile_column: u32, tile_row: u32, frame: ShiftFrame) -> u32 {
-    let sample_x = clamp_to(place.tile_x + tile_column as i32, frame.width);
-    let sample_y = clamp_to(place.tile_y + tile_row as i32, frame.height);
-    let pixel_index = sample_y * frame.width + sample_x;
-
-    pixel_index * frame.channel_stride + frame.channel_offset
 }
