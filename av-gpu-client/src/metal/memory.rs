@@ -13,13 +13,12 @@ const PUSH_PAGE_BYTES: u64 = 64 * 1024;
 /// The alignment of each push constant slot, which Metal needs for constant buffer offsets.
 const PUSH_SLOT_ALIGN: u64 = 256;
 
-/// A shared, hazard tracked Metal buffer, with the handle wgpu-hal binds.
+/// A shared, hazard tracked Metal buffer.
 ///
 /// The host reads and writes the buffer in place. Metal orders GPU work that touches it, and
 /// releases it when the last handle drops.
 pub(super) struct MetalMemory {
-    raw: Retained<ProtocolObject<dyn MTLBuffer>>,
-    pub hal: wgpu_hal::metal::Buffer,
+    pub raw: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// The length of the Metal buffer, at least [MIN_BUFFER_BYTES].
     pub length: u64,
 }
@@ -39,25 +38,7 @@ impl MetalMemory {
             return Err(GpuError::OutOfMemory { bytes });
         };
 
-        let hal_raw = raw.clone();
-        // SAFETY: the buffer is a live `MTLBuffer` on the device wgpu-hal opened.
-        let hal = unsafe { wgpu_hal::metal::Device::buffer_from_raw(hal_raw) };
-
-        Ok(MetalMemory { raw, hal, length })
-    }
-
-    /// Copies the first `target.len()` bytes of the buffer into `target`.
-    ///
-    /// # Safety
-    ///
-    /// No GPU work may write the buffer during the call, and `target` must not be longer than
-    /// [MetalMemory::length].
-    pub unsafe fn copy_to(&self, target: &mut [u8]) {
-        let contents = self.raw.contents();
-        let source = contents.as_ptr().cast::<u8>();
-        // SAFETY: shared storage stays mapped for the buffer's life, and the caller keeps the
-        // range inside the buffer and the GPU away from it.
-        unsafe { std::ptr::copy_nonoverlapping(source, target.as_mut_ptr(), target.len()) };
+        Ok(MetalMemory { raw, length })
     }
 
     /// The first `bytes` of the buffer.

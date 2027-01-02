@@ -1,14 +1,21 @@
-use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Mutex, MutexGuard, Once};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use wgpu_hal::metal::{Device, QuerySet};
-use wgpu_hal::{CommandEncoder as _, Device as _, PassTimestampWrites, Queue as _};
-use wgpu_types::{QuerySetDescriptor, QueryType};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::{NSRange, NSString};
+use objc2_metal::{
+    MTLCounterDontSample,
+    MTLCounterErrorValue,
+    MTLCounterResultTimestamp,
+    MTLCounterSampleBuffer,
+    MTLCounterSampleBufferDescriptor,
+    MTLDevice,
+    MTLStorageMode,
+};
 
-use super::memory::MetalMemory;
 use super::{Core, MetalBackend, backend_error, lock};
 use crate::GpuError;
 use crate::shaders::KernelEntry;
@@ -38,14 +45,11 @@ const STAMP_NOOP: KernelEntry = KernelEntry {
 };
 
 /// The queries one profile writes, its start and its end.
-const QUERIES: u32 = 2;
+const QUERIES: usize = 2;
 
-/// Bytes one resolved timestamp takes.
-const STAMP_BYTES: u64 = 8;
-
-/// The timestamp queries profiles share, made on first use.
+/// The timestamp counter buffer profiles share, made on first use.
 ///
-/// Profiles on different threads take turns on the queries. A profile started inside another on
+/// Profiles on different threads take turns on the buffer. A profile started inside another on
 /// the same thread fails rather than waiting on itself.
 pub(super) struct Timestamps {
     turn: Mutex<Option<StampSet>>,
@@ -59,16 +63,22 @@ pub(super) struct Timestamps {
 
 /// The timestamps a stamp pass writes.
 pub(super) struct StampWrite<'a> {
-    pub writes: PassTimestampWrites<'a, QuerySet>,
+    pub sample_buffer: &'a ProtocolObject<dyn MTLCounterSampleBuffer>,
+    pub start: usize,
+    pub end: usize,
     /// Whether the pass waits on the GPU for everything recorded before it.
     pub after_queued: bool,
 }
 
-/// The query set a profile writes and the buffer its stamps resolve into.
+/// The shared counter sample buffer a profile writes and resolves directly on the CPU.
 struct StampSet {
-    queries: QuerySet,
-    resolved: MetalMemory,
+    sample_buffer: Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>,
 }
+
+// SAFETY: `MTLCounterSampleBuffer` is thread-safe in Metal and guarded by `Timestamps::turn`.
+unsafe impl Send for StampSet {}
+// SAFETY: shared access is serialized by `Timestamps::turn`.
+unsafe impl Sync for StampSet {}
 
 impl Timestamps {
     pub fn new() -> Timestamps {
@@ -80,22 +90,11 @@ impl Timestamps {
             gpu_profiles: AtomicU64::new(0),
         }
     }
-
-    /// Destroys the query set and its buffer. The device must be idle.
-    pub fn destroy(&mut self, device: &Device) {
-        let turn = self.turn.get_mut();
-        let turn = turn.unwrap_or_else(PoisonError::into_inner);
-
-        if let Some(set) = turn.take() {
-            // SAFETY: the device is idle, so no submission still writes to the set.
-            unsafe { device.destroy_query_set(set.queries) };
-        }
-    }
 }
 
-/// A running profile. It holds the query set until it stops or drops.
+/// A running profile. It holds the counter sample buffer until it stops or drops.
 ///
-/// Without a query set the profile times the host instead.
+/// Without a counter sample buffer the profile times the host instead.
 pub(crate) struct MetalTimer<'a> {
     core: &'a Core,
     /// When the GPU went idle before the work, on the host clock.
@@ -145,7 +144,7 @@ impl MetalBackend {
             return Ok(timer);
         };
 
-        core.record_stamp(set, Some(0), None)?;
+        core.record_stamp(set, 0, MTLCounterDontSample, false)?;
         Ok(timer)
     }
 
@@ -177,16 +176,10 @@ impl MetalTimer<'_> {
             return Ok(self.host_start.elapsed());
         };
 
-        core.record_stamp(set, None, Some(1))?;
+        core.record_stamp(set, MTLCounterDontSample, 1, true)?;
 
         let value = {
             let mut state = lock(&core.state);
-            core.record_blit(&mut state, |encoder| {
-                let stride = NonZeroU64::new(STAMP_BYTES).unwrap_or(NonZeroU64::MIN);
-                // SAFETY: the encoder is recording with no pass open, and the buffer holds one
-                // stamp per query.
-                unsafe { encoder.copy_query_results(&set.queries, 0..QUERIES, &set.resolved.hal, 0, stride) };
-            })?;
             core.flush(&mut state)?
         };
 
@@ -194,15 +187,9 @@ impl MetalTimer<'_> {
         let host_elapsed = self.host_start.elapsed();
         core.reclaim()?;
 
-        let mut stamps = [0_u64; QUERIES as usize];
-        let stamp_bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut stamps);
-        // SAFETY: the submission that resolved the stamps has finished, and the buffer holds them.
-        unsafe { set.resolved.copy_to(stamp_bytes) };
-
-        // SAFETY: the queue is live.
-        let period = unsafe { core.device.queue.get_timestamp_period() };
-        let checked = checked_elapsed(stamps[0], stamps[1], period);
-        if let Some(elapsed) = checked {
+        let elapsed = resolve_pair(&set.sample_buffer)
+            .and_then(|stamps| checked_elapsed(stamps[0], stamps[1], core.device.timestamp_period));
+        if let Some(elapsed) = elapsed {
             core.timestamps.gpu_profiles.fetch_add(1, Ordering::Relaxed);
             return Ok(elapsed);
         }
@@ -245,45 +232,73 @@ impl Drop for MetalTimer<'_> {
 
 impl Core {
     fn create_stamp_set(&self) -> Result<StampSet, GpuError> {
-        let device = &self.device.device;
-        let set_info = QuerySetDescriptor {
-            label: Some("profile"),
-            ty: QueryType::Timestamp,
-            count: QUERIES,
-        };
-        // SAFETY: the descriptor is valid for this device.
-        let created = unsafe { device.create_query_set(&set_info) };
-        let queries = created.map_err(|error| backend_error("create a timestamp query set", error))?;
-
-        let resolved_bytes = STAMP_BYTES * u64::from(QUERIES);
-        let created = MetalMemory::new(&self.device.raw, resolved_bytes);
-        let resolved = match created {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                // SAFETY: nothing has used the set.
-                unsafe { device.destroy_query_set(queries) };
-                return Err(error);
-            },
+        let Some(counter_set) = self.device.timestamp_counter_set.as_ref() else {
+            return Err(backend_error(
+                "create a timestamp counter buffer",
+                "no timestamp counter set",
+            ));
         };
 
-        Ok(StampSet { queries, resolved })
+        autoreleasepool(|_| {
+            let descriptor = MTLCounterSampleBufferDescriptor::new();
+            descriptor.setCounterSet(Some(counter_set));
+            let label = NSString::from_str("profile");
+            descriptor.setLabel(&label);
+            descriptor.setStorageMode(MTLStorageMode::Shared);
+            // SAFETY: `QUERIES` is a valid non-zero sample count.
+            unsafe { descriptor.setSampleCount(QUERIES) };
+
+            let created = self
+                .device
+                .raw
+                .newCounterSampleBufferWithDescriptor_error(&descriptor);
+            let sample_buffer = created.map_err(|error| {
+                backend_error("create a timestamp counter buffer", error.localizedDescription())
+            })?;
+
+            Ok(StampSet { sample_buffer })
+        })
     }
 
     /// Records a pass of its own that writes the stamps it is given at its start and end.
     ///
     /// The pass runs a one-thread no-op kernel so it is never empty and writes nothing. An end
     /// stamp's pass waits on the GPU for everything recorded before it.
-    fn record_stamp(&self, set: &StampSet, start: Option<u32>, end: Option<u32>) -> Result<(), GpuError> {
-        let writes = PassTimestampWrites {
-            query_set: &set.queries,
-            beginning_of_pass_write_index: start,
-            end_of_pass_write_index: end,
-        };
+    fn record_stamp(
+        &self,
+        set: &StampSet,
+        start: usize,
+        end: usize,
+        after_queued: bool,
+    ) -> Result<(), GpuError> {
         let stamp = StampWrite {
-            writes,
-            after_queued: end.is_some(),
+            sample_buffer: &set.sample_buffer,
+            start,
+            end,
+            after_queued,
         };
 
         self.dispatch(&STAMP_NOOP, &[], &[], &[], [1, 1, 1], Some(stamp))
     }
+}
+
+/// Resolves sample indices `0..2` directly on the CPU.
+fn resolve_pair(sample_buffer: &ProtocolObject<dyn MTLCounterSampleBuffer>) -> Option<[u64; 2]> {
+    autoreleasepool(|_| {
+        let range = NSRange::new(0, QUERIES);
+        // SAFETY: `0..QUERIES` lies within the sample buffer's `sampleCount`.
+        let data = unsafe { sample_buffer.resolveCounterRange(range) }?;
+        let bytes = data.to_vec();
+        let expected_len = size_of::<MTLCounterResultTimestamp>() * QUERIES;
+        if bytes.len() < expected_len {
+            return None;
+        }
+
+        let stamps: [u64; 2] = bytemuck::pod_read_unaligned(&bytes[..expected_len]);
+        if stamps[0] == MTLCounterErrorValue || stamps[1] == MTLCounterErrorValue {
+            return None;
+        }
+
+        Some(stamps)
+    })
 }

@@ -1,10 +1,8 @@
 use std::collections::VecDeque;
-use std::iter;
-use std::num::NonZeroU64;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use wgpu_hal::{BufferCopy, CommandEncoder as _};
+use objc2_metal::MTLBlitCommandEncoder;
 
 use super::memory::MetalMemory;
 use super::{Core, MetalBackend, MetalBuffer, State, lock};
@@ -317,19 +315,20 @@ impl Core {
 
         self.record_blit(state, |encoder| {
             for (range, slice) in ranges.iter().zip(slices) {
-                let Some(size) = NonZeroU64::new(range.bytes) else {
+                if range.bytes == 0 {
                     continue;
-                };
+                }
 
-                let region = BufferCopy {
-                    src_offset: range.offset,
-                    dst_offset: slice.offset as u64,
-                    size,
-                };
-                let regions = iter::once(region);
-                // SAFETY: the encoder is recording with no pass open, and the region lies inside
-                // both buffers.
-                unsafe { encoder.copy_buffer_to_buffer(&range.buffer.memory.hal, &memory.hal, regions) };
+                // SAFETY: the blit encoder is open, and both ranges lie inside live buffers.
+                unsafe {
+                    encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                        &range.buffer.memory.raw,
+                        range.offset as usize,
+                        &memory.raw,
+                        slice.offset,
+                        range.bytes as usize,
+                    );
+                }
             }
         })?;
 

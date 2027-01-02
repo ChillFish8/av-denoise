@@ -2,34 +2,32 @@ mod device;
 mod memory;
 mod pipeline;
 mod readback;
+mod submissions;
 mod timestamps;
 
-use std::iter;
 use std::mem::{ManuallyDrop, MaybeUninit};
-use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
-use std::time::Duration;
 
-use objc2::Message;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus, MTLEvent};
-use wgpu_hal::metal::{CommandBuffer, CommandEncoder, Fence, QuerySet};
-use wgpu_hal::{
-    BufferCopy,
-    CommandEncoder as _,
-    CommandEncoderDescriptor,
-    Device as _,
-    PassTimestampWrites,
-    Queue as _,
+use objc2_metal::{
+    MTLBlitCommandEncoder,
+    MTLCommandBuffer,
+    MTLCommandBufferStatus,
+    MTLCommandEncoder,
+    MTLComputeCommandEncoder,
+    MTLDevice,
+    MTLEvent,
+    MTLSharedEvent,
 };
 
-use self::device::{MetalDevice, device_error};
+use self::device::MetalDevice;
 use self::memory::{MetalMemory, PushPage, check_fit};
-use self::pipeline::{Binding, Pipelines, begin_pass, record_dispatch, record_dispatch_indirect};
+use self::pipeline::{Binding, Pipelines, record_dispatch, record_dispatch_indirect};
 pub(crate) use self::readback::MetalPendingBatch;
 use self::readback::Readback;
+use self::submissions::{InFlight, Retired, State, Submissions};
 pub(crate) use self::timestamps::{MetalAsyncSpan, MetalPendingSpan};
 use self::timestamps::{StampWrite, Timestamps};
 use crate::client::MAX_BINDINGS;
@@ -49,8 +47,8 @@ use crate::{
 /// Commands recorded before the open command buffer is submitted.
 const COMMANDS_PER_BATCH: u32 = 256;
 
-/// How long a wait for the GPU blocks before it checks for failed command buffers.
-const FAULT_POLL: Duration = Duration::from_millis(100);
+/// How long a wait for the GPU blocks before checking for failed command buffers, in milliseconds.
+const FAULT_POLL_MS: u64 = 100;
 
 /// The Metal side of a [GpuClient](crate::GpuClient).
 ///
@@ -93,8 +91,8 @@ impl Drop for MetalBuffer {
 /// The device and everything made on it, shared by a client and its buffers.
 struct Core {
     device: MetalDevice,
-    /// Reaches each submission's value once its command buffer completes.
-    fence: ManuallyDrop<Fence>,
+    /// Shared event signaled after each committed command buffer, when supported.
+    shared_event: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
     /// Highest fence value known to have completed on the GPU.
     last_completed: AtomicU64,
     /// The most bytes the device may hold in buffers.
@@ -110,126 +108,10 @@ struct Core {
     free_warning: Once,
 }
 
-/// What recording and freeing change, guarded by one lock.
-struct State {
-    encoder: CommandEncoder,
-    app_name: String,
-    /// The command buffer being recorded, if any.
-    recording: Option<Recording>,
-    /// The fence value of the latest submission.
-    submitted: u64,
-    /// Dropped buffers the GPU may still use.
-    retired: Vec<Retired>,
-    /// The page push constants are written into, made on first use.
-    push: Option<PushPage>,
-}
-
-/// The command buffer being recorded.
-struct Recording {
-    commands: u32,
-    /// Whether a compute pass is open, which later dispatches join.
-    pass_open: bool,
-}
-
-impl State {
-    /// The fence value the GPU passes once it has run everything recorded so far.
-    fn last_use(&self) -> u64 {
-        let pending = u64::from(self.recording.is_some());
-        self.submitted + pending
-    }
-
-    /// Starts a command buffer unless one is being recorded.
-    fn begin(&mut self) -> Result<(), GpuError> {
-        if self.recording.is_some() {
-            return Ok(());
-        }
-
-        // SAFETY: the encoder is idle, as no command buffer is being recorded.
-        let began = unsafe { self.encoder.begin_encoding(Some(&self.app_name)) };
-        began.map_err(|error| backend_error("begin a command buffer", error))?;
-
-        self.recording = Some(Recording {
-            commands: 0,
-            pass_open: false,
-        });
-        Ok(())
-    }
-
-    fn pass_open(&self) -> bool {
-        let recording = self.recording.as_ref();
-        recording.is_some_and(|recording| recording.pass_open)
-    }
-
-    /// Opens a compute pass that writes `stamps`, ending any pass already open.
-    fn open_pass(&mut self, stamps: Option<PassTimestampWrites<'_, QuerySet>>) {
-        self.close_pass();
-
-        let Some(recording) = self.recording.as_mut() else {
-            return;
-        };
-
-        begin_pass(&mut self.encoder, &self.app_name, stamps);
-        recording.pass_open = true;
-    }
-
-    /// Ends the open compute pass, if there is one.
-    fn close_pass(&mut self) {
-        let Some(recording) = self.recording.as_mut() else {
-            return;
-        };
-
-        if recording.pass_open {
-            // SAFETY: the encoder is recording with a compute pass open.
-            unsafe { self.encoder.end_compute_pass() };
-            recording.pass_open = false;
-        }
-    }
-}
-
-/// Submitted command buffers and the first GPU failure among them.
-struct Submissions {
-    /// Command buffers the GPU may still run.
-    in_flight: Vec<InFlight>,
-    /// Why a command buffer failed. Once set, every later wait and recording fails with it.
-    fault: Option<String>,
-}
-
-struct InFlight {
-    value: u64,
-    command_buffer: CommandBuffer,
-    /// The Metal command buffer under `command_buffer`, whose status shows a GPU failure.
-    raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
-}
-
-// SAFETY: Metal command buffers may be retained, released and asked for their status on any thread.
-unsafe impl Send for InFlight {}
-
-impl Submissions {
-    /// Records the first failed command buffer among `in_flight`, and returns the fault if any.
-    fn check(&mut self) -> Result<(), GpuError> {
-        if self.fault.is_none() {
-            let failed = self
-                .in_flight
-                .iter()
-                .find(|submission| submission.raw.status() == MTLCommandBufferStatus::Error);
-            if let Some(submission) = failed {
-                let message = format!("command buffer {} failed on the GPU", submission.value);
-                self.fault = Some(message);
-            }
-        }
-
-        match &self.fault {
-            Some(message) => Err(GpuError::Device(message.clone())),
-            None => Ok(()),
-        }
-    }
-}
-
-struct Retired {
-    #[expect(dead_code, reason = "kept alive until the retired GPU work finishes")]
-    memory: MetalMemory,
-    last_use: u64,
-}
+// SAFETY: `MTLSharedEvent` is thread-safe in Metal and all mutable state is mutex-protected.
+unsafe impl Send for Core {}
+// SAFETY: `MTLSharedEvent` supports concurrent waiting and signaling reads across threads.
+unsafe impl Sync for Core {}
 
 impl MetalBackend {
     pub(crate) fn enumerate() -> Result<Vec<EnumeratedDevice>, GpuError> {
@@ -239,35 +121,14 @@ impl MetalBackend {
     pub(crate) fn open(selector: Device, options: &OpenOptions) -> Result<MetalBackend, GpuError> {
         let app_name = sanitize_app_name(options.app_name.as_deref());
         let device = MetalDevice::open(selector, options)?;
-
-        // SAFETY: the device is live.
-        let created = unsafe { device.device.create_fence() };
-        let fence = created.map_err(|error| device_error("create a fence", error))?;
-
-        let encoder_info = CommandEncoderDescriptor {
-            label: Some(app_name),
-            queue: &device.queue,
-        };
-        // SAFETY: the queue belongs to this device.
-        let created = unsafe { device.device.create_command_encoder(&encoder_info) };
-        let encoder = created.map_err(|error| device_error("create a command encoder", error))?;
+        let shared_event = device.raw.newSharedEvent();
 
         let budget = options.heap_budget_override.unwrap_or(device.working_set);
-        let state = State {
-            encoder,
-            app_name: app_name.to_string(),
-            recording: None,
-            submitted: 0,
-            retired: Vec::new(),
-            push: None,
-        };
-        let submissions = Submissions {
-            in_flight: Vec::new(),
-            fault: None,
-        };
+        let state = State::new(app_name.to_string());
+        let submissions = Submissions::new();
         let core = Core {
             device,
-            fence: ManuallyDrop::new(fence),
+            shared_event,
             last_completed: AtomicU64::new(0),
             budget,
             pipelines: Pipelines::new(),
@@ -399,21 +260,23 @@ impl MetalBackend {
         self.check_owned(source)?;
         self.check_owned(target)?;
 
-        let Some(size) = NonZeroU64::new(region.bytes) else {
+        if region.bytes == 0 {
             return Ok(());
-        };
+        }
 
-        let copy = BufferCopy {
-            src_offset: region.source_offset,
-            dst_offset: region.target_offset,
-            size,
-        };
-        let regions = iter::once(copy);
         let mut state = lock(&self.core.state);
         self.core.record_blit(&mut state, |encoder| {
-            // SAFETY: the encoder is recording with no pass open, the region lies inside both
-            // buffers, and the source and target windows do not overlap.
-            unsafe { encoder.copy_buffer_to_buffer(&source.memory.hal, &target.memory.hal, regions) };
+            // SAFETY: the blit encoder is open, the region lies inside both live buffers, and the
+            // source and target windows do not overlap.
+            unsafe {
+                encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                    &source.memory.raw,
+                    region.source_offset as usize,
+                    &target.memory.raw,
+                    region.target_offset as usize,
+                    region.bytes as usize,
+                );
+            }
         })?;
         let last_use = state.last_use();
         source.last_use.fetch_max(last_use, Ordering::Release);
@@ -504,8 +367,10 @@ impl MetalBackend {
 
     /// Builds the compute pipeline for `kernel` with `spec` without recording a dispatch.
     pub(crate) fn prebuild(&self, kernel: &'static KernelEntry, spec: &[u32]) -> Result<(), GpuError> {
-        let device = &self.core.device.device;
-        self.core.pipelines.with(device, kernel, spec, |_| Ok(()))
+        self.core
+            .pipelines
+            .get_or_build(&self.core.device.raw, kernel, spec)?;
+        Ok(())
     }
 
     /// Pipelines built since the client opened.
@@ -544,9 +409,9 @@ impl MetalBackend {
 }
 
 impl Core {
-    /// Records one dispatch of `kernel` with `bindings` bound in binding order.
+    /// Records one dispatch of `kernel` with `buffers` bound in binding order.
     ///
-    /// The push constants bind after the last of `bindings`. `stamp` names the timestamps the
+    /// The push constants bind after the last of `buffers`. `stamp` names the timestamps the
     /// dispatch's pass writes, and whether the pass waits on the GPU for everything recorded before
     /// it.
     fn dispatch(
@@ -558,63 +423,52 @@ impl Core {
         groups: [u32; 3],
         stamp: Option<StampWrite<'_>>,
     ) -> Result<(), GpuError> {
-        let device = &self.device.device;
-        self.pipelines.with(device, kernel, spec, |bound| {
-            let mut state = lock(&self.state);
-            let after_queued = stamp.as_ref().is_some_and(|stamp| stamp.after_queued);
-            if after_queued {
-                self.record_barrier(&mut state)?;
-            }
+        let pipeline = self.pipelines.get_or_build(&self.device.raw, kernel, spec)?;
+        let mut state = lock(&self.state);
+        let after_queued = stamp.as_ref().is_some_and(|stamp| stamp.after_queued);
+        if after_queued {
+            self.record_barrier(&mut state)?;
+        }
 
-            let page = self.push_page(&mut state, push)?;
+        let page = self.push_page(&mut state, push)?;
 
-            let mut all_bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS + 1] =
-                [const { MaybeUninit::uninit() }; MAX_BINDINGS + 1];
-            let mut count = buffers.len();
-            for (slot, bound_range) in all_bindings[..count].iter_mut().zip(buffers) {
-                let memory = &*bound_range.buffer.memory;
-                let bytes = if bound_range.whole {
-                    memory.length
-                } else {
-                    bound_range.bytes
-                };
-                slot.write(Binding {
-                    buffer: &memory.hal,
-                    offset: bound_range.offset,
-                    bytes,
-                });
-            }
-
-            if let Some((page, offset)) = &page {
-                all_bindings[count].write(Binding {
-                    buffer: &page.memory.hal,
-                    offset: *offset,
-                    bytes: push.len() as u64,
-                });
-                count += 1;
-            }
-            let ptr = all_bindings.as_ptr().cast::<Binding<'_>>();
-            // SAFETY: every element in `..count` was initialised above.
-            let all_bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
-
-            let stamps = stamp.map(|stamp| stamp.writes);
-            let recorded = self.record_compute(&mut state, stamps, |encoder| {
-                record_dispatch(device, encoder, kernel, &bound, all_bindings, groups)
+        let mut all_bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS + 1] =
+            [const { MaybeUninit::uninit() }; MAX_BINDINGS + 1];
+        let mut count = buffers.len();
+        for (slot, bound_range) in all_bindings[..count].iter_mut().zip(buffers) {
+            slot.write(Binding {
+                buffer: &bound_range.buffer.memory.raw,
+                offset: bound_range.offset,
             });
+        }
 
-            if recorded.is_ok() {
-                let last_use = state.last_use();
-                for bound_range in buffers {
-                    bound_range.buffer.last_use.fetch_max(last_use, Ordering::Release);
-                }
+        if let Some((page, offset)) = &page {
+            all_bindings[count].write(Binding {
+                buffer: &page.memory.raw,
+                offset: *offset,
+            });
+            count += 1;
+        }
+        let ptr = all_bindings.as_ptr().cast::<Binding<'_>>();
+        // SAFETY: every element in `..count` was initialised above.
+        let all_bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
+
+        let recorded = self.record_compute(&mut state, stamp.as_ref(), |encoder| {
+            record_dispatch(encoder, kernel, &pipeline, all_bindings, groups);
+        });
+
+        if recorded.is_ok() {
+            let last_use = state.last_use();
+            for bound_range in buffers {
+                bound_range.buffer.last_use.fetch_max(last_use, Ordering::Release);
             }
+        }
 
-            if let Some((page, _)) = page {
-                state.push = Some(page);
-            }
+        if let Some((page, _)) = page {
+            state.push = Some(page);
+        }
 
-            recorded
-        })
+        recorded
     }
 
     /// Records one indirect dispatch of `kernel` with `buffers` bound in binding order.
@@ -627,66 +481,55 @@ impl Core {
         indirect: &MetalBuffer,
         indirect_offset: u64,
     ) -> Result<(), GpuError> {
-        let device = &self.device.device;
-        self.pipelines.with(device, kernel, spec, |bound| {
-            let mut state = lock(&self.state);
-            let page = self.push_page(&mut state, push)?;
+        let pipeline = self.pipelines.get_or_build(&self.device.raw, kernel, spec)?;
+        let mut state = lock(&self.state);
+        let page = self.push_page(&mut state, push)?;
 
-            let mut all_bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS + 1] =
-                [const { MaybeUninit::uninit() }; MAX_BINDINGS + 1];
-            let mut count = buffers.len();
-            for (slot, bound_range) in all_bindings[..count].iter_mut().zip(buffers) {
-                let memory = &*bound_range.buffer.memory;
-                let bytes = if bound_range.whole {
-                    memory.length
-                } else {
-                    bound_range.bytes
-                };
-                slot.write(Binding {
-                    buffer: &memory.hal,
-                    offset: bound_range.offset,
-                    bytes,
-                });
-            }
-
-            if let Some((page, offset)) = &page {
-                all_bindings[count].write(Binding {
-                    buffer: &page.memory.hal,
-                    offset: *offset,
-                    bytes: push.len() as u64,
-                });
-                count += 1;
-            }
-            let ptr = all_bindings.as_ptr().cast::<Binding<'_>>();
-            // SAFETY: every element in `..count` was initialised above.
-            let all_bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
-
-            let recorded = self.record_compute(&mut state, None, |encoder| {
-                record_dispatch_indirect(
-                    device,
-                    encoder,
-                    kernel,
-                    &bound,
-                    all_bindings,
-                    &indirect.memory.hal,
-                    indirect_offset,
-                )
+        let mut all_bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS + 1] =
+            [const { MaybeUninit::uninit() }; MAX_BINDINGS + 1];
+        let mut count = buffers.len();
+        for (slot, bound_range) in all_bindings[..count].iter_mut().zip(buffers) {
+            slot.write(Binding {
+                buffer: &bound_range.buffer.memory.raw,
+                offset: bound_range.offset,
             });
+        }
 
-            if recorded.is_ok() {
-                let last_use = state.last_use();
-                for bound_range in buffers {
-                    bound_range.buffer.last_use.fetch_max(last_use, Ordering::Release);
-                }
-                indirect.last_use.fetch_max(last_use, Ordering::Release);
+        if let Some((page, offset)) = &page {
+            all_bindings[count].write(Binding {
+                buffer: &page.memory.raw,
+                offset: *offset,
+            });
+            count += 1;
+        }
+        let ptr = all_bindings.as_ptr().cast::<Binding<'_>>();
+        // SAFETY: every element in `..count` was initialised above.
+        let all_bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
+
+        let recorded = self.record_compute(&mut state, None, |encoder| {
+            record_dispatch_indirect(
+                encoder,
+                kernel,
+                &pipeline,
+                all_bindings,
+                &indirect.memory.raw,
+                indirect_offset,
+            );
+        });
+
+        if recorded.is_ok() {
+            let last_use = state.last_use();
+            for bound_range in buffers {
+                bound_range.buffer.last_use.fetch_max(last_use, Ordering::Release);
             }
+            indirect.last_use.fetch_max(last_use, Ordering::Release);
+        }
 
-            if let Some((page, _)) = page {
-                state.push = Some(page);
-            }
+        if let Some((page, _)) = page {
+            state.push = Some(page);
+        }
 
-            recorded
-        })
+        recorded
     }
 
     /// Records `command` into the open compute pass, opening one when needed.
@@ -695,24 +538,31 @@ impl Core {
     fn record_compute(
         &self,
         state: &mut State,
-        stamps: Option<PassTimestampWrites<'_, QuerySet>>,
-        command: impl FnOnce(&mut CommandEncoder) -> Result<(), GpuError>,
+        stamps: Option<&StampWrite<'_>>,
+        command: impl FnOnce(&ProtocolObject<dyn MTLComputeCommandEncoder>),
     ) -> Result<(), GpuError> {
         self.check_faults()?;
 
-        state.begin()?;
+        state.begin(&self.device.queue)?;
 
         let stamped = stamps.is_some();
         if stamped || !state.pass_open() {
-            state.open_pass(stamps);
+            state.open_pass(stamps)?;
         }
 
-        let recorded = command(&mut state.encoder);
+        let Some(encoder) = state
+            .recording
+            .as_ref()
+            .and_then(|recording| recording.compute_encoder.as_ref())
+        else {
+            return Err(backend_error("record compute", "no compute pass is open"));
+        };
+        command(encoder);
+
         if stamped {
             state.close_pass();
         }
 
-        recorded?;
         self.count_command(state)
     }
 
@@ -720,13 +570,33 @@ impl Core {
     fn record_blit(
         &self,
         state: &mut State,
-        command: impl FnOnce(&mut CommandEncoder),
+        command: impl FnOnce(&ProtocolObject<dyn MTLBlitCommandEncoder>),
     ) -> Result<(), GpuError> {
         self.check_faults()?;
 
-        state.begin()?;
+        state.begin(&self.device.queue)?;
         state.close_pass();
-        command(&mut state.encoder);
+
+        autoreleasepool(|_| {
+            let Some(recording) = state.recording.as_ref() else {
+                return Err(backend_error(
+                    "open a blit pass",
+                    "no command buffer is recording",
+                ));
+            };
+
+            let created = recording.command_buffer.blitCommandEncoder();
+            let Some(encoder) = created else {
+                return Err(backend_error(
+                    "open a blit pass",
+                    "blitCommandEncoder returned nil",
+                ));
+            };
+
+            command(&encoder);
+            encoder.endEncoding();
+            Ok(())
+        })?;
 
         self.count_command(state)
     }
@@ -751,29 +621,19 @@ impl Core {
     /// Finished command buffers and dropped buffers are freed after the submission.
     fn flush(&self, state: &mut State) -> Result<u64, GpuError> {
         state.close_pass();
-        if state.recording.take().is_none() {
+        let Some(recording) = state.recording.take() else {
             return Ok(state.submitted);
-        }
-
-        let raw_buffer = state.encoder.raw_command_buffer();
-        let Some(raw) = raw_buffer.map(Message::retain) else {
-            // SAFETY: the encoder is recording.
-            unsafe { state.encoder.discard_encoding() };
-            let message = "the encoder has no command buffer while recording".to_string();
-            return Err(GpuError::Backend(message));
         };
 
-        // SAFETY: the encoder is recording and every pass in it has ended.
-        let ended = unsafe { state.encoder.end_encoding() };
-        let command_buffer = ended.map_err(|error| backend_error("end a command buffer", error))?;
-
         let value = state.submitted + 1;
-        let fence: &Fence = &self.fence;
-        let signal = (fence, value);
-        // SAFETY: the command buffer came from this queue's encoder, and the state lock keeps
-        // submissions to the queue in order.
-        let submitted = unsafe { self.device.queue.submit(&[&command_buffer], &[], signal) };
-        submitted.map_err(|error| backend_error("submit a command buffer", error))?;
+        autoreleasepool(|_| {
+            if let Some(event) = &self.shared_event {
+                let event_ref: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&**event);
+                recording.command_buffer.encodeSignalEvent_value(event_ref, value);
+            }
+
+            recording.command_buffer.commit();
+        });
 
         state.submitted = value;
 
@@ -781,8 +641,7 @@ impl Core {
             let mut submissions = lock(&self.submissions);
             submissions.in_flight.push(InFlight {
                 value,
-                command_buffer,
-                raw,
+                raw: recording.command_buffer,
             });
         }
 
@@ -796,18 +655,19 @@ impl Core {
     /// event the host waits instead.
     fn record_barrier(&self, state: &mut State) -> Result<(), GpuError> {
         let value = self.flush(state)?;
-        let Some(event) = self.fence.raw_shared_event() else {
+        let Some(event) = &self.shared_event else {
             return self.wait(value);
         };
 
-        state.begin()?;
-        let Some(raw) = state.encoder.raw_command_buffer() else {
+        state.begin(&self.device.queue)?;
+        let Some(recording) = state.recording.as_ref() else {
             return self.wait(value);
         };
 
-        let event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(event);
-        // The command buffer has just begun, so no command encoder is open on it.
-        raw.encodeWaitForEvent_value(event, value);
+        let event_ref: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&**event);
+        recording
+            .command_buffer
+            .encodeWaitForEvent_value(event_ref, value);
         Ok(())
     }
 
@@ -841,24 +701,41 @@ impl Core {
 
     /// Blocks until the GPU reaches `value`, or fails once a command buffer has failed on the GPU.
     ///
-    /// The wait checks for failures every [FAULT_POLL], so it fails soon after a fault rather than
-    /// once the queue drains.
+    /// The wait checks for failures every [FAULT_POLL_MS], so it fails soon after a fault rather
+    /// than once the queue drains.
     fn wait(&self, value: u64) -> Result<(), GpuError> {
         if value == 0 {
             return self.check_faults();
         }
 
-        loop {
-            // SAFETY: `value` was submitted to signal the fence.
-            let waited = unsafe { self.device.device.wait(&self.fence, value, Some(FAULT_POLL)) };
-            let reached = waited.map_err(|error| backend_error("wait for the GPU", error))?;
-            self.check_faults()?;
+        if let Some(event) = &self.shared_event {
+            loop {
+                let reached = event.waitUntilSignaledValue_timeoutMS(value, FAULT_POLL_MS);
+                self.check_faults()?;
 
-            if reached {
-                self.last_completed.fetch_max(value, Ordering::Release);
-                return Ok(());
+                if reached {
+                    self.last_completed.fetch_max(value, Ordering::Release);
+                    return Ok(());
+                }
             }
         }
+
+        let target = {
+            let submissions = lock(&self.submissions);
+            submissions
+                .in_flight
+                .iter()
+                .rev()
+                .find(|submission| submission.value <= value)
+                .map(|submission| submission.raw.clone())
+        };
+        if let Some(command_buffer) = target {
+            command_buffer.waitUntilCompleted();
+        }
+
+        self.check_faults()?;
+        self.last_completed.fetch_max(value, Ordering::Release);
+        Ok(())
     }
 
     /// Fails when any command buffer has failed on the GPU.
@@ -904,11 +781,22 @@ impl Core {
 
     /// Latest fence value the GPU has reached.
     pub(super) fn completed_fence_value(&self) -> Result<u64, GpuError> {
-        // SAFETY: the fence belongs to this device.
-        let completed = unsafe { self.device.device.get_fence_value(&self.fence) };
-        let value = completed.map_err(|error| backend_error("read the fence", error))?;
-        self.last_completed.fetch_max(value, Ordering::Release);
-        Ok(value)
+        if let Some(event) = &self.shared_event {
+            let value = event.signaledValue();
+            self.last_completed.fetch_max(value, Ordering::Release);
+            return Ok(value);
+        }
+
+        let submissions = lock(&self.submissions);
+        let mut completed = self.last_completed.load(Ordering::Acquire);
+        for submission in &submissions.in_flight {
+            let status = submission.raw.status();
+            if status == MTLCommandBufferStatus::Completed || status == MTLCommandBufferStatus::Error {
+                completed = completed.max(submission.value);
+            }
+        }
+        self.last_completed.fetch_max(completed, Ordering::Release);
+        Ok(completed)
     }
 
     /// Frees every retired buffer and command buffer the GPU has finished with, without blocking.
@@ -917,24 +805,14 @@ impl Core {
     fn reclaim_locked(&self, state: &mut State) -> Result<(), GpuError> {
         let completed = self.completed_fence_value()?;
 
-        let (finished, fault) = {
+        let fault = {
             let mut submissions = lock(&self.submissions);
             let fault = submissions.check();
-
-            let in_flight = std::mem::take(&mut submissions.in_flight);
-            let (finished, running): (Vec<_>, Vec<_>) = in_flight
-                .into_iter()
-                .partition(|submission| submission.value <= completed);
-            submissions.in_flight = running;
-
-            (finished, fault)
+            submissions
+                .in_flight
+                .retain(|submission| submission.value > completed);
+            fault
         };
-
-        if !finished.is_empty() {
-            let command_buffers = finished.into_iter().map(|submission| submission.command_buffer);
-            // SAFETY: every command buffer came from this encoder and has finished on the GPU.
-            unsafe { state.encoder.reset_all(command_buffers) };
-        }
 
         state.retired.retain(|retired| retired.last_use > completed);
         fault
@@ -943,46 +821,32 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
-        let submitted = {
-            let mut state = lock(&self.state);
-            let flushed = self.flush(&mut state);
-            if let Err(error) = flushed {
-                tracing::warn!("cannot submit the last commands, {error}");
+        autoreleasepool(|_| {
+            let submitted = {
+                let mut state = lock(&self.state);
+                let flushed = self.flush(&mut state);
+                if let Err(error) = flushed {
+                    tracing::warn!("cannot submit the last commands, {error}");
+                }
+
+                state.submitted
+            };
+
+            let waited = self.wait(submitted);
+            if let Err(error) = waited {
+                tracing::warn!("cannot wait for the GPU to finish, {error}");
             }
 
-            state.submitted
-        };
+            let state = self.state.get_mut();
+            let state = state.unwrap_or_else(PoisonError::into_inner);
+            let submissions = self.submissions.get_mut();
+            let submissions = submissions.unwrap_or_else(PoisonError::into_inner);
 
-        let waited = self.wait(submitted);
-        if let Err(error) = waited {
-            tracing::warn!("cannot wait for the GPU to finish, {error}");
-        }
-
-        let device = &self.device.device;
-        self.pipelines.destroy(device);
-        self.timestamps.destroy(device);
-
-        let state = self.state.get_mut();
-        let state = state.unwrap_or_else(PoisonError::into_inner);
-
-        let submissions = self.submissions.get_mut();
-        let submissions = submissions.unwrap_or_else(PoisonError::into_inner);
-        let in_flight = std::mem::take(&mut submissions.in_flight);
-        let command_buffers = in_flight.into_iter().map(|submission| submission.command_buffer);
-        // SAFETY: without a fault the GPU has finished every submission. After a fault the wait
-        // gives up early and the GPU may still run some. Each committed command buffer retains
-        // the buffers and pipelines it uses, and these drops only release references, so nothing
-        // it uses is freed under it.
-        unsafe { state.encoder.reset_all(command_buffers) };
-
-        state.retired.clear();
-        state.push = None;
-        self.readback.clear();
-
-        // SAFETY: the fence is taken once, here, and no submission signals it any more.
-        let fence = unsafe { ManuallyDrop::take(&mut self.fence) };
-        // SAFETY: the fence was made on this device.
-        unsafe { device.destroy_fence(fence) };
+            submissions.in_flight.clear();
+            state.retired.clear();
+            state.push = None;
+            self.readback.clear();
+        });
     }
 }
 

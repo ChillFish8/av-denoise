@@ -3,12 +3,23 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use av_gpu_client::tune::{DeviceLimits, Legality, legal_candidates, supports_exact_subgroup};
 use half::f16;
 
 use super::kernels::{BLOCK_1D, dispatch_copy_words, hashed_words};
+use crate::collab::constants::Centre;
 use crate::gpu::shader_index::{COPY_WORDS, INGEST_F32};
 use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, Launch, OpenOptions, Placement};
 use crate::testing::test_gpu_client_with;
+use crate::tune::sites::{
+    CollabInputs,
+    CollabSearchSite,
+    CollabShape,
+    CollabValues,
+    FlowIcSubpixelCandidate,
+    FlowL0RefineCandidate,
+    SearchOutputs,
+};
 
 /// How long a test waits on another thread before calling it stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(30);
@@ -686,5 +697,104 @@ fn profiles_on_two_threads_take_turns() {
 
     for elapsed in results {
         assert!(elapsed > Duration::ZERO, "{elapsed:?}");
+    }
+}
+
+#[test]
+fn apple_silicon_reports_exact_wave32_subgroup_and_enables_wave32_candidates() {
+    let client = metal_client();
+    let props = client.properties();
+
+    assert!(
+        props.subgroup_size >= 8 && props.subgroup_size.is_power_of_two(),
+        "unexpected Metal subgroup_size {}",
+        props.subgroup_size,
+    );
+    assert_eq!(props.pinnable_subgroup_sizes, None);
+
+    if props.name.starts_with("Apple") {
+        assert_eq!(props.subgroup_size, 32, "Apple Silicon must report Wave32");
+
+        let limits = DeviceLimits::from_gpu_client(&client);
+        let legality = Legality::default();
+
+        assert!(
+            supports_exact_subgroup(&limits, 32),
+            "Apple Silicon must support exact Wave32"
+        );
+        assert!(
+            !supports_exact_subgroup(&limits, 64),
+            "Apple Silicon must reject Wave64"
+        );
+
+        assert!(FlowL0RefineCandidate::Sub32B4.fits_device(&limits, &legality));
+        assert!(FlowL0RefineCandidate::Sub32B8.fits_device(&limits, &legality));
+        assert!(!FlowL0RefineCandidate::Sub64B4.fits_device(&limits, &legality));
+
+        assert!(FlowIcSubpixelCandidate::Sub32B4.fits_device(&limits, &legality));
+        assert!(FlowIcSubpixelCandidate::Sub32B8.fits_device(&limits, &legality));
+
+        let dummy = client.alloc(64).expect("dummy buffer for legality check");
+        let inputs = CollabInputs {
+            ring: dummy.clone(),
+            search_ring: Some(dummy.clone()),
+            mv_field: dummy.clone(),
+            confidence: dummy.clone(),
+            neighbour_slots: dummy.clone(),
+            noise: dummy.clone(),
+            noise_map: None,
+            dct_profile: dummy.clone(),
+            kaiser: dummy.clone(),
+            grain_autocov: None,
+        };
+        let values = CollabValues {
+            centre_slot: 0,
+            c_min: 0.25,
+            lambda_ht: 2.7,
+            accum_scale: 1.0,
+            pool_ratio: 0.0,
+        };
+        let shape = CollabShape {
+            f16_search: limits.supports_f16_search(),
+            radius: 1,
+            grid_frames: 3,
+            mv_stride: 1,
+            conf_stride: 1,
+            blk_step: 8,
+            blksize: 8,
+            blocks_x: 8,
+            blocks_y: 6,
+            width: 64,
+            height: 48,
+            channels: 1,
+            spatial_radius: 9,
+            refs_x: 16,
+            refs_y: 12,
+            pooled: false,
+            grain_matching: false,
+            uniform_walk_only: false,
+            write_group_weight: true,
+        };
+        let outputs = SearchOutputs {
+            members: dummy,
+            refs: 192,
+        };
+        let search_site =
+            CollabSearchSite::new(client.clone(), inputs, values, shape, outputs).expect("valid search site");
+        let search_legal =
+            legal_candidates(&search_site, &limits, &legality).expect("legal search candidates");
+
+        assert!(
+            search_legal
+                .iter()
+                .any(|variant| variant.0.centre == Centre::SlidingBoxWideW32),
+            "Apple Silicon collab_search must include SlidingBoxWideW32",
+        );
+        assert!(
+            search_legal
+                .iter()
+                .all(|variant| variant.0.centre != Centre::SlidingBoxWideW64),
+            "Apple Silicon collab_search must exclude SlidingBoxWideW64",
+        );
     }
 }
