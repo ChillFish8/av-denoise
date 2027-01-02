@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
+    MTLBarrierScope,
     MTLBlitCommandEncoder,
     MTLBlitPassDescriptor,
     MTLCommandBuffer,
@@ -62,8 +63,8 @@ const FAULT_POLL_MS: u64 = 100;
 ///
 /// Commands are recorded into one command buffer, which is submitted once it holds
 /// [COMMANDS_PER_BATCH] commands or when the host waits on the GPU. Untracked buffers are ordered
-/// across encoders and command buffers via one `MTLFence` and within each compute encoder via
-/// `MTLDispatchType::Serial`.
+/// across encoders and command buffers via one `MTLFence`, and within each concurrent compute
+/// encoder via `memoryBarrierWithScope(MTLBarrierScope::Buffers)` between consecutive dispatches.
 pub struct MetalBackend {
     core: Arc<Core>,
 }
@@ -592,7 +593,13 @@ impl Core {
         let Some(encoder) = recording.compute_encoder.as_ref() else {
             return Err(backend_error("record compute", "no compute pass is open"));
         };
+
+        if recording.pass_dispatched {
+            encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+        }
+
         command(encoder, &mut recording.last_pipeline_ptr);
+        recording.pass_dispatched = true;
 
         self.count_command(state)
     }

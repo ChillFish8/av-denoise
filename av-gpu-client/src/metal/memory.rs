@@ -7,7 +7,7 @@ use crate::GpuError;
 /// The smallest buffer the backend makes, as Metal has no empty buffers.
 const MIN_BUFFER_BYTES: u64 = 4;
 
-/// A Metal buffer with explicit `HazardTrackingModeUntracked` synchronization via `MTLFence`.
+/// A Metal buffer using `HazardTrackingModeUntracked` with explicit fence and barrier ordering.
 pub(super) struct MetalMemory {
     pub raw: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// The length of the Metal buffer, at least [MIN_BUFFER_BYTES].

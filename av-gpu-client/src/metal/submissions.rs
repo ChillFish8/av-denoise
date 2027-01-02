@@ -69,6 +69,8 @@ pub(super) struct Recording {
     pub compute_encoder: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
     /// Pointer identity of the last bound pipeline in the open compute pass, or `0` when none.
     pub last_pipeline_ptr: usize,
+    /// Whether at least one dispatch has been recorded into the open compute pass.
+    pub pass_dispatched: bool,
     pub commands: u32,
 }
 
@@ -121,6 +123,7 @@ impl State {
             command_buffer,
             compute_encoder: None,
             last_pipeline_ptr: 0,
+            pass_dispatched: false,
             commands: 0,
         });
         Ok(())
@@ -172,7 +175,10 @@ impl State {
 
         let encoder = autoreleasepool(|_| {
             let descriptor = MTLComputePassDescriptor::new();
-            descriptor.setDispatchType(MTLDispatchType::Serial);
+            // Concurrent dispatch is required because Metal ignores `memoryBarrierWithScope:` on
+            // serial encoders, while untracked buffers still need explicit buffer barriers between
+            // consecutive dispatches.
+            descriptor.setDispatchType(MTLDispatchType::Concurrent);
 
             if let Some(stamp) = stamp {
                 let attachments = descriptor.sampleBufferAttachments();
@@ -207,6 +213,7 @@ impl State {
 
         recording.compute_encoder = Some(encoder);
         recording.last_pipeline_ptr = 0;
+        recording.pass_dispatched = false;
         Ok(())
     }
 
@@ -220,6 +227,7 @@ impl State {
             encoder.updateFence(fence);
             encoder.endEncoding();
             recording.last_pipeline_ptr = 0;
+            recording.pass_dispatched = false;
             self.cb_updated_fence = true;
         }
     }
