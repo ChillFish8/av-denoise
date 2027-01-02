@@ -477,7 +477,8 @@ fn load_band_value(
     let corr = at_half_plane(autocov_half, seed_base, dy, dx, inv_zero);
     if !is_finite_f32(corr) {
         // SAFETY: index 0 is within `nan_flag` (length 1).
-        workgroup_atomic_store_u32(unsafe { nan_flag.index_unchecked_mut(0) }, 1);
+        let flag_ref = unsafe { nan_flag.index_unchecked_mut(0) };
+        workgroup_atomic_store_u32(flag_ref, 1);
         return -1.0_f32;
     }
 
@@ -521,7 +522,8 @@ pub fn grain_seed_score_reduce(
             write_unchecked(state, 2, 1);
             write_unchecked(state, 3, 0);
             // SAFETY: index 0 is within `nan_flag` (length 1).
-            workgroup_atomic_store_u32(unsafe { nan_flag.index_unchecked_mut(0) }, 0);
+            let flag_ref = unsafe { nan_flag.index_unchecked_mut(0) };
+            workgroup_atomic_store_u32(flag_ref, 0);
         } else {
             write_unchecked(state, 2, 0);
             write_invalid_stats(seed_stats, out_base, zero_lag);
@@ -542,7 +544,8 @@ pub fn grain_seed_score_reduce(
     while pass < 4 {
         let shift = 24 - pass * 8;
         // SAFETY: `tid` is in `0..256`, matching `hist.len()`.
-        workgroup_atomic_store_u32(unsafe { hist.index_unchecked_mut(tid as usize) }, 0);
+        let bin_ref = unsafe { hist.index_unchecked_mut(tid as usize) };
+        workgroup_atomic_store_u32(bin_ref, 0);
         sync_cube();
 
         let mut idx = tid;
@@ -551,7 +554,8 @@ pub fn grain_seed_score_reduce(
                 let corr = read_unchecked(autocov_half, seed_base + idx) * inv_zero;
                 if !is_finite_f32(corr) {
                     // SAFETY: index 0 is within `nan_flag` (length 1).
-                    workgroup_atomic_store_u32(unsafe { nan_flag.index_unchecked_mut(0) }, 1);
+                    let flag_ref = unsafe { nan_flag.index_unchecked_mut(0) };
+                    workgroup_atomic_store_u32(flag_ref, 1);
                 } else {
                     let key = f32_to_sortable_u32(corr);
                     let matches = if pass == 0 {
@@ -563,7 +567,8 @@ pub fn grain_seed_score_reduce(
                     if matches {
                         let bucket = (key >> shift) & 0xFF;
                         // SAFETY: `bucket` is masked to `0..256`, matching `hist.len()`.
-                        workgroup_atomic_add_u32(unsafe { hist.index_unchecked_mut(bucket as usize) }, 1);
+                        let bucket_ref = unsafe { hist.index_unchecked_mut(bucket as usize) };
+                        workgroup_atomic_add_u32(bucket_ref, 1);
                     }
                 }
             }
@@ -577,7 +582,8 @@ pub fn grain_seed_score_reduce(
             let mut bucket = 0u32;
             while bucket < 256 {
                 // SAFETY: `bucket` is in `0..256`, matching `hist.len()`.
-                let count = workgroup_atomic_load_u32(unsafe { hist.index_unchecked(bucket as usize) });
+                let bucket_ref = unsafe { hist.index_unchecked(bucket as usize) };
+                let count = workgroup_atomic_load_u32(bucket_ref);
                 if count > remaining {
                     win_bucket = bucket;
                     break;
@@ -659,7 +665,8 @@ pub fn grain_seed_score_reduce(
         let corr = at_half_plane(autocov_half, seed_base, dy, dx, inv_zero);
         if !is_finite_f32(corr) {
             // SAFETY: index 0 is within `nan_flag` (length 1).
-            workgroup_atomic_store_u32(unsafe { nan_flag.index_unchecked_mut(0) }, 1);
+            let flag_ref = unsafe { nan_flag.index_unchecked_mut(0) };
+            workgroup_atomic_store_u32(flag_ref, 1);
         } else {
             grid_val = fmax(corr, 0.0_f32);
         }
@@ -669,7 +676,8 @@ pub fn grain_seed_score_reduce(
 
     if tid == 0 {
         // SAFETY: index 0 is within `nan_flag` (length 1).
-        let has_nan = workgroup_atomic_load_u32(unsafe { nan_flag.index_unchecked(0) }) != 0;
+        let flag_ref = unsafe { nan_flag.index_unchecked(0) };
+        let has_nan = workgroup_atomic_load_u32(flag_ref) != 0;
         if has_nan {
             write_invalid_stats(seed_stats, out_base, zero_lag);
         } else {
