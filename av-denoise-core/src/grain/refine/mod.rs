@@ -6,6 +6,7 @@ mod spectrum;
 mod update;
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 pub(crate) use self::init::pick_calmest_seed;
 use self::update::make_fitted_entry;
@@ -256,7 +257,7 @@ pub struct ClosedLoopFitter {
     edges: [f32; 65],
     scores: SeedScores,
     chroma_cache: ChromaTemplateCache,
-    sigmas: SeedSigmas,
+    sigmas: Mutex<SeedSigmas>,
 }
 
 impl ClosedLoopFitter {
@@ -282,7 +283,7 @@ impl ClosedLoopFitter {
 
     /// Current candidate `FittedEntry` list for rendering the next pass.
     pub fn current_entries(&self) -> Vec<FittedEntry> {
-        let mut sigmas = SeedSigmas::new();
+        let mut sigmas = self.sigmas.lock().expect("seed sigma cache lock poisoned");
         self.build_entries(false, &mut sigmas)
     }
 
@@ -298,9 +299,14 @@ impl ClosedLoopFitter {
 
     /// Final best-observed `FittedEntry` list and runs for writing the output IVF / table.
     pub fn finalize(&self) -> (Vec<FittedEntry>, Vec<GrainRun>) {
-        let mut sigmas = SeedSigmas::new();
+        let mut sigmas = self.sigmas.lock().expect("seed sigma cache lock poisoned");
         let entries = self.build_entries(true, &mut sigmas);
         (entries, self.runs.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sigmas_cache_len(&self) -> usize {
+        self.sigmas.lock().expect("seed sigma cache lock poisoned").len()
     }
 
     fn build_entries(&self, use_best: bool, sigmas: &mut SeedSigmas) -> Vec<FittedEntry> {

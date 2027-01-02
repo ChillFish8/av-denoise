@@ -470,11 +470,20 @@ fn solve(mut matrix: Vec<[f64; AR_COEFFS + 1]>) -> Option<[f64; AR_COEFFS]> {
 /// weights' [ar_spectrum]. The share is that floor over the spectrum's mean. Coarse grain has almost
 /// no power at the finest frequencies, so its lowest point and share are close to 0.
 pub(crate) fn floor_fraction(coeffs: &[f64; AR_COEFFS]) -> f64 {
-    let spectrum = ar_spectrum(coeffs);
-    let lowest = spectrum.iter().copied().fold(f64::INFINITY, f64::min);
-    let total: f64 = spectrum.iter().sum();
+    let mut denoms = [0.0f64; SPECTRUM_STEPS * SPECTRUM_STEPS];
+    ar_denominators_into(coeffs, &mut denoms);
 
-    let mean = total / spectrum.len() as f64;
+    let mut lowest = f64::INFINITY;
+    let mut total = 0.0f64;
+    for &denom in &denoms {
+        let power = 1.0 / denom;
+        if power < lowest {
+            lowest = power;
+        }
+        total += power;
+    }
+
+    let mean = total / denoms.len() as f64;
     let fraction = lowest / mean;
     if !fraction.is_finite() {
         return 0.0;
@@ -483,43 +492,58 @@ pub(crate) fn floor_fraction(coeffs: &[f64; AR_COEFFS]) -> f64 {
     fraction.clamp(0.0, 1.0)
 }
 
+fn ar_trig_lut() -> &'static [(f64, f64); SPECTRUM_STEPS] {
+    static LUT: OnceLock<[(f64, f64); SPECTRUM_STEPS]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let step = std::f64::consts::TAU / SPECTRUM_STEPS as f64;
+        std::array::from_fn(|idx| {
+            let phase = idx as f64 * step;
+            (phase.cos(), phase.sin())
+        })
+    })
+}
+
+/// Fills `out` with `|1 - H(omega)|^2` of the AR filter on a grid of [SPECTRUM_STEPS] by
+/// [SPECTRUM_STEPS] frequencies, row by row, without allocating.
+pub(crate) fn ar_denominators_into(
+    coeffs: &[f64; AR_COEFFS],
+    out: &mut [f64; SPECTRUM_STEPS * SPECTRUM_STEPS],
+) {
+    const MASK: i32 = (SPECTRUM_STEPS as i32) - 1;
+    let lut = ar_trig_lut();
+
+    for row in 0..SPECTRUM_STEPS {
+        let row_i = row as i32;
+        let row_base = row * SPECTRUM_STEPS;
+        for col in 0..SPECTRUM_STEPS {
+            let col_i = col as i32;
+            let mut real = 1.0;
+            let mut imaginary = 0.0;
+            for (&(dy, dx), &coeff) in AR_OFFSETS.iter().zip(coeffs) {
+                let idx = ((row_i * dy + col_i * dx) & MASK) as usize;
+                let (cos, sin) = lut[idx];
+                real -= coeff * cos;
+                imaginary -= coeff * sin;
+            }
+            out[row_base + col] = real * real + imaginary * imaginary;
+        }
+    }
+}
+
 /// The denominator `|1 - H(omega)|^2` of the AR filter on a grid of [SPECTRUM_STEPS] by
 /// [SPECTRUM_STEPS] frequencies, row by row.
 pub(crate) fn ar_denominators(coeffs: &[f64; AR_COEFFS]) -> Vec<f64> {
-    let step = std::f64::consts::TAU / SPECTRUM_STEPS as f64;
-    let mut denoms = Vec::with_capacity(SPECTRUM_STEPS * SPECTRUM_STEPS);
-
-    for row in 0..SPECTRUM_STEPS {
-        for col in 0..SPECTRUM_STEPS {
-            let frequency_y = row as f64 * step;
-            let frequency_x = col as f64 * step;
-            denoms.push(ar_denominator(coeffs, frequency_y, frequency_x));
-        }
-    }
-
-    denoms
+    let mut denoms = [0.0f64; SPECTRUM_STEPS * SPECTRUM_STEPS];
+    ar_denominators_into(coeffs, &mut denoms);
+    denoms.to_vec()
 }
 
 /// The power of unit noise through the AR filter on a grid of [SPECTRUM_STEPS] by
 /// [SPECTRUM_STEPS] frequencies, row by row.
 pub(crate) fn ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> Vec<f64> {
-    ar_denominators(coeffs)
-        .into_iter()
-        .map(|denom| 1.0 / denom)
-        .collect()
-}
-
-/// `|1 - H(omega)|^2` of the AR filter at one spatial frequency.
-fn ar_denominator(coeffs: &[f64; AR_COEFFS], frequency_y: f64, frequency_x: f64) -> f64 {
-    let mut real = 1.0;
-    let mut imaginary = 0.0;
-    for (&(dy, dx), &coeff) in AR_OFFSETS.iter().zip(coeffs) {
-        let phase = frequency_y * dy as f64 + frequency_x * dx as f64;
-        real -= coeff * phase.cos();
-        imaginary -= coeff * phase.sin();
-    }
-
-    real * real + imaginary * imaginary
+    let mut denoms = [0.0f64; SPECTRUM_STEPS * SPECTRUM_STEPS];
+    ar_denominators_into(coeffs, &mut denoms);
+    denoms.into_iter().map(|denom| 1.0 / denom).collect()
 }
 
 /// Rounds the weights to AV1 integers with the finest shift that keeps each in a signed byte.

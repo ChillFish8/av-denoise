@@ -1,5 +1,5 @@
 use super::consts::AR_COEFFS;
-use super::guard::check_template_guard;
+use super::guard::{check_template_guard_with_var_factor, precompute_clump_var_factor};
 use super::repeat::{HALF_COLS, HALF_ROWS, SeedScore, SeedScorer, block_offsets, score_half_plane_autocov};
 use super::template::{TemplatePlane, luma_template};
 use crate::gpu::shader_index::{GRAIN_SEED_FFT_COL_PSD, GRAIN_SEED_FFT_ROW, GRAIN_SEED_IFFT_ROW};
@@ -67,7 +67,7 @@ impl GpuSeedScorer {
     fn score_batch(
         &mut self,
         coeffs: &[i32; AR_COEFFS],
-        coeffs_f64: &[f64; AR_COEFFS],
+        var_factor: f64,
         ar_shift: u32,
         grain_scale_shift: u32,
         batch: &[u16],
@@ -81,7 +81,12 @@ impl GpuSeedScorer {
 
         for &seed in batch {
             let template = luma_template(coeffs, ar_shift, grain_scale_shift, seed);
-            let guard = check_template_guard(&template, TemplatePlane::Luma, coeffs_f64, grain_scale_shift);
+            let guard = check_template_guard_with_var_factor(
+                &template,
+                TemplatePlane::Luma,
+                var_factor,
+                grain_scale_shift,
+            );
             guards.push((guard.passed, guard.clump_excess, guard.marginal_banding));
             host_templates.extend_from_slice(&template);
 
@@ -191,9 +196,10 @@ impl SeedScorer for GpuSeedScorer {
 
         let scale = (1u32 << ar_shift) as f64;
         let coeffs_f64 = coeffs.map(|coeff| coeff as f64 / scale);
+        let var_factor = precompute_clump_var_factor(&coeffs_f64);
         let mut results = Vec::with_capacity(seeds.len());
         for batch in seeds.chunks(BATCH_SEEDS) {
-            let batch_scores = self.score_batch(coeffs, &coeffs_f64, ar_shift, grain_scale_shift, batch)?;
+            let batch_scores = self.score_batch(coeffs, var_factor, ar_shift, grain_scale_shift, batch)?;
             results.extend(batch_scores);
         }
 

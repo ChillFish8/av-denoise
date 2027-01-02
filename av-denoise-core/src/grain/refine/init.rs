@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use super::spectrum::{hv_ratio_from_spectrum, normalized_ar_spectrum};
 use super::update::{curve_targets, scale_curve};
@@ -299,7 +300,7 @@ impl ClosedLoopFitter {
             edges,
             scores,
             chroma_cache,
-            sigmas: SeedSigmas::new(),
+            sigmas: Mutex::new(SeedSigmas::new()),
         })
     }
 }

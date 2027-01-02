@@ -103,8 +103,9 @@ impl ClosedLoopFitter {
 
         for (&unit_id, parsed) in &parsed_map {
             let unit = &self.units[unit_id];
+            let sigmas = self.sigmas.get_mut().expect("seed sigma cache lock poisoned");
             let (eff_luma, eff_chroma, luma_ceil, chroma_ceil) =
-                compute_delivered_eff(unit, &self.frozen_runs, &mut self.sigmas);
+                compute_delivered_eff(unit, &self.frozen_runs, sigmas);
 
             let rendered_luma_w = unit
                 .frozen_run_id

@@ -489,3 +489,50 @@ pub(super) fn lowpass_3x3_filter() -> Vec<f64> {
 
     out
 }
+
+#[test]
+fn current_entries_and_finalize_reuse_seed_sigmas_cache() {
+    use crate::grain::modes::StaticGrain;
+    use crate::grain::refine::{ClosedLoopFitter, RefineOptions};
+    use crate::grain::segment::SceneGrain;
+    use crate::grain::table::FitOptions;
+
+    let target = [6.0 / 255.0; CURVE_KNOTS];
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![synthetic_luma_chunk(24, target, &[5_000.0; 24], &white_lags())],
+        chroma_chunks: Vec::new(),
+    };
+    let options = FitOptions::default().with_static_grain(StaticGrain::Off);
+    let refine = RefineOptions::default();
+    let mut scorer = FastMockScorer;
+    let fitter = ClosedLoopFitter::new(&[scene], &options, &refine, &mut scorer).expect("fitter builds");
+
+    assert_eq!(
+        fitter.sigmas_cache_len(),
+        0,
+        "cache starts empty before entry build"
+    );
+    let first = fitter.current_entries();
+    let after_first = fitter.sigmas_cache_len();
+    assert!(
+        after_first > 0,
+        "first current_entries() must populate sigmas cache"
+    );
+
+    let second = fitter.current_entries();
+    assert_eq!(
+        fitter.sigmas_cache_len(),
+        after_first,
+        "repeated current_entries() must reuse cached seed sigmas without recomputing"
+    );
+    assert_eq!(first, second);
+
+    let (final_entries, _) = fitter.finalize();
+    assert_eq!(
+        fitter.sigmas_cache_len(),
+        after_first,
+        "finalize() must reuse cached seed sigmas without recomputing"
+    );
+    assert_eq!(final_entries, first);
+}
