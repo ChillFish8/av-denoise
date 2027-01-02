@@ -40,7 +40,12 @@ fn build(repository: &Path, packed: &Path) -> anyhow::Result<()> {
     let mut infos = Vec::with_capacity(entries.len());
     for (entry, subgroup_size) in entries.into_iter().zip(subgroup_sizes) {
         let name = &entry.name;
-        let translation = msl::translate(&entry.words, &entry.entry)?;
+        let translation = msl::translate(
+            &entry.words,
+            &entry.entry,
+            &entry.layout.bindings,
+            entry.layout.writable_bindings,
+        )?;
         let spirv_bytes = spirv::words_to_bytes(&entry.words);
 
         let group_outputs = groups.entry(entry.group.clone()).or_default();
