@@ -520,3 +520,136 @@ fn flow_l0_refine_verify_candidate_handles_out_of_tile_med_and_zero_wins() {
         "out_of_tile_med_and_zero_wins_128x96",
     );
 }
+
+#[test]
+fn flow_l0_refine_gain_gate_early_out_is_bit_exact_on_noisy_and_clean_blocks() {
+    let client = test_gpu_client();
+    let (width, height) = (128_u32, 96_u32);
+    let frame0 = textured_frame(width, height);
+    let frame1 = bilinear_shift(&frame0, width, height, 6.0, -3.0);
+    let fixture = L0RefineFixture::new(
+        &client,
+        width,
+        height,
+        &frame0,
+        &frame1,
+        |bx, by| {
+            if (bx + by).is_multiple_of(2) {
+                [6.0, -3.0, 0.2]
+            } else {
+                [4.0, -4.0, 0.2]
+            }
+        },
+        |_, _| [-4.0, 4.0, 0.2],
+    );
+
+    // Override pyramid_sigma so left half has high noise (triggering gain-gate early-out) and
+    // right half has zero noise (full candidate search).
+    let l1 = fixture.layout.l1();
+    let sigma_len = (fixture.guides.slot(0).pyramid_sigma.bytes() as usize) / std::mem::size_of::<f32>();
+    let mut sigma_words = vec![0.0_f32; sigma_len];
+    for by in 0..l1.height {
+        for bx in 0..l1.width {
+            let idx = (by * l1.width + bx) as usize;
+            sigma_words[idx] = if bx < l1.width / 2 { 0.15 } else { 0.0 };
+        }
+    }
+    client
+        .upload_into(&fixture.guides.slot(0).pyramid_sigma, &sigma_words)
+        .expect("upload prev sigma");
+    client
+        .upload_into(&fixture.guides.slot(1).pyramid_sigma, &sigma_words)
+        .expect("upload curr sigma");
+
+    assert_all_legal_l0_candidates_pass(
+        &client,
+        &fixture.site(&client),
+        "gain_gate_early_out_mixed_sigma_128x96",
+    );
+}
+
+#[test]
+fn flow_l0_refine_odd_widths_and_anchor_spreads_match_baseline() {
+    let client = test_gpu_client();
+
+    for (width, height, label) in [
+        (33_u32, 17_u32, "odd_33x17"),
+        (70_u32, 45_u32, "odd_70x45"),
+        (333_u32, 217_u32, "odd_333x217"),
+    ] {
+        let mut base = textured_frame(width, height);
+        // Mix flat (src_mad < 0.001) blocks inside the same 8-block workgroups as textured blocks.
+        for row in 0..height {
+            for col in 0..width {
+                if (col / 8) % 3 == 0 {
+                    base[(row * width + col) as usize] = 0.5;
+                }
+            }
+        }
+        let shifted = bilinear_shift(&base, width, height, 5.0, -2.0);
+
+        // Regime A: anchors within +/-4 px (shared-strip path) with mixed flat/textured WGs.
+        let shared_fix = L0RefineFixture::new(
+            &client,
+            width,
+            height,
+            &base,
+            &shifted,
+            |bx, by| {
+                let dx = if bx % 2 == 0 { 1.0 } else { 2.0 };
+                let dy = if by % 2 == 0 { -1.0 } else { 0.0 };
+                [dx, dy, 0.25]
+            },
+            |bx, _| [if bx % 2 == 0 { -1.0 } else { -2.0 }, 1.0, 0.25],
+        );
+        assert_all_legal_l0_candidates_pass(
+            &client,
+            &shared_fix.site(&client),
+            &format!("{label}_shared_strip_mixed_flat"),
+        );
+
+        // Regime B: anchors spread > 8 px across the WG (per-block 20x11 fallback).
+        let spread_fix = L0RefineFixture::new(
+            &client,
+            width,
+            height,
+            &base,
+            &shifted,
+            |bx, _| [if bx % 4 == 0 { -3.0 } else { 3.0 }, 0.0, 0.25],
+            |bx, _| [if bx % 4 == 0 { 3.0 } else { -3.0 }, 0.0, 0.25],
+        );
+        assert_all_legal_l0_candidates_pass(
+            &client,
+            &spread_fix.site(&client),
+            &format!("{label}_wide_anchor_spread"),
+        );
+
+        // Regime C: far med/zero jump outside shared strip (exercises unscaled-u16 global fallback).
+        let far_jump_fix = L0RefineFixture::new(
+            &client,
+            width,
+            height,
+            &base,
+            &shifted,
+            |bx, by| {
+                if (bx + by) % 5 == 0 {
+                    [5.0, -5.0, 0.25]
+                } else {
+                    [1.0, -1.0, 0.25]
+                }
+            },
+            |bx, by| {
+                if (bx + by) % 5 == 0 {
+                    [-5.0, 5.0, 0.25]
+                } else {
+                    [-1.0, 1.0, 0.25]
+                }
+            },
+        );
+        assert_all_legal_l0_candidates_pass(
+            &client,
+            &far_jump_fix.site(&client),
+            &format!("{label}_far_med_zero_global_fallback"),
+        );
+    }
+}

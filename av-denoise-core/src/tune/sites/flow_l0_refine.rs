@@ -88,9 +88,9 @@ impl FlowL0RefineCandidate {
     pub const fn shared_bytes(self) -> usize {
         match self {
             Self::Wg16x16 => 0,
-            Self::Wg8x8Tiled => 7_056,
-            Self::Sub32B4 | Self::Sub64B4 => 6_400,
-            Self::Sub32B8 | Self::Sub16B8 => 12_800,
+            Self::Wg8x8Tiled => 3_696,
+            Self::Sub32B4 | Self::Sub64B4 => 3_568,
+            Self::Sub32B8 | Self::Sub16B8 => 7_136,
         }
     }
 
