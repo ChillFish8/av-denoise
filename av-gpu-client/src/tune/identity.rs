@@ -24,6 +24,7 @@ pub(crate) fn metal_identity(name: &str, os_version: &str) -> DeviceIdentity {
         device_id: 0,
         driver: os_version.to_string(),
         os: std::env::consts::OS.to_string(),
+        subgroup_size: 32,
         compute_capability: None,
     }
 }

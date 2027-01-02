@@ -83,10 +83,10 @@ fn fnv_u64(hash: u64, value: u64) -> u64 {
 
 /// The version of the file layout below. A file of any other version is ignored.
 ///
-/// Optional fields such as `last_used` use `#[serde(default)]` so existing v7 files load cleanly
+/// Optional fields such as `last_used` use `#[serde(default)]` so existing v8 files load cleanly
 /// without wiping cached tunes; missing timestamps default to the load time and are persisted on
 /// the next save or touch.
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 8;
 
 /// Makes each temporary file name unique within this process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -146,6 +146,7 @@ struct StoredIdentity {
     device_id: u32,
     driver: String,
     os: String,
+    subgroup_size: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -282,7 +283,7 @@ impl TuneStore {
         result
     }
 
-    /// Loads the v7 result stored for `identity` and drops any site whose stored shader entry hash
+    /// Loads the stored result for `identity` and drops any site whose stored shader entry hash
     /// differs from `current_hashes`.
     ///
     /// Any profile ranking referencing an invalidated site is marked incomplete. Unrelated sites
@@ -477,6 +478,7 @@ fn stored_identity(identity: &DeviceIdentity) -> StoredIdentity {
         device_id: identity.device_id,
         driver: identity.driver.clone(),
         os: identity.os.clone(),
+        subgroup_size: identity.subgroup_size,
     }
 }
 

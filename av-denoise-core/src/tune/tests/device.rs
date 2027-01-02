@@ -11,6 +11,7 @@ fn r9700_identity() -> DeviceIdentity {
         device_id: 0x7551,
         driver: "radv Mesa 25.2.4".to_string(),
         os: "linux".to_string(),
+        subgroup_size: 32,
         compute_capability: None,
     }
 }
@@ -22,7 +23,7 @@ fn the_identity_hash_is_stable() {
     let identity = r9700_identity();
     let hash = identity.identity_hash();
 
-    assert_eq!(hash, "96c2b5558615b66a5d3ed6b7c36ba052");
+    assert_eq!(hash, "2d070999c0d3406324fce7429322380b");
 }
 
 #[test]
@@ -58,6 +59,8 @@ fn every_identity_field_changes_the_hash() {
     other_driver.driver = "radv Mesa 25.3.0".to_string();
     let mut other_os = base.clone();
     other_os.os = "windows".to_string();
+    let mut other_subgroup_size = base.clone();
+    other_subgroup_size.subgroup_size = 64;
 
     for changed in [
         other_backend,
@@ -66,6 +69,7 @@ fn every_identity_field_changes_the_hash() {
         other_device,
         other_driver,
         other_os,
+        other_subgroup_size,
     ] {
         let changed_hash = changed.identity_hash();
         assert_ne!(changed_hash, base_hash, "{changed:?}");

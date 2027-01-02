@@ -44,6 +44,7 @@ fn report_device() -> DeviceIdentity {
         device_id: 0x25a0,
         driver: "test driver 1.0".to_string(),
         os: "linux".to_string(),
+        subgroup_size: 32,
         compute_capability: Some(86),
     }
 }

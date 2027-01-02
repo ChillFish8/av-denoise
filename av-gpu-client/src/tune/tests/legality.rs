@@ -47,6 +47,7 @@ pub(crate) fn faked_profile(
         device_id,
         driver: "faked".to_string(),
         os: "linux".to_string(),
+        subgroup_size: 32,
         compute_capability,
     };
     let mut limits = small_device_limits();

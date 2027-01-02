@@ -1,6 +1,6 @@
 use crate::tune::DeviceIdentity;
 
-const EXPECTED_HASH: &str = "3cf27fbd04fd5466972f940cbb830d8e";
+const EXPECTED_HASH: &str = "94b53a1cf9ee31cfb7e65406a5309cd7";
 
 #[test]
 fn a_known_identity_keeps_its_hash() {
@@ -11,10 +11,29 @@ fn a_known_identity_keeps_its_hash() {
         device_id: 0x744c,
         driver: "radv Mesa 25.2.0".to_string(),
         os: "linux".to_string(),
+        subgroup_size: 32,
         compute_capability: None,
     };
 
     assert_eq!(identity.identity_hash(), EXPECTED_HASH);
+}
+
+#[test]
+fn subgroup_size_changes_the_identity_hash() {
+    let wave32 = DeviceIdentity {
+        backend: "vulkan".to_string(),
+        adapter: "AMD Radeon RX 7900 XTX (RADV NAVI31)".to_string(),
+        vendor_id: 0x1002,
+        device_id: 0x744c,
+        driver: "radv Mesa 25.2.0".to_string(),
+        os: "linux".to_string(),
+        subgroup_size: 32,
+        compute_capability: None,
+    };
+    let mut wave64 = wave32.clone();
+    wave64.subgroup_size = 64;
+
+    assert_ne!(wave32.identity_hash(), wave64.identity_hash());
 }
 
 #[cfg(feature = "metal")]

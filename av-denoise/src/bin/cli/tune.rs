@@ -436,6 +436,7 @@ mod tests {
             device_id: 0x7551,
             driver: "test".to_string(),
             os: "linux".to_string(),
+            subgroup_size: 32,
             compute_capability: None,
         };
         let mut result = TuneResult::default();
@@ -481,6 +482,7 @@ mod tests {
             device_id: 0,
             driver: "test".to_string(),
             os: "linux".to_string(),
+            subgroup_size: 32,
             compute_capability: None,
         };
         let record = CandidateRecord {
@@ -515,6 +517,7 @@ mod tests {
             device_id: 0,
             driver: "test".to_string(),
             os: "linux".to_string(),
+            subgroup_size: 32,
             compute_capability: None,
         };
         let record = CandidateRecord {
@@ -550,6 +553,7 @@ mod tests {
             device_id: 0,
             driver: "test".to_string(),
             os: "linux".to_string(),
+            subgroup_size: 32,
             compute_capability: None,
         };
 

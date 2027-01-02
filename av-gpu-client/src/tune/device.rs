@@ -48,6 +48,8 @@ pub struct DeviceIdentity {
     /// The driver name and version, as the backend reports them, or the macOS version on Metal.
     pub driver: String,
     pub os: String,
+    /// The default subgroup width reported by the device.
+    pub subgroup_size: u32,
     /// The CUDA compute capability as `major * 10 + minor`, when the backend reports one.
     ///
     /// The device id already names the chip, so the capability is left out of the hash.
@@ -75,6 +77,7 @@ impl DeviceIdentity {
             device_id: properties.device_id,
             driver,
             os: std::env::consts::OS.to_string(),
+            subgroup_size: properties.subgroup_size,
             compute_capability: None,
         }
     }
@@ -85,8 +88,14 @@ impl DeviceIdentity {
     /// Stable across runs and builds.
     pub fn identity_hash(&self) -> String {
         let rendered = format!(
-            "{}|{}|{:08x}|{:08x}|{}|{}",
-            self.backend, self.adapter, self.vendor_id, self.device_id, self.driver, self.os,
+            "{}|{}|{:08x}|{:08x}|{}|{}|{}",
+            self.backend,
+            self.adapter,
+            self.vendor_id,
+            self.device_id,
+            self.driver,
+            self.os,
+            self.subgroup_size,
         );
 
         fnv1a_128_hex(&rendered)

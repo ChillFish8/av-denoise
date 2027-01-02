@@ -450,6 +450,7 @@ fn is_tuned_on_rejects_legacy_complete_store_without_site_catalog() {
         device_id: 0x25A0,
         driver: "test driver 1.0".to_string(),
         os: "linux".to_string(),
+        subgroup_size: 32,
         compute_capability: None,
     };
     let geometry = Geometry {
