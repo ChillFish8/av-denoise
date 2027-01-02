@@ -12,6 +12,8 @@ mod limits;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod predict;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+mod prefetch;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod reference;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod runner;

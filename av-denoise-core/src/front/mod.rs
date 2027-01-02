@@ -472,6 +472,19 @@ impl FrameFront {
         taken as u32
     }
 
+    /// Marks the end of the current stream so tail scene fits can prefetch up to the final frame.
+    pub(crate) fn mark_stream_ended(&mut self) {
+        let count = self.stream_frames();
+        if count == 0 {
+            return;
+        }
+
+        let final_frame = u64::from(count - 1);
+        if let Some(scene) = self.scene.as_mut() {
+            scene.mark_stream_ended(final_frame);
+        }
+    }
+
     /// Turns the shifted-edge stream layout on or off.
     pub(crate) fn set_shifted_edges(&mut self, on: bool) {
         self.shifted_edges = on;

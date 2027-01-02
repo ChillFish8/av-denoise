@@ -444,6 +444,7 @@ impl Nl4d {
         if count == 0 {
             self.restart_stream();
         } else {
+            self.inner.front.mark_stream_ended();
             self.tail_remaining = count;
         }
 

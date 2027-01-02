@@ -74,8 +74,11 @@ impl SceneReading {
             .fitted
             .filter(|fitted| fitted.centre == centre && fitted.last == last);
         if let Some(fitted) = refit {
+            self.drain_ready_reads()?;
             let prefetch_newest = self.highest_recorded.unwrap_or(0).min(newest);
-            self.prefetch(centre + 1, prefetch_newest)?;
+            let stream_ended = self.stream_ended_at.is_some();
+            self.prefetch(centre + 1, prefetch_newest, stream_ended)?;
+
             return Ok(fitted.sigmas);
         }
 
@@ -125,8 +128,10 @@ impl SceneReading {
             curves,
             calm_weight,
         });
+        self.drain_ready_reads()?;
         let prefetch_newest = self.highest_recorded.unwrap_or(0).min(newest);
-        self.prefetch(centre + 1, prefetch_newest)?;
+        let stream_ended = self.stream_ended_at.is_some();
+        self.prefetch(centre + 1, prefetch_newest, stream_ended)?;
 
         Ok(sigmas)
     }
@@ -198,7 +203,16 @@ impl SceneReading {
         };
 
         let candidate = self.fitted.map_or(0, |fitted| fitted.centre + 1);
-        let needed_last = candidate + u64::from(NOISE_WINDOW_RADIUS);
+        let radius = u64::from(NOISE_WINDOW_RADIUS);
+        let (needed_last, stream_ended) = if let Some(final_frame) = self.stream_ended_at {
+            if candidate > final_frame {
+                return;
+            }
+
+            (final_frame.min(candidate + radius), true)
+        } else {
+            (candidate + radius, false)
+        };
         if needed_last > newest_recorded {
             return;
         }
@@ -214,7 +228,7 @@ impl SceneReading {
             return;
         }
 
-        let _ = self.prefetch(candidate, newest_recorded);
+        let _ = self.prefetch(candidate, newest_recorded, stream_ended);
     }
 
     /// Snapshots per-channel calibration strictly within `centre`'s scene window
@@ -305,15 +319,25 @@ impl SceneReading {
         }
     }
 
-    /// Starts fitting the window of `centre` on a worker thread, when every frame of its full
-    /// window up to `newest` is already queued.
+    /// Starts fitting the window of `centre` on a worker thread, when every frame of its window up
+    /// to `newest` is already recorded.
     ///
-    /// The fit then runs while the device works through the next push. A fit of the same window
-    /// already running is kept.
-    fn prefetch(&mut self, centre: u64, newest: u64) -> Result<(), anyhow::Error> {
+    /// When `stream_ended` is true, the window upper bound clamps at the stream's final frame so
+    /// tail centres prefetch cleanly without missing. A fit of the same window already running is
+    /// kept.
+    fn prefetch(&mut self, centre: u64, newest: u64, stream_ended: bool) -> Result<(), anyhow::Error> {
         let radius = u64::from(NOISE_WINDOW_RADIUS);
-        let last = centre + radius;
-        if last > newest {
+        let last = if stream_ended {
+            let final_frame = self.stream_ended_at.unwrap_or(newest);
+            if centre > final_frame {
+                return Ok(());
+            }
+
+            final_frame.min(centre + radius)
+        } else {
+            centre + radius
+        };
+        if last > newest || !self.has_window(centre, last) {
             return Ok(());
         }
 

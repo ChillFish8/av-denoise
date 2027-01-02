@@ -279,6 +279,8 @@ impl Nlmeans {
         self.tail_remaining = self.front.flush_target();
         if self.tail_remaining == 0 {
             self.restart_stream();
+        } else {
+            self.front.front.mark_stream_ended();
         }
 
         Ok(self.tail_remaining)

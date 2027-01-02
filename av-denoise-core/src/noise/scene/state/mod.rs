@@ -162,6 +162,8 @@ pub(crate) struct SceneReading {
     pending_reads: VecDeque<PendingFrameRead>,
     /// The highest frame index whose cell readings have been recorded on the host.
     highest_recorded: Option<u64>,
+    /// The final stream frame index once the caller has signalled end-of-stream.
+    stream_ended_at: Option<u64>,
     /// The persistent worker that runs prefetched fits.
     prefetch_worker: Option<PrefetchWorker>,
     /// The fit of the next centre, started on the prefetch worker.
@@ -253,6 +255,7 @@ impl SceneReading {
             trace: None,
             pending_reads: VecDeque::new(),
             highest_recorded: None,
+            stream_ended_at: None,
             prefetch_worker: None,
             prefetched: None,
             fit_scratch: [SceneFitScratch::new(), SceneFitScratch::new()],
@@ -328,6 +331,20 @@ impl SceneReading {
         self.fitted.map(|fitted| fitted.persist_sigmas)
     }
 
+    /// Marks `final_frame` as the last frame of the current stream so tail windows can prefetch.
+    pub(crate) fn mark_stream_ended(&mut self, final_frame: u64) {
+        self.stream_ended_at = Some(final_frame);
+        self.maybe_prefetch_steady_state();
+    }
+
+    /// Drains any completed async readbacks and starts a steady-state prefetch if ready.
+    pub(crate) fn poll_ready_and_prefetch(&mut self) -> Result<(), GpuError> {
+        self.drain_ready_reads()?;
+        self.maybe_prefetch_steady_state();
+
+        Ok(())
+    }
+
     /// Forgets every frame, so frame indices may name new pictures.
     pub(crate) fn reset(&mut self) {
         for plane in &mut self.planes {
@@ -341,6 +358,7 @@ impl SceneReading {
         self.join_prefetched();
         self.pending_reads.clear();
         self.highest_recorded = None;
+        self.stream_ended_at = None;
         self.fitted = None;
         self.cells = channel_histories(self.shape, self.history_frames);
         self.cuts = CutHistory::new(self.history_frames);
