@@ -468,6 +468,7 @@ fn score_one_seed_cpu(
 /// Layout of `half_plane[dy * 400 + col]`:
 /// - `col in 0..200` stores `dx = col` (`0..=199`).
 /// - `col in 200..399` stores `dx = -(399 - col)` (`-199..=-1`).
+#[cfg(test)]
 pub(crate) fn score_half_plane_autocov(
     seed: u16,
     half_plane: &[f64],
@@ -502,6 +503,53 @@ fn top_k_mean(vals: &mut [f64]) -> f64 {
     }
 }
 
+/// Assembles a [SeedScore] from reduced half-plane autocorrelation metrics and template guards.
+pub(crate) fn assemble_seed_score(
+    seed: u16,
+    tiling_score: f64,
+    axis_streak_score: f64,
+    block_grid_score: f64,
+    template_passed: bool,
+    clump_excess: f64,
+    marginal_banding_score: f64,
+) -> SeedScore {
+    let score = tiling_score
+        + 2.0 * axis_streak_score
+        + 1.5 * block_grid_score
+        + MARGINAL_BANDING_WEIGHT * marginal_banding_score
+        + 0.25 * clump_excess;
+    let passed = template_passed
+        && axis_streak_score <= MAX_AXIS_STREAK
+        && block_grid_score <= MAX_BLOCK_GRID
+        && marginal_banding_score <= MAX_MARGINAL_BANDING
+        && score.is_finite();
+
+    SeedScore {
+        seed,
+        tiling_score,
+        axis_streak_score,
+        block_grid_score,
+        marginal_banding_score,
+        clump_excess,
+        score,
+        passed,
+    }
+}
+
+/// Returns a failing infinite [SeedScore] when zero-lag or autocorrelation values are invalid.
+pub(crate) fn invalid_seed_score(seed: u16, clump_excess: f64, marginal_banding_score: f64) -> SeedScore {
+    SeedScore {
+        seed,
+        tiling_score: f64::INFINITY,
+        axis_streak_score: f64::INFINITY,
+        block_grid_score: f64::INFINITY,
+        marginal_banding_score,
+        clump_excess,
+        score: f64::INFINITY,
+        passed: false,
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "reuses caller-owned scratch vectors across seeds"
@@ -518,16 +566,7 @@ fn score_half_plane_autocov_with_scratch(
 ) -> SeedScore {
     debug_assert_eq!(half_plane.len(), HALF_ROWS * HALF_COLS);
     if !zero_lag.is_finite() || zero_lag <= 0.0 {
-        return SeedScore {
-            seed,
-            tiling_score: f64::INFINITY,
-            axis_streak_score: f64::INFINITY,
-            block_grid_score: f64::INFINITY,
-            marginal_banding_score,
-            clump_excess,
-            score: f64::INFINITY,
-            passed: false,
-        };
+        return invalid_seed_score(seed, clump_excess, marginal_banding_score);
     }
 
     let inv_zero = 1.0 / zero_lag;
@@ -602,27 +641,15 @@ fn score_half_plane_autocov_with_scratch(
         }
     }
 
-    let score = tiling_score
-        + 2.0 * axis_streak_score
-        + 1.5 * block_grid_score
-        + MARGINAL_BANDING_WEIGHT * marginal_banding_score
-        + 0.25 * clump_excess;
-    let passed = template_passed
-        && axis_streak_score <= MAX_AXIS_STREAK
-        && block_grid_score <= MAX_BLOCK_GRID
-        && marginal_banding_score <= MAX_MARGINAL_BANDING
-        && score.is_finite();
-
-    SeedScore {
+    assemble_seed_score(
         seed,
         tiling_score,
         axis_streak_score,
         block_grid_score,
-        marginal_banding_score,
+        template_passed,
         clump_excess,
-        score,
-        passed,
-    }
+        marginal_banding_score,
+    )
 }
 
 /// How strongly a frame of grain built from one seed repeats itself (tiling metric only).
