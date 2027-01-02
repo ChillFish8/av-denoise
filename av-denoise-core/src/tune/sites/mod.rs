@@ -22,7 +22,12 @@ pub use self::accumulate::AccumulateSite;
 pub use self::collab::{CollabInputs, CollabOutputs, CollabSite};
 pub use self::collab::{CollabShape, CollabValues};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::collab_search_verify::{SEARCH_TIE_MARGIN, SearchVerifyContext, verify_search_members};
+pub(crate) use self::collab_search_verify::{
+    SEARCH_TIE_MARGIN,
+    SearchVerifyContext,
+    search_tie_margin,
+    verify_search_members,
+};
 pub use self::collab_split::{COLLAB_FILTER, COLLAB_SEARCH, FilterCandidate, SearchVariant};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};

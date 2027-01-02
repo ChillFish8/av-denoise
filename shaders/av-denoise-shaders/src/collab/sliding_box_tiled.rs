@@ -10,13 +10,18 @@ use super::split_search::SearchPush;
 use super::{channel_scale, MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP};
 use crate::helpers::{
     ffma,
+    fma_f16x2,
     half2_from_bits,
     half2_to_bits,
     half2_to_f32x2,
     pack_f16x2,
     read_unchecked,
+    sub_f16x2,
+    sum_f16x2_to_f32,
+    unpack_f16x2,
     unroll,
     write_unchecked,
+    Half2,
 };
 use crate::noise::GRAIN_LAGS;
 
@@ -32,20 +37,6 @@ pub(super) const BOX_GRAIN_TILE_WORDS: usize = (GRAIN_LAGS * GRAIN_LAGS) as usiz
 /// Signed grain lag table side.
 const LAGS: i32 = GRAIN_LAGS as i32;
 
-/// Unpacked `f32` register cache of a 4x4 chroma reference sub-block.
-#[derive(Clone, Copy)]
-pub(super) struct ChromaRefCache {
-    u: [f32; 16],
-    v: [f32; 16],
-}
-
-/// Seven unpacked horizontal chroma candidate samples for one row of a 4-offset batch.
-#[derive(Clone, Copy)]
-pub(super) struct ChromaCandRow {
-    u: [f32; 7],
-    v: [f32; 7],
-}
-
 /// Precision-specific candidate-tile loading and 4-offset sub-block scoring.
 pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
     /// Element stored in the workgroup candidate tile (`u32` `f16x2` pairs for `F16LumaSearch`).
@@ -54,7 +45,7 @@ pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
     /// Per-thread register cache of the 4x4 reference sub-block.
     type RefCache: Copy;
 
-    /// Seven horizontal candidate samples for one row of a 4-offset horizontal batch.
+    /// Horizontal candidate samples for one row of a 4-offset horizontal batch.
     type CandRow: Copy;
 
     /// Cooperatively loads the `active_w x active_h` candidate tile from `(tile_x0, tile_y0)`
@@ -84,7 +75,7 @@ pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
         ref_ly: u32,
     ) -> Self::RefCache;
 
-    /// Loads seven consecutive horizontal candidate samples at `(cand_lx_base, cand_y)`.
+    /// Loads horizontal candidate samples at `(cand_lx_base, cand_y)` for a 4-offset batch.
     fn load_cand_row<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
         cand_tile: &[Self::TileElem; CAND_ELEMS],
         cand_lx_base: u32,
@@ -357,8 +348,8 @@ impl TiledBoxSearch<1> for F32Search {
 
 impl TiledBoxSearch<1> for F16LumaSearch {
     type TileElem = u32;
-    type RefCache = [f32; 16];
-    type CandRow = [f32; 7];
+    type RefCache = [f16; 16];
+    type CandRow = [Half2; 6];
 
     #[inline(always)]
     fn load_cand_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
@@ -469,17 +460,17 @@ impl TiledBoxSearch<1> for F16LumaSearch {
         cand_tile: &[u32; CAND_ELEMS],
         ref_lx: u32,
         ref_ly: u32,
-    ) -> [f32; 16] {
+    ) -> [f16; 16] {
         let stride_words = CAND_STRIDE >> 1;
         let word_base = ref_lx >> 1;
         let odd = (ref_lx & 1) != 0;
-        let mut cache = [0.0_f32; 16];
+        let mut cache = [0.0_f16; 16];
 
         unroll!(R in 0..4 => {
             let row_base = (ref_ly + R) * stride_words + word_base;
-            let (p0, p1) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, row_base)));
-            let (p2, p3) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, row_base + 1)));
-            let (p4, _) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, row_base + 2)));
+            let (p0, p1) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base)));
+            let (p2, p3) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 1)));
+            let (p4, _) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 2)));
             let base = (R * 4) as usize;
             cache[base] = if odd { p1 } else { p0 };
             cache[base + 1] = if odd { p2 } else { p1 };
@@ -495,31 +486,61 @@ impl TiledBoxSearch<1> for F16LumaSearch {
         cand_tile: &[u32; CAND_ELEMS],
         cand_lx_base: u32,
         cand_y: u32,
-    ) -> [f32; 7] {
+    ) -> [Half2; 6] {
         let stride_words = CAND_STRIDE >> 1;
         let word_base = cand_lx_base >> 1;
         let odd = (cand_lx_base & 1) != 0;
         let row_base = cand_y * stride_words + word_base;
 
-        let (p0, p1) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, row_base)));
-        let (p2, p3) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, row_base + 1)));
-        let (p4, p5) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, row_base + 2)));
-        let (p6, p7) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, row_base + 3)));
+        let (p0, p1) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base)));
+        let (p2, p3) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 1)));
+        let (p4, p5) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 2)));
+        let (p6, p7) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 3)));
 
         if odd {
-            [p1, p2, p3, p4, p5, p6, p7]
+            [
+                pack_f16x2(p1, p2),
+                pack_f16x2(p2, p3),
+                pack_f16x2(p3, p4),
+                pack_f16x2(p4, p5),
+                pack_f16x2(p5, p6),
+                pack_f16x2(p6, p7),
+            ]
         } else {
-            [p0, p1, p2, p3, p4, p5, p6]
+            [
+                pack_f16x2(p0, p1),
+                pack_f16x2(p1, p2),
+                pack_f16x2(p2, p3),
+                pack_f16x2(p3, p4),
+                pack_f16x2(p4, p5),
+                pack_f16x2(p5, p6),
+            ]
         }
     }
 
     #[inline(always)]
     fn accumulate_row<const REF_ROW: u32>(
-        ref_cache: &[f32; 16],
-        cand_row: &[f32; 7],
+        ref_cache: &[f16; 16],
+        cand_row: &[Half2; 6],
         acc: [f32; 4],
     ) -> [f32; 4] {
-        accumulate_luma_row::<REF_ROW>(ref_cache, cand_row, acc)
+        let mut row01 = Half2::ZERO;
+        let mut row23 = Half2::ZERO;
+
+        unroll!(COL in 0..4 => {
+            let ref_val = ref_cache[(REF_ROW * 4 + COL) as usize];
+            let ref_pair = pack_f16x2(ref_val, ref_val);
+
+            let diff01 = sub_f16x2(ref_pair, cand_row[COL as usize]);
+            row01 = fma_f16x2(diff01, diff01, row01);
+
+            let diff23 = sub_f16x2(ref_pair, cand_row[(COL + 2) as usize]);
+            row23 = fma_f16x2(diff23, diff23, row23);
+        });
+
+        let (sum0, sum1) = half2_to_f32x2(row01);
+        let (sum2, sum3) = half2_to_f32x2(row23);
+        [acc[0] + sum0, acc[1] + sum1, acc[2] + sum2, acc[3] + sum3]
     }
 
     #[inline(always)]
@@ -572,8 +593,8 @@ impl TiledBoxSearch<1> for F16LumaSearch {
 
 impl TiledBoxSearch<2> for F16ChromaSearch {
     type TileElem = u32;
-    type RefCache = ChromaRefCache;
-    type CandRow = ChromaCandRow;
+    type RefCache = [Half2; 16];
+    type CandRow = [Half2; 7];
 
     #[inline(always)]
     fn load_cand_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
@@ -609,24 +630,19 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
         cand_tile: &[u32; CAND_ELEMS],
         ref_lx: u32,
         ref_ly: u32,
-    ) -> ChromaRefCache {
-        let mut ref_u = [0.0_f32; 16];
-        let mut ref_v = [0.0_f32; 16];
+    ) -> [Half2; 16] {
+        let mut cache = [Half2::ZERO; 16];
 
         unroll!(R in 0..4 => {
             let row_base = (ref_ly + R) * CAND_STRIDE + ref_lx;
 
             unroll!(COL in 0..4 => {
                 let packed_word = read_unchecked(cand_tile, row_base + COL);
-                let ref_pair = half2_from_bits(packed_word);
-                let (val_u, val_v) = half2_to_f32x2(ref_pair);
-                let index = (R * 4 + COL) as usize;
-                ref_u[index] = val_u;
-                ref_v[index] = val_v;
+                cache[(R * 4 + COL) as usize] = half2_from_bits(packed_word);
             });
         });
 
-        ChromaRefCache { u: ref_u, v: ref_v }
+        cache
     }
 
     #[inline(always)]
@@ -634,43 +650,41 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
         cand_tile: &[u32; CAND_ELEMS],
         cand_lx_base: u32,
         cand_y: u32,
-    ) -> ChromaCandRow {
+    ) -> [Half2; 7] {
         let row_base = cand_y * CAND_STRIDE + cand_lx_base;
-        let mut cand_u = [0.0_f32; 7];
-        let mut cand_v = [0.0_f32; 7];
+        let mut cand_row = [Half2::ZERO; 7];
 
         unroll!(K in 0..7 => {
             let cand_word = read_unchecked(cand_tile, row_base + K);
-            let cand_pair = half2_from_bits(cand_word);
-            let (val_u, val_v) = half2_to_f32x2(cand_pair);
-            cand_u[K as usize] = val_u;
-            cand_v[K as usize] = val_v;
+            cand_row[K as usize] = half2_from_bits(cand_word);
         });
 
-        ChromaCandRow { u: cand_u, v: cand_v }
+        cand_row
     }
 
     #[inline(always)]
     fn accumulate_row<const REF_ROW: u32>(
-        ref_cache: &ChromaRefCache,
-        cand_row: &ChromaCandRow,
-        mut acc: [f32; 4],
+        ref_cache: &[Half2; 16],
+        cand_row: &[Half2; 7],
+        acc: [f32; 4],
     ) -> [f32; 4] {
+        let mut row_acc = [Half2::ZERO; 4];
+
         unroll!(COL in 0..4 => {
-            let ref_index = (REF_ROW * 4 + COL) as usize;
-            let ref_u = ref_cache.u[ref_index];
-            let ref_v = ref_cache.v[ref_index];
+            let ref_pair = ref_cache[(REF_ROW * 4 + COL) as usize];
 
             unroll!(B in 0..4 => {
-                let offset = (COL + B) as usize;
-                let diff_u = ref_u - cand_row.u[offset];
-                let diff_v = ref_v - cand_row.v[offset];
-                let next = ffma(diff_u, diff_u, acc[B as usize]);
-                acc[B as usize] = ffma(diff_v, diff_v, next);
+                let diff = sub_f16x2(ref_pair, cand_row[(COL + B) as usize]);
+                row_acc[B as usize] = fma_f16x2(diff, diff, row_acc[B as usize]);
             });
         });
 
-        acc
+        [
+            acc[0] + sum_f16x2_to_f32(row_acc[0]),
+            acc[1] + sum_f16x2_to_f32(row_acc[1]),
+            acc[2] + sum_f16x2_to_f32(row_acc[2]),
+            acc[3] + sum_f16x2_to_f32(row_acc[3]),
+        ]
     }
 
     #[inline(always)]

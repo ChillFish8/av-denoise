@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use half::f16;
 
-use super::search::SearchCase;
+use super::search::{SearchCase, assert_search_tie_bound};
 use crate::collab::CollabClientExt;
 use crate::collab::constants::{Centre, CollabVariant, MEMBER_WORDS, unpack_pos_host, unpack_t_host};
 use crate::collab::geometry::{ref_count, ref_pos, refs_along};
@@ -466,7 +466,7 @@ fn f16_sliding_box_wide_matches_f16_global_for_odd_and_even_radii_and_grain() {
                     });
                     let got = run_search_f16_rust_gpu(&gpu, &case, variant);
                     let label = format!("{name}_w{width}_r{spatial_radius}_grain={grain_matching}");
-                    assert_bits_eq(&label, &expected, &got);
+                    assert_search_tie_bound(&label, &case, true, &expected, &got);
                 }
             }
         }

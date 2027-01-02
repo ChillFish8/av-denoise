@@ -26,7 +26,7 @@ use crate::gpu::{GpuBuffer, GpuClient, WORD_BYTES};
 use crate::noise::{DerivedValues, GRAIN_AUTOCOV_WORDS, NOISE_CHANNELS};
 use crate::testing::test_gpu_client;
 use crate::tune::diff_plane;
-use crate::tune::sites::{SEARCH_TIE_MARGIN, SearchVariant, SearchVerifyContext, verify_search_members};
+use crate::tune::sites::{SearchVariant, SearchVerifyContext, search_tie_margin, verify_search_members};
 
 /// Motion block step used in search fixtures.
 pub(super) const BLK_STEP: u32 = 8;
@@ -543,6 +543,23 @@ fn assert_sliding_box_passes_tie_bound(gpu: &GpuClient, label: &str, case: &Sear
     let expected = run_search_mode(gpu, case, baseline, f16_search);
     let got = run_search_mode(gpu, case, sliding_box, f16_search);
 
+    assert_search_tie_bound(
+        &format!("{label} sliding_box f16={f16_search}"),
+        case,
+        f16_search,
+        &expected,
+        &got,
+    );
+}
+
+/// Verifies `got` against `expected` using `verify_search_members` at the active precision's tie margin.
+pub(super) fn assert_search_tie_bound(
+    label: &str,
+    case: &SearchCase,
+    f16_search: bool,
+    expected: &[u32],
+    got: &[u32],
+) {
     let context = SearchVerifyContext {
         ring: &case.ring,
         neighbour_slots: &case.neighbour_slots,
@@ -554,13 +571,10 @@ fn assert_sliding_box_passes_tie_bound(gpu: &GpuClient, label: &str, case: &Sear
         radius: case.radius,
         grid_frames: case.grid_frames,
         f16_search,
-        tie_margin: SEARCH_TIE_MARGIN,
+        tie_margin: search_tie_margin(f16_search),
     };
-    let verdict = verify_search_members(&expected, &got, &context);
-    assert!(
-        verdict.passed(),
-        "{label} sliding_box f16={f16_search}: {verdict:?}"
-    );
+    let verdict = verify_search_members(expected, got, &context);
+    assert!(verdict.passed(), "{label}: {verdict:?}");
 }
 
 #[test]
@@ -810,23 +824,12 @@ fn assert_sliding_box_wide_passes_tie_bound(
     let expected = run_search_mode(gpu, case, baseline, f16_search);
     let got = run_search_mode(gpu, case, sliding_box_wide, f16_search);
 
-    let context = SearchVerifyContext {
-        ring: &case.ring,
-        neighbour_slots: &case.neighbour_slots,
-        grain_autocov: case.grain_autocov.as_deref(),
-        centre_slot: case.centre_slot,
-        width: case.width,
-        height: case.height,
-        channels: case.channels,
-        radius: case.radius,
-        grid_frames: case.grid_frames,
+    assert_search_tie_bound(
+        &format!("{label} sliding_box_wide f16={f16_search}"),
+        case,
         f16_search,
-        tie_margin: SEARCH_TIE_MARGIN,
-    };
-    let verdict = verify_search_members(&expected, &got, &context);
-    assert!(
-        verdict.passed(),
-        "{label} sliding_box_wide f16={f16_search}: {verdict:?}"
+        &expected,
+        &got,
     );
 }
 
@@ -987,7 +990,11 @@ fn sliding_box_wide_batched_variants_match_baseline_across_radii() {
                     });
                     let got = run_search_mode(&gpu, &case, variant, f16_search);
                     let label = format!("{name}_c{channels}_r{spatial_radius}_f16={f16_search}");
-                    assert_bits_eq(&label, &expected, &got);
+                    if f16_search {
+                        assert_search_tie_bound(&label, &case, true, &expected, &got);
+                    } else {
+                        assert_bits_eq(&label, &expected, &got);
+                    }
                 }
             }
         }

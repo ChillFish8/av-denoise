@@ -400,6 +400,12 @@ pub(crate) fn pack_f16x2(lo: f16, hi: f16) -> Half2 {
     Half2 { lo, hi }
 }
 
+/// Unpacks a `Half2` pair into its two `f16` lanes without widening to `f32`.
+#[inline(always)]
+pub(crate) fn unpack_f16x2(value: Half2) -> (f16, f16) {
+    (value.lo, value.hi)
+}
+
 /// Subtracts two packed `f16` pairs lane by lane.
 #[cfg(target_arch = "spirv")]
 #[inline(always)]

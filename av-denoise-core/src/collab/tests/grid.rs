@@ -1,4 +1,4 @@
-use super::search::{SearchCase, run_search_mode};
+use super::search::{SearchCase, assert_search_tie_bound, run_search_mode};
 use crate::collab::constants::{
     Centre,
     CollabVariant,
@@ -105,7 +105,11 @@ fn sliding_box_wide_temporal_grid_matches_global_search_with_occlusions() {
                 let expected = run_search_mode(&gpu, &case, sliding_box, f16_search);
                 let got = run_search_mode(&gpu, &case, sliding_box_wide, f16_search);
                 let label = format!("c{channels}_f16={f16_search}_grid={grid_len}");
-                assert_bits_eq(&label, &expected, &got);
+                if f16_search {
+                    assert_search_tie_bound(&label, &case, true, &expected, &got);
+                } else {
+                    assert_bits_eq(&label, &expected, &got);
+                }
 
                 let mut filled = 0_usize;
                 let mut unfilled = 0_usize;

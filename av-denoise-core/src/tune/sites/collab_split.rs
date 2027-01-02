@@ -41,7 +41,7 @@ use super::collab::{
     scratch_collab_outputs,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::collab_search_verify::{SEARCH_TIE_MARGIN, SearchVerifyContext, verify_search_members};
+use super::collab_search_verify::{SearchVerifyContext, search_tie_margin, verify_search_members};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::CollabClientExt;
 use crate::collab::SEARCH_GROUPS;
@@ -690,7 +690,7 @@ impl VariantSite for CollabSearchSite {
             radius: self.shape.radius,
             grid_frames: self.shape.grid_frames,
             f16_search: self.shape.f16_search,
-            tie_margin: SEARCH_TIE_MARGIN,
+            tie_margin: search_tie_margin(self.shape.f16_search),
         };
         let verdict = verify_search_members(&baseline_members, &candidate_members, &context);
 
