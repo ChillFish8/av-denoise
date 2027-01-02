@@ -546,7 +546,7 @@ fn run_gpu_sampled_readings(
         .zip(&member_buffers)
         .map(|(member, plane)| StackMember {
             lag: member.lag,
-            plane,
+            plane: plane.whole(),
         })
         .collect();
 
@@ -555,7 +555,7 @@ fn run_gpu_sampled_readings(
             width: stack.width,
             height: stack.height,
         },
-        centre: &centre,
+        centre: centre.whole(),
         members: &members,
     };
     let cell_sampling = CellSampling {

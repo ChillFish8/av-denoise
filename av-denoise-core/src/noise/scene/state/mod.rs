@@ -71,9 +71,11 @@ pub(crate) struct SceneShape {
 
 /// One frame's plane buffer, kept for the stacks that read it.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Default)]
 struct PlaneSlot {
     frame: Option<u64>,
-    plane: GpuBuffer,
+    plane: Option<GpuBuffer>,
+    offset: u64,
 }
 
 /// One frame's per-channel cell readings and the stats of the pair ending at it.
@@ -193,19 +195,13 @@ impl SceneReading {
         );
 
         let channels = shape.channels as usize;
-        let pixels = u64::from(shape.width) * u64::from(shape.height);
-        let plane_bytes = (pixels * u64::from(shape.channels) * WORD_BYTES).max(WORD_BYTES);
         let readings_len = cell_readings_len(shape.width, shape.height) as u64;
         let readings_bytes = (readings_len * WORD_BYTES).max(WORD_BYTES);
         let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
 
         // The stacks at a stream's start reach `2 * reach` frames ahead of the centre.
         let plane_count = 2 * shape.reach + 2;
-        let mut planes = Vec::with_capacity(plane_count as usize);
-        for _ in 0..plane_count {
-            let plane = client.alloc(plane_bytes)?;
-            planes.push(PlaneSlot { frame: None, plane });
-        }
+        let planes = (0..plane_count).map(|_| PlaneSlot::default()).collect();
 
         let slot_count = shape.delay + 1;
         let mut slots = Vec::with_capacity(slot_count as usize);
@@ -375,7 +371,19 @@ impl SceneReading {
         self.stale_prefetch_discards = 0;
     }
 
-    /// Copies stream frame `frame`'s interleaved plane from `source` at element `offset`.
+    fn reading_slot(&self, frame: u64) -> usize {
+        (frame % self.slots.len() as u64) as usize
+    }
+
+    fn plane_bytes(&self) -> u64 {
+        let pixels = u64::from(self.shape.width) * u64::from(self.shape.height);
+        (pixels * u64::from(self.shape.channels) * WORD_BYTES).max(WORD_BYTES)
+    }
+
+    /// Retains frame `frame` of a cyclic look-ahead buffer starting at `offset` words.
+    ///
+    /// Copies the plane into slot storage when the source ring wraps too early or the binding
+    /// stride would be unaligned.
     pub(crate) fn store_plane(
         &mut self,
         client: &GpuClient,
@@ -383,29 +391,41 @@ impl SceneReading {
         offset: u32,
         frame: u64,
     ) -> Result<(), GpuError> {
-        let pixels = u64::from(self.shape.width) * u64::from(self.shape.height);
-        let plane_bytes = pixels * u64::from(self.shape.channels) * WORD_BYTES;
-        let src_byte_offset = u64::from(offset) * WORD_BYTES;
-        let index = (frame % self.planes.len() as u64) as usize;
-        let slot = &mut self.planes[index];
-        let source_range = source.range(src_byte_offset, plane_bytes);
-        let target_range = slot.plane.range(0, plane_bytes);
-        client.copy_range(source_range, target_range)?;
+        let bytes = self.plane_bytes();
+        let start = u64::from(offset) * WORD_BYTES;
+        let depth = self.planes.len() as u64;
+        let slot = &mut self.planes[(frame % depth) as usize];
+        let alignment = client.properties().storage_offset_alignment;
+        let frames = source.bytes() / bytes;
+
+        // Check the entire stride so an odd-sized ring never alternates between borrowed and
+        // allocated storage as a slot wraps.
+        if frames >= depth && bytes.is_multiple_of(alignment) && start == (frame % frames) * bytes {
+            slot.plane = Some(source.clone());
+            slot.offset = start;
+        } else {
+            if slot.plane.as_ref().is_none_or(|buffer| buffer.bytes() != bytes) {
+                slot.plane = Some(client.alloc(bytes)?);
+            }
+
+            let target = slot.plane.as_ref().expect("the slot has its own plane");
+            client.copy_range(source.range(start, bytes), target.whole())?;
+            slot.offset = 0;
+        }
 
         slot.frame = Some(frame);
 
         Ok(())
     }
 
-    fn plane(&self, frame: u64) -> Option<&GpuBuffer> {
+    pub(super) fn plane(&self, frame: u64) -> Option<BufferRange<'_>> {
         let index = (frame % self.planes.len() as u64) as usize;
         let slot = &self.planes[index];
+        if slot.frame != Some(frame) {
+            return None;
+        }
 
-        (slot.frame == Some(frame)).then_some(&slot.plane)
-    }
-
-    fn reading_slot(&self, frame: u64) -> usize {
-        (frame % self.slots.len() as u64) as usize
+        Some(slot.plane.as_ref()?.range(slot.offset, self.plane_bytes()))
     }
 
     /// Reads the cells of stream frame `frame` and queues an async readback of its summary.
@@ -449,8 +469,7 @@ impl SceneReading {
 
         let centre = self
             .plane(frame)
-            .with_context(|| format!("the plane of stream frame {frame} is not kept"))?
-            .clone();
+            .with_context(|| format!("the plane of stream frame {frame} is not kept"))?;
 
         let kept: Vec<i32> = held
             .iter()
@@ -461,18 +480,13 @@ impl SceneReading {
             })
             .collect();
         let lags = stack_lags(&kept);
-        let planes: Vec<GpuBuffer> = lags
-            .iter()
-            .map(|lag| {
-                let member = (frame as i64 + i64::from(*lag)) as u64;
-                let plane = self.plane(member).expect("a kept lag's plane is held");
-                plane.clone()
-            })
-            .collect();
         let members: Vec<StackMember<'_>> = lags
-            .iter()
-            .zip(&planes)
-            .map(|(lag, plane)| StackMember { lag: *lag, plane })
+            .into_iter()
+            .map(|lag| {
+                let member = (frame as i64 + i64::from(lag)) as u64;
+                let plane = self.plane(member).expect("a kept lag's plane is held");
+                StackMember { lag, plane }
+            })
             .collect();
 
         let index = self.reading_slot(frame);
@@ -483,7 +497,7 @@ impl SceneReading {
         };
         let stack = CellStack {
             frame: frame_geometry,
-            centre: &centre,
+            centre,
             members: &members,
         };
         let channels = self.shape.channels;

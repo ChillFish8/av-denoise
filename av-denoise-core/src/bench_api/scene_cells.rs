@@ -116,11 +116,14 @@ impl SceneCells {
             .lags
             .iter()
             .zip(&self.planes[1..])
-            .map(|(lag, plane)| StackMember { lag: *lag, plane })
+            .map(|(lag, plane)| StackMember {
+                lag: *lag,
+                plane: plane.whole(),
+            })
             .collect();
         let stack = CellStack {
             frame: self.frame,
-            centre: &self.planes[0],
+            centre: self.planes[0].whole(),
             members: &members,
         };
         let ring = PassRing {

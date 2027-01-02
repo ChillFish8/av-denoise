@@ -91,7 +91,7 @@ pub(crate) struct StackMember<'a> {
     /// The frame's lag from the centre.
     pub lag: i32,
     /// The frame's luma plane.
-    pub plane: &'a GpuBuffer,
+    pub plane: BufferRange<'a>,
 }
 
 /// The frames of one centre's cell stacks, each plane holding values between 0 and 1.
@@ -99,7 +99,7 @@ pub(crate) struct CellStack<'a> {
     /// The size of every frame of the stack.
     pub frame: FrameGeometry,
     /// The centre frame's luma plane.
-    pub centre: &'a GpuBuffer,
+    pub centre: BufferRange<'a>,
     /// At most four members, each at a lag the pass ring holds for the centre.
     pub members: &'a [StackMember<'a>],
 }
@@ -195,6 +195,24 @@ fn cell_push(
     push
 }
 
+/// Validates that `range` covers `plane_bytes` and returns a sub-range trimmed to `plane_bytes`.
+fn plane_view<'a>(
+    name: &'static str,
+    range: BufferRange<'a>,
+    plane_bytes: u64,
+) -> Result<BufferRange<'a>, GpuError> {
+    if range.bytes < plane_bytes {
+        return Err(GpuError::LaunchMismatch {
+            name,
+            what: "plane bytes",
+            expected: plane_bytes as usize,
+            got: range.bytes as usize,
+        });
+    }
+
+    Ok(range.buffer.range(range.offset, plane_bytes))
+}
+
 /// Reads every cell of `stack` into `out`, [cell_readings_len] values.
 ///
 /// Each member moves by the vectors and offsets of the ring's lag to it from `centre_slot`. A
@@ -239,13 +257,15 @@ pub(crate) fn run_scene_cells_sampled(
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
     let plane_bytes = plane_pixels * u64::from(sampling.channel_stride) * WORD_BYTES;
+    let kernel_name = SCENE_CELL_READINGS.name;
+    let centre = plane_view(kernel_name, stack.centre, plane_bytes)?;
     let dummy = client.dummy_buffer().whole();
     let member_planes: Vec<BufferRange> = (0..STACK_MEMBERS as usize)
         .map(|index| match members.get(index) {
-            Some(member) => member.plane.range(0, plane_bytes),
-            None => dummy,
+            Some(member) => plane_view(kernel_name, member.plane, plane_bytes),
+            None => Ok(dummy),
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
     let vector_bytes = layout.vector_bytes();
     let conf_bytes = layout.confidence_bytes();
@@ -253,7 +273,7 @@ pub(crate) fn run_scene_cells_sampled(
     let out_words = cell_readings_len(frame.width, frame.height) as u64;
     let out_bytes = out_words * WORD_BYTES;
     let bindings = [
-        stack.centre.range(0, plane_bytes),
+        centre,
         member_planes[0],
         member_planes[1],
         member_planes[2],
@@ -311,13 +331,15 @@ pub(crate) fn run_scene_cells_sampled_c2(
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
     let plane_bytes = plane_pixels * 2 * WORD_BYTES;
+    let kernel_name = SCENE_CELL_READINGS_C2.name;
+    let centre = plane_view(kernel_name, stack.centre, plane_bytes)?;
     let dummy = client.dummy_buffer().whole();
     let member_planes: Vec<BufferRange> = (0..STACK_MEMBERS as usize)
         .map(|index| match members.get(index) {
-            Some(member) => member.plane.range(0, plane_bytes),
-            None => dummy,
+            Some(member) => plane_view(kernel_name, member.plane, plane_bytes),
+            None => Ok(dummy),
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
     let vector_bytes = layout.vector_bytes();
     let conf_bytes = layout.confidence_bytes();
@@ -325,7 +347,7 @@ pub(crate) fn run_scene_cells_sampled_c2(
     let out_words = cell_readings_len(frame.width, frame.height) as u64;
     let out_bytes = out_words * WORD_BYTES;
     let bindings = [
-        stack.centre.range(0, plane_bytes),
+        centre,
         member_planes[0],
         member_planes[1],
         member_planes[2],
