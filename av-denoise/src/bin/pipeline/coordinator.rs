@@ -57,9 +57,10 @@ pub fn spawn_coordinator<W: std::io::Write + Send + 'static>(
     staged: crossbeam_channel::Receiver<u64>,
     visible: bool,
     permits: crossbeam_channel::Sender<()>,
+    recycle: Option<crossbeam_channel::Sender<Planes>>,
     output: W,
 ) -> thread::JoinHandle<Result<(), anyhow::Error>> {
-    thread::spawn(move || run_coordinator(info, outputs, staged, visible, permits, output))
+    thread::spawn(move || run_coordinator(info, outputs, staged, visible, permits, recycle, output))
 }
 
 /// Writes the y4m header, then every frame the workers send, in order.
@@ -69,6 +70,7 @@ pub fn run_coordinator<W: std::io::Write>(
     staged: crossbeam_channel::Receiver<u64>,
     visible: bool,
     permits: crossbeam_channel::Sender<()>,
+    recycle: Option<crossbeam_channel::Sender<Planes>>,
     output: W,
 ) -> Result<(), anyhow::Error> {
     let framerate = info.details.frame_rate;
@@ -100,7 +102,14 @@ pub fn run_coordinator<W: std::io::Write>(
         // steady tick draws the bar right away and keeps its elapsed time moving until then.
         progress_bar.enable_steady_tick(Duration::from_millis(250));
 
-        let emitted = emit_frames(&mut encoder, &outputs, &staged, &progress_bar, &permits);
+        let emitted = emit_frames(
+            &mut encoder,
+            &outputs,
+            &staged,
+            &progress_bar,
+            &permits,
+            recycle.as_ref(),
+        );
         progress::finish(&progress_bar);
 
         emitted
@@ -122,6 +131,7 @@ pub fn emit_frames<W: std::io::Write>(
     staged: &crossbeam_channel::Receiver<u64>,
     progress_bar: &ProgressBar,
     permits: &crossbeam_channel::Sender<()>,
+    recycle: Option<&crossbeam_channel::Sender<Planes>>,
 ) -> Result<(), anyhow::Error> {
     let mut pending: BTreeMap<u64, Planes> = BTreeMap::new();
     let mut next_emit: u64 = 0;
@@ -133,6 +143,10 @@ pub fn emit_frames<W: std::io::Write>(
             let frame = Y4mFrame::new([&planes.y, &planes.u, &planes.v], None);
             encoder.write_frame(&frame)?;
             next_emit += 1;
+
+            if let Some(recycle_tx) = recycle {
+                let _ = recycle_tx.try_send(planes);
+            }
 
             // Returning the permit lets the decoder run further ahead. The send never blocks
             // because permits held plus permits waiting always equal the channel's capacity.

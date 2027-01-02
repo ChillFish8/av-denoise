@@ -18,6 +18,31 @@ use super::stage::SceneJob;
 
 pub type WorkerJoin = thread::JoinHandle<Result<WorkerTiming, anyhow::Error>>;
 
+/// Maximum recycled [Planes] buffers retained locally per worker.
+const FREE_PLANES_CAP: usize = 8;
+
+/// Acquires a [Planes] buffer from the worker's local free list, the coordinator's recycle
+/// channel, or fresh allocation sized to `layout`.
+fn acquire_planes(
+    layout: FrameLayout,
+    free_planes: &mut Vec<Planes>,
+    recycle_rx: Option<&crossbeam_channel::Receiver<Planes>>,
+) -> Planes {
+    if let Some(planes) = free_planes.pop() {
+        return planes;
+    }
+
+    if let Some(planes) = recycle_rx.and_then(|rx| rx.try_recv().ok()) {
+        return planes;
+    }
+
+    Planes {
+        y: Vec::with_capacity(layout.luma_bytes()),
+        u: Vec::with_capacity(layout.chroma_bytes()),
+        v: Vec::with_capacity(layout.chroma_bytes()),
+    }
+}
+
 /// How workers share or split GPU devices across a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerPlacement {
@@ -69,6 +94,7 @@ pub fn spawn_workers(
     workers: usize,
     settings: WorkerSettings,
     grain: Option<&crossbeam_channel::Sender<SceneGrain>>,
+    recycle: Option<&crossbeam_channel::Receiver<Planes>>,
 ) -> (
     crossbeam_channel::Sender<SceneJob>,
     Vec<WorkerJoin>,
@@ -89,6 +115,7 @@ pub fn spawn_workers(
             jobs: job_rx,
             output: output_tx,
             grain: grain.cloned(),
+            recycle: recycle.cloned(),
         };
 
         let handle = thread::spawn(move || run_worker(worker_id, opts, layout, channels, settings, shared));
@@ -109,6 +136,8 @@ pub struct WorkerChannels {
     pub output: crossbeam_channel::Sender<OutputMsg>,
     /// Where each scene's grain goes, `None` when the run keeps no grain.
     pub grain: Option<crossbeam_channel::Sender<SceneGrain>>,
+    /// Recycled [Planes] buffers returned by the coordinator after writing output frames.
+    pub recycle: Option<crossbeam_channel::Receiver<Planes>>,
 }
 
 /// Denoises every scene this worker claims, sending each scene's grain as the scene finishes.
@@ -126,6 +155,7 @@ pub fn run_worker(
         jobs,
         output: output_tx,
         grain,
+        recycle,
     } = channels;
 
     let started = Instant::now();
@@ -133,6 +163,7 @@ pub fn run_worker(
     let mut idle = Duration::ZERO;
 
     let mut denoiser_slot: Option<PlanarDenoiser> = None;
+    let mut free_planes: Vec<Planes> = Vec::with_capacity(FREE_PLANES_CAP);
 
     loop {
         let waiting = Instant::now();
@@ -181,14 +212,24 @@ pub fn run_worker(
                 denoiser,
                 &mut pending,
                 frame.global_idx,
-                &frame.planes,
+                frame.planes,
+                layout,
+                &mut free_planes,
+                recycle.as_ref(),
                 &output_tx,
             )?;
         }
 
         // The denoiser is reused across scenes, so flushing here stops a temporal window
         // spanning two of them.
-        flush_worker(denoiser, &mut pending, &output_tx)?;
+        flush_worker(
+            denoiser,
+            &mut pending,
+            layout,
+            &mut free_planes,
+            recycle.as_ref(),
+            &output_tx,
+        )?;
 
         let drained = denoiser.drain_grain_chunks()?;
         let measured = !drained.luma.is_empty() || !drained.chroma.is_empty();
@@ -222,27 +263,42 @@ pub fn run_worker(
     Ok(timing)
 }
 
-/// Pushes one frame, emitting the oldest pending output and retrying when the queue is full.
+/// Pushes one frame, emitting the oldest pending output into a recycled [Planes] buffer and
+/// retrying when the queue is full.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "push_with_drain coordinates denoiser, pending indices, frame planes, recycling pools, and output channel"
+)]
 pub fn push_with_drain(
     denoiser: &mut PlanarDenoiser,
     pending: &mut VecDeque<u64>,
     global_idx: u64,
-    planes: &Planes,
+    planes: Planes,
+    layout: FrameLayout,
+    free_planes: &mut Vec<Planes>,
+    recycle_rx: Option<&crossbeam_channel::Receiver<Planes>>,
     output_tx: &crossbeam_channel::Sender<OutputMsg>,
 ) -> Result<(), anyhow::Error> {
     pending.push_back(global_idx);
 
-    let push_result = denoiser.push(planes);
+    let push_result = denoiser.push(&planes);
 
     if push_needs_retry(push_result)? {
-        if let Some(denoised) = denoiser.recv()? {
+        let mut dst = acquire_planes(layout, free_planes, recycle_rx);
+        if denoiser.recv_into(&mut dst)? {
             let oldest_idx = pending
                 .pop_front()
                 .expect("pending has at least one entry on QueueFull recv");
-            send_output(output_tx, oldest_idx, denoised)?;
+            send_output(output_tx, oldest_idx, dst)?;
+        } else if free_planes.len() < FREE_PLANES_CAP {
+            free_planes.push(dst);
         }
 
-        denoiser.push(planes)?;
+        denoiser.push(&planes)?;
+    }
+
+    if free_planes.len() < FREE_PLANES_CAP {
+        free_planes.push(planes);
     }
 
     Ok(())
@@ -258,33 +314,40 @@ pub fn send_output(
         .map_err(|_| anyhow::anyhow!("coordinator disconnected"))
 }
 
-/// Flushes the denoiser, emitting every remaining frame against its pending index.
+/// Flushes the denoiser into recycled [Planes] buffers, emitting every remaining frame against its
+/// pending index.
 pub fn flush_worker(
     denoiser: &mut PlanarDenoiser,
     pending: &mut VecDeque<u64>,
+    layout: FrameLayout,
+    free_planes: &mut Vec<Planes>,
+    recycle_rx: Option<&crossbeam_channel::Receiver<Planes>>,
     output_tx: &crossbeam_channel::Sender<OutputMsg>,
 ) -> Result<(), anyhow::Error> {
     let mut disconnected = false;
 
-    denoiser.flush(|denoised| {
-        if disconnected {
-            return;
-        }
-
-        if let Some(global_idx) = pending.pop_front() {
-            let message = OutputMsg {
-                global_idx,
-                planes: denoised,
-            };
-            let did_send = output_tx.send(message).is_ok();
-
-            if !did_send {
-                disconnected = true;
+    denoiser.flush_into(
+        || acquire_planes(layout, free_planes, recycle_rx),
+        |denoised| {
+            if disconnected {
+                return;
             }
-        } else {
-            tracing::warn!("worker emitted flushed frame with no pending global index");
-        }
-    })?;
+
+            if let Some(global_idx) = pending.pop_front() {
+                let message = OutputMsg {
+                    global_idx,
+                    planes: denoised,
+                };
+                let did_send = output_tx.send(message).is_ok();
+
+                if !did_send {
+                    disconnected = true;
+                }
+            } else {
+                tracing::warn!("worker emitted flushed frame with no pending global index");
+            }
+        },
+    )?;
 
     if disconnected {
         anyhow::bail!("coordinator disconnected while flushing worker output");

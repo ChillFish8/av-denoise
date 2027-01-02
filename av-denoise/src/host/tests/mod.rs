@@ -1,5 +1,7 @@
 #[cfg(feature = "vulkan")]
 mod denoiser;
+#[cfg(feature = "vulkan")]
+mod flush;
 mod options;
 #[cfg(feature = "vulkan")]
 mod pending;

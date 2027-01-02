@@ -64,7 +64,7 @@ fn emit_frames_errors_when_a_frame_index_is_lost() {
 
     let progress = ProgressBar::hidden();
 
-    let err = emit_frames(&mut encoder, &outputs, &staged, &progress, &give)
+    let err = emit_frames(&mut encoder, &outputs, &staged, &progress, &give, None)
         .expect_err("expected a lost-frame error");
     let message = err.to_string();
 
@@ -88,7 +88,8 @@ fn emit_frames_finishes_when_every_staged_frame_is_written() {
 
     let progress = ProgressBar::hidden();
 
-    emit_frames(&mut encoder, &outputs, &staged, &progress, &give).expect("three of three frames written");
+    emit_frames(&mut encoder, &outputs, &staged, &progress, &give, None)
+        .expect("three of three frames written");
 
     assert_eq!(take.len(), 4, "every permit came back");
 }
@@ -104,7 +105,7 @@ fn emit_frames_leaves_the_error_to_a_dispatcher_that_sent_no_count() {
 
     let progress = ProgressBar::hidden();
 
-    emit_frames(&mut encoder, &outputs, &staged, &progress, &give)
+    emit_frames(&mut encoder, &outputs, &staged, &progress, &give, None)
         .expect("the dispatcher reports its own failure");
 }
 
@@ -117,7 +118,7 @@ fn written_header(info: SourceInfo) -> String {
     let (give, _take) = frame_permit_channel(2);
     let buffer = super::SharedBuffer::default();
 
-    run_coordinator(info, output_rx, staged, false, give, buffer.clone()).expect("zero frames written");
+    run_coordinator(info, output_rx, staged, false, give, None, buffer.clone()).expect("zero frames written");
 
     let written = buffer.0.lock().expect("buffer lock").clone();
 
@@ -206,7 +207,8 @@ fn run_coordinator_flushes_header_immediately_and_propagates_final_flush_error()
         notified: Some(written_tx),
     };
 
-    let handle = std::thread::spawn(move || run_coordinator(info, output_rx, staged_rx, false, give, writer));
+    let handle =
+        std::thread::spawn(move || run_coordinator(info, output_rx, staged_rx, false, give, None, writer));
 
     written_rx
         .recv_timeout(std::time::Duration::from_secs(5))
@@ -269,6 +271,7 @@ fn run_coordinator_flushes_header_immediately_and_propagates_final_flush_error()
         staged,
         false,
         give,
+        None,
         FailAfterHeaderWriter { writes_seen: 0 },
     )
     .expect_err("final flush BrokenPipe must propagate");

@@ -434,17 +434,37 @@ impl HostDenoiser {
     ///
     /// The denoiser is ready for a fresh stream afterwards.
     pub fn flush(&mut self, sink: impl FnMut(Vec<Vec<u8>>)) -> Result<(), DenoiserError> {
+        let plane_count = self.device_plane_bytes.len();
+        self.flush_into(|| vec![Vec::new(); plane_count], sink)
+    }
+
+    /// Drains the frames in flight and the temporal tail into caller-supplied buffers from
+    /// `next_buf`, handing each filled frame to `sink`.
+    ///
+    /// The denoiser is ready for a fresh stream afterwards.
+    pub fn flush_into(
+        &mut self,
+        next_buf: impl FnMut() -> Vec<Vec<u8>>,
+        sink: impl FnMut(Vec<Vec<u8>>),
+    ) -> Result<(), DenoiserError> {
         if self.poisoned {
             return Err(DenoiserError::Poisoned);
         }
 
-        let result = self.clocked(|denoiser| denoiser.flush_inner(sink));
+        let result = self.clocked(|denoiser| denoiser.flush_inner_into(next_buf, sink));
         self.poison_on_error(result)
     }
 
-    fn flush_inner(&mut self, mut sink: impl FnMut(Vec<Vec<u8>>)) -> Result<(), DenoiserError> {
-        while let Some(planes) = self.recv_inner()? {
-            self.hand_to_sink(&mut sink, planes);
+    fn flush_inner_into(
+        &mut self,
+        mut next_buf: impl FnMut() -> Vec<Vec<u8>>,
+        mut sink: impl FnMut(Vec<Vec<u8>>),
+    ) -> Result<(), DenoiserError> {
+        while !self.pending.is_empty() {
+            let mut dst = next_buf();
+            if self.recv_into_inner(&mut dst)? {
+                self.hand_to_sink(&mut sink, dst);
+            }
         }
 
         let tail = self.engine.finish()?;
@@ -460,13 +480,19 @@ impl HostDenoiser {
                 emitted += 1;
             }
 
-            if let Some(planes) = self.recv_inner()? {
-                self.hand_to_sink(&mut sink, planes);
+            if !self.pending.is_empty() {
+                let mut dst = next_buf();
+                if self.recv_into_inner(&mut dst)? {
+                    self.hand_to_sink(&mut sink, dst);
+                }
             }
         }
 
-        while let Some(planes) = self.recv_inner()? {
-            self.hand_to_sink(&mut sink, planes);
+        while !self.pending.is_empty() {
+            let mut dst = next_buf();
+            if self.recv_into_inner(&mut dst)? {
+                self.hand_to_sink(&mut sink, dst);
+            }
         }
 
         self.next_output = 0;

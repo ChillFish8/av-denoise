@@ -627,6 +627,26 @@ impl PlanarDenoiser {
         Ok(received.map(Planes::from_buffers))
     }
 
+    /// Blocks until the oldest frame in flight lands and copies it into `dst`, reusing its plane
+    /// vector capacities.
+    ///
+    /// Returns `Ok(false)` when nothing is in flight.
+    pub fn recv_into(&mut self, dst: &mut Planes) -> Result<bool, anyhow::Error> {
+        let host = self.live_host()?;
+        let mut bufs = [
+            std::mem::take(&mut dst.y),
+            std::mem::take(&mut dst.u),
+            std::mem::take(&mut dst.v),
+        ];
+        let result = host.recv_into(&mut bufs);
+        let [y_plane, u_plane, v_plane] = bufs;
+        dst.y = y_plane;
+        dst.u = u_plane;
+        dst.v = v_plane;
+
+        Ok(result?)
+    }
+
     /// Reads back each plane group's grain chunks measured since the last call, in frame order.
     ///
     /// Measured chunks stay on the GPU until drained, so callers drain after each flush.
@@ -668,6 +688,28 @@ impl PlanarDenoiser {
             let planes = Planes::from_buffers(buffers);
             sink(planes);
         })?;
+
+        Ok(())
+    }
+
+    /// Drains the frames in flight and the temporal tail into caller-supplied [Planes] buffers
+    /// from `next_buf`, handing each filled frame to `sink`.
+    pub fn flush_into(
+        &mut self,
+        mut next_buf: impl FnMut() -> Planes,
+        mut sink: impl FnMut(Planes),
+    ) -> Result<(), anyhow::Error> {
+        let host = self.live_host()?;
+        host.flush_into(
+            || {
+                let planes = next_buf();
+                vec![planes.y, planes.u, planes.v]
+            },
+            |buffers| {
+                let planes = Planes::from_buffers(buffers);
+                sink(planes);
+            },
+        )?;
 
         Ok(())
     }

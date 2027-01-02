@@ -228,11 +228,18 @@ where
     let prefix = tune::tune_before_workers(planes, &info, &frames, permits, progress.tuning);
 
     let (staged_tx, staged_rx) = crossbeam_channel::bounded::<u64>(1);
+    let (recycle_tx, recycle_rx) = crossbeam_channel::bounded::<av_denoise::Planes>(8 * workers);
     let worker_planes = tune::worker_options(planes);
     let worker_settings = WorkerSettings::for_run(workers, timing_report, shared_device);
     let grain_tx = sink.as_ref().map(|sink| &sink.sender);
-    let (job_tx, worker_handles, output_rx) =
-        spawn_workers(&worker_planes, layout, workers, worker_settings, grain_tx);
+    let (job_tx, worker_handles, output_rx) = spawn_workers(
+        &worker_planes,
+        layout,
+        workers,
+        worker_settings,
+        grain_tx,
+        Some(&recycle_rx),
+    );
     let coordinator_info = info.clone();
     let coordinator = spawn_coordinator(
         coordinator_info,
@@ -240,6 +247,7 @@ where
         staged_rx,
         progress.denoising,
         give,
+        Some(recycle_tx),
         output,
     );
 
