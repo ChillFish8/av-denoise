@@ -6,7 +6,17 @@ use super::plane_ops::plane_ssd_reduce8;
 use super::pooled::pooled_threshold_uniform;
 use super::transforms::{haar_reg_fwd_level, haar_reg_inv_level, safe_reciprocal};
 use super::{PATCH_AREA, PATCH_SIZE, RECIPROCAL_FLOOR};
-use crate::helpers::{clamp_fast, fexp2, ffma, fmax, fsqrt, read_unchecked, unroll, write_unchecked};
+use crate::helpers::{
+    clamp_fast,
+    fexp2,
+    ffma,
+    fmax,
+    fsqrt,
+    plane_shuffle_u32,
+    read_unchecked,
+    unroll,
+    write_unchecked,
+};
 use crate::noise::window::{DERIVED_FLAT_CUT, DERIVED_LOG2_SPECTRUM, DERIVED_SPECTRUM};
 use crate::noise::{CELL_SIZE, DERIVED_SIGMA, DERIVED_SIGMA_SCALE, DERIVED_WEIGHT_SCALE};
 use crate::shared::dct8::{dct8_reg_fwd, dct8_reg_inv};
@@ -290,14 +300,21 @@ pub fn stack_haar_inv(stack: &mut [f32; 64], k_use: u32) {
     }
 }
 
-/// Filters the group in `member_pos` and scatters every member back into its own frame.
+/// Filters the group whose per-lane member positions sit in `own_member` and scatters every member
+/// back into its own frame.
 ///
 /// `info.live` gates every write.
 #[inline(always)]
-pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_TRANSPOSE: bool>(
+pub fn filter_group<
+    const CHANNELS: u32,
+    const TRANSPOSE: usize,
+    const USE_LDS_TRANSPOSE: bool,
+    const PRELOADED_CURRENT: bool,
+>(
     buffers: &mut FilterBuffers<'_>,
     transpose_buf: &mut [f32; TRANSPOSE],
-    member_pos: &[u32; 8],
+    own_member: u32,
+    base: u32,
     current: &[f32; 16],
     info: FilterGroupInfo,
     config: FilterConfig,
@@ -376,17 +393,34 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
         let mut stack = [0.0_f32; 64];
 
         unroll!(M in 0..8 => {
+            let position = if M != 0 {
+                plane_shuffle_u32(own_member, base + M)
+            } else {
+                0_u32
+            };
+
             if M == 0 {
-                unroll!(R in 0..8 => {
-                    let sample = if channel == 0 {
-                        current[(R * CHANNELS) as usize]
-                    } else {
-                        current[(R * CHANNELS + 1) as usize]
-                    };
-                    stack[R as usize] = sample;
-                });
+                if PRELOADED_CURRENT {
+                    unroll!(R in 0..8 => {
+                        let sample = if channel == 0 {
+                            current[(R * CHANNELS) as usize]
+                        } else {
+                            current[(R * CHANNELS + 1) as usize]
+                        };
+                        stack[R as usize] = sample;
+                    });
+                } else {
+                    unroll!(R in 0..8 => {
+                        let line_index = (config.centre_slot * config.height + info.ref_y + R)
+                            * config.width
+                            + info.ref_x
+                            + info.sub;
+                        let value_index = line_index * CHANNELS + channel;
+                        let sample = read_unchecked(buffers.ring, value_index);
+                        stack[R as usize] = sample;
+                    });
+                }
             } else if M < info.k_use {
-                let position = member_pos[M as usize];
                 let member_x = position & 0x1FFF;
                 let member_y = (position >> 13) & 0x1FFF;
                 let src_slot = member_frame_slot(position, buffers.neighbour_slots, config.centre_slot);
@@ -494,16 +528,10 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
             }
         });
 
-        let mut window = [0.0_f32; 8];
-        unroll!(R in 0..8 => {
-            let tap_row = read_unchecked(buffers.kaiser, R);
-            window[R as usize] = tap_row * tap_col;
-        });
-
         unroll!(M in 0..8 => {
+            let position = plane_shuffle_u32(own_member, base + M);
             let scatters_member = info.live & (M < info.k_use);
             if scatters_member {
-                let position = member_pos[M as usize];
                 let member_x = position & 0x1FFF;
                 let member_y = (position >> 13) & 0x1FFF;
                 let dst_slot = member_frame_slot(position, buffers.neighbour_slots, config.centre_slot);
@@ -514,12 +542,13 @@ pub fn filter_group<const CHANNELS: u32, const TRANSPOSE: usize, const USE_LDS_T
                 };
 
                 unroll!(R in 0..8 => {
+                    let tap = read_unchecked(buffers.kaiser, R) * tap_col;
                     let value = stack[(M * PATCH_SIZE + R) as usize];
                     let write_weight = first_channel & (R == 0);
                     scatter_patch_windowed(
                         buffers.accum,
                         buffers.wsum,
-                        window[R as usize],
+                        tap,
                         value,
                         scaled_weight,
                         target,

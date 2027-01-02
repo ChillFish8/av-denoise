@@ -11,7 +11,7 @@ use super::filter::{
 };
 use super::plane_ops::group_base;
 use super::{GROUP_LANES, GROUP_SIZE_MASK, GROUP_USES_GRID, MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP};
-use crate::helpers::{plane_shuffle_u32, read_unchecked, unroll};
+use crate::helpers::{plane_shuffle_u32, read_unchecked};
 use crate::shared::transpose::TRANSPOSE_STRIDE9_PINGPONG;
 use crate::sized::sized_entries;
 
@@ -89,10 +89,6 @@ fn collab_filter_body<
     let first_word = ref_idx * MEMBER_WORDS;
 
     let own_member = read_unchecked(members, first_word + sub);
-    let mut member_pos = [0_u32; 8];
-    unroll!(M in 0..8 => {
-        member_pos[M as usize] = plane_shuffle_u32(own_member, base + M);
-    });
 
     let own_group_word = if sub == 0 {
         read_unchecked(members, first_word + MAX_K)
@@ -104,9 +100,13 @@ fn collab_filter_body<
     let k_use = if live { stored_k_use.min(MAX_K) } else { 1 };
     let use_grid = (group_word & GROUP_USES_GRID) != 0;
 
-    let current =
-        load_reference_column::<CHANNELS>(ring, ref_x, ref_y, params.centre_slot, sub, width, height);
-    let column_first = column_sum_of::<0, CHANNELS>(&current);
+    let mut current = [0.0_f32; 16];
+    let mut column_first = 0.0_f32;
+    if CHANNELS == 1 {
+        current =
+            load_reference_column::<CHANNELS>(ring, ref_x, ref_y, params.centre_slot, sub, width, height);
+        column_first = column_sum_of::<0, CHANNELS>(&current);
+    }
 
     let mut buffers = FilterBuffers {
         ring,
@@ -142,14 +142,27 @@ fn collab_filter_body<
         write_group_weight: write_group_weight != 0,
     };
 
-    filter_group::<CHANNELS, TRANSPOSE, USE_LDS_TRANSPOSE>(
-        &mut buffers,
-        transpose_buf,
-        &member_pos,
-        &current,
-        info,
-        config,
-    );
+    if CHANNELS == 1 {
+        filter_group::<CHANNELS, TRANSPOSE, USE_LDS_TRANSPOSE, true>(
+            &mut buffers,
+            transpose_buf,
+            own_member,
+            base,
+            &current,
+            info,
+            config,
+        );
+    } else {
+        filter_group::<CHANNELS, TRANSPOSE, USE_LDS_TRANSPOSE, false>(
+            &mut buffers,
+            transpose_buf,
+            own_member,
+            base,
+            &current,
+            info,
+            config,
+        );
+    }
 }
 
 #[inline(always)]

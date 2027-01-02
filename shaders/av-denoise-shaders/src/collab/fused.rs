@@ -21,7 +21,7 @@ use super::{
     PATCH_SIZE,
     STEP,
 };
-use crate::helpers::sync_cube;
+use crate::helpers::{sync_cube, unroll};
 use crate::sized::sized_entries;
 
 /// Push constants for every `collab_fused` entry point.
@@ -235,11 +235,19 @@ fn collab_fused_body<
         write_group_weight: write_group_weight != 0,
     };
 
+    let mut own_member = 0_u32;
+    unroll!(M in 0..8 => {
+        if sub == M {
+            own_member = member_pos[M as usize];
+        }
+    });
+
     let mut unused_transpose = [0.0_f32; 1];
-    filter_group::<CHANNELS, 1, false>(
+    filter_group::<CHANNELS, 1, false, true>(
         &mut buffers,
         &mut unused_transpose,
-        &member_pos,
+        own_member,
+        base,
         &current,
         info,
         config,
