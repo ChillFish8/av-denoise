@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::PATCH_SIZE;
 use super::constants::{FilterTranspose, MEMBER_WORDS};
-use super::geometry::{fused_cubes_x, ref_count, refs_along};
+use super::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
 use crate::gpu::shader_index::{
     COLLAB_FILTER_G4_C1,
     COLLAB_FILTER_G4_C2,
@@ -139,6 +139,18 @@ pub(crate) fn filter_spec(kernel: &KernelEntry, shape: &crate::tune::sites::Coll
     kernel.spec_ids.iter().map(|&id| all_spec[id as usize]).collect()
 }
 
+/// Uploads a zeroed cell map covering `width` by `height` for `channels` when no noise map is bound.
+pub(super) fn empty_noise_map(
+    client: &GpuClient,
+    width: u32,
+    height: u32,
+    channels: u32,
+) -> Result<GpuBuffer, GpuError> {
+    let len = cell_map_len(width, height) * channels as usize;
+    let zeros = vec![0.0_f32; len];
+    client.upload_read_only(&zeros)
+}
+
 /// Queues one split collaborative filter pass over `launch` with `groups` 8-lane groups per
 /// workgroup using subgroup-shuffle transposes.
 #[cfg(any(test, feature = "bench-api"))]
@@ -213,10 +225,13 @@ pub(crate) fn run_collab_filter_with(
         weight_range,
     )?;
 
-    let dummy = client.dummy_buffer();
+    let fallback_noise_map;
     let noise_map_range = match launch.noise_map {
         Some(buffer) => buffer.whole(),
-        None => dummy.whole(),
+        None => {
+            fallback_noise_map = empty_noise_map(client, launch.width, launch.height, launch.channels)?;
+            fallback_noise_map.whole()
+        },
     };
 
     let spec = [

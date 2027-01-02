@@ -3,6 +3,7 @@ use bytemuck::{Pod, Zeroable};
 use super::PATCH_SIZE;
 use super::constants::{Centre, CollabVariant, Walk};
 use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_kernel_entry};
+use super::filter::empty_noise_map;
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS, check_bytes};
@@ -330,9 +331,13 @@ pub(crate) fn run_collab_fused(
     };
 
     let dummy = client.dummy_buffer();
+    let fallback_noise_map;
     let noise_map_range = match launch.noise_map {
         Some(buffer) => buffer.whole(),
-        None => dummy.whole(),
+        None => {
+            fallback_noise_map = empty_noise_map(client, launch.width, launch.height, launch.channels)?;
+            fallback_noise_map.whole()
+        },
     };
 
     let grain_range = match launch.grain_autocov {
