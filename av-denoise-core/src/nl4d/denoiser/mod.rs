@@ -329,7 +329,7 @@ impl Nl4dDenoiser {
                 step: motion_ctx.step,
                 ring_frames,
             };
-            let export = GrainExport::new(client, geometry, planes)?;
+            let export = GrainExport::new(client, geometry, planes, params.grain_persistence)?;
             Some(export)
         } else {
             None

@@ -20,6 +20,7 @@ use super::{
     PlaneLayout,
     REDUCE_THREADS,
     SPATIAL_SUM_STD_MULT,
+    bucket_for,
     in_band,
 };
 use crate::helpers::{
@@ -288,28 +289,6 @@ impl MeasureShape {
 
         read_unchecked(out_t, index)
     }
-}
-
-/// The highest bucket whose lower edge is at or below `grain_std`.
-#[inline(always)]
-fn bucket_for(grain_std: f32, edges: &[f32]) -> u32 {
-    let mut bucket = 0;
-    let mut index = 1;
-
-    loop {
-        let edge = read_unchecked(edges, index);
-        if grain_std >= edge {
-            bucket = index;
-        }
-
-        index += 1;
-
-        if index >= STD_BUCKETS {
-            break;
-        }
-    }
-
-    bucket
 }
 
 /// The sample standard deviation of [CELL_THREADS] values from their sum and sum of squares.

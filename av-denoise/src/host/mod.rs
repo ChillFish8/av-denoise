@@ -286,7 +286,7 @@ impl HostDenoiser {
         self.poison_on_error(result)
     }
 
-    fn push_inner(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
+    fn ensure_input_slot(&mut self) -> Result<usize, DenoiserError> {
         let input_slot = self.next_input;
         self.next_input = (input_slot + 1) % INPUT_SETS;
 
@@ -301,6 +301,12 @@ impl HostDenoiser {
             }
             self.inputs.push(set);
         }
+
+        Ok(input_slot)
+    }
+
+    fn push_inner(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
+        let input_slot = self.ensure_input_slot()?;
 
         let mut source = ReusableWireFrame {
             io: self.io.as_ref(),
@@ -330,6 +336,43 @@ impl HostDenoiser {
                 self.pending.push_back(pending);
             }
         }
+
+        Ok(())
+    }
+
+    /// Uploads one frame and advances ready frames without writing or downloading denoised output.
+    ///
+    /// Rejects calls while unread normal-mode outputs are still in flight (`QueueFull`).
+    pub fn push_discard(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        if !self.pending.is_empty() {
+            return Err(DenoiserError::QueueFull);
+        }
+
+        self.check_planes(planes)?;
+
+        let result = self.clocked(|denoiser| denoiser.push_discard_inner(planes));
+        self.poison_on_error(result)
+    }
+
+    fn push_discard_inner(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
+        let input_slot = self.ensure_input_slot()?;
+
+        let mut source = ReusableWireFrame {
+            io: self.io.as_ref(),
+            planes,
+            device_plane_bytes: &self.device_plane_bytes,
+            targets: &self.inputs[input_slot],
+        };
+        let ready = self.engine.push_from(&mut source)?;
+        for _ in 0..ready {
+            self.engine.emit_discard()?;
+        }
+
+        self.client.flush().map_err(av_denoise_core::Error::from)?;
 
         Ok(())
     }
@@ -428,6 +471,33 @@ impl HostDenoiser {
         self.frames_emitted += 1;
 
         Ok(true)
+    }
+
+    /// Ends the stream and advances all tail frames without writing or downloading output planes.
+    ///
+    /// Drains any pre-existing normal-mode outputs first. The denoiser is ready for a fresh stream
+    /// afterwards without stalling on GPU completion.
+    pub fn flush_discard(&mut self) -> Result<(), DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        let result = self.clocked(Self::flush_discard_inner);
+        self.poison_on_error(result)
+    }
+
+    fn flush_discard_inner(&mut self) -> Result<(), DenoiserError> {
+        while self.recv_inner()?.is_some() {}
+
+        let tail = self.engine.finish()?;
+        for _ in 0..tail {
+            self.engine.emit_discard()?;
+        }
+
+        self.next_output = 0;
+        self.client.flush().map_err(av_denoise_core::Error::from)?;
+
+        Ok(())
     }
 
     /// Drains the frames in flight and the temporal tail, handing each frame to `sink`.

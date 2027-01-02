@@ -422,6 +422,7 @@ impl Nl4dArgs {
             frame_spectrum: defaults.frame_spectrum && !self.no_frame_spectrum,
             pooled_threshold: defaults.pooled_threshold && !self.no_pooled_threshold,
             grain_data: exports_avds,
+            grain_persistence: defaults.grain_persistence,
             wiener,
             stabilize,
             stabilize_smoothing,

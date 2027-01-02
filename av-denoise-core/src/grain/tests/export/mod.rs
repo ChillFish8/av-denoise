@@ -532,3 +532,70 @@ fn drain_indexed_tracks_first_stream_frame_across_chunks_and_discard() {
         "discard_grain_chunks must drop all pending GPU grain chunks"
     );
 }
+
+#[test]
+fn grain_persistence_false_skips_persistence_buffers_and_matches_tables_bit_identically() {
+    let frames = grain_frames(SIGMA, 12);
+
+    let persist_on = params(true);
+    let persist_off = Nl4dParams {
+        grain_persistence: false,
+        ..params(true)
+    };
+
+    let names_on = buffer_names(&persist_on);
+    let names_off = buffer_names(&persist_off);
+    assert!(names_on.contains(&PERSISTENCE_HISTORY));
+    assert!(names_on.contains(&PERSISTENCE_PARTIALS));
+    assert!(
+        !names_off.contains(&PERSISTENCE_HISTORY),
+        "grain_persistence=false must omit persistence history buffer"
+    );
+    assert!(
+        !names_off.contains(&PERSISTENCE_PARTIALS),
+        "grain_persistence=false must omit persistence partials buffer"
+    );
+
+    let (_, chunks_on, _) = run(persist_on, &frames);
+    let (_, chunks_off, _) = run(persist_off, &frames);
+    assert_eq!(chunks_on.len(), chunks_off.len());
+
+    for (on, off) in chunks_on.iter().zip(&chunks_off) {
+        assert_eq!(on.frames, off.frames);
+        assert!(
+            off.frame_records.is_empty(),
+            "grain_persistence=false must emit empty frame_records"
+        );
+        assert_eq!(
+            on.frame_tables.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            off.frame_tables.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "frame_tables must match bit-identically when persistence is skipped"
+        );
+        assert_eq!(
+            on.frame_spatial_tables
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            off.frame_spatial_tables
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            "frame_spatial_tables must match bit-identically when persistence is skipped"
+        );
+        assert_eq!(
+            on.frame_removed.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            off.frame_removed.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "frame_removed must match bit-identically when persistence is skipped"
+        );
+        assert_eq!(
+            on.frame_sigma.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            off.frame_sigma.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "frame_sigma must match bit-identically when persistence is skipped"
+        );
+        assert_eq!(
+            on.frame_calm.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            off.frame_calm.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "frame_calm must match bit-identically when persistence is skipped"
+        );
+    }
+}

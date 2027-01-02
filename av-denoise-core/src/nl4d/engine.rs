@@ -369,7 +369,15 @@ impl Nl4d {
     pub(crate) fn emit_into(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         self.check_usable()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.output)?;
+        self.emit_step(Some(planes))
+    }
 
+    pub(crate) fn emit_discard(&mut self) -> Result<(), Error> {
+        self.check_usable()?;
+        self.emit_step(None)
+    }
+
+    fn emit_step(&mut self, planes: Option<&[GpuBuffer]>) -> Result<(), Error> {
         if self.post_stages > 0 {
             let emitted = if self.post_ready > 0 {
                 self.post_ready -= 1;
@@ -388,8 +396,8 @@ impl Nl4d {
 
             self.emitted = Some(frame_id);
 
-            if let Some(frame) = frame {
-                let written = self.write_out(&frame, planes);
+            if let (Some(frame), Some(out_planes)) = (frame, planes) {
+                let written = self.write_out(&frame, out_planes);
                 self.guard(written)?;
             }
 
@@ -420,8 +428,10 @@ impl Nl4d {
         if !self.inner.guides_only() {
             let frame = self.inner.read_region(region);
             let frame = self.guard(frame)?;
-            let written = self.write_out(&frame, planes);
-            self.guard(written)?;
+            if let Some(out_planes) = planes {
+                let written = self.write_out(&frame, out_planes);
+                self.guard(written)?;
+            }
         }
 
         if self.tail_remaining > 0 {

@@ -11,6 +11,7 @@ use super::{
     SPATIAL_CLEAN_STD_MULT,
     SPATIAL_SUBBLOCK_RANGE_MULT,
     SPATIAL_SUM_STD_MULT,
+    bucket_for,
     in_band,
 };
 use crate::helpers::{ffma, fmax, fmin, fsqrt, read_unchecked, sync_cube, unroll, write_unchecked};
@@ -47,9 +48,6 @@ const AUTOCOV_LEN: u32 = LAG_LANES + 1;
 
 /// Partial record length per cell: autocovariance record plus strength group (`48`).
 const PARTIAL_LEN: u32 = AUTOCOV_LEN + 1;
-
-/// Number of std buckets (`64`, 65 edges).
-const STD_BUCKETS: u32 = 64;
 
 /// Neighbouring std buckets that share one strength group.
 const BUCKETS_PER_GROUP: u32 = 4;
@@ -452,22 +450,4 @@ fn lag_column(lane: u32) -> u32 {
     } else {
         (lane - HALO_X - 1) % LAG_ROW_W
     }
-}
-
-#[inline(always)]
-fn bucket_for(std: f32, edges: &[f32]) -> u32 {
-    let mut low = 0_u32;
-    let mut high = STD_BUCKETS;
-
-    unroll!(STEP in 0..6 => {
-        let _ = STEP;
-        let mid = (low + high) >> 1;
-        let edge = read_unchecked(edges, mid);
-        let above = std >= edge;
-        low = if above { mid } else { low };
-        high = if above { high } else { mid };
-    });
-
-    let _ = high;
-    low.min(STD_BUCKETS - 1)
 }

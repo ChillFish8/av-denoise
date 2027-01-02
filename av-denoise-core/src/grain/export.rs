@@ -82,8 +82,8 @@ struct GpuChunkBuffers {
     /// Each frame's smooth-cell removed-grain bin sums.
     removed: GpuBuffer,
     planes: usize,
-    /// Each frame's persistence sums.
-    frame_record: GpuBuffer,
+    /// Each frame's persistence sums, or `None` when persistence measurement is disabled.
+    frame_record: Option<GpuBuffer>,
     /// Each frame's CPU-captured sigma and 5-knot curves.
     frame_sigma: Vec<f32>,
     /// Each frame's CPU-captured motion calm weight (luma only; empty for chroma).
@@ -505,7 +505,7 @@ pub(crate) struct GrainExport {
     geometry: GrainGeometry,
     planes: MeasuredPlanes,
     table: GpuTableMeasure,
-    persistence: GpuPersistenceMeasure,
+    persistence: Option<GpuPersistenceMeasure>,
     sigma: CpuSigmaRing,
     calm: CpuCalmRing,
     chunks: Vec<GpuChunkBuffers>,
@@ -517,9 +517,14 @@ impl GrainExport {
         client: &GpuClient,
         geometry: GrainGeometry,
         planes: MeasuredPlanes,
+        measure_persistence: bool,
     ) -> Result<Self, GpuError> {
         let table = GpuTableMeasure::new(client, &geometry, planes)?;
-        let persistence = GpuPersistenceMeasure::new(client, &geometry, planes)?;
+        let persistence = if measure_persistence {
+            Some(GpuPersistenceMeasure::new(client, &geometry, planes)?)
+        } else {
+            None
+        };
         let sigma = CpuSigmaRing::new(geometry.ring_frames, planes.frame_sigma_len());
         let calm = CpuCalmRing::new(geometry.ring_frames);
 
@@ -598,14 +603,9 @@ impl GrainExport {
             chunk_frames,
         )?;
 
-        self.persistence.measure(
-            client,
-            &self.geometry,
-            &frame,
-            &self.sigma,
-            &frame_record,
-            chunk_frames,
-        )?;
+        if let (Some(persistence), Some(record)) = (self.persistence.as_mut(), frame_record.as_ref()) {
+            persistence.measure(client, &self.geometry, &frame, &self.sigma, record, chunk_frames)?;
+        }
 
         let newest = self.chunks.last_mut().expect("ensure_open_chunk pushed a chunk");
         self.sigma.measure(frame_slot, &mut newest.frame_sigma);
@@ -626,10 +626,13 @@ impl GrainExport {
         &mut self,
         client: &GpuClient,
         stream_frame: u32,
-    ) -> Result<(GpuBuffer, GpuBuffer, GpuBuffer, GpuBuffer, u32), GpuError> {
+    ) -> Result<(GpuBuffer, GpuBuffer, GpuBuffer, Option<GpuBuffer>, u32), GpuError> {
         if !self.chunk_open {
             let (autocov, spatial_autocov, removed, planes) = self.table.open_chunk(client)?;
-            let frame_record = self.persistence.open_chunk(client)?;
+            let frame_record = match self.persistence.as_ref() {
+                Some(persistence) => Some(persistence.open_chunk(client)?),
+                None => None,
+            };
             let frame_sigma = self.sigma.open_chunk();
             let frame_calm = if self.planes == MeasuredPlanes::Luma {
                 self.calm.open_chunk()
@@ -675,7 +678,9 @@ impl GrainExport {
     /// Forgets the stream's saved vectors and history, and closes the open chunk.
     pub(crate) fn reset_stream(&mut self) {
         self.table.reset_stream();
-        self.persistence.reset_stream();
+        if let Some(persistence) = self.persistence.as_mut() {
+            persistence.reset_stream();
+        }
         self.chunk_open = false;
     }
 
@@ -687,7 +692,10 @@ impl GrainExport {
     ) -> Result<Vec<IndexedGrainChunk>, anyhow::Error> {
         let buffers = std::mem::take(&mut self.chunks);
         self.chunk_open = false;
-        let record_len = self.persistence.frame_record_len();
+        let record_len = self
+            .persistence
+            .as_ref()
+            .map_or(0, GpuPersistenceMeasure::frame_record_len);
 
         let mut chunks = Vec::with_capacity(buffers.len());
         for buffer in buffers {
@@ -732,34 +740,54 @@ fn read_chunk(
     }
 
     let autocov_words = frames as usize * buffer.planes * GROUPED_AUTOCOV_LEN;
-    let record_words = frames as usize * record_len;
     let removed_words = frames as usize * buffer.planes * FRAME_REMOVED_LEN;
     let autocov_bytes = autocov_words as u64 * WORD_BYTES;
-    let record_bytes = record_words as u64 * WORD_BYTES;
     let removed_bytes = removed_words as u64 * WORD_BYTES;
 
-    let ranges = [
-        buffer.autocov.range(0, autocov_bytes),
-        buffer.frame_record.range(0, record_bytes),
-        buffer.spatial_autocov.range(0, autocov_bytes),
-        buffer.removed.range(0, removed_bytes),
-    ];
-    let batch = client
-        .read_async_batch(&ranges)
-        .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?;
-    let (frame_tables, frame_records, frame_spatial_tables, frame_removed) = batch
-        .finish_with(|slices| {
-            let tables: &[f32] = bytemuck::cast_slice(slices[0]);
-            let records: &[f32] = bytemuck::cast_slice(slices[1]);
-            let spatial: &[f32] = bytemuck::cast_slice(slices[2]);
-            let removed: &[f32] = bytemuck::cast_slice(slices[3]);
-            let frame_tables = tables.to_vec();
-            let frame_records: Vec<f64> = records.iter().map(|&value| value as f64).collect();
-            let frame_spatial_tables = spatial.to_vec();
-            let frame_removed = removed.to_vec();
-            (frame_tables, frame_records, frame_spatial_tables, frame_removed)
-        })
-        .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?;
+    let (frame_tables, frame_records, frame_spatial_tables, frame_removed) =
+        if let Some(frame_record) = buffer.frame_record {
+            let record_words = frames as usize * record_len;
+            let record_bytes = record_words as u64 * WORD_BYTES;
+            let ranges = [
+                buffer.autocov.range(0, autocov_bytes),
+                frame_record.range(0, record_bytes),
+                buffer.spatial_autocov.range(0, autocov_bytes),
+                buffer.removed.range(0, removed_bytes),
+            ];
+            let batch = client
+                .read_async_batch(&ranges)
+                .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?;
+            batch
+                .finish_with(|slices| {
+                    let tables: &[f32] = bytemuck::cast_slice(slices[0]);
+                    let records: &[f32] = bytemuck::cast_slice(slices[1]);
+                    let spatial: &[f32] = bytemuck::cast_slice(slices[2]);
+                    let removed: &[f32] = bytemuck::cast_slice(slices[3]);
+                    let frame_tables = tables.to_vec();
+                    let frame_records: Vec<f64> = records.iter().map(|&value| value as f64).collect();
+                    let frame_spatial_tables = spatial.to_vec();
+                    let frame_removed = removed.to_vec();
+                    (frame_tables, frame_records, frame_spatial_tables, frame_removed)
+                })
+                .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?
+        } else {
+            let ranges = [
+                buffer.autocov.range(0, autocov_bytes),
+                buffer.spatial_autocov.range(0, autocov_bytes),
+                buffer.removed.range(0, removed_bytes),
+            ];
+            let batch = client
+                .read_async_batch(&ranges)
+                .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?;
+            batch
+                .finish_with(|slices| {
+                    let tables: &[f32] = bytemuck::cast_slice(slices[0]);
+                    let spatial: &[f32] = bytemuck::cast_slice(slices[1]);
+                    let removed: &[f32] = bytemuck::cast_slice(slices[2]);
+                    (tables.to_vec(), Vec::new(), spatial.to_vec(), removed.to_vec())
+                })
+                .map_err(|error| anyhow::anyhow!("grain chunk readback failed: {error}"))?
+        };
 
     Ok(GrainChunk {
         frames,

@@ -52,12 +52,12 @@ fn create(width: u32, height: u32, options: DenoiserOptions) -> Result<HostDenoi
     HostDenoiser::create(&[accelerator], &device, width, height, options)
 }
 
-fn luma_denoiser(mode: DenoisingMode) -> HostDenoiser {
+pub(super) fn luma_denoiser(mode: DenoisingMode) -> HostDenoiser {
     let options = luma_options(mode);
     create(16, 16, options).expect("denoiser construction failed")
 }
 
-fn frame(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn frame(width: u32, height: u32) -> Vec<u8> {
     vec![128u8; (width * height) as usize]
 }
 
@@ -355,6 +355,10 @@ impl Engine for ScriptedEngine {
     }
 
     fn emit_into(&mut self, _planes: &[DevicePlane<'_>]) -> Result<(), av_denoise_core::Error> {
+        (self.emit_outcome)()
+    }
+
+    fn emit_discard(&mut self) -> Result<(), av_denoise_core::Error> {
         (self.emit_outcome)()
     }
 

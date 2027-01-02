@@ -41,7 +41,11 @@ use av1_fgs::{
 use avtbx_bestsource::IndexCache;
 
 use self::diff_pass::measure_diff_pass_pipelined;
-use self::measure::{BaseWindowCache, MeasureRunner, build_base_ivf, diff_frame_format};
+use self::measure::build_base_ivf;
+#[cfg(not(test))]
+use self::measure::{BaseWindowCache, MeasureRunner, diff_frame_format};
+#[cfg(test)]
+pub(crate) use self::measure::{BaseWindowCache, MeasureRunner, diff_frame_format};
 use crate::cli::{Args, Av1ApplyArgs, log_runs, seed_scorer};
 use crate::pipeline::bestsource::open_bestsource;
 use crate::pipeline::resolve_workers;
@@ -290,6 +294,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
         if !args.skip_base_scan {
             let nl4d_options = Nl4dOptions {
                 grain_data: true,
+                grain_persistence: false,
                 ..Nl4dOptions::default()
             };
             let intent = if depth_options.chroma {

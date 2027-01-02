@@ -507,6 +507,11 @@ impl PlanarEngine {
         Ok(())
     }
 
+    pub(crate) fn emit_discard(&mut self) -> Result<(), Error> {
+        self.check_usable()?;
+        self.forward(|pass, _| pass.emit_discard())
+    }
+
     pub(crate) fn finish(&mut self) -> Result<usize, Error> {
         self.check_usable()?;
         self.stream_started = false;
@@ -635,6 +640,10 @@ impl Engine for PlanarEngine {
         self.geometry.check_planes(planes, self.geometry.output)?;
         let buffers: Vec<GpuBuffer> = planes.iter().map(|plane| plane.buffer().clone()).collect();
         PlanarEngine::emit_into(self, &buffers)
+    }
+
+    fn emit_discard(&mut self) -> Result<(), Error> {
+        PlanarEngine::emit_discard(self)
     }
 
     fn finish(&mut self) -> Result<usize, Error> {

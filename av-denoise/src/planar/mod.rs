@@ -580,6 +580,11 @@ impl PlanarDenoiser {
         self.push_with(planes, HostDenoiser::push)
     }
 
+    /// Pushes one planar frame and discards denoised output while still running grain measurement.
+    pub fn push_discard(&mut self, planes: &Planes) -> Result<(), DenoiserError> {
+        self.push_with(planes, HostDenoiser::push_discard)
+    }
+
     /// Uploads one planar frame into the temporal window without starting a denoise.
     fn push_priming(&mut self, planes: &Planes) -> Result<(), DenoiserError> {
         self.push_with(planes, HostDenoiser::push_priming)
@@ -677,6 +682,14 @@ impl PlanarDenoiser {
         if let Some(host) = self.host.as_mut() {
             host.discard_grain_chunks();
         }
+    }
+
+    /// Ends the stream and advances all tail frames without writing or downloading output planes.
+    pub fn flush_discard(&mut self) -> Result<(), anyhow::Error> {
+        let host = self.live_host()?;
+        host.flush_discard()?;
+
+        Ok(())
     }
 
     /// Drains the frames in flight and the temporal tail.

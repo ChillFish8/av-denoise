@@ -122,6 +122,11 @@ impl Engine for RecordingFlushEngine {
         Ok(())
     }
 
+    fn emit_discard(&mut self) -> Result<(), av_denoise_core::Error> {
+        self.emitted_seq = self.emitted_seq.wrapping_add(1);
+        Ok(())
+    }
+
     fn finish(&mut self) -> Result<usize, av_denoise_core::Error> {
         let calls = self.sink_calls.load(Ordering::SeqCst);
         self.sink_at_finish.store(calls, Ordering::SeqCst);

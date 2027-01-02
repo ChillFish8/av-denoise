@@ -1,4 +1,6 @@
 mod cache;
+#[cfg(feature = "vulkan")]
+mod pass0;
 
 use std::fs::File;
 #[cfg(feature = "vulkan")]
