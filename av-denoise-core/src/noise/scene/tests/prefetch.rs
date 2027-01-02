@@ -311,3 +311,141 @@ fn gpu_scene_reading_seed_first_frame_polls_ready_prefetch() {
         "first frame fit after poll_ready_and_prefetch should be a prefetch hit"
     );
 }
+
+fn run_offloaded_ingest_case(gpu: &GpuClient, channels: u32) {
+    let shape = SceneShape {
+        width: TEST_WIDTH,
+        height: TEST_HEIGHT,
+        channels,
+        subsampling: LUMA_SUBSAMPLING,
+        reach: 2,
+        delay: 24,
+        bit_depth: 8,
+        full_range: true,
+    };
+
+    let mut scene = SceneReading::new(gpu, shape).expect("scene reading");
+    scene.write_map();
+
+    let mut all_frames: Vec<Vec<Vec<f32>>> = Vec::with_capacity(15);
+    for frame in 0..15_u64 {
+        let base_level = if frame >= 10 { 28.0 } else { 4.0 };
+        let ch0 = make_readings(TEST_WIDTH, TEST_HEIGHT, base_level, frame);
+        let cut = (frame > 0).then_some(frame == 10);
+        if channels == 2 {
+            let ch1 = make_readings(TEST_WIDTH, TEST_HEIGHT, base_level * 2.5, frame);
+            scene
+                .record_channels_for_test(gpu, frame, &[&ch0, &ch1], cut)
+                .expect("record 2ch frame");
+            all_frames.push(vec![ch0, ch1]);
+        } else {
+            scene
+                .record_for_test(gpu, frame, &ch0, cut)
+                .expect("record 1ch frame");
+            all_frames.push(vec![ch0]);
+        }
+    }
+
+    // (a) Fit centre=4 with newest=8 (last=8 < 14 already ingested): frames 9..=14 must NOT leak!
+    let actual_sigmas = scene.fit_centre(gpu, 4, 8).expect("fit centre 4 bounded at 8");
+    let actual_map = gpu.read::<f32>(scene.map()).expect("read map");
+
+    let mut spot = SceneReading::new(gpu, shape).expect("spot scene reading");
+    spot.write_map();
+    for frame in 0..=8_u64 {
+        let cut = (frame > 0).then_some(false);
+        let refs: Vec<&[f32]> = all_frames[frame as usize].iter().map(Vec::as_slice).collect();
+        spot.record_channels_for_test(gpu, frame, &refs, cut)
+            .expect("record spot frame");
+    }
+    let expected_sigmas = spot.fit_centre(gpu, 4, 8).expect("spot fit centre 4");
+    let expected_map = gpu.read::<f32>(spot.map()).expect("read spot map");
+
+    assert_eq!(
+        [actual_sigmas[0].to_bits(), actual_sigmas[1].to_bits()],
+        [expected_sigmas[0].to_bits(), expected_sigmas[1].to_bits()],
+        "bounded fit (last=8 < 14) must match spot fit bit-identically (channels={channels})"
+    );
+    for (idx, (actual, expected)) in actual_map.iter().zip(&expected_map).enumerate() {
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "bounded fit map[{idx}] mismatch (channels={channels})"
+        );
+    }
+
+    // (b) Start prefetch on centre=5 (via fit_centre(4, 14)), then overwrite frame <= prefetched.last
+    // and verify the stale prefetch is discarded and recomputed cleanly.
+    let _ = scene.fit_centre(gpu, 4, 14).expect("fit centre 4 full");
+    assert!(
+        matches!(scene.prefetched_for_test(), Some((5, _, _))),
+        "centre 5 should be prefetched after fit_centre(4, 14)"
+    );
+    let overwritten_ch0 = make_readings(TEST_WIDTH, TEST_HEIGHT, 64.0, 5);
+    if channels == 2 {
+        let overwritten_ch1 = make_readings(TEST_WIDTH, TEST_HEIGHT, 80.0, 5);
+        scene
+            .record_channels_for_test(gpu, 5, &[&overwritten_ch0, &overwritten_ch1], Some(false))
+            .expect("overwrite frame 5");
+    } else {
+        scene
+            .record_for_test(gpu, 5, &overwritten_ch0, Some(false))
+            .expect("overwrite frame 5");
+    }
+    let discards_before = scene.stale_prefetch_discards_for_test();
+    let _ = scene
+        .fit_centre(gpu, 5, 14)
+        .expect("fit centre 5 after overwrite");
+    assert_eq!(
+        scene.stale_prefetch_discards_for_test(),
+        discards_before + 1,
+        "overwriting frame <= prefetched.last must discard stale prefetch (channels={channels})"
+    );
+
+    // (c) With a prefetch in flight on centre=6, call reset() and run a 5x higher-noise stream.
+    assert!(
+        matches!(scene.prefetched_for_test(), Some((6, _, _))),
+        "centre 6 should be prefetched before reset"
+    );
+    scene.reset();
+
+    let high_ch0 = make_readings(TEST_WIDTH, TEST_HEIGHT, 100.0, 0);
+    let high_ch1 = make_readings(TEST_WIDTH, TEST_HEIGHT, 140.0, 0);
+    if channels == 2 {
+        scene
+            .record_channels_for_test(gpu, 0, &[&high_ch0, &high_ch1], None)
+            .expect("record post-reset high-noise frame 0");
+    } else {
+        scene
+            .record_for_test(gpu, 0, &high_ch0, None)
+            .expect("record post-reset high-noise frame 0");
+    }
+    let post_reset_sigmas = scene.fit_centre(gpu, 0, 0).expect("fit post-reset frame 0");
+
+    let mut spot_high = SceneReading::new(gpu, shape).expect("spot high-noise reading");
+    if channels == 2 {
+        spot_high
+            .record_channels_for_test(gpu, 0, &[&high_ch0, &high_ch1], None)
+            .expect("record spot high-noise frame 0");
+    } else {
+        spot_high
+            .record_for_test(gpu, 0, &high_ch0, None)
+            .expect("record spot high-noise frame 0");
+    }
+    let expected_high = spot_high
+        .fit_centre(gpu, 0, 0)
+        .expect("spot fit post-reset frame 0");
+
+    assert_eq!(
+        [post_reset_sigmas[0].to_bits(), post_reset_sigmas[1].to_bits()],
+        [expected_high[0].to_bits(), expected_high[1].to_bits()],
+        "post-reset frame 0 must return new stream sigma without reply desync (channels={channels})"
+    );
+}
+
+#[test]
+fn gpu_scene_reading_offloaded_ingest_matches_spot_fits_across_cuts_and_chroma() {
+    let gpu = test_gpu_client();
+    run_offloaded_ingest_case(&gpu, 1);
+    run_offloaded_ingest_case(&gpu, 2);
+}

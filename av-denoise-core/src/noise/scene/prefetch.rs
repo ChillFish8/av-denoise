@@ -1,24 +1,58 @@
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 #[cfg(test)]
 use std::thread::ThreadId;
 
-use super::calibrate::{CalibrationSnapshot, SPATIAL_ENERGY_FLOOR, frame_calm_weight, spatial_energy};
+use super::calibrate::{
+    CalibrationSnapshot,
+    SPATIAL_ENERGY_FLOOR,
+    SpatialCalibrator,
+    estimate_r_coarse,
+    frame_calm_weight,
+    spatial_energy,
+};
 use super::fit::{CellSample, SceneFit, SceneFitScratch, fit_scene_with_hint};
-use super::map::frame_sigma;
+use super::map::frame_sigma_from_triplets;
+use super::window::{CellHistory, CutHistory, window_sample_slices_in};
+use crate::noise::NOISE_WINDOW_RADIUS;
 
-/// Inputs for fitting one channel of a prefetched window.
-pub(super) struct ChannelJob {
-    pub(super) sample_frames: Vec<Arc<[CellSample]>>,
-    pub(super) centre_samples: Arc<[CellSample]>,
-    pub(super) readings: Arc<[f32]>,
-    pub(super) calibration: CalibrationSnapshot,
+/// Pre-extracted per-channel frame data transferred from the readback thread to the worker.
+pub(super) struct RawChannelFrame {
+    pub(super) raw_sampled: Vec<f32>,
+    pub(super) sigma_cells: Vec<[f32; 3]>,
 }
 
-/// Inputs of one prefetched window fit across all active channels.
-pub(super) struct PrefetchJob {
-    pub(super) channels: Vec<ChannelJob>,
-    pub(super) limits: (f32, f32),
+/// Commands queued FIFO to the persistent scene prefetch worker.
+pub(super) enum WorkerCmd {
+    IngestFrame {
+        frame: u64,
+        channels: Vec<RawChannelFrame>,
+        cut: Option<bool>,
+        limits: (f32, f32),
+    },
+    FitWindow {
+        centre: u64,
+        last: u64,
+        limits: (f32, f32),
+    },
+    Reset,
+}
+
+/// Commands queued FIFO from the primary worker to its channel-1 helper thread.
+enum HelperCmd {
+    Ingest {
+        frame: u64,
+        raw: RawChannelFrame,
+        is_cut: bool,
+        limits: (f32, f32),
+    },
+    Fit {
+        centre: u64,
+        scene_first: u64,
+        scene_last: u64,
+        limits: (f32, f32),
+    },
+    Reset,
 }
 
 /// What the fit of one window gave across all active channels.
@@ -32,6 +66,8 @@ pub(super) struct WindowFit {
     pub(super) calm_weight: f32,
     /// Whether any cell of the window read a temporal or spatial level.
     pub(super) readable: bool,
+    /// Per-channel calibration snapshots computed strictly within `scene_first..=scene_last`.
+    pub(super) calibrations: Vec<CalibrationSnapshot>,
 }
 
 /// A fit running on the prefetch worker ahead of its fold.
@@ -39,8 +75,8 @@ pub(super) struct PrefetchedFit {
     pub(super) centre: u64,
     /// The last frame of the window it reads.
     pub(super) last: u64,
-    /// The per-channel calibration snapshots used by the in-flight job.
-    pub(super) cal_snapshots: Vec<CalibrationSnapshot>,
+    /// Set when a frame at or below `last` is overwritten after the fit was submitted.
+    pub(super) stale: bool,
     #[cfg(test)]
     pub(super) thread_id: ThreadId,
 }
@@ -48,29 +84,74 @@ pub(super) struct PrefetchedFit {
 /// Result of fitting one channel's window: `(fit, sigma, persist_sigma, calm_weight, readable)`.
 type ChannelFitResult = (SceneFit, f32, f32, f32, bool);
 
-/// Persistent helper thread for parallel channel-1 chroma fits.
+/// Persistent helper thread owning channel 1's cell history, calibrator, and fit scratch.
 struct ChannelHelper {
-    sender: Option<mpsc::Sender<(ChannelJob, (f32, f32))>>,
-    receiver: mpsc::Receiver<ChannelFitResult>,
+    sender: Option<mpsc::Sender<HelperCmd>>,
+    receiver: mpsc::Receiver<(ChannelFitResult, CalibrationSnapshot)>,
     handle: Option<JoinHandle<()>>,
     #[cfg(test)]
     thread_id: ThreadId,
 }
 
 impl ChannelHelper {
-    fn spawn() -> Self {
-        let (job_tx, job_rx) = mpsc::channel::<(ChannelJob, (f32, f32))>();
-        let (result_tx, result_rx) = mpsc::channel::<ChannelFitResult>();
+    fn spawn(
+        columns: u32,
+        rows: u32,
+        history_frames: usize,
+        recycle_tx: mpsc::SyncSender<RawChannelFrame>,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<HelperCmd>();
+        let (result_tx, result_rx) = mpsc::channel::<(ChannelFitResult, CalibrationSnapshot)>();
         let handle = std::thread::Builder::new()
             .name("scene-prefetch-ch1".to_string())
             .spawn(move || {
+                let mut cells = CellHistory::new(columns, rows, history_frames);
+                let mut calibrator = SpatialCalibrator::new();
                 let mut scratch_samples: Vec<CellSample> = Vec::new();
                 let mut fit_scratch = SceneFitScratch::new();
-                while let Ok((channel_job, limits)) = job_rx.recv() {
-                    let fitted =
-                        fit_prefetch_channel(&channel_job, &mut scratch_samples, &mut fit_scratch, limits);
-                    if result_tx.send(fitted).is_err() {
-                        break;
+
+                while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        HelperCmd::Ingest {
+                            frame,
+                            raw,
+                            is_cut,
+                            limits,
+                        } => {
+                            ingest_channel(
+                                frame,
+                                raw,
+                                is_cut,
+                                limits,
+                                &mut cells,
+                                &mut calibrator,
+                                &recycle_tx,
+                            );
+                        },
+                        HelperCmd::Fit {
+                            centre,
+                            scene_first,
+                            scene_last,
+                            limits,
+                        } => {
+                            let fitted = fit_owned_channel(
+                                centre,
+                                scene_first,
+                                scene_last,
+                                &cells,
+                                &calibrator,
+                                limits,
+                                &mut scratch_samples,
+                                &mut fit_scratch,
+                            );
+                            if result_tx.send(fitted).is_err() {
+                                break;
+                            }
+                        },
+                        HelperCmd::Reset => {
+                            cells.clear();
+                            calibrator.reset();
+                        },
                     }
                 }
             })
@@ -79,7 +160,7 @@ impl ChannelHelper {
         let thread_id = handle.thread().id();
 
         Self {
-            sender: Some(job_tx),
+            sender: Some(cmd_tx),
             receiver: result_rx,
             handle: Some(handle),
             #[cfg(test)]
@@ -87,13 +168,13 @@ impl ChannelHelper {
         }
     }
 
-    fn submit(&self, job: ChannelJob, limits: (f32, f32)) {
+    fn send(&self, cmd: HelperCmd) {
         if let Some(sender) = self.sender.as_ref() {
-            let _ = sender.send((job, limits));
+            let _ = sender.send(cmd);
         }
     }
 
-    fn recv(&self) -> ChannelFitResult {
+    fn recv(&self) -> (ChannelFitResult, CalibrationSnapshot) {
         self.receiver
             .recv()
             .expect("chroma prefetch helper thread panicked")
@@ -109,9 +190,9 @@ impl Drop for ChannelHelper {
     }
 }
 
-/// Persistent worker thread that runs prefetched window fits.
+/// Persistent worker thread owning channel 0, scene cuts, and an optional channel-1 helper.
 pub(super) struct PrefetchWorker {
-    sender: Option<mpsc::Sender<PrefetchJob>>,
+    sender: Option<mpsc::Sender<WorkerCmd>>,
     receiver: mpsc::Receiver<WindowFit>,
     handle: Option<JoinHandle<()>>,
     #[cfg(test)]
@@ -121,21 +202,124 @@ pub(super) struct PrefetchWorker {
 }
 
 impl PrefetchWorker {
-    pub(super) fn spawn(channels: usize) -> Self {
-        let (job_tx, job_rx) = mpsc::channel::<PrefetchJob>();
+    pub(super) fn spawn(
+        columns: u32,
+        rows: u32,
+        history_frames: usize,
+        channels: usize,
+        recycle_tx: mpsc::SyncSender<RawChannelFrame>,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
         let (result_tx, result_rx) = mpsc::channel::<WindowFit>();
-        let mut helper = (channels >= 2).then(ChannelHelper::spawn);
+        let helper =
+            (channels >= 2).then(|| ChannelHelper::spawn(columns, rows, history_frames, recycle_tx.clone()));
         #[cfg(test)]
         let helper_thread_id = helper.as_ref().map(|channel_helper| channel_helper.thread_id);
+
         let handle = std::thread::Builder::new()
             .name("scene-prefetch".to_string())
             .spawn(move || {
+                let mut cells_ch0 = CellHistory::new(columns, rows, history_frames);
+                let mut calibrator_ch0 = SpatialCalibrator::new();
+                let mut cuts = CutHistory::new(history_frames);
                 let mut scratch_samples: Vec<CellSample> = Vec::new();
-                let mut fit_scratch = SceneFitScratch::new();
-                while let Ok(job) = job_rx.recv() {
-                    let fitted = run_prefetch_job(job, &mut scratch_samples, &mut fit_scratch, &mut helper);
-                    if result_tx.send(fitted).is_err() {
-                        break;
+                let mut fit_scratch_ch0 = SceneFitScratch::new();
+
+                while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        WorkerCmd::IngestFrame {
+                            frame,
+                            mut channels,
+                            cut,
+                            limits,
+                        } => {
+                            let is_cut = cut.unwrap_or(false);
+                            if let Some(cut) = cut {
+                                cuts.record(frame, cut);
+                            }
+
+                            if let Some(channel_helper) = helper.as_ref()
+                                && channels.len() >= 2
+                            {
+                                let ch1 = channels.pop().expect("channel 1 frame exists");
+                                channel_helper.send(HelperCmd::Ingest {
+                                    frame,
+                                    raw: ch1,
+                                    is_cut,
+                                    limits,
+                                });
+                            }
+
+                            if let Some(ch0) = channels.pop() {
+                                ingest_channel(
+                                    frame,
+                                    ch0,
+                                    is_cut,
+                                    limits,
+                                    &mut cells_ch0,
+                                    &mut calibrator_ch0,
+                                    &recycle_tx,
+                                );
+                            }
+                        },
+                        WorkerCmd::FitWindow { centre, last, limits } => {
+                            let first = centre.saturating_sub(u64::from(NOISE_WINDOW_RADIUS));
+                            let scene_first = cuts.first_frame_after_cut(centre, first);
+                            let scene_last = cuts.last_frame_before_cut(centre, last);
+
+                            if let Some(channel_helper) = helper.as_ref() {
+                                channel_helper.send(HelperCmd::Fit {
+                                    centre,
+                                    scene_first,
+                                    scene_last,
+                                    limits,
+                                });
+                            }
+
+                            let (first_res, first_cal) = fit_owned_channel(
+                                centre,
+                                scene_first,
+                                scene_last,
+                                &cells_ch0,
+                                &calibrator_ch0,
+                                limits,
+                                &mut scratch_samples,
+                                &mut fit_scratch_ch0,
+                            );
+
+                            let fitted = if let Some(channel_helper) = helper.as_ref() {
+                                let (second_res, second_cal) = channel_helper.recv();
+                                WindowFit {
+                                    fits: vec![first_res.0, second_res.0],
+                                    sigmas: [first_res.1, second_res.1],
+                                    persist_sigmas: [first_res.2, second_res.2],
+                                    calm_weight: first_res.3,
+                                    readable: first_res.4 || second_res.4,
+                                    calibrations: vec![first_cal, second_cal],
+                                }
+                            } else {
+                                WindowFit {
+                                    fits: vec![first_res.0],
+                                    sigmas: [first_res.1, 0.0],
+                                    persist_sigmas: [first_res.2, 0.0],
+                                    calm_weight: first_res.3,
+                                    readable: first_res.4,
+                                    calibrations: vec![first_cal],
+                                }
+                            };
+
+                            if result_tx.send(fitted).is_err() {
+                                break;
+                            }
+                        },
+                        WorkerCmd::Reset => {
+                            cells_ch0.clear();
+                            calibrator_ch0.reset();
+                            cuts.clear();
+                            if let Some(channel_helper) = helper.as_ref() {
+                                channel_helper.send(HelperCmd::Reset);
+                            }
+                        },
                     }
                 }
             })
@@ -144,7 +328,7 @@ impl PrefetchWorker {
         let thread_id = handle.thread().id();
 
         Self {
-            sender: Some(job_tx),
+            sender: Some(cmd_tx),
             receiver: result_rx,
             handle: Some(handle),
             #[cfg(test)]
@@ -154,9 +338,9 @@ impl PrefetchWorker {
         }
     }
 
-    pub(super) fn submit(&self, job: PrefetchJob) {
+    pub(super) fn send(&self, cmd: WorkerCmd) {
         if let Some(sender) = self.sender.as_ref() {
-            let _ = sender.send(job);
+            let _ = sender.send(cmd);
         }
     }
 
@@ -177,97 +361,70 @@ impl Drop for PrefetchWorker {
     }
 }
 
-fn run_prefetch_job(
-    job: PrefetchJob,
-    scratch_samples: &mut Vec<CellSample>,
-    fit_scratch: &mut SceneFitScratch,
-    helper: &mut Option<ChannelHelper>,
-) -> WindowFit {
-    if job.channels.len() == 2 {
-        let mut channels = job.channels.into_iter();
-        let first_job = channels.next().expect("channel 0 job exists");
-        let second_job = channels.next().expect("channel 1 job exists");
-        let channel_helper = helper.get_or_insert_with(ChannelHelper::spawn);
-        channel_helper.submit(second_job, job.limits);
-
-        let first = fit_prefetch_channel(&first_job, scratch_samples, fit_scratch, job.limits);
-        let second = channel_helper.recv();
-
-        return WindowFit {
-            fits: vec![first.0, second.0],
-            sigmas: [first.1, second.1],
-            persist_sigmas: [first.2, second.2],
-            calm_weight: first.3,
-            readable: first.4 || second.4,
-        };
+fn ingest_channel(
+    frame: u64,
+    raw: RawChannelFrame,
+    is_cut: bool,
+    limits: (f32, f32),
+    cells: &mut CellHistory,
+    calibrator: &mut SpatialCalibrator,
+    recycle_tx: &mpsc::SyncSender<RawChannelFrame>,
+) {
+    let evicted_sigma = cells.record_sampled(frame, &raw.raw_sampled, raw.sigma_cells);
+    if let Some(sampled) = cells.sampled_arc(frame) {
+        calibrator.observe_frame(frame, &sampled, limits, is_cut);
     }
 
-    let mut fits = Vec::with_capacity(job.channels.len());
-    let mut sigmas = [0.0_f32; 2];
-    let mut persist_sigmas = [0.0_f32; 2];
-    let mut calm_weight = 0.0_f32;
-    let mut readable = false;
-
-    for (channel, channel_job) in job.channels.iter().enumerate() {
-        let (fit, sigma, persist_sigma, ch_calm, channel_readable) =
-            fit_prefetch_channel(channel_job, scratch_samples, fit_scratch, job.limits);
-        fits.push(fit);
-        sigmas[channel] = sigma;
-        persist_sigmas[channel] = persist_sigma;
-        if channel == 0 {
-            calm_weight = ch_calm;
-        }
-        readable |= channel_readable;
-    }
-
-    WindowFit {
-        fits,
-        sigmas,
-        persist_sigmas,
-        calm_weight,
-        readable,
-    }
+    let recycled = RawChannelFrame {
+        raw_sampled: raw.raw_sampled,
+        sigma_cells: evicted_sigma.unwrap_or_default(),
+    };
+    let _ = recycle_tx.try_send(recycled);
 }
 
-fn fit_prefetch_channel(
-    channel_job: &ChannelJob,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fitting one owned channel passes bounds, history, calibrator, limits, and reusable scratch"
+)]
+fn fit_owned_channel(
+    centre: u64,
+    scene_first: u64,
+    scene_last: u64,
+    cells: &CellHistory,
+    calibrator: &SpatialCalibrator,
+    limits: (f32, f32),
     scratch_samples: &mut Vec<CellSample>,
     fit_scratch: &mut SceneFitScratch,
-    limits: (f32, f32),
-) -> (SceneFit, f32, f32, f32, bool) {
+) -> (ChannelFitResult, CalibrationSnapshot) {
+    let alpha_spatial = calibrator.alpha_spatial_in_window(scene_first, scene_last, || {
+        cells
+            .sampled_arc(centre)
+            .map_or(1.0, |samples| estimate_r_coarse(&samples, limits))
+    });
+    let scene_calm_sigma = calibrator.calm_sigma_in_window(scene_first, scene_last);
+    let calibration = CalibrationSnapshot {
+        alpha_spatial,
+        scene_calm_sigma,
+    };
+
+    let sample_frames = window_sample_slices_in(centre, cells, scene_first, scene_last);
     scratch_samples.clear();
-    let total: usize = channel_job.sample_frames.iter().map(|slice| slice.len()).sum();
+    let total: usize = sample_frames.iter().map(|slice| slice.len()).sum();
     scratch_samples.reserve(total);
-    for frame_samples in &channel_job.sample_frames {
+    for frame_samples in &sample_frames {
         scratch_samples.extend_from_slice(frame_samples);
     }
 
-    fit_channel_window(
-        scratch_samples,
-        &channel_job.centre_samples,
-        &channel_job.readings,
-        limits,
-        channel_job.calibration,
-        fit_scratch,
-    )
-}
-
-/// The scene fit of one channel's `samples` and the frame sigma of its centre's `readings`.
-pub(super) fn fit_channel_window(
-    samples: &[CellSample],
-    centre_samples: &[CellSample],
-    readings: &[f32],
-    limits: (f32, f32),
-    calibration: CalibrationSnapshot,
-    fit_scratch: &mut SceneFitScratch,
-) -> (SceneFit, f32, f32, f32, bool) {
-    let calm_weight = frame_calm_weight(centre_samples, limits);
-    let (fit, spatial_hint) = fit_scene_with_hint(samples, limits, calibration, calm_weight, fit_scratch);
-    let sigma = frame_sigma(&fit, readings, limits);
+    let centre_samples = cells.sampled_arc(centre).expect("the centre is recorded");
+    let sigma_cells = cells.sigma_cells(centre).expect("the centre is recorded");
+    let calm_weight = frame_calm_weight(&centre_samples, limits);
+    let (fit, spatial_hint) =
+        fit_scene_with_hint(scratch_samples, limits, calibration, calm_weight, fit_scratch);
+    let sigma = frame_sigma_from_triplets(&fit, sigma_cells);
     let persist_sigma = sigma.max(spatial_hint);
-    let readable = samples
+    let readable = scratch_samples
         .iter()
         .any(|sample| sample.level.is_finite() || spatial_energy(sample) > SPATIAL_ENERGY_FLOOR);
 
-    (fit, sigma, persist_sigma, calm_weight, readable)
+    ((fit, sigma, persist_sigma, calm_weight, readable), calibration)
 }

@@ -5,22 +5,14 @@ use anyhow::ensure;
 #[cfg(any(test, feature = "bench-api"))]
 use super::FitTrace;
 use super::{FittedCentre, SceneReading, SceneShape};
-use crate::collab::geometry::{CELL_SIZE, cell_map_len};
+use crate::collab::geometry::cell_map_len;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, MirroredBuffer, WORD_BYTES};
-use crate::noise::scene::calibrate::{CalibrationSnapshot, estimate_r_coarse};
+use crate::noise::scene::calibrate::CalibrationSnapshot;
 use crate::noise::scene::cells::{chroma_clip_limits, clip_limits};
-use crate::noise::scene::fit::{SceneFit, SceneFitScratch};
+use crate::noise::scene::fit::SceneFit;
 use crate::noise::scene::kernels::{eb_blocks_len, run_map_eb_refine, run_map_predict_at};
 use crate::noise::scene::map::coefficient_words;
-use crate::noise::scene::prefetch::{
-    ChannelJob,
-    PrefetchJob,
-    PrefetchWorker,
-    PrefetchedFit,
-    WindowFit,
-    fit_channel_window,
-};
-use crate::noise::scene::window::{CellHistory, CutHistory, window_sample_slices, window_samples};
+use crate::noise::scene::prefetch::{PrefetchedFit, WindowFit, WorkerCmd};
 use crate::noise::{FrameGeometry, NOISE_WINDOW_RADIUS};
 
 fn fit_curves(fits: &[SceneFit]) -> [[f32; 5]; 2] {
@@ -82,14 +74,14 @@ impl SceneReading {
             return Ok(fitted.sigmas);
         }
 
-        let current_snapshots = self.calibration_snapshots(centre, last);
-        let fitted = self.resolve_window_fit(centre, last, &current_snapshots)?;
+        let fitted = self.resolve_window_fit(centre, last)?;
         let WindowFit {
             fits,
             sigmas,
             persist_sigmas,
             calm_weight,
             readable,
+            calibrations,
         } = fitted;
         if !readable {
             warn_unreadable_window();
@@ -99,7 +91,7 @@ impl SceneReading {
         self.sigma.update(client, sigma_bytes)?;
 
         let map = if self.writes_map {
-            let map = self.predict_map(client, &fits, &current_snapshots, centre)?;
+            let map = self.predict_map(client, &fits, &calibrations, centre)?;
             Some(map)
         } else {
             None
@@ -136,36 +128,25 @@ impl SceneReading {
         Ok(sigmas)
     }
 
-    fn resolve_window_fit(
-        &mut self,
-        centre: u64,
-        last: u64,
-        current_snapshots: &[CalibrationSnapshot],
-    ) -> Result<WindowFit, anyhow::Error> {
-        let Some(prefetched) = self.prefetched.take() else {
+    fn resolve_window_fit(&mut self, centre: u64, last: u64) -> Result<WindowFit, anyhow::Error> {
+        if let Some(prefetched) = self.prefetched.take() {
+            if prefetched.centre == centre && prefetched.last == last && !prefetched.stale {
+                self.prefetch_hits += 1;
+                return self.prefetch_worker.wait(prefetched.centre);
+            }
+
+            self.stale_prefetch_discards += 1;
+            let _ = self.prefetch_worker.wait(prefetched.centre);
+        } else {
             self.prefetch_misses += 1;
-            return Ok(self.fit_now(centre, current_snapshots));
-        };
-
-        if prefetched.centre == centre
-            && prefetched.last == last
-            && prefetched.cal_snapshots == current_snapshots
-        {
-            self.prefetch_hits += 1;
-            let worker = self
-                .prefetch_worker
-                .as_ref()
-                .expect("prefetch worker exists while a fit is in flight");
-            return worker.wait(prefetched.centre);
         }
 
-        self.stale_prefetch_discards += 1;
-
-        if let Some(worker) = self.prefetch_worker.as_ref() {
-            let _ = worker.wait(prefetched.centre);
-        }
-
-        Ok(self.fit_now(centre, current_snapshots))
+        self.prefetch_worker.send(WorkerCmd::FitWindow {
+            centre,
+            last,
+            limits: self.limits,
+        });
+        self.prefetch_worker.wait(centre)
     }
 
     /// Checks every frame of the window of `centre` up to `last` has its cell readings.
@@ -174,9 +155,8 @@ impl SceneReading {
         let first = centre.saturating_sub(radius);
 
         for frame in first..=last {
-            let recorded = self.cells.iter().all(|history| history.readings(frame).is_some());
             ensure!(
-                recorded,
+                self.has_frame(frame),
                 "stream frame {frame} has no cell readings for the window of {centre}"
             );
         }
@@ -189,7 +169,7 @@ impl SceneReading {
         let radius = u64::from(NOISE_WINDOW_RADIUS);
         let first = centre.saturating_sub(radius);
 
-        (first..=last).all(|frame| self.cells.iter().all(|history| history.readings(frame).is_some()))
+        (first..=last).all(|frame| self.has_frame(frame))
     }
 
     /// Starts a steady-state prefetch for the next centre once its full window is recorded.
@@ -231,94 +211,6 @@ impl SceneReading {
         let _ = self.prefetch(candidate, newest_recorded, stream_ended);
     }
 
-    /// Snapshots per-channel calibration strictly within `centre`'s scene window
-    /// (`[centre - NOISE_WINDOW_RADIUS ..= last]` clipped by scene cuts) so every fit is a pure
-    /// function of its window and matches mid-clip `reseed` bit-for-bit.
-    fn calibration_snapshots(&self, centre: u64, last: u64) -> Vec<CalibrationSnapshot> {
-        let first = centre.saturating_sub(u64::from(NOISE_WINDOW_RADIUS));
-        let scene_first = self.cuts.first_frame_after_cut(centre, first);
-        let scene_last = self.cuts.last_frame_before_cut(centre, last);
-
-        let mut snapshots = Vec::with_capacity(self.cells.len());
-        for (channel, history) in self.cells.iter().enumerate() {
-            let alpha_spatial =
-                self.calibrators[channel].alpha_spatial_in_window(scene_first, scene_last, || {
-                    history
-                        .sampled_arc(centre)
-                        .map_or(1.0, |samples| estimate_r_coarse(&samples, self.limits))
-                });
-            let scene_calm_sigma = self.calibrators[channel].calm_sigma_in_window(scene_first, scene_last);
-            snapshots.push(CalibrationSnapshot {
-                alpha_spatial,
-                scene_calm_sigma,
-            });
-        }
-
-        snapshots
-    }
-
-    /// Fits the window of `centre` on this thread.
-    fn fit_now(&mut self, centre: u64, snapshots: &[CalibrationSnapshot]) -> WindowFit {
-        if self.cells.len() == 2 {
-            let cuts = &self.cuts;
-            let limits = self.limits;
-            let first_history = &self.cells[0];
-            let second_history = &self.cells[1];
-            let first_cal = snapshots[0];
-            let second_cal = snapshots[1];
-            let [scratch_first, scratch_second] = &mut self.fit_scratch;
-            let (first, second) = std::thread::scope(|scope| {
-                let second_handle = scope.spawn(move || {
-                    fit_channel_now(centre, second_history, cuts, limits, second_cal, scratch_second)
-                });
-                let first = fit_channel_now(centre, first_history, cuts, limits, first_cal, scratch_first);
-                let second = second_handle.join().expect("chroma channel fit thread panicked");
-
-                (first, second)
-            });
-
-            return WindowFit {
-                fits: vec![first.0, second.0],
-                sigmas: [first.1, second.1],
-                persist_sigmas: [first.2, second.2],
-                calm_weight: first.3,
-                readable: first.4 || second.4,
-            };
-        }
-
-        let mut fits = Vec::with_capacity(self.cells.len());
-        let mut sigmas = [0.0_f32; 2];
-        let mut persist_sigmas = [0.0_f32; 2];
-        let mut calm_weight = 0.0_f32;
-        let mut readable = false;
-
-        for (channel, history) in self.cells.iter().enumerate() {
-            let (fit, sigma, persist_sigma, ch_calm, channel_readable) = fit_channel_now(
-                centre,
-                history,
-                &self.cuts,
-                self.limits,
-                snapshots[channel],
-                &mut self.fit_scratch[0],
-            );
-            fits.push(fit);
-            sigmas[channel] = sigma;
-            persist_sigmas[channel] = persist_sigma;
-            if channel == 0 {
-                calm_weight = ch_calm;
-            }
-            readable |= channel_readable;
-        }
-
-        WindowFit {
-            fits,
-            sigmas,
-            persist_sigmas,
-            calm_weight,
-            readable,
-        }
-    }
-
     /// Starts fitting the window of `centre` on a worker thread, when every frame of its window up
     /// to `newest` is already recorded.
     ///
@@ -341,10 +233,10 @@ impl SceneReading {
             return Ok(());
         }
 
-        let cal_snapshots = self.calibration_snapshots(centre, last);
-        let running = self.prefetched.as_ref().is_some_and(|fit| {
-            fit.centre == centre && fit.last == last && fit.cal_snapshots == cal_snapshots
-        });
+        let running = self
+            .prefetched
+            .as_ref()
+            .is_some_and(|fit| fit.centre == centre && fit.last == last && !fit.stale);
         if running {
             return Ok(());
         }
@@ -355,38 +247,18 @@ impl SceneReading {
             self.join_prefetched();
         }
 
-        let mut channel_jobs = Vec::with_capacity(self.cells.len());
-        for (channel, history) in self.cells.iter().enumerate() {
-            let sample_frames = window_sample_slices(centre, history, &self.cuts, NOISE_WINDOW_RADIUS);
-            let centre_samples = history.sampled_arc(centre).expect("the centre is recorded");
-            let readings = history.readings_arc(centre).expect("the centre is recorded");
-            channel_jobs.push(ChannelJob {
-                sample_frames,
-                centre_samples,
-                readings,
-                calibration: cal_snapshots[channel],
-            });
-        }
-
-        let limits = self.limits;
-        let channels = self.cells.len();
-        let worker = self
-            .prefetch_worker
-            .get_or_insert_with(|| PrefetchWorker::spawn(channels));
-        #[cfg(test)]
-        let thread_id = worker.thread_id;
-        let job = PrefetchJob {
-            channels: channel_jobs,
-            limits,
-        };
-        worker.submit(job);
+        self.prefetch_worker.send(WorkerCmd::FitWindow {
+            centre,
+            last,
+            limits: self.limits,
+        });
 
         self.prefetched = Some(PrefetchedFit {
             centre,
             last,
-            cal_snapshots,
+            stale: false,
             #[cfg(test)]
-            thread_id,
+            thread_id: self.prefetch_worker.thread_id,
         });
 
         Ok(())
@@ -481,35 +353,10 @@ impl SceneReading {
     }
 
     pub(super) fn join_prefetched(&mut self) {
-        if let Some(prefetched) = self.prefetched.take()
-            && let Some(worker) = self.prefetch_worker.as_ref()
-        {
-            let _ = worker.wait(prefetched.centre);
+        if let Some(prefetched) = self.prefetched.take() {
+            let _ = self.prefetch_worker.wait(prefetched.centre);
         }
     }
-}
-
-/// Fits one channel's window around `centre` on the calling thread.
-fn fit_channel_now(
-    centre: u64,
-    history: &CellHistory,
-    cuts: &CutHistory,
-    limits: (f32, f32),
-    calibration: CalibrationSnapshot,
-    fit_scratch: &mut SceneFitScratch,
-) -> (SceneFit, f32, f32, f32, bool) {
-    let samples = window_samples(centre, history, cuts, NOISE_WINDOW_RADIUS);
-    let centre_samples = history.sampled_arc(centre).expect("the centre is recorded");
-    let centre_readings = history.readings(centre).expect("the centre is recorded");
-
-    fit_channel_window(
-        &samples,
-        &centre_samples,
-        centre_readings,
-        limits,
-        calibration,
-        fit_scratch,
-    )
 }
 
 /// The clip limits of `shape`, using chroma limits for 2-channel readings.
@@ -519,17 +366,6 @@ pub(super) fn scene_limits(shape: SceneShape) -> (f32, f32) {
     } else {
         clip_limits(shape.bit_depth, shape.full_range)
     }
-}
-
-/// Empty per-channel cell histories of `shape` frames that keep `frames` frames.
-pub(super) fn channel_histories(shape: SceneShape, frames: usize) -> Vec<CellHistory> {
-    let columns = shape.width.div_ceil(CELL_SIZE);
-    let rows = shape.height.div_ceil(CELL_SIZE);
-    let channels = shape.channels as usize;
-
-    (0..channels)
-        .map(|_| CellHistory::new(columns, rows, frames))
-        .collect()
 }
 
 /// A cell map filled with `NaN`, one entry per cell per channel of a `width` by `height` frame.
