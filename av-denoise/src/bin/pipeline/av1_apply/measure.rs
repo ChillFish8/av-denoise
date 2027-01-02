@@ -105,6 +105,21 @@ impl BaseWindowCache {
         self.pass_misses = 0;
     }
 
+    pub(super) fn remaining_bytes(&self) -> usize {
+        self.budget_bytes
+            .saturating_sub(self.used_bytes.saturating_add(self.reserved_bytes))
+    }
+
+    pub(super) fn record_lookup(&mut self, hit: bool) {
+        if hit {
+            self.hits += 1;
+            self.pass_hits += 1;
+        } else {
+            self.misses += 1;
+            self.pass_misses += 1;
+        }
+    }
+
     pub(super) fn frame_byte_len(format: DiffFrameFormat) -> usize {
         let chroma_bytes = if format.measure_chroma {
             format.chroma_byte_len().saturating_mul(2)
@@ -158,18 +173,6 @@ impl BaseWindowCache {
 
         self.used_bytes = self.used_bytes.saturating_add(bytes);
         true
-    }
-
-    pub(super) fn get(&mut self, unit_id: usize) -> Option<&[CachedBaseFrame]> {
-        if let Some(frames) = self.entries.get(&unit_id) {
-            self.hits += 1;
-            self.pass_hits += 1;
-            Some(frames.as_slice())
-        } else {
-            self.misses += 1;
-            self.pass_misses += 1;
-            None
-        }
     }
 
     pub(super) fn retain_active(&mut self, active_unit_ids: &[usize]) {

@@ -217,8 +217,13 @@ impl BestSourceReader {
         Some(self.decode_frame(number))
     }
 
-    /// Decodes frame `number` by random access and returns its packed planar wire bytes.
-    pub fn read_planes_at(&mut self, number: i64, layout: FrameLayout) -> Result<Planes, anyhow::Error> {
+    /// Decodes frame `number` by random access into `dst`, reusing its plane buffer capacities.
+    pub fn read_planes_into(
+        &mut self,
+        number: i64,
+        layout: FrameLayout,
+        dst: &mut Planes,
+    ) -> Result<(), anyhow::Error> {
         if number < 0 || number >= self.num_frames {
             anyhow::bail!(
                 "frame {number} is out of range for track with {} frames",
@@ -238,15 +243,16 @@ impl BestSourceReader {
             let shape = self.shape;
             check_decoded_dimensions(&decoded, shape, number)?;
 
-            let mut plane_vecs: [Vec<u8>; PLANE_COUNT] = std::array::from_fn(|index| {
+            let mut plane_refs = [&mut dst.y, &mut dst.u, &mut dst.v];
+            for (index, buf) in plane_refs.iter_mut().enumerate() {
                 let (_, height) = shape.plane_size(index);
-                vec![0u8; shape.row_bytes(index) * height]
-            });
-            let targets: Vec<PlaneTarget<'_>> = plane_vecs
-                .iter_mut()
+                buf.resize(shape.row_bytes(index) * height, 0);
+            }
+            let targets: Vec<PlaneTarget<'_>> = plane_refs
+                .into_iter()
                 .enumerate()
                 .map(|(index, data)| PlaneTarget {
-                    data,
+                    data: data.as_mut_slice(),
                     stride: shape.row_bytes(index),
                 })
                 .collect();
@@ -255,27 +261,39 @@ impl BestSourceReader {
                 alpha: None,
             };
             decoded.export_planar(&mut target)?;
+            super::convert::check_plane_lens(dst, layout)?;
 
-            let [y, u, v] = plane_vecs;
-            let planes = Planes { y, u, v };
-            super::convert::check_plane_lens(&planes, layout)?;
-
-            Ok(planes)
+            Ok(())
         }
 
         #[cfg(not(target_endian = "little"))]
-        match layout.depth {
-            Depth::Eight => {
-                let frame = self.decode_frame::<u8>(number)?;
-                u8::to_planes(&frame, layout)
-            },
-            Depth::Ten | Depth::Twelve => {
-                let frame = self.decode_frame::<u16>(number)?;
-                u16::to_planes(&frame, layout)
-            },
-            Depth::Sixteen => anyhow::bail!(crate::y4m_format::SIXTEEN_UNSUPPORTED),
-            Depth::Float => anyhow::bail!(crate::y4m_format::FLOAT_UNSUPPORTED),
+        {
+            let planes = match layout.depth {
+                Depth::Eight => {
+                    let frame = self.decode_frame::<u8>(number)?;
+                    u8::to_planes(&frame, layout)?
+                },
+                Depth::Ten | Depth::Twelve => {
+                    let frame = self.decode_frame::<u16>(number)?;
+                    u16::to_planes(&frame, layout)?
+                },
+                Depth::Sixteen => anyhow::bail!(crate::y4m_format::SIXTEEN_UNSUPPORTED),
+                Depth::Float => anyhow::bail!(crate::y4m_format::FLOAT_UNSUPPORTED),
+            };
+            *dst = planes;
+            Ok(())
         }
+    }
+
+    /// Decodes frame `number` by random access and returns its packed planar wire bytes.
+    pub fn read_planes_at(&mut self, number: i64, layout: FrameLayout) -> Result<Planes, anyhow::Error> {
+        let mut planes = Planes {
+            y: Vec::new(),
+            u: Vec::new(),
+            v: Vec::new(),
+        };
+        self.read_planes_into(number, layout, &mut planes)?;
+        Ok(planes)
     }
 
     fn decode_frame<T: SourcePixel>(&mut self, number: i64) -> Result<Frame<T>, anyhow::Error> {

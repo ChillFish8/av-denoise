@@ -1,3 +1,4 @@
+mod diff_pass;
 mod measure;
 mod table;
 
@@ -17,13 +18,7 @@ use av_denoise::avds::{
     read_avds_groups,
     scenes_from_rows,
 };
-use av_denoise::grain::{
-    ClosedLoopFitter,
-    DiffWindowAccumulator,
-    FittedEntry,
-    TargetUnitWindow,
-    format_table,
-};
+use av_denoise::grain::{ClosedLoopFitter, FittedEntry, TargetUnitWindow, format_table};
 use av_denoise::tune::{SearchMode, TuneRequest, is_tuned, tune_planes, tuning_frame_count};
 use av_denoise::{
     Algorithm,
@@ -45,14 +40,8 @@ use av1_fgs::{
 };
 use avtbx_bestsource::IndexCache;
 
-use self::measure::{
-    BaseWindowCache,
-    CachedBaseFrame,
-    MeasureRunner,
-    build_base_ivf,
-    diff_frame_format,
-    planes_to_diff_view,
-};
+use self::diff_pass::measure_diff_pass_pipelined;
+use self::measure::{BaseWindowCache, MeasureRunner, build_base_ivf, diff_frame_format};
 use crate::cli::{Args, Av1ApplyArgs, log_runs, seed_scorer};
 use crate::pipeline::bestsource::open_bestsource;
 use crate::pipeline::resolve_workers;
@@ -415,7 +404,6 @@ pub(crate) fn run_av1_apply_with_cache_budget(
             progress.start_passes(u64::from(args.passes));
         }
 
-        let frame_bytes = BaseWindowCache::frame_byte_len(diff_format);
         for pass in 1..=args.passes {
             let active = fitter.active_windows();
             if active.is_empty() {
@@ -484,51 +472,18 @@ pub(crate) fn run_av1_apply_with_cache_budget(
             );
 
             let (mut fgs_reader, _) = open_bestsource(&pass_ivf, IndexCache::Disabled, false)?;
-            let mut diff_measurements = Vec::with_capacity(ordered.len());
-
-            for (scene_idx, (window, fgs_range)) in ordered.iter().enumerate() {
-                progress.set_scene(scene_idx + 1, ordered.len());
-                let margins = fitter.diff_margins(window.unit_id);
-                let mut acc = DiffWindowAccumulator::new(window.unit_id, diff_format, margins);
-
-                if let Some(cached_frames) = base_cache.get(window.unit_id) {
-                    for (cached, fgs_idx) in cached_frames.iter().zip(*fgs_range.start()..=*fgs_range.end()) {
-                        let fgs_planes = fgs_reader.read_planes_at(fgs_idx as i64, ivf_layout)?;
-                        let fgs_view = planes_to_diff_view(&fgs_planes, diff_format.measure_chroma);
-                        acc.push_frame(&cached.as_view(), &fgs_view)?;
-                        progress.inc_frame();
-                    }
-                } else {
-                    let base_range = &base_ranges[&window.unit_id];
-                    let window_len = (*base_range.end() - *base_range.start() + 1) as usize;
-                    let window_bytes = window_len.saturating_mul(frame_bytes);
-                    let mut to_cache = (pass < args.passes && base_cache.can_fit(window_bytes))
-                        .then(|| Vec::with_capacity(window_len));
-
-                    let reader = base_reader
-                        .as_mut()
-                        .expect("base reader open for uncached window");
-                    for (base_idx, fgs_idx) in
-                        (*base_range.start()..=*base_range.end()).zip(*fgs_range.start()..=*fgs_range.end())
-                    {
-                        let base_planes = reader.read_planes_at(base_idx as i64, ivf_layout)?;
-                        let fgs_planes = fgs_reader.read_planes_at(fgs_idx as i64, ivf_layout)?;
-                        let cached = CachedBaseFrame::from_planes(base_planes, diff_format.measure_chroma);
-                        let fgs_view = planes_to_diff_view(&fgs_planes, diff_format.measure_chroma);
-                        acc.push_frame(&cached.as_view(), &fgs_view)?;
-                        if let Some(buf) = &mut to_cache {
-                            buf.push(cached);
-                        }
-                        progress.inc_frame();
-                    }
-
-                    if let Some(buf) = to_cache {
-                        base_cache.insert_if_fits(window.unit_id, buf);
-                    }
-                }
-
-                diff_measurements.push(acc.finish());
-            }
+            let diff_measurements = measure_diff_pass_pipelined(
+                &fitter,
+                &ordered,
+                &base_ranges,
+                &mut base_reader,
+                &mut fgs_reader,
+                ivf_layout,
+                diff_format,
+                &mut base_cache,
+                pass < args.passes,
+                &progress,
+            )?;
             drop(fgs_reader);
 
             let summary = fitter.apply_diff_pass_measurements(pass, &diff_measurements, scorer.as_mut())?;

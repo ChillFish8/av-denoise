@@ -98,3 +98,51 @@ fn multi_gop_compact_base_reslice_and_cache_budgets_match_bit_identically() {
         "1 MiB cache budget must produce bit-identical grain table to 1024 MiB cache budget"
     );
 }
+
+#[test]
+fn bestsource_read_planes_into_matches_read_planes_at_and_reuses_capacity() {
+    use av_denoise::Planes;
+    use avtbx_bestsource::IndexCache;
+
+    use crate::pipeline::bestsource::open_bestsource;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let Some(ivf) = ffmpeg_flat_av1_ivf(dir.path(), "planes_into.ivf", 128, 96, 8) else {
+        return;
+    };
+
+    let (mut ref_reader, info) = open_bestsource(&ivf, IndexCache::Disabled, false).expect("open ref");
+    let (mut into_reader, _) = open_bestsource(&ivf, IndexCache::Disabled, false).expect("open into");
+    let layout = info.layout;
+
+    let mut dst = Planes {
+        y: Vec::new(),
+        u: Vec::new(),
+        v: Vec::new(),
+    };
+    let mut caps = None;
+
+    for frame_idx in 0..3i64 {
+        let expected = ref_reader
+            .read_planes_at(frame_idx, layout)
+            .expect("read_planes_at");
+        into_reader
+            .read_planes_into(frame_idx, layout, &mut dst)
+            .expect("read_planes_into");
+
+        assert_eq!(dst.y, expected.y, "luma bytes mismatch on frame {frame_idx}");
+        assert_eq!(dst.u, expected.u, "cb bytes mismatch on frame {frame_idx}");
+        assert_eq!(dst.v, expected.v, "cr bytes mismatch on frame {frame_idx}");
+
+        let current_caps = (dst.y.capacity(), dst.u.capacity(), dst.v.capacity());
+        if let Some(prev_caps) = caps {
+            assert_eq!(
+                current_caps, prev_caps,
+                "read_planes_into must reuse plane capacities after frame 0"
+            );
+        } else {
+            assert!(current_caps.0 > 0, "frame 0 must allocate luma buffer");
+            caps = Some(current_caps);
+        }
+    }
+}

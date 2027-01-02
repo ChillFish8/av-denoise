@@ -3,7 +3,13 @@ mod stats;
 
 use anyhow::bail;
 
-use self::measure::{ClipBounds, measure_diff_frame_inner, read_u16_le};
+pub use self::measure::DiffScratch;
+use self::measure::{
+    ClipBounds,
+    measure_diff_frame_inner,
+    measure_diff_frame_with_scratch_inner,
+    read_u16_le,
+};
 use self::stats::finalize_plane;
 use super::consts::{CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, MIN_AR_PIXELS};
 
@@ -271,6 +277,15 @@ impl DiffFrameStats {
         self.cb.merge(&other.cb);
         self.cr.merge(&other.cr);
     }
+
+    /// Returns the accumulated smooth-cell pixel counts for `[luma, cb, cr]`.
+    pub fn smooth_pixels(&self) -> [u64; 3] {
+        [
+            self.luma.smooth.pixels,
+            self.cb.smooth.pixels,
+            self.cr.smooth.pixels,
+        ]
+    }
 }
 
 /// Streaming per-window accumulator for direct-diff FGS measurement.
@@ -282,6 +297,11 @@ pub struct DiffWindowAccumulator {
 }
 
 impl DiffWindowAccumulator {
+    /// Minimum smooth-cell pixels required per plane before skipping nonsmooth fallback cells.
+    pub const fn min_ar_pixels() -> u64 {
+        MIN_AR_PIXELS as u64
+    }
+
     /// Creates an empty accumulator for `unit_id`.
     pub fn new(unit_id: usize, format: DiffFrameFormat, margins: DiffClipMargins) -> Self {
         Self {
@@ -346,6 +366,19 @@ pub fn measure_diff_frame(
     margins: DiffClipMargins,
 ) -> Result<DiffFrameStats, anyhow::Error> {
     measure_diff_frame_inner(base, fgs, format, margins, None, [true; 3])
+}
+
+/// Measures exact integer direct-diff statistics for one `(base, fgs)` frame pair on the calling
+/// thread, reusing `scratch` summary buffers without allocating per frame.
+pub fn measure_diff_frame_with_scratch(
+    base: &DiffFrameView<'_>,
+    fgs: &DiffFrameView<'_>,
+    format: DiffFrameFormat,
+    margins: DiffClipMargins,
+    need_nonsmooth: [bool; 3],
+    scratch: &mut DiffScratch,
+) -> Result<DiffFrameStats, anyhow::Error> {
+    measure_diff_frame_with_scratch_inner(base, fgs, format, margins, need_nonsmooth, scratch)
 }
 
 #[cfg(test)]
