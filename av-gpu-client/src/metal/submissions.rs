@@ -8,14 +8,36 @@ use objc2_metal::{
     MTLCommandQueue,
     MTLComputeCommandEncoder,
     MTLComputePassDescriptor,
+    MTLComputePipelineState,
+    MTLCounterDontSample,
+    MTLCounterSampleBuffer,
     MTLDispatchType,
     MTLFence,
 };
 
 use super::backend_error;
 use super::memory::MetalMemory;
-use super::timestamps::StampWrite;
 use crate::GpuError;
+
+/// Active synchronous `profile()` timestamp attachment state.
+pub(super) struct ProfileStamp {
+    pub sample_buffer: Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>,
+    pub start_claimed: bool,
+}
+
+/// Deferred start stamp for a `begin_async_span()` call, claimed by the next encoder pass.
+pub(super) struct PendingAsyncStart {
+    pub sample_buffer: Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>,
+    pub start_index: usize,
+    pub noop_pipeline: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+}
+
+/// Resolved attachment-0 sample buffer and start/end indices for a compute or blit pass.
+pub(super) struct PassStamp {
+    pub sample_buffer: Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>,
+    pub start: usize,
+    pub end: usize,
+}
 
 /// What recording and freeing change, guarded by `Core::state`.
 pub(super) struct State {
@@ -30,10 +52,14 @@ pub(super) struct State {
     pub fence_committed: bool,
     /// Whether a prior encoder in the currently recording command buffer executed `updateFence`.
     pub cb_updated_fence: bool,
+    /// Active `profile()` sample buffer attached to compute and blit passes.
+    pub profile_stamp: Option<ProfileStamp>,
+    /// Pending `begin_async_span()` start sample index waiting for the next pass.
+    pub pending_async_start: Option<PendingAsyncStart>,
 }
 
-// SAFETY: `State` is only accessed while holding `Core::state`, so its Metal command buffer and
-// encoder are never touched concurrently.
+// SAFETY: `State` is only accessed while holding `Core::state`, so its Metal command buffer,
+// encoder, and sample buffer hooks are never touched concurrently.
 unsafe impl Send for State {}
 
 /// The command buffer being recorded.
@@ -55,6 +81,8 @@ impl State {
             retired: Vec::new(),
             fence_committed: false,
             cb_updated_fence: false,
+            profile_stamp: None,
+            pending_async_start: None,
         }
     }
 
@@ -103,11 +131,37 @@ impl State {
         recording.is_some_and(|recording| recording.compute_encoder.is_some())
     }
 
-    /// Opens a compute pass that writes `stamps`, ending any pass already open.
+    /// Claims the attachment-0 timestamp configuration for the pass about to open.
+    ///
+    /// Callers must flush any conflicting `pending_async_start` when `profile_stamp` is also
+    /// active before calling this method.
+    pub fn take_pass_stamp(&mut self) -> Option<PassStamp> {
+        if let Some(profile) = self.profile_stamp.as_mut() {
+            let start = if !profile.start_claimed {
+                profile.start_claimed = true;
+                0
+            } else {
+                MTLCounterDontSample
+            };
+            return Some(PassStamp {
+                sample_buffer: profile.sample_buffer.clone(),
+                start,
+                end: 1,
+            });
+        }
+
+        self.pending_async_start.take().map(|pending| PassStamp {
+            sample_buffer: pending.sample_buffer,
+            start: pending.start_index,
+            end: MTLCounterDontSample,
+        })
+    }
+
+    /// Opens a compute pass with optional attachment-0 `stamp`, ending any pass already open.
     pub fn open_pass(
         &mut self,
         fence: &ProtocolObject<dyn MTLFence>,
-        stamps: Option<&StampWrite<'_>>,
+        stamp: Option<&PassStamp>,
     ) -> Result<(), GpuError> {
         self.close_pass(fence);
 
@@ -120,15 +174,15 @@ impl State {
             let descriptor = MTLComputePassDescriptor::new();
             descriptor.setDispatchType(MTLDispatchType::Serial);
 
-            if let Some(stamps) = stamps {
+            if let Some(stamp) = stamp {
                 let attachments = descriptor.sampleBufferAttachments();
                 // SAFETY: attachment index 0 is always valid on `MTLComputePassDescriptor`.
                 let attachment = unsafe { attachments.objectAtIndexedSubscript(0) };
-                attachment.setSampleBuffer(Some(stamps.sample_buffer));
+                attachment.setSampleBuffer(Some(&stamp.sample_buffer));
                 // SAFETY: sample indices are `MTLCounterDontSample` or within the sample buffer.
                 unsafe {
-                    attachment.setStartOfEncoderSampleIndex(stamps.start);
-                    attachment.setEndOfEncoderSampleIndex(stamps.end);
+                    attachment.setStartOfEncoderSampleIndex(stamp.start);
+                    attachment.setEndOfEncoderSampleIndex(stamp.end);
                 }
             }
 

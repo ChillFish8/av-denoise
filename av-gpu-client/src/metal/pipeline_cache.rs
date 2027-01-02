@@ -181,6 +181,7 @@ impl BinaryArchiveCache {
                 .serializeToURL_error(&tmp_url)
                 .map_err(|error| error.localizedDescription().to_string())
         });
+
         if let Err(error) = serialized {
             let _ = fs::remove_file(&temporary);
             return Err(error);

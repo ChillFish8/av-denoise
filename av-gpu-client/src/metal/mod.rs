@@ -16,6 +16,7 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTLBlitCommandEncoder,
+    MTLBlitPassDescriptor,
     MTLCommandBuffer,
     MTLCommandBufferStatus,
     MTLCommandEncoder,
@@ -35,8 +36,8 @@ pub use self::pipeline_cache::{cache_file, is_stale_sibling};
 pub(crate) use self::readback::MetalPendingBatch;
 use self::readback::Readback;
 use self::submissions::{InFlight, Retired, State, Submissions};
+use self::timestamps::{AsyncTimestamps, Timestamps};
 pub(crate) use self::timestamps::{MetalAsyncSpan, MetalPendingSpan};
-use self::timestamps::{StampWrite, Timestamps};
 use crate::client::MAX_BINDINGS;
 use crate::features::sanitize_app_name;
 use crate::shaders::KernelEntry;
@@ -119,6 +120,7 @@ struct Core {
     pipeline_cache: Option<BinaryArchiveCache>,
     pipelines: Pipelines,
     timestamps: Timestamps,
+    async_timestamps: AsyncTimestamps,
     state: Mutex<State>,
     /// Locked after `state` when both are held.
     submissions: Mutex<Submissions>,
@@ -169,6 +171,7 @@ impl MetalBackend {
             pipeline_cache,
             pipelines: Pipelines::new(),
             timestamps: Timestamps::new(),
+            async_timestamps: AsyncTimestamps::new(),
             state: Mutex::new(state),
             submissions: Mutex::new(submissions),
             readback: Readback::new(),
@@ -381,7 +384,7 @@ impl MetalBackend {
             self.check_owned(bound.buffer)?;
         }
 
-        self.core.dispatch(kernel, spec, push, buffers, groups, None)
+        self.core.dispatch(kernel, spec, push, buffers, groups)
     }
 
     /// Queues one indirect dispatch of `kernel` reading `[x, y, z]` group counts from `indirect`.
@@ -486,9 +489,7 @@ impl MetalBackend {
 impl Core {
     /// Records one dispatch of `kernel` with `buffers` bound in binding order.
     ///
-    /// Push constants are bound inline via `setBytes` at slot `kernel.binding_slots()`. `stamp`
-    /// names the timestamps the dispatch's pass writes, and whether the pass waits on the GPU for
-    /// everything recorded before it.
+    /// Push constants are bound inline via `setBytes` at slot `kernel.binding_slots()`.
     fn dispatch(
         &self,
         kernel: &'static KernelEntry,
@@ -496,7 +497,6 @@ impl Core {
         push: &[u8],
         buffers: &[BoundRange<'_, MetalBuffer>],
         groups: [u32; 3],
-        stamp: Option<StampWrite<'_>>,
     ) -> Result<(), GpuError> {
         let pipeline = self.pipelines.get_or_build(
             &self.device.raw,
@@ -506,12 +506,8 @@ impl Core {
             spec,
         )?;
         let mut state = lock(&self.state);
-        let after_queued = stamp.as_ref().is_some_and(|stamp| stamp.after_queued);
-        if after_queued {
-            self.record_barrier(&mut state)?;
-        }
 
-        let recorded = self.record_compute(&mut state, stamp.as_ref(), |encoder, last_pipeline_ptr| {
+        let recorded = self.record_compute(&mut state, |encoder, last_pipeline_ptr| {
             record_dispatch(
                 encoder,
                 last_pipeline_ptr,
@@ -552,7 +548,7 @@ impl Core {
         )?;
         let mut state = lock(&self.state);
 
-        let recorded = self.record_compute(&mut state, None, |encoder, last_pipeline_ptr| {
+        let recorded = self.record_compute(&mut state, |encoder, last_pipeline_ptr| {
             record_dispatch_indirect(
                 encoder,
                 last_pipeline_ptr,
@@ -576,21 +572,18 @@ impl Core {
     }
 
     /// Records `command` into the open compute pass, opening one when needed.
-    ///
-    /// A pass that writes `stamps` holds only this command, so its stamps fall around it.
     fn record_compute(
         &self,
         state: &mut State,
-        stamps: Option<&StampWrite<'_>>,
         command: impl FnOnce(&ProtocolObject<dyn MTLComputeCommandEncoder>, &mut usize),
     ) -> Result<(), GpuError> {
         self.check_faults()?;
 
-        state.begin(&self.device.queue)?;
-
-        let stamped = stamps.is_some();
-        if stamped || !state.pass_open() {
-            state.open_pass(&self.fence, stamps)?;
+        if !state.pass_open() {
+            self.flush_conflicting_async_start(state)?;
+            state.begin(&self.device.queue)?;
+            let stamp = state.take_pass_stamp();
+            state.open_pass(&self.fence, stamp.as_ref())?;
         }
 
         let Some(recording) = state.recording.as_mut() else {
@@ -600,10 +593,6 @@ impl Core {
             return Err(backend_error("record compute", "no compute pass is open"));
         };
         command(encoder, &mut recording.last_pipeline_ptr);
-
-        if stamped {
-            state.close_pass(&self.fence);
-        }
 
         self.count_command(state)
     }
@@ -616,8 +605,10 @@ impl Core {
     ) -> Result<(), GpuError> {
         self.check_faults()?;
 
-        state.begin(&self.device.queue)?;
         state.close_pass(&self.fence);
+        self.flush_conflicting_async_start(state)?;
+        state.begin(&self.device.queue)?;
+        let stamp = state.take_pass_stamp();
 
         let wait_fence = state.needs_fence_wait();
         autoreleasepool(|_| {
@@ -628,7 +619,24 @@ impl Core {
                 ));
             };
 
-            let created = recording.command_buffer.blitCommandEncoder();
+            let created = match stamp.as_ref() {
+                Some(stamp) => {
+                    let descriptor = MTLBlitPassDescriptor::new();
+                    let attachments = descriptor.sampleBufferAttachments();
+                    // SAFETY: attachment index 0 is always valid on `MTLBlitPassDescriptor`.
+                    let attachment = unsafe { attachments.objectAtIndexedSubscript(0) };
+                    attachment.setSampleBuffer(Some(&stamp.sample_buffer));
+                    // SAFETY: sample indices are `MTLCounterDontSample` or within the buffer.
+                    unsafe {
+                        attachment.setStartOfEncoderSampleIndex(stamp.start);
+                        attachment.setEndOfEncoderSampleIndex(stamp.end);
+                    }
+                    recording
+                        .command_buffer
+                        .blitCommandEncoderWithDescriptor(&descriptor)
+                },
+                None => recording.command_buffer.blitCommandEncoder(),
+            };
             let Some(encoder) = created else {
                 return Err(backend_error(
                     "open a blit pass",
@@ -699,28 +707,6 @@ impl Core {
 
         self.reclaim_locked(state)?;
         Ok(value)
-    }
-
-    /// Submits everything recorded and starts a command buffer that waits on the GPU for it.
-    ///
-    /// Commands recorded next start only once the earlier work has finished. Without a shared
-    /// event the host waits instead.
-    fn record_barrier(&self, state: &mut State) -> Result<(), GpuError> {
-        let value = self.flush(state)?;
-        let Some(event) = &self.shared_event else {
-            return self.wait(value);
-        };
-
-        state.begin(&self.device.queue)?;
-        let Some(recording) = state.recording.as_ref() else {
-            return self.wait(value);
-        };
-
-        let event_ref: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&**event);
-        recording
-            .command_buffer
-            .encodeWaitForEvent_value(event_ref, value);
-        Ok(())
     }
 
     /// Blocks until the GPU reaches `value`, or fails once a command buffer has failed on the GPU.
