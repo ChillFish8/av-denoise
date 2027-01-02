@@ -12,6 +12,7 @@ use crate::rewrite::{
     rewrite_ivf_io,
     scan_ivf_reader,
     slice_and_rewrite_ivf_io,
+    slice_ivf_raw_io,
 };
 use crate::seq_header::SequenceHeader;
 
@@ -710,4 +711,254 @@ fn read_ivf_grain_params_resolves_update_grain_zero_and_show_existing_keyframe()
     let mut expected_inter = key_grain;
     expected_inter.seed = 2222;
     assert_eq!(readback[1], Some(expected_inter));
+}
+
+#[test]
+fn closed_gop_records_exact_packet_byte_offsets() {
+    let seq_obu = obu_bytes(ObuType::SequenceHeader, &make_seq_payload(false));
+    let td_obu = obu_bytes(ObuType::TemporalDelimiter, &[]);
+
+    let mut gop0_tu0 = td_obu.clone();
+    gop0_tu0.extend_from_slice(&seq_obu);
+    gop0_tu0.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_key_frame_payload(0, true, &[0x10]),
+    ));
+    let mut gop0_tu1 = td_obu.clone();
+    gop0_tu1.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_inter_frame_payload(1, true, true, 1, &[0x11, 0x12]),
+    ));
+    let mut gop1_tu0 = td_obu.clone();
+    gop1_tu0.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_key_frame_payload(0, true, &[0x20, 0x21, 0x22]),
+    ));
+    let mut gop2_tu0 = td_obu;
+    gop2_tu0.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_key_frame_payload(0, true, &[0x30]),
+    ));
+
+    let tus = [gop0_tu0, gop0_tu1, gop1_tu0, gop2_tu0];
+    let expected_gop0_offset = 32u64;
+    let expected_gop1_offset = expected_gop0_offset + (12 + tus[0].len() as u64) + (12 + tus[1].len() as u64);
+    let expected_gop2_offset = expected_gop1_offset + (12 + tus[2].len() as u64);
+
+    let raw_ivf = build_ivf(default_ivf_header(), &tus);
+    let index = scan_ivf_reader(Cursor::new(&raw_ivf)).expect("scan multi-GOP IVF");
+    assert_eq!(index.closed_gops().len(), 3);
+    assert_eq!(index.closed_gops()[0].start_byte_offset, expected_gop0_offset);
+    assert_eq!(index.closed_gops()[1].start_byte_offset, expected_gop1_offset);
+    assert_eq!(index.closed_gops()[2].start_byte_offset, expected_gop2_offset);
+}
+
+#[test]
+fn slice_and_rewrite_ivf_seek_preserves_midstream_sequence_header_and_matches_sequential() {
+    let seq_clean = obu_bytes(ObuType::SequenceHeader, &make_seq_payload(false));
+    let seq_with_fg = obu_bytes(ObuType::SequenceHeader, &make_seq_payload(true));
+    let td_obu = obu_bytes(ObuType::TemporalDelimiter, &[]);
+
+    // GOP 0: film_grain_params_present = false
+    let mut gop0_tu0 = td_obu.clone();
+    gop0_tu0.extend_from_slice(&seq_clean);
+    gop0_tu0.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_key_frame_payload(0, true, &[0x10]),
+    ));
+    let mut gop0_tu1 = td_obu.clone();
+    gop0_tu1.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_inter_frame_payload(1, true, true, 1, &[0x11]),
+    ));
+
+    // GOP 1 (skipped during slice): emits a mid-stream OBU_SEQUENCE_HEADER update
+    let mut gop1_tu0 = td_obu.clone();
+    gop1_tu0.extend_from_slice(&seq_with_fg);
+    let gop1_key = {
+        let mut bw = BitWriter::new();
+        bw.write_bool(false);
+        bw.write_bits(0, 2);
+        bw.write_bool(true);
+        bw.write_bool(false);
+        bw.write_bool(false);
+        bw.write_bool(false);
+        bw.write_bits(0, 7);
+        bw.write_bool(false);
+        bw.write_bool(false);
+        write_minimal_body(&mut bw, true);
+        bw.write_bool(false); // apply_grain = 0
+        bw.write_byte_alignment();
+        let mut bytes = bw.into_bytes();
+        bytes.push(0x20);
+        bytes
+    };
+    gop1_tu0.extend_from_slice(&obu_bytes(ObuType::Frame, &gop1_key));
+
+    // GOP 2 (selected after skipping GOP 1): omits inline OBU_SEQUENCE_HEADER, inheriting GOP 1's!
+    let gop2_key = {
+        let mut bw = BitWriter::new();
+        bw.write_bool(false);
+        bw.write_bits(0, 2);
+        bw.write_bool(true);
+        bw.write_bool(false);
+        bw.write_bool(false);
+        bw.write_bool(false);
+        bw.write_bits(0, 7);
+        bw.write_bool(false);
+        bw.write_bool(false);
+        write_minimal_body(&mut bw, true);
+        bw.write_bool(false); // apply_grain = 0
+        bw.write_byte_alignment();
+        let mut bytes = bw.into_bytes();
+        bytes.push(0x30);
+        bytes
+    };
+    let mut gop2_tu0 = td_obu;
+    gop2_tu0.extend_from_slice(&obu_bytes(ObuType::Frame, &gop2_key));
+
+    let raw_ivf = build_ivf(default_ivf_header(), &[gop0_tu0, gop0_tu1, gop1_tu0, gop2_tu0]);
+    let index = scan_ivf_reader(Cursor::new(&raw_ivf)).expect("scan 3-GOP IVF");
+    assert_eq!(index.display_frame_count(), 4);
+    assert_eq!(index.closed_gops().len(), 3);
+
+    let grain = FrameGrainMap::from_vec((0..4u16).map(|i| Some(grain_with_seed(500 + i))).collect());
+    // Select GOP 0 (frame 0) and GOP 2 (frame 3), skipping GOP 1 (frame 2).
+    let (cursor, sliced_map) = slice_and_rewrite_ivf_io(
+        Cursor::new(&raw_ivf),
+        Cursor::new(Vec::new()),
+        &index,
+        &[0..=0, 3..=3],
+        &grain,
+    )
+    .expect("seek-based slice_and_rewrite_ivf");
+    let sliced = cursor.into_inner();
+    assert_eq!(sliced_map.total_frames, 3);
+    assert_eq!(sliced_map.window_ranges, vec![0..=0, 2..=2]);
+
+    let readback = read_ivf_grain_params_reader(Cursor::new(&sliced)).expect("readback sliced grain");
+    assert_eq!(readback.len(), 3);
+    assert_eq!(readback[0].as_ref().map(|g| g.seed), Some(500));
+    assert_eq!(readback[1].as_ref().map(|g| g.seed), Some(501));
+    assert_eq!(readback[2].as_ref().map(|g| g.seed), Some(503));
+}
+
+#[test]
+fn slice_ivf_raw_copies_clean_gops_verbatim_and_injects_missing_seq_hdr() {
+    let seq_obu = obu_bytes(ObuType::SequenceHeader, &make_seq_payload(false));
+    let td_obu = obu_bytes(ObuType::TemporalDelimiter, &[]);
+
+    let mut gop0_tu0 = td_obu.clone();
+    gop0_tu0.extend_from_slice(&seq_obu);
+    gop0_tu0.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_key_frame_payload(0, true, &[0x10]),
+    ));
+    let mut gop1_tu0 = td_obu.clone();
+    gop1_tu0.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_key_frame_payload(0, true, &[0x20]),
+    ));
+    // GOP 2 omits OBU_SEQUENCE_HEADER on its first TU, and has a second TU copied verbatim.
+    let mut gop2_tu0 = td_obu.clone();
+    gop2_tu0.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_key_frame_payload(0, true, &[0x30]),
+    ));
+    let mut gop2_tu1 = td_obu;
+    gop2_tu1.extend_from_slice(&obu_bytes(
+        ObuType::Frame,
+        &make_inter_frame_payload(1, true, true, 1, &[0x31]),
+    ));
+
+    let raw_ivf = build_ivf(
+        default_ivf_header(),
+        &[gop0_tu0.clone(), gop1_tu0, gop2_tu0, gop2_tu1.clone()],
+    );
+    let index = scan_ivf_reader(Cursor::new(&raw_ivf)).expect("scan clean 3-GOP IVF");
+    assert!(!index.sequence().film_grain_params_present);
+
+    // Slice GOP 0 (frame 0) and GOP 2 (frame 3), skipping GOP 1.
+    let (cursor, sliced_map) = slice_ivf_raw_io(
+        Cursor::new(&raw_ivf),
+        Cursor::new(Vec::new()),
+        &index,
+        &[0..=0, 3..=3],
+    )
+    .expect("slice_ivf_raw");
+    let sliced = cursor.into_inner();
+    assert_eq!(sliced_map.total_frames, 3);
+    assert_eq!(sliced_map.window_ranges, vec![0..=0, 2..=2]);
+
+    let rescan = scan_ivf_reader(Cursor::new(&sliced)).expect("rescan raw-sliced IVF");
+    assert_eq!(rescan.display_frame_count(), 3);
+    assert!(
+        !rescan.sequence().film_grain_params_present,
+        "slice_ivf_raw must preserve film_grain_params_present == false"
+    );
+
+    let mut reader = IvfReader::new(Cursor::new(&sliced)).expect("read raw-sliced IVF");
+    let pkt0 = reader.next_packet().expect("pkt0").expect("some");
+    assert_eq!(
+        pkt0.payload, gop0_tu0,
+        "GOP 0 TU 0 with seq header copied verbatim"
+    );
+    let pkt1 = reader.next_packet().expect("pkt1").expect("some");
+    let obus1 = parse_tu_obus(&pkt1.payload).expect("parse GOP 2 TU 0 OBUs");
+    assert_eq!(obus1[0].header.obu_type, ObuType::TemporalDelimiter);
+    assert_eq!(
+        obus1[1].header.obu_type,
+        ObuType::SequenceHeader,
+        "raw_seq_obu must be injected after leading TemporalDelimiter"
+    );
+    assert_eq!(obus1[1].raw, seq_obu.as_slice());
+    let pkt2 = reader.next_packet().expect("pkt2").expect("some");
+    assert_eq!(pkt2.payload, gop2_tu1, "subsequent TU bytes copied verbatim");
+    assert!(reader.next_packet().expect("eof").is_none());
+}
+
+#[test]
+fn selected_gop_frames_counts_exact_covering_gop_frames() {
+    let seq_obu = obu_bytes(ObuType::SequenceHeader, &make_seq_payload(false));
+    let td_obu = obu_bytes(ObuType::TemporalDelimiter, &[]);
+
+    let make_gop = |seed_byte: u8| {
+        let mut tu0 = td_obu.clone();
+        tu0.extend_from_slice(&seq_obu);
+        tu0.extend_from_slice(&obu_bytes(
+            ObuType::Frame,
+            &make_key_frame_payload(0, true, &[seed_byte]),
+        ));
+        let mut tu1 = td_obu.clone();
+        tu1.extend_from_slice(&obu_bytes(
+            ObuType::Frame,
+            &make_inter_frame_payload(1, true, true, 1, &[seed_byte + 1]),
+        ));
+        [tu0, tu1]
+    };
+
+    let g0 = make_gop(0x10);
+    let g1 = make_gop(0x20);
+    let g2 = make_gop(0x30);
+    let raw_ivf = build_ivf(
+        default_ivf_header(),
+        &[
+            g0[0].clone(),
+            g0[1].clone(),
+            g1[0].clone(),
+            g1[1].clone(),
+            g2[0].clone(),
+            g2[1].clone(),
+        ],
+    );
+    let index = scan_ivf_reader(Cursor::new(&raw_ivf)).expect("scan 3-GOP IVF");
+    assert_eq!(index.display_frame_count(), 6);
+    // Two windows inside GOP 0 deduplicate to 2 frames.
+    assert_eq!(index.selected_gop_frames(&[0..=0, 1..=1]), 2);
+    // Disjoint windows in GOP 0 and GOP 2 sum to 4 frames.
+    assert_eq!(index.selected_gop_frames(&[0..=0, 5..=5]), 4);
+    // Window spanning GOP 1 and GOP 2 sums to 4 frames.
+    assert_eq!(index.selected_gop_frames(std::slice::from_ref(&(3..=4))), 4);
+    // Empty windows sum to 0 frames.
+    assert_eq!(index.selected_gop_frames(&[]), 0);
 }

@@ -27,5 +27,6 @@ pub use self::rewrite::{
     rewrite_ivf,
     scan_ivf,
     slice_and_rewrite_ivf,
+    slice_ivf_raw,
 };
 pub use self::seq_header::{SequenceInfo, Subsampling};

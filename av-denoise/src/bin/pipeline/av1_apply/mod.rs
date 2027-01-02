@@ -49,9 +49,9 @@ use self::measure::{
     BaseWindowCache,
     CachedBaseFrame,
     MeasureRunner,
+    build_base_ivf,
     diff_frame_format,
     planes_to_diff_view,
-    prepare_base_ivf,
 };
 use crate::cli::{Args, Av1ApplyArgs, log_runs, seed_scorer};
 use crate::pipeline::bestsource::open_bestsource;
@@ -59,9 +59,6 @@ use crate::pipeline::resolve_workers;
 use crate::pipeline::staged_file::StagedFile;
 use crate::pipeline::tune::worker_options;
 use crate::progress::{ApplyProgressBar, ProgressVisibility, TuneProgressBar};
-
-/// Default RAM budget for cached grain-free base windows (`1 GiB`).
-const DEFAULT_BASE_CACHE_BYTES: usize = 1024 * 1024 * 1024;
 
 /// Converts one core `FittedEntry` into `av1-fgs`'s bitstream `FilmGrainParams`.
 ///
@@ -147,7 +144,7 @@ pub fn run_av1_apply(args: &Av1ApplyArgs, globals: &Args) -> Result<(), anyhow::
         (Some(_), Some(_)) => anyhow::bail!("--avds and --table cannot be used together"),
         (None, None) => anyhow::bail!("either --avds or --table must be provided"),
         (Some(table_path), None) => table::run_av1_apply_table(args, table_path, globals),
-        (None, Some(_)) => run_av1_apply_with_cache_budget(args, globals, DEFAULT_BASE_CACHE_BYTES),
+        (None, Some(_)) => run_av1_apply_with_cache_budget(args, globals, args.base_cache_bytes()),
     }
 }
 
@@ -284,11 +281,18 @@ pub(crate) fn run_av1_apply_with_cache_budget(
         }
         .context("unable to create temporary directory for closed-loop pass IVFs")?;
 
-        // Obtain guaranteed grain-free base video, stripping stale FGS if present.
-        let (base_ivf_path, base_ranges) =
-            prepare_base_ivf(args, &index, &initial_windows, &temp_dir, &progress)?;
+        // Obtain compact grain-free base video, stripping stale FGS or slicing clean GOPs.
+        let base_ivf_dest = temp_dir.path().join("base.ivf");
+        let (base_ivf_path, mut base_ranges, mut current_base_ivf_frames) = build_base_ivf(
+            &args.input,
+            &index,
+            &initial_windows,
+            &base_ivf_dest,
+            Some(&progress),
+        )?;
 
-        let (mut base_reader, base_info) = open_bestsource(&base_ivf_path, IndexCache::Disabled, false)?;
+        let (initial_base_reader, base_info) = open_bestsource(&base_ivf_path, IndexCache::Disabled, false)?;
+        let mut base_reader = Some(initial_base_reader);
         let ivf_layout = base_info.layout;
         let diff_format = diff_frame_format(ivf_layout, index.sequence().color_range, depth_options.chroma)?;
         let mut base_cache = BaseWindowCache::new(cache_budget_bytes);
@@ -337,8 +341,9 @@ pub(crate) fn run_av1_apply_with_cache_budget(
                     .unwrap_or(index.display_frame_count() as usize);
                 let needed = tuning_frame_count(&plane_opts, ivf_layout).min(available_frames);
                 let mut tune_frames = Vec::with_capacity(needed);
+                let reader = base_reader.as_mut().expect("base reader open for tuning");
                 for frame_idx in 0..needed {
-                    tune_frames.push(base_reader.read_planes_at(frame_idx as i64, ivf_layout)?);
+                    tune_frames.push(reader.read_planes_at(frame_idx as i64, ivf_layout)?);
                 }
 
                 if !tune_frames.is_empty() {
@@ -371,7 +376,7 @@ pub(crate) fn run_av1_apply_with_cache_budget(
             progress.start_base_scan(pass0_ordered.len(), total_base_frames);
 
             let base_measurements = runner.measure_base_pass(
-                &mut base_reader,
+                base_reader.as_mut().expect("base reader open for Pass 0"),
                 ivf_layout,
                 &pass0_ordered,
                 diff_format,
@@ -415,6 +420,39 @@ pub(crate) fn run_av1_apply_with_cache_budget(
             let active = fitter.active_windows();
             if active.is_empty() {
                 break;
+            }
+            base_cache.reset_pass_stats();
+
+            if pass >= 2 {
+                let uncached_windows: Vec<TargetUnitWindow> = active
+                    .iter()
+                    .copied()
+                    .filter(|window| !base_cache.contains(window.unit_id))
+                    .collect();
+                if uncached_windows.is_empty() {
+                    base_reader = None;
+                } else {
+                    let uncached_ranges: Vec<RangeInclusive<u64>> = uncached_windows
+                        .iter()
+                        .map(|window| window.window_first..=window.window_last)
+                        .collect();
+                    let needed_frames = index.selected_gop_frames(&uncached_ranges);
+                    let missing_from_base = uncached_windows
+                        .iter()
+                        .any(|window| !base_ranges.contains_key(&window.unit_id));
+                    if base_reader.is_none()
+                        || missing_from_base
+                        || needed_frames.saturating_mul(2) < current_base_ivf_frames
+                    {
+                        drop(base_reader.take());
+                        let (new_path, new_ranges, new_frames) =
+                            build_base_ivf(&args.input, &index, &uncached_windows, &base_ivf_dest, None)?;
+                        base_ranges = new_ranges;
+                        current_base_ivf_frames = new_frames;
+                        let (new_reader, _) = open_bestsource(&new_path, IndexCache::Disabled, false)?;
+                        base_reader = Some(new_reader);
+                    }
+                }
             }
 
             let entries = fitter.current_entries();
@@ -467,10 +505,13 @@ pub(crate) fn run_av1_apply_with_cache_budget(
                     let mut to_cache = (pass < args.passes && base_cache.can_fit(window_bytes))
                         .then(|| Vec::with_capacity(window_len));
 
+                    let reader = base_reader
+                        .as_mut()
+                        .expect("base reader open for uncached window");
                     for (base_idx, fgs_idx) in
                         (*base_range.start()..=*base_range.end()).zip(*fgs_range.start()..=*fgs_range.end())
                     {
-                        let base_planes = base_reader.read_planes_at(base_idx as i64, ivf_layout)?;
+                        let base_planes = reader.read_planes_at(base_idx as i64, ivf_layout)?;
                         let fgs_planes = fgs_reader.read_planes_at(fgs_idx as i64, ivf_layout)?;
                         let cached = CachedBaseFrame::from_planes(base_planes, diff_format.measure_chroma);
                         let fgs_view = planes_to_diff_view(&fgs_planes, diff_format.measure_chroma);
@@ -504,8 +545,9 @@ pub(crate) fn run_av1_apply_with_cache_budget(
                 active = summary.active_units,
                 converged = summary.converged_units,
                 total = summary.total_units,
-                cache_hits = base_cache.hits,
-                cache_misses = base_cache.misses,
+                cache_hits = base_cache.pass_hits,
+                cache_misses = base_cache.pass_misses,
+                cached_windows = base_cache.entries.len(),
                 median_error = format_args!("{:.4}", summary.median_error),
                 max_error = format_args!("{:.4}", summary.max_error),
                 "closed-loop direct-diff pass complete"

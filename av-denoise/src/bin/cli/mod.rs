@@ -35,7 +35,7 @@ pub use self::synthesize::{
 #[cfg(all(test, feature = "vulkan"))]
 pub use self::synthesize::{Av1FgsArgs, ReportArgs, report_text};
 #[cfg(test)]
-pub use self::synthesize::{GrainFitArgs, GrainPlane, SynthesizeKind};
+pub use self::synthesize::{DEFAULT_BASE_CACHE_MB, GrainFitArgs, GrainPlane, SynthesizeKind};
 pub use self::tune::{TuneArgs, run_tune};
 
 /// Controls which progress indicators are drawn on a terminal.

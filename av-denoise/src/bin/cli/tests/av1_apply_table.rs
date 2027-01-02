@@ -111,6 +111,7 @@ fn av1_apply_table_conflicts_with_avds_and_all_fitting_and_closed_loop_flags() {
         &["--deterministic"],
         &["--shared-device"],
         &["--skip-base-scan"],
+        &["--base-cache-mb", "512"],
         &["--planes", "luma"],
         &["--fine-noise-floor", "0.3"],
         &["--strength", "0.8"],
@@ -214,4 +215,63 @@ fn av1_apply_table_mode_warns_accurately_on_explicit_global_flags() {
         !log.contains("nl4d"),
         "table-mode warning must not mention closed-loop nl4d, got {log}"
     );
+}
+
+#[test]
+fn av1_apply_base_cache_mb_defaults_and_validates_bounds() {
+    let default_args = parsed_av1_apply(&[
+        "av1-apply",
+        "-i",
+        "enc.ivf",
+        "--avds",
+        "src.avds",
+        "-o",
+        "out.ivf",
+    ]);
+    assert_eq!(default_args.base_cache_mb, 1024);
+    assert_eq!(default_args.base_cache_bytes(), 1024 * 1024 * 1024);
+
+    let zero_args = parsed_av1_apply(&[
+        "av1-apply",
+        "-i",
+        "enc.ivf",
+        "--avds",
+        "src.avds",
+        "-o",
+        "out.ivf",
+        "--base-cache-mb",
+        "0",
+    ]);
+    assert_eq!(zero_args.base_cache_mb, 0);
+    assert_eq!(zero_args.base_cache_bytes(), 0);
+
+    let custom_args = parsed_av1_apply(&[
+        "av1-apply",
+        "-i",
+        "enc.ivf",
+        "--avds",
+        "src.avds",
+        "-o",
+        "out.ivf",
+        "--base-cache-mb",
+        "2048",
+    ]);
+    assert_eq!(custom_args.base_cache_mb, 2048);
+    assert_eq!(custom_args.base_cache_bytes(), 2048 * 1024 * 1024);
+
+    for bad in ["-1", "65537", "999999999999999999999", "abc"] {
+        let err = parse(&[
+            "av1-apply",
+            "-i",
+            "enc.ivf",
+            "--avds",
+            "src.avds",
+            "-o",
+            "out.ivf",
+            "--base-cache-mb",
+            bad,
+        ])
+        .expect_err(&format!("--base-cache-mb {bad} must fail"));
+        assert_eq!(err.kind(), ErrorKind::ValueValidation, "got {err}");
+    }
 }

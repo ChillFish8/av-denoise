@@ -78,6 +78,7 @@ impl IvfHeader {
 }
 
 /// One IVF packet representing a single AV1 Temporal Unit.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IvfPacket {
     pub(crate) pts: u64,
@@ -88,6 +89,7 @@ pub(crate) struct IvfPacket {
 pub(crate) struct IvfReader<R> {
     inner: BufReader<R>,
     header: IvfHeader,
+    pos: u64,
 }
 
 impl<R: Read> IvfReader<R> {
@@ -96,14 +98,24 @@ impl<R: Read> IvfReader<R> {
         let mut buf = [0u8; 32];
         read_exact_or_eof(&mut inner, &mut buf)?;
         let header = IvfHeader::from_bytes(&buf)?;
-        Ok(Self { inner, header })
+        Ok(Self {
+            inner,
+            header,
+            pos: u64::from(IVF_HEADER_SIZE),
+        })
     }
 
     pub(crate) fn header(&self) -> &IvfHeader {
         &self.header
     }
 
-    pub(crate) fn next_packet(&mut self) -> Result<Option<IvfPacket>, Av1FgsError> {
+    /// Reads the next IVF packet payload into `payload` (reusing its allocation), returning
+    /// `Some((packet_byte_offset, pts))` or `None` at clean EOF.
+    pub(crate) fn next_packet_into(
+        &mut self,
+        payload: &mut Vec<u8>,
+    ) -> Result<Option<(u64, u64)>, Av1FgsError> {
+        let packet_offset = self.pos;
         let mut pkt_hdr = [0u8; 12];
         let mut read_so_far = 0usize;
         while read_so_far < pkt_hdr.len() {
@@ -131,9 +143,33 @@ impl<R: Read> IvfReader<R> {
             pkt_hdr[10],
             pkt_hdr[11],
         ]);
-        let mut payload = vec![0u8; payload_size];
-        read_exact_or_eof(&mut self.inner, &mut payload)?;
+        payload.resize(payload_size, 0);
+        read_exact_or_eof(&mut self.inner, payload)?;
+        let packet_bytes = 12u64
+            .checked_add(payload_size as u64)
+            .ok_or_else(|| Av1FgsError::InvalidIvf("ivf packet length overflow".into()))?;
+        self.pos = self
+            .pos
+            .checked_add(packet_bytes)
+            .ok_or_else(|| Av1FgsError::InvalidIvf("ivf byte offset overflow".into()))?;
+        Ok(Some((packet_offset, pts)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next_packet(&mut self) -> Result<Option<IvfPacket>, Av1FgsError> {
+        let mut payload = Vec::new();
+        let Some((_, pts)) = self.next_packet_into(&mut payload)? else {
+            return Ok(None);
+        };
         Ok(Some(IvfPacket { pts, payload }))
+    }
+}
+
+impl<R: Read + Seek> IvfReader<R> {
+    pub(crate) fn seek_to_packet(&mut self, byte_offset: u64) -> Result<(), Av1FgsError> {
+        self.inner.seek(SeekFrom::Start(byte_offset))?;
+        self.pos = byte_offset;
+        Ok(())
     }
 }
 

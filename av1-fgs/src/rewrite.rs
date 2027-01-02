@@ -58,10 +58,16 @@ pub struct ClosedGop {
     pub start_tu: usize,
     /// Last Temporal Unit index (exclusive) in the input IVF.
     pub end_tu_exclusive: usize,
+    /// Byte offset of the 12-byte IVF packet header for `start_tu` (`>= 32`).
+    pub start_byte_offset: u64,
     /// First display-order frame produced by this GOP (inclusive).
     pub first_display_frame: u64,
     /// Last display-order frame produced by this GOP (inclusive).
     pub last_display_frame: u64,
+    /// Parsed `SequenceHeader` active at `start_tu` (for seek-based slicing).
+    seq_header: SequenceHeader,
+    /// Original unpatched `OBU_SEQUENCE_HEADER` bytes active at `start_tu`.
+    raw_seq_obu: Vec<u8>,
     /// Patched `OBU_SEQUENCE_HEADER` bytes active at `start_tu` (for injection if omitted).
     patched_seq_obu: Vec<u8>,
     /// Whether at least one display frame was emitted inside this GOP.
@@ -122,6 +128,21 @@ impl IvfIndex {
     pub fn closed_gops(&self) -> &[ClosedGop] {
         &self.closed_gops
     }
+
+    /// Returns the total display frames covered by all closed GOPs overlapping `windows`.
+    pub fn selected_gop_frames(&self, windows: &[RangeInclusive<u64>]) -> u64 {
+        let mut total = 0u64;
+        for gop in &self.closed_gops {
+            let overlaps = windows
+                .iter()
+                .any(|w| *w.start() <= gop.last_display_frame && *w.end() >= gop.first_display_frame);
+            if overlaps {
+                total += gop.last_display_frame - gop.first_display_frame + 1;
+            }
+        }
+
+        total
+    }
 }
 
 /// Translation table mapping original display frame windows to a sliced temporary IVF.
@@ -143,6 +164,7 @@ pub fn scan_ivf(path: &Path) -> Result<IvfIndex, Av1FgsError> {
 #[derive(Default)]
 struct ScanState {
     active_seq: Option<SequenceHeader>,
+    active_raw_seq_obu: Option<Vec<u8>>,
     active_patched_seq_obu: Option<Vec<u8>>,
     refs: RefSlots,
     display_idx: u64,
@@ -171,6 +193,7 @@ impl ScanState {
         let patched_payload = seq.patch_film_grain_present(obu.payload);
         let mut patched_obu = Vec::with_capacity(obu.raw.len() + 4);
         write_obu(obu.header, &patched_payload, &mut patched_obu);
+        self.active_raw_seq_obu = Some(obu.raw.to_vec());
         self.active_patched_seq_obu = Some(patched_obu);
         self.active_seq = Some(seq);
         Ok(())
@@ -180,6 +203,7 @@ impl ScanState {
         &mut self,
         obu: &ObuSlice<'_>,
         tu_idx: usize,
+        pkt_offset: u64,
         obu_idx: usize,
         pts: u64,
         first_coded_frame_in_tu: &mut bool,
@@ -199,7 +223,7 @@ impl ScanState {
 
         if *first_coded_frame_in_tu {
             *first_coded_frame_in_tu = false;
-            self.maybe_start_closed_gop(&parsed, tu_idx);
+            self.maybe_start_closed_gop(&parsed, tu_idx, pkt_offset);
         }
 
         if parsed.show_existing_frame {
@@ -210,11 +234,15 @@ impl ScanState {
         }
     }
 
-    fn maybe_start_closed_gop(&mut self, parsed: &ParsedFrameHeader, tu_idx: usize) {
+    fn maybe_start_closed_gop(&mut self, parsed: &ParsedFrameHeader, tu_idx: usize, pkt_offset: u64) {
         if parsed.show_existing_frame || parsed.frame_type != FrameType::Key || !parsed.show_frame {
             return;
         }
-        let Some(patched_seq) = &self.active_patched_seq_obu else {
+        let (Some(seq), Some(raw_seq), Some(patched_seq)) = (
+            &self.active_seq,
+            &self.active_raw_seq_obu,
+            &self.active_patched_seq_obu,
+        ) else {
             return;
         };
 
@@ -225,8 +253,11 @@ impl ScanState {
         self.closed_gops.push(ClosedGop {
             start_tu: tu_idx,
             end_tu_exclusive: tu_idx,
+            start_byte_offset: pkt_offset,
             first_display_frame: self.display_idx,
             last_display_frame: self.display_idx,
+            seq_header: seq.clone(),
+            raw_seq_obu: raw_seq.clone(),
             patched_seq_obu: patched_seq.clone(),
             has_frames: false,
         });
@@ -261,6 +292,8 @@ impl ScanState {
         record_display_frame_in_gop(
             &mut self.closed_gops,
             self.display_idx,
+            self.active_seq.as_ref(),
+            self.active_raw_seq_obu.as_deref(),
             self.active_patched_seq_obu.as_deref(),
         );
         self.display_pts.push(pts);
@@ -280,6 +313,8 @@ impl ScanState {
             record_display_frame_in_gop(
                 &mut self.closed_gops,
                 self.display_idx,
+                self.active_seq.as_ref(),
+                self.active_raw_seq_obu.as_deref(),
                 self.active_patched_seq_obu.as_deref(),
             );
             self.display_pts.push(pts);
@@ -302,8 +337,11 @@ impl ScanState {
             self.closed_gops.push(ClosedGop {
                 start_tu: 0,
                 end_tu_exclusive: total_tus,
+                start_byte_offset: 32,
                 first_display_frame: 0,
                 last_display_frame: self.display_idx - 1,
+                seq_header: seq.clone(),
+                raw_seq_obu: self.active_raw_seq_obu.unwrap_or_default(),
                 patched_seq_obu: self.active_patched_seq_obu.unwrap_or_default(),
                 has_frames: true,
             });
@@ -347,16 +385,24 @@ pub(crate) fn scan_ivf_reader<R: Read>(reader: R) -> Result<IvfIndex, Av1FgsErro
     let ivf_header = *ivf.header();
     let mut state = ScanState::new();
     let mut tu_idx = 0usize;
+    let mut pkt_buf = Vec::new();
 
-    while let Some(pkt) = ivf.next_packet()? {
-        let obus = parse_tu_obus(&pkt.payload)?;
+    while let Some((pkt_offset, pts)) = ivf.next_packet_into(&mut pkt_buf)? {
+        let obus = parse_tu_obus(&pkt_buf)?;
         let mut first_coded_frame_in_tu = true;
 
         for (obu_idx, obu) in obus.iter().enumerate() {
             match obu.header.obu_type {
                 ObuType::SequenceHeader => state.handle_sequence_header(obu)?,
                 ObuType::FrameHeader | ObuType::Frame => {
-                    state.handle_frame_obu(obu, tu_idx, obu_idx, pkt.pts, &mut first_coded_frame_in_tu)?;
+                    state.handle_frame_obu(
+                        obu,
+                        tu_idx,
+                        pkt_offset,
+                        obu_idx,
+                        pts,
+                        &mut first_coded_frame_in_tu,
+                    )?;
                 },
                 ObuType::RedundantFrameHeader => {
                     // Per AV1 §5.3.1, redundant frame headers repeat the preceding frame header
@@ -390,9 +436,10 @@ pub(crate) fn read_ivf_grain_params_reader<R: Read>(
     let mut ref_grain: [Option<FilmGrainParams>; 8] = std::array::from_fn(|_| None);
     let mut out = Vec::new();
     let mut tu_idx = 0usize;
+    let mut pkt_buf = Vec::new();
 
-    while let Some(pkt) = ivf.next_packet()? {
-        let obus = parse_tu_obus(&pkt.payload)?;
+    while ivf.next_packet_into(&mut pkt_buf)?.is_some() {
+        let obus = parse_tu_obus(&pkt_buf)?;
         for (obu_idx, obu) in obus.iter().enumerate() {
             match obu.header.obu_type {
                 ObuType::SequenceHeader => {
@@ -502,10 +549,11 @@ pub(crate) fn rewrite_ivf_io<R: Read, W: Write + Seek>(
     let mut active_seq: Option<SequenceHeader> = None;
     let mut refs = RefSlots::new();
     let mut tu_idx = 0usize;
+    let mut pkt_buf = Vec::new();
     let mut out_tu = Vec::new();
 
-    while let Some(pkt) = reader.next_packet()? {
-        let obus = parse_tu_obus(&pkt.payload)?;
+    while let Some((_, pts)) = reader.next_packet_into(&mut pkt_buf)? {
+        let obus = parse_tu_obus(&pkt_buf)?;
         out_tu.clear();
         rewrite_tu_obus(
             &obus,
@@ -517,7 +565,7 @@ pub(crate) fn rewrite_ivf_io<R: Read, W: Write + Seek>(
             grain,
             &mut out_tu,
         )?;
-        writer.write_packet(pkt.pts, &out_tu)?;
+        writer.write_packet(pts, &out_tu)?;
         tu_idx += 1;
     }
 
@@ -538,20 +586,15 @@ pub fn slice_and_rewrite_ivf<W: Write + Seek>(
     slice_and_rewrite_ivf_io(reader, output, index, windows, grain)
 }
 
-/// Streaming implementation of [slice_and_rewrite_ivf] over generic [Read], [Write], and [Seek].
-pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
+/// Streaming implementation of [slice_and_rewrite_ivf] over generic [Read], [Seek], and [Write].
+pub(crate) fn slice_and_rewrite_ivf_io<R: Read + Seek, W: Write + Seek>(
     input: R,
     output: W,
     index: &IvfIndex,
     windows: &[RangeInclusive<u64>],
     grain: &FrameGrainMap,
 ) -> Result<(W, SlicedFrameMap), Av1FgsError> {
-    let mut out_header = index.ivf_header;
-    if out_header.timebase_den == 0 || out_header.timebase_num == 0 {
-        out_header.timebase_den = 24;
-        out_header.timebase_num = 1;
-    }
-    out_header.frame_count = 0;
+    let out_header = sliced_ivf_header(index);
 
     if windows.is_empty() {
         let writer = IvfWriter::new(output, out_header)?;
@@ -565,6 +608,161 @@ pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
         ));
     }
 
+    let (spans, window_ranges, total_frames) = select_gop_spans(index, windows)?;
+    let mut reader = IvfReader::new(input)?;
+    let mut writer = IvfWriter::new(output, out_header)?;
+
+    let mut sliced_pts = 0u64;
+    let mut pkt_buf = Vec::new();
+    let mut out_tu = Vec::new();
+
+    for span in &spans {
+        reader.seek_to_packet(span.start_byte_offset)?;
+        let mut active_seq = Some(span.seq_header.clone());
+        let mut refs = RefSlots::new();
+
+        for tu_idx in span.start_tu..span.end_tu_exclusive {
+            if reader.next_packet_into(&mut pkt_buf)?.is_none() {
+                return Err(Av1FgsError::UnexpectedEof);
+            }
+
+            let obus = parse_tu_obus(&pkt_buf)?;
+            let inject_seq = resolve_span_seq_injection(tu_idx, span, &obus, &mut refs);
+
+            out_tu.clear();
+            rewrite_tu_obus(
+                &obus,
+                tu_idx,
+                inject_seq,
+                &mut active_seq,
+                &mut refs,
+                index,
+                grain,
+                &mut out_tu,
+            )?;
+            writer.write_packet(sliced_pts, &out_tu)?;
+            sliced_pts += 1;
+        }
+    }
+
+    let (raw, _) = writer.finish()?;
+    Ok((
+        raw,
+        SlicedFrameMap {
+            window_ranges,
+            total_frames,
+        },
+    ))
+}
+
+/// Extracts the minimal closed-GOP spans covering `windows` verbatim without rewriting OBUs,
+/// injecting the active unpatched `OBU_SEQUENCE_HEADER` at span starts only when omitted.
+pub fn slice_ivf_raw<W: Write + Seek>(
+    input: &Path,
+    output: W,
+    index: &IvfIndex,
+    windows: &[RangeInclusive<u64>],
+) -> Result<(W, SlicedFrameMap), Av1FgsError> {
+    let reader = File::open(input)?;
+    slice_ivf_raw_io(reader, output, index, windows)
+}
+
+/// Streaming implementation of [slice_ivf_raw] over generic [Read], [Seek], and [Write].
+pub(crate) fn slice_ivf_raw_io<R: Read + Seek, W: Write + Seek>(
+    input: R,
+    output: W,
+    index: &IvfIndex,
+    windows: &[RangeInclusive<u64>],
+) -> Result<(W, SlicedFrameMap), Av1FgsError> {
+    let out_header = sliced_ivf_header(index);
+
+    if windows.is_empty() {
+        let writer = IvfWriter::new(output, out_header)?;
+        let (raw, _) = writer.finish()?;
+        return Ok((
+            raw,
+            SlicedFrameMap {
+                window_ranges: Vec::new(),
+                total_frames: 0,
+            },
+        ));
+    }
+
+    let (spans, window_ranges, total_frames) = select_gop_spans(index, windows)?;
+    let mut reader = IvfReader::new(input)?;
+    let mut writer = IvfWriter::new(output, out_header)?;
+
+    let mut sliced_pts = 0u64;
+    let mut pkt_buf = Vec::new();
+    let mut out_tu = Vec::new();
+
+    for span in &spans {
+        reader.seek_to_packet(span.start_byte_offset)?;
+
+        for tu_idx in span.start_tu..span.end_tu_exclusive {
+            if reader.next_packet_into(&mut pkt_buf)?.is_none() {
+                return Err(Av1FgsError::UnexpectedEof);
+            }
+
+            if tu_idx == span.start_tu && !span.raw_seq_obu.is_empty() {
+                let obus = parse_tu_obus(&pkt_buf)?;
+                let has_seq = obus
+                    .iter()
+                    .any(|obu| obu.header.obu_type == ObuType::SequenceHeader);
+                if !has_seq {
+                    out_tu.clear();
+                    inject_raw_seq_header(&obus, &pkt_buf, span.raw_seq_obu, &mut out_tu);
+                    writer.write_packet(sliced_pts, &out_tu)?;
+                    sliced_pts += 1;
+                    continue;
+                }
+            }
+
+            writer.write_packet(sliced_pts, &pkt_buf)?;
+            sliced_pts += 1;
+        }
+    }
+
+    let (raw, _) = writer.finish()?;
+    Ok((
+        raw,
+        SlicedFrameMap {
+            window_ranges,
+            total_frames,
+        },
+    ))
+}
+
+fn sliced_ivf_header(index: &IvfIndex) -> IvfHeader {
+    let mut out_header = index.ivf_header;
+    if out_header.timebase_den == 0 || out_header.timebase_num == 0 {
+        out_header.timebase_den = 24;
+        out_header.timebase_num = 1;
+    }
+    out_header.frame_count = 0;
+    out_header
+}
+
+fn inject_raw_seq_header(obus: &[ObuSlice<'_>], pkt_buf: &[u8], raw_seq_obu: &[u8], out_tu: &mut Vec<u8>) {
+    if let Some(first) = obus.first()
+        && first.header.obu_type == ObuType::TemporalDelimiter
+    {
+        let td_len = first.raw.len();
+        out_tu.extend_from_slice(&pkt_buf[..td_len]);
+        out_tu.extend_from_slice(raw_seq_obu);
+        out_tu.extend_from_slice(&pkt_buf[td_len..]);
+    } else {
+        out_tu.extend_from_slice(raw_seq_obu);
+        out_tu.extend_from_slice(pkt_buf);
+    }
+}
+
+type SelectedGopSpans<'a> = (Vec<GopSpan<'a>>, Vec<RangeInclusive<u64>>, u64);
+
+fn select_gop_spans<'a>(
+    index: &'a IvfIndex,
+    windows: &[RangeInclusive<u64>],
+) -> Result<SelectedGopSpans<'a>, Av1FgsError> {
     for w in windows {
         if *w.start() > *w.end() || *w.end() >= index.display_frame_count {
             return Err(Av1FgsError::InvalidBitstream(format!(
@@ -576,7 +774,6 @@ pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
         }
     }
 
-    // Mark every closed GOP overlapping at least one requested window.
     let mut selected = vec![false; index.closed_gops.len()];
     for (g_idx, gop) in index.closed_gops.iter().enumerate() {
         for w in windows {
@@ -587,7 +784,6 @@ pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
         }
     }
 
-    // Build cumulative display-frame offsets for selected GOPs and merge contiguous GOPs into spans.
     let mut gop_sliced_start: Vec<Option<u64>> = vec![None; index.closed_gops.len()];
     let mut total_frames = 0u64;
     let mut spans: Vec<GopSpan<'_>> = Vec::new();
@@ -608,12 +804,14 @@ pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
             spans.push(GopSpan {
                 start_tu: gop.start_tu,
                 end_tu_exclusive: gop.end_tu_exclusive,
+                start_byte_offset: gop.start_byte_offset,
+                seq_header: &gop.seq_header,
                 patched_seq_obu: &gop.patched_seq_obu,
+                raw_seq_obu: &gop.raw_seq_obu,
             });
         }
     }
 
-    // Translate each original window into its exact inclusive range in the sliced IVF.
     let mut window_ranges = Vec::with_capacity(windows.len());
     for w in windows {
         let sliced_start = translate_frame(*w.start(), &index.closed_gops, &gop_sliced_start)?;
@@ -621,71 +819,16 @@ pub(crate) fn slice_and_rewrite_ivf_io<R: Read, W: Write + Seek>(
         window_ranges.push(sliced_start..=sliced_end);
     }
 
-    let mut reader = IvfReader::new(input)?;
-    let mut writer = IvfWriter::new(output, out_header)?;
-
-    let mut active_seq: Option<SequenceHeader> = None;
-    let mut refs = RefSlots::new();
-    let mut span_idx = 0usize;
-    let mut tu_idx = 0usize;
-    let mut sliced_pts = 0u64;
-    let mut out_tu = Vec::new();
-
-    while let Some(pkt) = reader.next_packet()? {
-        // Track sequence header even across skipped TUs so active_seq is always current.
-        while span_idx < spans.len() && tu_idx >= spans[span_idx].end_tu_exclusive {
-            span_idx += 1;
-        }
-
-        if span_idx >= spans.len() {
-            break;
-        }
-
-        let obus = parse_tu_obus(&pkt.payload)?;
-        let in_span = tu_idx >= spans[span_idx].start_tu;
-
-        if !in_span {
-            for obu in &obus {
-                if obu.header.obu_type == ObuType::SequenceHeader {
-                    active_seq = Some(SequenceHeader::parse(obu.payload)?);
-                }
-            }
-            tu_idx += 1;
-            continue;
-        }
-
-        let inject_seq = resolve_span_seq_injection(tu_idx, &spans[span_idx], &obus, &mut refs);
-
-        out_tu.clear();
-        rewrite_tu_obus(
-            &obus,
-            tu_idx,
-            inject_seq,
-            &mut active_seq,
-            &mut refs,
-            index,
-            grain,
-            &mut out_tu,
-        )?;
-        writer.write_packet(sliced_pts, &out_tu)?;
-        sliced_pts += 1;
-        tu_idx += 1;
-    }
-
-    let (raw, _) = writer.finish()?;
-    Ok((
-        raw,
-        SlicedFrameMap {
-            window_ranges,
-            total_frames,
-        },
-    ))
+    Ok((spans, window_ranges, total_frames))
 }
 
 struct GopSpan<'a> {
     start_tu: usize,
     end_tu_exclusive: usize,
+    start_byte_offset: u64,
+    seq_header: &'a SequenceHeader,
     patched_seq_obu: &'a [u8],
+    raw_seq_obu: &'a [u8],
 }
 
 fn translate_frame(
@@ -712,14 +855,22 @@ fn translate_frame(
 fn record_display_frame_in_gop(
     gops: &mut Vec<ClosedGop>,
     display_idx: u64,
+    active_seq: Option<&SequenceHeader>,
+    active_raw_seq_obu: Option<&[u8]>,
     active_patched_seq_obu: Option<&[u8]>,
 ) {
     if gops.is_empty() {
+        let Some(seq) = active_seq else {
+            return;
+        };
         gops.push(ClosedGop {
             start_tu: 0,
             end_tu_exclusive: 0,
+            start_byte_offset: 32,
             first_display_frame: display_idx,
             last_display_frame: display_idx,
+            seq_header: seq.clone(),
+            raw_seq_obu: active_raw_seq_obu.map(ToOwned::to_owned).unwrap_or_default(),
             patched_seq_obu: active_patched_seq_obu.map(ToOwned::to_owned).unwrap_or_default(),
             has_frames: true,
         });
