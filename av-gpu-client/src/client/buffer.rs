@@ -158,6 +158,24 @@ pub(super) fn alloc_memory(backend: &Backend, bytes: u64) -> Result<BufferMemory
     Ok(memory)
 }
 
+/// Allocates `bytes` of host-writable buffer memory on `backend`.
+pub(super) fn alloc_host_writable_memory(backend: &Backend, bytes: u64) -> Result<BufferMemory, GpuError> {
+    let memory = match backend {
+        #[cfg(feature = "vulkan")]
+        Backend::Vulkan(vulkan) => {
+            let buffer = vulkan.alloc_host_writable(bytes)?;
+            BufferMemory::Vulkan(buffer)
+        },
+        #[cfg(feature = "metal")]
+        Backend::Metal(metal) => {
+            let buffer = metal.alloc_host_writable(bytes)?;
+            BufferMemory::Metal(buffer)
+        },
+    };
+
+    Ok(memory)
+}
+
 impl GpuBuffer {
     pub(super) fn new(memory: BufferMemory) -> GpuBuffer {
         let id = NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed);

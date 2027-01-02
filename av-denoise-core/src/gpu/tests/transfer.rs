@@ -783,3 +783,67 @@ fn upload_into_auto_routes_small_aligned_writes_and_stages_unaligned() {
         "unaligned upload_into round-trip mismatch"
     );
 }
+
+#[test]
+fn host_writable_upload_into_waits_for_in_flight_gpu_read_without_corruption() {
+    use crate::gpu::Placement;
+
+    let client = test_gpu_client();
+    let input_sets = 5_usize;
+    let iterations = 16_usize;
+    let bytes = 128 * 1024_usize;
+
+    let inputs: Vec<GpuBuffer> = (0..input_sets)
+        .map(|_| {
+            client
+                .alloc_host_writable(bytes as u64)
+                .expect("alloc host writable input")
+        })
+        .collect();
+    let all_host_mapped = inputs
+        .iter()
+        .all(|buf| buf.placement() == Placement::HostMappedDevice);
+
+    let transfer_before = client.transfer_bytes();
+    let mut expected_payloads = Vec::with_capacity(iterations);
+    let mut outputs = Vec::with_capacity(iterations);
+
+    for iter in 0..iterations {
+        let tag = (iter as u8).wrapping_mul(17).wrapping_add(3);
+        let payload: Vec<u8> = (0..bytes)
+            .map(|idx| tag.wrapping_add((idx as u8).wrapping_mul(7)))
+            .collect();
+        let input = &inputs[iter % input_sets];
+        let output = client.alloc(bytes as u64).expect("alloc output");
+
+        client
+            .upload_into(input, &payload)
+            .expect("upload into host writable input");
+        client.copy(input, &output).expect("copy input to output");
+        client.flush().expect("flush iteration");
+
+        expected_payloads.push(payload);
+        outputs.push(output);
+    }
+
+    if all_host_mapped {
+        assert_eq!(
+            client.staging_waits(),
+            0,
+            "host-mapped inputs must incur 0 staging waits"
+        );
+        assert_eq!(
+            client.transfer_bytes(),
+            transfer_before,
+            "host-mapped inputs must consume 0 staging transfer bytes"
+        );
+    }
+
+    for (iter, (output, expected)) in outputs.iter().zip(&expected_payloads).enumerate() {
+        let actual: Vec<u8> = client.read(output).expect("read output");
+        assert_eq!(
+            actual, *expected,
+            "iteration {iter} output corrupted during wrap-around host-mapped upload"
+        );
+    }
+}

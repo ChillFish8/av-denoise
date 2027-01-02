@@ -7,6 +7,7 @@ mod timestamps;
 use std::iter;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::Duration;
 
@@ -65,6 +66,9 @@ pub(crate) struct MetalBuffer {
     core: Arc<Core>,
     memory: ManuallyDrop<MetalMemory>,
     bytes: u64,
+    host_writable: bool,
+    pub(super) last_use: AtomicU64,
+    write_lock: Mutex<()>,
 }
 
 impl MetalBuffer {
@@ -91,6 +95,8 @@ struct Core {
     device: MetalDevice,
     /// Reaches each submission's value once its command buffer completes.
     fence: ManuallyDrop<Fence>,
+    /// Highest fence value known to have completed on the GPU.
+    last_completed: AtomicU64,
     /// The most bytes the device may hold in buffers.
     budget: u64,
     pipelines: Pipelines,
@@ -262,6 +268,7 @@ impl MetalBackend {
         let core = Core {
             device,
             fence: ManuallyDrop::new(fence),
+            last_completed: AtomicU64::new(0),
             budget,
             pipelines: Pipelines::new(),
             timestamps: Timestamps::new(),
@@ -298,7 +305,10 @@ impl MetalBackend {
         self.upload(data)
     }
 
-    /// Copies `data` into the start of `target` through a fresh staging buffer and blit copy.
+    /// Copies `data` into the start of `target`.
+    ///
+    /// Host-writable buffers wait for their last recorded GPU use and write directly into shared
+    /// memory; all other buffers stage through a fresh buffer and blit copy.
     pub(crate) fn upload_into(&self, target: &MetalBuffer, data: &[u8]) -> Result<(), GpuError> {
         self.check_owned(target)?;
 
@@ -312,6 +322,25 @@ impl MetalBackend {
         }
 
         if bytes == 0 {
+            return Ok(());
+        }
+
+        if target.host_writable {
+            let _guard = lock(&target.write_lock);
+            let last_use = target.last_use.load(Ordering::Acquire);
+            if last_use > 0 && last_use > self.core.last_completed.load(Ordering::Acquire) {
+                {
+                    let mut state = lock(&self.core.state);
+                    if last_use > state.submitted {
+                        self.core.flush(&mut state)?;
+                    }
+                }
+                self.core.wait(last_use)?;
+            }
+
+            // SAFETY: `write_lock` serializes host writes, `last_use` has completed on the GPU,
+            // and `data.len() <= target.bytes` was checked above.
+            unsafe { target.memory.write(0, data) };
             return Ok(());
         }
 
@@ -329,6 +358,15 @@ impl MetalBackend {
     /// Dropped buffers the GPU has finished with are freed first, so they do not count against
     /// the budget.
     pub(crate) fn alloc(&self, bytes: u64) -> Result<MetalBuffer, GpuError> {
+        self.alloc_inner(bytes, false)
+    }
+
+    /// Allocates a host-writable shared-memory buffer of `bytes`.
+    pub(crate) fn alloc_host_writable(&self, bytes: u64) -> Result<MetalBuffer, GpuError> {
+        self.alloc_inner(bytes, true)
+    }
+
+    fn alloc_inner(&self, bytes: u64, host_writable: bool) -> Result<MetalBuffer, GpuError> {
         let memory = {
             let mut state = lock(&self.core.state);
             self.core.reclaim_locked(&mut state)?;
@@ -342,6 +380,9 @@ impl MetalBackend {
             core: Arc::clone(&self.core),
             memory: ManuallyDrop::new(memory),
             bytes,
+            host_writable,
+            last_use: AtomicU64::new(0),
+            write_lock: Mutex::new(()),
         })
     }
 
@@ -373,7 +414,12 @@ impl MetalBackend {
             // SAFETY: the encoder is recording with no pass open, the region lies inside both
             // buffers, and the source and target windows do not overlap.
             unsafe { encoder.copy_buffer_to_buffer(&source.memory.hal, &target.memory.hal, regions) };
-        })
+        })?;
+        let last_use = state.last_use();
+        source.last_use.fetch_max(last_use, Ordering::Release);
+        target.last_use.fetch_max(last_use, Ordering::Release);
+
+        Ok(())
     }
 
     /// Queues a staged copy of `data` to the start of `target`.
@@ -419,24 +465,11 @@ impl MetalBackend {
             });
         }
 
-        let mut bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS] =
-            [const { MaybeUninit::uninit() }; MAX_BINDINGS];
-        for (slot, bound) in bindings[..count].iter_mut().zip(buffers) {
+        for bound in buffers {
             self.check_owned(bound.buffer)?;
-
-            let memory = &*bound.buffer.memory;
-            let bytes = if bound.whole { memory.length } else { bound.bytes };
-            slot.write(Binding {
-                buffer: &memory.hal,
-                offset: bound.offset,
-                bytes,
-            });
         }
 
-        let ptr = bindings.as_ptr().cast::<Binding<'_>>();
-        // SAFETY: every element in `..count` was initialised in the loop above.
-        let bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
-        self.core.dispatch(kernel, spec, push, bindings, groups, None)
+        self.core.dispatch(kernel, spec, push, buffers, groups, None)
     }
 
     /// Queues one indirect dispatch of `kernel` reading `[x, y, z]` group counts from `indirect`.
@@ -461,31 +494,12 @@ impl MetalBackend {
 
         self.check_owned(indirect)?;
 
-        let mut bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS] =
-            [const { MaybeUninit::uninit() }; MAX_BINDINGS];
-        for (slot, bound) in bindings[..count].iter_mut().zip(buffers) {
+        for bound in buffers {
             self.check_owned(bound.buffer)?;
-
-            let memory = &*bound.buffer.memory;
-            let bytes = if bound.whole { memory.length } else { bound.bytes };
-            slot.write(Binding {
-                buffer: &memory.hal,
-                offset: bound.offset,
-                bytes,
-            });
         }
 
-        let ptr = bindings.as_ptr().cast::<Binding<'_>>();
-        // SAFETY: every element in `..count` was initialised in the loop above.
-        let bindings = unsafe { std::slice::from_raw_parts(ptr, count) };
-        self.core.dispatch_indirect(
-            kernel,
-            spec,
-            push,
-            bindings,
-            &indirect.memory.hal,
-            indirect_offset,
-        )
+        self.core
+            .dispatch_indirect(kernel, spec, push, buffers, indirect, indirect_offset)
     }
 
     /// Builds the compute pipeline for `kernel` with `spec` without recording a dispatch.
@@ -540,7 +554,7 @@ impl Core {
         kernel: &'static KernelEntry,
         spec: &[u32],
         push: &[u8],
-        bindings: &[Binding<'_>],
+        buffers: &[BoundRange<'_, MetalBuffer>],
         groups: [u32; 3],
         stamp: Option<StampWrite<'_>>,
     ) -> Result<(), GpuError> {
@@ -556,9 +570,19 @@ impl Core {
 
             let mut all_bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS + 1] =
                 [const { MaybeUninit::uninit() }; MAX_BINDINGS + 1];
-            let mut count = bindings.len();
-            for (slot, binding) in all_bindings[..count].iter_mut().zip(bindings) {
-                slot.write(*binding);
+            let mut count = buffers.len();
+            for (slot, bound_range) in all_bindings[..count].iter_mut().zip(buffers) {
+                let memory = &*bound_range.buffer.memory;
+                let bytes = if bound_range.whole {
+                    memory.length
+                } else {
+                    bound_range.bytes
+                };
+                slot.write(Binding {
+                    buffer: &memory.hal,
+                    offset: bound_range.offset,
+                    bytes,
+                });
             }
 
             if let Some((page, offset)) = &page {
@@ -578,6 +602,13 @@ impl Core {
                 record_dispatch(device, encoder, kernel, &bound, all_bindings, groups)
             });
 
+            if recorded.is_ok() {
+                let last_use = state.last_use();
+                for bound_range in buffers {
+                    bound_range.buffer.last_use.fetch_max(last_use, Ordering::Release);
+                }
+            }
+
             if let Some((page, _)) = page {
                 state.push = Some(page);
             }
@@ -586,14 +617,14 @@ impl Core {
         })
     }
 
-    /// Records one indirect dispatch of `kernel` with `bindings` bound in binding order.
+    /// Records one indirect dispatch of `kernel` with `buffers` bound in binding order.
     fn dispatch_indirect(
         &self,
         kernel: &'static KernelEntry,
         spec: &[u32],
         push: &[u8],
-        bindings: &[Binding<'_>],
-        indirect: &wgpu_hal::metal::Buffer,
+        buffers: &[BoundRange<'_, MetalBuffer>],
+        indirect: &MetalBuffer,
         indirect_offset: u64,
     ) -> Result<(), GpuError> {
         let device = &self.device.device;
@@ -603,9 +634,19 @@ impl Core {
 
             let mut all_bindings: [MaybeUninit<Binding<'_>>; MAX_BINDINGS + 1] =
                 [const { MaybeUninit::uninit() }; MAX_BINDINGS + 1];
-            let mut count = bindings.len();
-            for (slot, binding) in all_bindings[..count].iter_mut().zip(bindings) {
-                slot.write(*binding);
+            let mut count = buffers.len();
+            for (slot, bound_range) in all_bindings[..count].iter_mut().zip(buffers) {
+                let memory = &*bound_range.buffer.memory;
+                let bytes = if bound_range.whole {
+                    memory.length
+                } else {
+                    bound_range.bytes
+                };
+                slot.write(Binding {
+                    buffer: &memory.hal,
+                    offset: bound_range.offset,
+                    bytes,
+                });
             }
 
             if let Some((page, offset)) = &page {
@@ -627,10 +668,18 @@ impl Core {
                     kernel,
                     &bound,
                     all_bindings,
-                    indirect,
+                    &indirect.memory.hal,
                     indirect_offset,
                 )
             });
+
+            if recorded.is_ok() {
+                let last_use = state.last_use();
+                for bound_range in buffers {
+                    bound_range.buffer.last_use.fetch_max(last_use, Ordering::Release);
+                }
+                indirect.last_use.fetch_max(last_use, Ordering::Release);
+            }
 
             if let Some((page, _)) = page {
                 state.push = Some(page);
@@ -806,6 +855,7 @@ impl Core {
             self.check_faults()?;
 
             if reached {
+                self.last_completed.fetch_max(value, Ordering::Release);
                 return Ok(());
             }
         }
@@ -856,7 +906,9 @@ impl Core {
     pub(super) fn completed_fence_value(&self) -> Result<u64, GpuError> {
         // SAFETY: the fence belongs to this device.
         let completed = unsafe { self.device.device.get_fence_value(&self.fence) };
-        completed.map_err(|error| backend_error("read the fence", error))
+        let value = completed.map_err(|error| backend_error("read the fence", error))?;
+        self.last_completed.fetch_max(value, Ordering::Release);
+        Ok(value)
     }
 
     /// Frees every retired buffer and command buffer the GPU has finished with, without blocking.

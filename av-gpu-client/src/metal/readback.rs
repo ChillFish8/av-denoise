@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::iter;
 use std::num::NonZeroU64;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wgpu_hal::{BufferCopy, CommandEncoder as _};
@@ -332,7 +333,13 @@ impl Core {
             }
         })?;
 
-        slot.last_use = state.last_use();
+        let last_use = state.last_use();
+        for range in ranges {
+            if range.bytes > 0 {
+                range.buffer.last_use.fetch_max(last_use, Ordering::Release);
+            }
+        }
+        slot.last_use = last_use;
         Ok(())
     }
 

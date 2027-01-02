@@ -290,3 +290,124 @@ fn sync_updates_completed_cache_and_reuses_staging_slots_lazily() {
         client.transfer_bytes()
     );
 }
+
+fn make_rebar_props(host_mapped_heap_size: u64) -> ash::vk::PhysicalDeviceMemoryProperties {
+    use ash::vk;
+
+    let mut props = vk::PhysicalDeviceMemoryProperties {
+        memory_heap_count: 2,
+        memory_type_count: 2,
+        ..Default::default()
+    };
+    props.memory_heaps[0] = vk::MemoryHeap {
+        size: 16 * 1024 * 1024 * 1024,
+        flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+    };
+    props.memory_heaps[1] = vk::MemoryHeap {
+        size: host_mapped_heap_size,
+        flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+    };
+    props.memory_types[0] = vk::MemoryType {
+        property_flags: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        heap_index: 0,
+    };
+    props.memory_types[1] = vk::MemoryType {
+        property_flags: vk::MemoryPropertyFlags::DEVICE_LOCAL
+            | vk::MemoryPropertyFlags::HOST_VISIBLE
+            | vk::MemoryPropertyFlags::HOST_COHERENT,
+        heap_index: 1,
+    };
+    props
+}
+
+#[test]
+fn fit_check_choose_host_writable_gates_rebar_size_and_headroom() {
+    use crate::Placement;
+    use crate::vulkan::FitCheck;
+
+    let bytes = 8 * 1024 * 1024;
+
+    // 256 MiB non-ReBAR BAR heap must fall back to DeviceWithStaging.
+    let small_bar = FitCheck::new(&make_rebar_props(256 * 1024 * 1024), None);
+    assert_eq!(
+        small_bar.choose_host_writable(bytes),
+        Placement::DeviceWithStaging,
+        "256 MiB BAR heap must not select HostMappedDevice"
+    );
+
+    // 16 GiB ReBAR heap with >= bytes + 64 MiB headroom selects HostMappedDevice.
+    let rebar = FitCheck::new(&make_rebar_props(16 * 1024 * 1024 * 1024), None);
+    assert_eq!(
+        rebar.choose_host_writable(bytes),
+        Placement::HostMappedDevice,
+        "16 GiB ReBAR heap with headroom must select HostMappedDevice"
+    );
+
+    // 16 GiB ReBAR heap capped to 64 MiB budget leaves < bytes + 64 MiB headroom -> fallback.
+    let capped = FitCheck::new(&make_rebar_props(16 * 1024 * 1024 * 1024), Some(64 * 1024 * 1024));
+    assert_eq!(
+        capped.choose_host_writable(bytes),
+        Placement::DeviceWithStaging,
+        "ReBAR heap with <= 64 MiB remaining must fall back to DeviceWithStaging"
+    );
+}
+
+#[test]
+fn alloc_host_writable_uses_host_mapped_device_on_rebar_and_falls_back_under_budget_cap() {
+    use crate::Placement;
+
+    let device = test_device();
+    let bytes = 128 * 1024_u64;
+    let expected_placement = {
+        let backends = VulkanBackend::open(device, &OpenOptions::default()).expect("open vulkan backend");
+        let mut memory = backends[0].core.memory.lock().expect("lock memory");
+        backends[0].core.refresh_budgets(&mut memory);
+        memory.fit.choose_host_writable(bytes)
+    };
+
+    let default_client = GpuClient::open(device).expect("open default gpu client");
+    let payload: Vec<u8> = (0..bytes as usize)
+        .map(|i| (i.wrapping_mul(29) & 0xff) as u8)
+        .collect();
+
+    let buf_default = default_client
+        .alloc_host_writable(bytes)
+        .expect("alloc host writable on default client");
+    assert_eq!(
+        buf_default.placement(),
+        expected_placement,
+        "default client placement must match FitCheck::choose_host_writable"
+    );
+
+    let out_default = default_client.alloc(bytes).expect("alloc default output");
+    default_client
+        .upload_into(&buf_default, &payload)
+        .expect("upload_into host writable default");
+    default_client
+        .copy(&buf_default, &out_default)
+        .expect("copy default");
+    let read_default: Vec<u8> = default_client.read(&out_default).expect("read default");
+    assert_eq!(read_default, payload, "default host_writable round-trip mismatch");
+
+    let capped_options = OpenOptions {
+        heap_budget_override: Some(0),
+        ..OpenOptions::default()
+    };
+    let capped_client = GpuClient::open_with(device, capped_options).expect("open budget-capped gpu client");
+    let buf_capped = capped_client
+        .alloc_host_writable(bytes)
+        .expect("alloc host writable under 0 budget cap");
+    assert_eq!(
+        buf_capped.placement(),
+        Placement::DeviceWithStaging,
+        "0-budget override must fall back to DeviceWithStaging"
+    );
+
+    let out_capped = capped_client.alloc(bytes).expect("alloc capped output");
+    capped_client
+        .upload_into(&buf_capped, &payload)
+        .expect("upload_into fallback");
+    capped_client.copy(&buf_capped, &out_capped).expect("copy capped");
+    let read_capped: Vec<u8> = capped_client.read(&out_capped).expect("read capped");
+    assert_eq!(read_capped, payload, "fallback host_writable round-trip mismatch");
+}

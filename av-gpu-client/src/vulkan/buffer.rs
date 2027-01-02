@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
 
 use ash::vk;
 
@@ -15,6 +16,8 @@ pub(crate) struct VulkanBuffer {
     pub(super) memory: Option<BufferMemory>,
     pub(super) bytes: u64,
     pub(super) placement: Placement,
+    pub(super) last_use: AtomicU64,
+    pub(super) write_lock: Mutex<()>,
 }
 
 impl VulkanBuffer {

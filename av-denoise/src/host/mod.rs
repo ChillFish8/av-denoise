@@ -293,7 +293,10 @@ impl HostDenoiser {
         while self.inputs.len() <= input_slot {
             let mut set = Vec::with_capacity(self.device_plane_bytes.len());
             for &bytes in &self.device_plane_bytes {
-                let buffer = self.io.allocate(bytes).map_err(av_denoise_core::Error::from)?;
+                let buffer = self
+                    .io
+                    .allocate_input(bytes)
+                    .map_err(av_denoise_core::Error::from)?;
                 set.push(buffer);
             }
             self.inputs.push(set);

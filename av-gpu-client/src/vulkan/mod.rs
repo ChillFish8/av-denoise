@@ -11,8 +11,7 @@ mod timestamps;
 mod transfer;
 
 use std::mem::ManuallyDrop;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ash::vk;
@@ -181,6 +180,26 @@ impl VulkanBackend {
             return Ok(());
         }
 
+        if target.placement == Placement::HostMappedDevice {
+            let _guard = lock(&target.write_lock);
+            let last_use = target.last_use.load(Ordering::Acquire);
+            self.core.wait_for(last_use)?;
+
+            let Some(mapped) = target.memory.as_ref().and_then(BufferMemory::mapped_ptr) else {
+                let message = "host-mapped buffer has no mapped pointer".to_string();
+                return Err(GpuError::Backend(message));
+            };
+
+            // SAFETY: `write_lock` serializes host writes, `wait_for(last_use)` guarantees the GPU
+            // has finished all prior commands referencing `target`, `target` is host-coherent, and
+            // `data.len() <= target.bytes <= mapped allocation size` was checked above.
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.as_ptr().cast::<u8>(), data.len());
+            }
+
+            return Ok(());
+        }
+
         if bytes <= MAX_WRITE_SMALL_BYTES as u64 && bytes.is_multiple_of(4) {
             return self.write_small(target, data);
         }
@@ -235,6 +254,7 @@ impl VulkanBackend {
             },
         )?;
         slot.last_use = last_use;
+        target.last_use.fetch_max(last_use, Ordering::Release);
 
         Ok(())
     }
@@ -242,6 +262,58 @@ impl VulkanBackend {
     /// Allocates a device buffer of `bytes`. Its contents are undefined.
     pub(crate) fn alloc(&self, bytes: u64) -> Result<VulkanBuffer, GpuError> {
         self.allocate(bytes, Placement::Device)
+    }
+
+    /// Allocates a host-writable buffer of `bytes`, placing it in ReBAR host-mapped device memory
+    /// when available with headroom, or falling back to staged device memory.
+    pub(crate) fn alloc_host_writable(&self, bytes: u64) -> Result<VulkanBuffer, GpuError> {
+        let placement = {
+            let mut memory = lock(&self.core.memory);
+            self.core.refresh_budgets(&mut memory);
+            memory.fit.choose_host_writable(bytes)
+        };
+
+        if placement != Placement::HostMappedDevice {
+            return self.allocate(bytes, Placement::DeviceWithStaging);
+        }
+
+        let device = &self.core.device.device;
+        let memory = {
+            let mut memory = lock(&self.core.memory);
+            let label = &self.core.device.buffer_label;
+            let created = BufferMemory::new(
+                device,
+                &mut memory.allocator,
+                label,
+                bytes,
+                MemoryLocation::CpuToGpu,
+                true,
+            );
+            let buffer_memory = match created {
+                Ok(buffer_memory) => buffer_memory,
+                Err(GpuError::OutOfMemory { .. }) => {
+                    drop(memory);
+                    return self.allocate(bytes, Placement::DeviceWithStaging);
+                },
+                Err(other) => return Err(other),
+            };
+
+            let valid_host_mapped = buffer_memory.is_device_local()
+                && buffer_memory.is_host_coherent()
+                && buffer_memory.mapped_ptr().is_some();
+            if !valid_host_mapped {
+                buffer_memory.destroy(device, &mut memory.allocator);
+                drop(memory);
+                return self.allocate(bytes, Placement::DeviceWithStaging);
+            }
+
+            memory
+                .fit
+                .track(Placement::HostMappedDevice, buffer_memory.size());
+            buffer_memory
+        };
+
+        Ok(self.wrap(memory, bytes, Placement::HostMappedDevice))
     }
 
     /// Queues a copy of `region` from `source` into `target`.
@@ -265,7 +337,7 @@ impl VulkanBackend {
 
         let device = &self.core.device.device;
         let mut state = lock(&self.core.state);
-        self.core.record(
+        let last_use = self.core.record(
             &mut state,
             QueueRole::Compute,
             &[source.buffer],
@@ -275,6 +347,8 @@ impl VulkanBackend {
                 record_copy_region(device, command_buffer, source.buffer, target.buffer, copy);
             },
         )?;
+        source.last_use.fetch_max(last_use, Ordering::Release);
+        target.last_use.fetch_max(last_use, Ordering::Release);
 
         Ok(())
     }
@@ -288,7 +362,7 @@ impl VulkanBackend {
 
         let device = &self.core.device.device;
         let mut state = lock(&self.core.state);
-        self.core.record(
+        let last_use = self.core.record(
             &mut state,
             QueueRole::Compute,
             &[],
@@ -298,6 +372,7 @@ impl VulkanBackend {
                 record_update_buffer(device, command_buffer, target.buffer, data);
             },
         )?;
+        target.last_use.fetch_max(last_use, Ordering::Release);
 
         Ok(())
     }
@@ -361,7 +436,7 @@ impl VulkanBackend {
         let pipeline = state
             .pipeline_cache
             .get(&self.core.pipelines, &device.device, kernel, spec)?;
-        self.core.record(
+        let last_use = self.core.record(
             &mut state,
             QueueRole::Compute,
             reads,
@@ -373,6 +448,12 @@ impl VulkanBackend {
                 record_dispatch(device, command_buffer, pipeline, bind, descriptors, push, groups);
             },
         )?;
+        for &binding in kernel.bindings {
+            buffers[binding as usize]
+                .buffer
+                .last_use
+                .fetch_max(last_use, Ordering::Release);
+        }
 
         Ok(())
     }
@@ -439,7 +520,7 @@ impl VulkanBackend {
         let pipeline = state
             .pipeline_cache
             .get(&self.core.pipelines, &device.device, kernel, spec)?;
-        self.core.record(
+        let last_use = self.core.record(
             &mut state,
             QueueRole::Compute,
             reads,
@@ -460,6 +541,13 @@ impl VulkanBackend {
                 );
             },
         )?;
+        for &binding in kernel.bindings {
+            buffers[binding as usize]
+                .buffer
+                .last_use
+                .fetch_max(last_use, Ordering::Release);
+        }
+        indirect.last_use.fetch_max(last_use, Ordering::Release);
 
         Ok(())
     }
@@ -584,6 +672,11 @@ impl VulkanBackend {
                 },
             )?;
             slot.last_use = last_use;
+            for range in ranges {
+                if range.bytes > 0 {
+                    range.buffer.last_use.fetch_max(last_use, Ordering::Release);
+                }
+            }
             pending.timeline_value = last_use;
             if flush_now {
                 self.core.flush(&mut state)?;
@@ -696,6 +789,8 @@ impl VulkanBackend {
             memory: Some(memory),
             bytes,
             placement,
+            last_use: AtomicU64::new(0),
+            write_lock: Mutex::new(()),
         }
     }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bytemuck::Pod;
 
-use self::buffer::{BufferMemory, PendingBatchInner, alloc_memory};
+use self::buffer::{BufferMemory, PendingBatchInner, alloc_host_writable_memory, alloc_memory};
 pub use self::buffer::{GpuBuffer, PendingBatchRead, PendingRead, Placement};
 #[cfg(feature = "metal")]
 use crate::metal::{MetalBackend, MetalBuffer};
@@ -480,6 +480,16 @@ impl GpuClient {
     /// Allocates a buffer of `bytes`. Its contents are undefined.
     pub fn alloc(&self, bytes: u64) -> Result<GpuBuffer, GpuError> {
         let memory = alloc_memory(&self.backend, bytes)?;
+
+        Ok(GpuBuffer::new(memory))
+    }
+
+    /// Allocates a repeatedly host-written buffer of `bytes`.
+    ///
+    /// Uses host-mapped device memory on ReBAR-capable Vulkan devices (falling back to staged
+    /// device memory when headroom is insufficient) and shared memory on Metal.
+    pub fn alloc_host_writable(&self, bytes: u64) -> Result<GpuBuffer, GpuError> {
+        let memory = alloc_host_writable_memory(&self.backend, bytes)?;
 
         Ok(GpuBuffer::new(memory))
     }
