@@ -2,6 +2,7 @@ mod diff;
 mod guards;
 mod nl4d;
 mod pass0_base;
+mod stagnation;
 
 use crate::grain::chunk::GrainChunk;
 use crate::grain::consts::{

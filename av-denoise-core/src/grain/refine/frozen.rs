@@ -8,7 +8,14 @@ use super::spectrum::{
     spectrum_from_unbiased_autocov,
 };
 use super::update::{curve_median_val, curve_targets};
-use super::{ANOMALY_HV_RATIO_LIMIT, AR_ETA, AR_LSD_TOL, ClosedLoopFitter, FrozenGroupKey};
+use super::{
+    ANOMALY_HV_RATIO_LIMIT,
+    AR_ETA,
+    AR_LSD_TOL,
+    CHROMA_AR_LSD_TOL,
+    ClosedLoopFitter,
+    FrozenGroupKey,
+};
 use crate::grain::chunk::TableSums;
 use crate::grain::consts::{AR_COEFFS, CHROMA_PLANES, CURVE_KNOTS, LAG_COUNT, MIN_AR_PIXELS};
 use crate::grain::guard::reconcile_ar_and_shift;
@@ -21,7 +28,7 @@ impl ClosedLoopFitter {
         unit_id: usize,
         parsed: &ParsedMeasurement,
         scorer: &mut dyn SeedScorer,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<bool, anyhow::Error> {
         self.update_fresh_unit_ar_from_specs(
             unit_id,
             parsed.luma_meas_spec.as_deref(),
@@ -39,12 +46,15 @@ impl ClosedLoopFitter {
         luma_meas_spec: Option<&[f64]>,
         chroma_meas_spec: [Option<&[f64]>; CHROMA_PLANES],
         scorer: &mut dyn SeedScorer,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<bool, anyhow::Error> {
         let unit = &self.units[unit_id];
         let eta = AR_ETA * unit.step_scale;
         let luma_active = !unit.luma_absent
             && curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
-        let next_luma_w = if luma_active && let Some(meas_spec) = luma_meas_spec {
+        let next_luma_w = if luma_active
+            && let Some(meas_spec) = luma_meas_spec
+            && log_spectral_distance(meas_spec, &unit.target_luma_spec) > AR_LSD_TOL
+        {
             spectral_ratio_ar_update(&unit.luma_weights, &unit.target_luma_spec, meas_spec, eta)
                 .unwrap_or(unit.luma_weights)
         } else {
@@ -101,7 +111,7 @@ impl ClosedLoopFitter {
             unit.fresh_pool = pool;
         }
 
-        Ok(())
+        Ok(ar_changed)
     }
 
     pub(super) fn update_frozen_run(
@@ -562,6 +572,7 @@ fn update_unit_chroma_weights(
         let chroma_active = curve_median_val(&cmd_c[plane]) >= 0.25 * curve_median_val(&target_c[plane]);
         if chroma_active
             && let Some(meas_spec) = chroma_meas_spec[plane]
+            && log_spectral_distance(meas_spec, &target_cs[plane]) > CHROMA_AR_LSD_TOL
             && let Some(weights) = spectral_ratio_ar_update(&cur_cw[plane], &target_cs[plane], meas_spec, eta)
         {
             updated[plane] = weights;
@@ -600,7 +611,7 @@ fn update_frozen_chroma_weights(
             .or_else(|| pooled_record(&pooled_chroma[plane], edges));
         if let Some(rec) = record
             && let Some(meas_spec) = spectrum_from_record(&rec)
-            && log_spectral_distance(&meas_spec, &target_cs[plane]) > AR_LSD_TOL
+            && log_spectral_distance(&meas_spec, &target_cs[plane]) > CHROMA_AR_LSD_TOL
             && let Some(weights) =
                 spectral_ratio_ar_update(&cur_cw[plane], &target_cs[plane], &meas_spec, eta)
         {
@@ -634,7 +645,7 @@ fn update_frozen_diff_chroma_weights(
         }
         let cov = chroma_cov_sum[plane].map(|val| val / chroma_weight_sum[plane]);
         if let Some(meas_spec) = spectrum_from_unbiased_autocov(&cov)
-            && log_spectral_distance(&meas_spec, &target_cs[plane]) > AR_LSD_TOL
+            && log_spectral_distance(&meas_spec, &target_cs[plane]) > CHROMA_AR_LSD_TOL
             && let Some(weights) =
                 spectral_ratio_ar_update(&cur_cw[plane], &target_cs[plane], &meas_spec, eta)
         {

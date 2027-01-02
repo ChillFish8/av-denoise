@@ -4,6 +4,7 @@ use super::nl4d_pass::ParsedMeasurement;
 use super::{
     ABS_SIGMA_TOL,
     AR_LSD_TOL,
+    CHROMA_AR_LSD_TOL,
     DIFF_BETA,
     DIFF_GAIN_MAX,
     DIFF_GAIN_MIN,
@@ -177,40 +178,9 @@ fn entry_delivered_eff(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "checks all convergence criteria defined in Section 5.4.6"
+    reason = "checks sigma curve convergence across nl4d and direct-diff measurement paths"
 )]
-pub(super) fn check_unit_converged(
-    unit: &TargetUnit,
-    parsed: &ParsedMeasurement,
-    eff_luma: &[f64; CURVE_KNOTS],
-    eff_chroma: Option<&[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
-    luma_ceil: &[bool; CURVE_KNOTS],
-    chroma_ceil: Option<&[[bool; CURVE_KNOTS]; CHROMA_PLANES]>,
-    lsd_y: Option<f64>,
-    lsd_c: [Option<f64>; CHROMA_PLANES],
-    tol: f64,
-) -> bool {
-    check_unit_converged_curves(
-        unit,
-        parsed.meas_luma.as_ref(),
-        &parsed.populated_luma,
-        parsed.meas_chroma.as_ref(),
-        &parsed.populated_chroma,
-        eff_luma,
-        eff_chroma,
-        luma_ceil,
-        chroma_ceil,
-        lsd_y,
-        lsd_c,
-        tol,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared convergence check across nl4d and direct-diff measurement paths"
-)]
-pub(super) fn check_unit_converged_curves(
+pub(super) fn check_unit_curves_converged(
     unit: &TargetUnit,
     meas_luma: Option<&[f64; CURVE_KNOTS]>,
     populated_luma: &[bool; CURVE_KNOTS],
@@ -220,8 +190,6 @@ pub(super) fn check_unit_converged_curves(
     eff_chroma: Option<&[[f64; CURVE_KNOTS]; CHROMA_PLANES]>,
     luma_ceil: &[bool; CURVE_KNOTS],
     chroma_ceil: Option<&[[bool; CURVE_KNOTS]; CHROMA_PLANES]>,
-    lsd_y: Option<f64>,
-    lsd_c: [Option<f64>; CHROMA_PLANES],
     tol: f64,
 ) -> bool {
     if !unit.luma_absent {
@@ -263,6 +231,14 @@ pub(super) fn check_unit_converged_curves(
         }
     }
 
+    true
+}
+
+pub(super) fn check_unit_ar_converged(
+    unit: &TargetUnit,
+    lsd_y: Option<f64>,
+    lsd_c: [Option<f64>; CHROMA_PLANES],
+) -> bool {
     let luma_active =
         !unit.luma_absent && curve_median_val(&unit.cmd_luma) >= 0.25 * curve_median_val(&unit.target_luma);
     if luma_active
@@ -280,7 +256,7 @@ pub(super) fn check_unit_converged_curves(
             let active = curve_median_val(&cmd_c[p]) >= 0.25 * curve_median_val(&target_c[p]);
             if active
                 && let Some(lsd) = lsd_c[p]
-                && lsd > AR_LSD_TOL
+                && lsd > CHROMA_AR_LSD_TOL
             {
                 return false;
             }

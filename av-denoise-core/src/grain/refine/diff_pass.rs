@@ -4,7 +4,8 @@ use super::nl4d_pass::parse_unit_measurement;
 use super::spectrum::{log_spectral_distance, spectrum_from_unbiased_autocov};
 use super::update::{
     build_pass_summary,
-    check_unit_converged_curves,
+    check_unit_ar_converged,
+    check_unit_curves_converged,
     compute_delivered_eff,
     compute_scalar_error_curves,
     unit_has_nonzero_cmd,
@@ -530,6 +531,7 @@ impl ClosedLoopFitter {
         // Per-unit convergence check, fresh AR update, and direct-gain scaling update.
         let mut unit_ids: Vec<usize> = eval_map.keys().copied().collect();
         unit_ids.sort_unstable();
+        let mut ar_stagnated = 0usize;
         for unit_id in unit_ids {
             let eval = &eval_map[&unit_id];
             let eff_luma = eff_luma_map[&unit_id];
@@ -545,29 +547,27 @@ impl ClosedLoopFitter {
                 .and_then(|id| frozen_run_changed.get(&id).copied())
                 .unwrap_or(false);
 
-            let is_converged = !run_changed
-                && check_unit_converged_curves(
-                    &self.units[unit_id],
-                    Some(&eval.total_luma),
-                    &eval.populated_luma,
-                    eval.total_chroma.as_ref(),
-                    &eval.populated_chroma,
-                    &eff_luma,
-                    eff_chroma.as_ref(),
-                    &luma_ceil,
-                    chroma_ceil.as_ref(),
-                    lsd_y,
-                    lsd_c,
-                    self.refine.tolerance,
-                );
+            let curves_ok = check_unit_curves_converged(
+                &self.units[unit_id],
+                Some(&eval.total_luma),
+                &eval.populated_luma,
+                eval.total_chroma.as_ref(),
+                &eval.populated_chroma,
+                &eff_luma,
+                eff_chroma.as_ref(),
+                &luma_ceil,
+                chroma_ceil.as_ref(),
+                self.refine.tolerance,
+            );
+            let ar_ok = check_unit_ar_converged(&self.units[unit_id], lsd_y, lsd_c);
 
-            if is_converged {
+            if !run_changed && curves_ok && ar_ok {
                 self.units[unit_id].converged = true;
                 continue;
             }
 
             if self.units[unit_id].frozen_run_id.is_none() {
-                self.update_fresh_unit_ar_from_specs(
+                let ar_changed = self.update_fresh_unit_ar_from_specs(
                     unit_id,
                     eval.luma_meas_spec.as_deref(),
                     [
@@ -576,6 +576,15 @@ impl ClosedLoopFitter {
                     ],
                     scorer,
                 )?;
+                if curves_ok && !rolled_back && !ar_changed {
+                    self.units[unit_id].converged = true;
+                    ar_stagnated += 1;
+                    continue;
+                }
+            } else if !run_changed && curves_ok && !rolled_back {
+                self.units[unit_id].converged = true;
+                ar_stagnated += 1;
+                continue;
             }
 
             let unit = &mut self.units[unit_id];
@@ -617,6 +626,14 @@ impl ClosedLoopFitter {
                 }
                 unit.cmd_chroma = Some(next_c);
             }
+        }
+
+        if ar_stagnated > 0 {
+            tracing::debug!(
+                pass,
+                ar_stagnated,
+                "units converged via AR quantization stagnation guard"
+            );
         }
 
         Ok(build_pass_summary(pass, active_units, &self.units))

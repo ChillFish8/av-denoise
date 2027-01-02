@@ -50,6 +50,8 @@ const BASE_SPAT_GRAIN_RHO1_FULL: f64 = 0.82;
 const BASE_SPAT_GRAIN_RHO1_ZERO: f64 = 0.90;
 const ABS_SIGMA_TOL: f64 = 0.15 / 255.0;
 const AR_LSD_TOL: f64 = 0.15;
+/// Log-spectral-distance convergence tolerance for 4:2:0 chroma AR spectra.
+const CHROMA_AR_LSD_TOL: f64 = 0.32;
 const SECANT_MIN_REL_STEP: f64 = 0.05;
 const SECANT_MAX_AR_LSD: f64 = 0.15;
 const SECANT_GAIN_MIN: f64 = 0.25;
