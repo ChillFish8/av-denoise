@@ -61,6 +61,7 @@ vulkan = ["dep:zstd", "dep:bytemuck", "dep:ash", "dep:gpu-allocator", "dep:etcet
 metal = [
     "dep:zstd",
     "dep:bytemuck",
+    "dep:etcetera",
     "dep:objc2",
     "dep:objc2-foundation",
     "dep:objc2-metal",

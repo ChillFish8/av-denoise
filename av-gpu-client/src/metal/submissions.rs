@@ -9,10 +9,11 @@ use objc2_metal::{
     MTLComputeCommandEncoder,
     MTLComputePassDescriptor,
     MTLDispatchType,
+    MTLFence,
 };
 
 use super::backend_error;
-use super::memory::{MetalMemory, PushPage};
+use super::memory::MetalMemory;
 use super::timestamps::StampWrite;
 use crate::GpuError;
 
@@ -25,8 +26,10 @@ pub(super) struct State {
     pub submitted: u64,
     /// Dropped buffers the GPU may still use.
     pub retired: Vec<Retired>,
-    /// The page push constants are written into, made on first use.
-    pub push: Option<PushPage>,
+    /// Whether at least one previously committed command buffer executed `updateFence`.
+    pub fence_committed: bool,
+    /// Whether a prior encoder in the currently recording command buffer executed `updateFence`.
+    pub cb_updated_fence: bool,
 }
 
 // SAFETY: `State` is only accessed while holding `Core::state`, so its Metal command buffer and
@@ -38,6 +41,8 @@ pub(super) struct Recording {
     pub command_buffer: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     /// The open compute pass encoder, which later dispatches join.
     pub compute_encoder: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
+    /// Pointer identity of the last bound pipeline in the open compute pass, or `0` when none.
+    pub last_pipeline_ptr: usize,
     pub commands: u32,
 }
 
@@ -48,7 +53,8 @@ impl State {
             recording: None,
             submitted: 0,
             retired: Vec::new(),
-            push: None,
+            fence_committed: false,
+            cb_updated_fence: false,
         }
     }
 
@@ -56,6 +62,11 @@ impl State {
     pub fn last_use(&self) -> u64 {
         let pending = u64::from(self.recording.is_some());
         self.submitted + pending
+    }
+
+    /// Whether the next opened encoder must call `waitForFence` to synchronize against prior work.
+    pub fn needs_fence_wait(&self) -> bool {
+        self.fence_committed || self.cb_updated_fence
     }
 
     /// Starts a command buffer unless one is being recorded.
@@ -81,6 +92,7 @@ impl State {
         self.recording = Some(Recording {
             command_buffer,
             compute_encoder: None,
+            last_pipeline_ptr: 0,
             commands: 0,
         });
         Ok(())
@@ -92,9 +104,14 @@ impl State {
     }
 
     /// Opens a compute pass that writes `stamps`, ending any pass already open.
-    pub fn open_pass(&mut self, stamps: Option<&StampWrite<'_>>) -> Result<(), GpuError> {
-        self.close_pass();
+    pub fn open_pass(
+        &mut self,
+        fence: &ProtocolObject<dyn MTLFence>,
+        stamps: Option<&StampWrite<'_>>,
+    ) -> Result<(), GpuError> {
+        self.close_pass(fence);
 
+        let wait_fence = self.needs_fence_wait();
         let Some(recording) = self.recording.as_mut() else {
             return Ok(());
         };
@@ -127,22 +144,43 @@ impl State {
 
             let label = NSString::from_str(&self.app_name);
             encoder.setLabel(Some(&label));
+            if wait_fence {
+                encoder.waitForFence(fence);
+            }
+
             Ok(encoder)
         })?;
 
         recording.compute_encoder = Some(encoder);
+        recording.last_pipeline_ptr = 0;
         Ok(())
     }
 
-    /// Ends the open compute pass, if there is one.
-    pub fn close_pass(&mut self) {
+    /// Ends the open compute pass, if there is one, updating `fence` before closing.
+    pub fn close_pass(&mut self, fence: &ProtocolObject<dyn MTLFence>) {
         let Some(recording) = self.recording.as_mut() else {
             return;
         };
 
         if let Some(encoder) = recording.compute_encoder.take() {
+            encoder.updateFence(fence);
             encoder.endEncoding();
+            recording.last_pipeline_ptr = 0;
+            self.cb_updated_fence = true;
         }
+    }
+
+    /// Drops an uncommitted recording without promoting `cb_updated_fence` into `fence_committed`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn discard_recording(&mut self) {
+        if let Some(mut recording) = self.recording.take() {
+            if let Some(encoder) = recording.compute_encoder.take() {
+                encoder.endEncoding();
+            }
+            drop(recording.command_buffer);
+        }
+
+        self.cb_updated_fence = false;
     }
 }
 

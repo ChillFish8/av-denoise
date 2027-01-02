@@ -12,6 +12,8 @@ pub(crate) mod zero;
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(all(test, feature = "metal"))]
+pub(crate) use av_gpu_client::test_support::metal;
 #[cfg(all(test, feature = "vulkan"))]
 pub(crate) use av_gpu_client::test_support::vulkan;
 pub use av_gpu_client::*;

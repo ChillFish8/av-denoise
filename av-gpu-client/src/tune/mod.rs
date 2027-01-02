@@ -22,7 +22,7 @@ mod decide;
 pub(crate) mod device;
 mod family;
 mod fidelity;
-mod identity;
+pub(crate) mod identity;
 mod key;
 pub(crate) mod ledger;
 pub(crate) mod legality;

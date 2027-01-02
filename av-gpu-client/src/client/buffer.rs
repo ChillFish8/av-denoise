@@ -236,7 +236,7 @@ impl GpuBuffer {
             #[cfg(feature = "vulkan")]
             BufferMemory::Vulkan(memory) => memory.is_host_visible(),
             #[cfg(feature = "metal")]
-            BufferMemory::Metal(_) => true,
+            BufferMemory::Metal(memory) => memory.is_host_visible(),
         }
     }
 }

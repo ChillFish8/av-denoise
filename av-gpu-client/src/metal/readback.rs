@@ -304,7 +304,7 @@ impl Core {
                 self.retire(state, old, slot.last_use);
             }
 
-            let memory = MetalMemory::new(&self.device.raw, total_bytes)?;
+            let memory = MetalMemory::new_shared(&self.device.raw, total_bytes)?;
             slot.memory = Some(memory);
         }
 

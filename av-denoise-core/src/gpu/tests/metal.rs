@@ -113,14 +113,22 @@ fn profile_copy(client: &GpuClient, words: usize) -> Duration {
 }
 
 #[test]
-fn every_buffer_is_host_mapped() {
+fn buffer_placement_matches_shared_vs_private_storage() {
     let client = metal_client();
 
     let uploaded = client.upload(&[1_u32, 2, 3]).unwrap();
+    let uploaded_ro = client.upload_read_only(&[4_u32, 5, 6]).unwrap();
+    let host_writable = client.alloc_host_writable(64).unwrap();
     let allocated = client.alloc(64).unwrap();
 
     assert_eq!(uploaded.placement(), Placement::HostMappedDevice);
-    assert_eq!(allocated.placement(), Placement::HostMappedDevice);
+    assert!(uploaded.is_host_visible());
+    assert_eq!(uploaded_ro.placement(), Placement::HostMappedDevice);
+    assert!(uploaded_ro.is_host_visible());
+    assert_eq!(host_writable.placement(), Placement::HostMappedDevice);
+    assert!(host_writable.is_host_visible());
+    assert_eq!(allocated.placement(), Placement::Device);
+    assert!(!allocated.is_host_visible());
 }
 
 #[test]
@@ -797,4 +805,57 @@ fn apple_silicon_reports_exact_wave32_subgroup_and_enables_wave32_candidates() {
             "Apple Silicon collab_search must exclude SlidingBoxWideW64",
         );
     }
+}
+
+#[test]
+fn private_buffer_reuse_across_compute_and_blit_in_one_batch_stays_coherent() {
+    let client = metal_client();
+    let first_words = hashed_words(1024);
+    let override_words = hashed_words(1024)
+        .into_iter()
+        .map(|word| word ^ 0xA5A5_5A5A)
+        .collect::<Vec<_>>();
+    let source = client.upload(&first_words).unwrap();
+    let private_a = client.alloc(source.bytes()).unwrap();
+    let private_b = client.alloc(source.bytes()).unwrap();
+    let private_out = client.alloc(source.bytes()).unwrap();
+
+    assert_eq!(private_a.placement(), Placement::Device);
+    assert_eq!(private_b.placement(), Placement::Device);
+    assert_eq!(private_out.placement(), Placement::Device);
+
+    dispatch_copy_words(&client, &source, &private_a, 4).unwrap();
+    client.copy(&private_a, &private_b).unwrap();
+    dispatch_copy_words(&client, &private_b, &private_a, 4).unwrap();
+    client.write_small(&private_a, &override_words).unwrap();
+    dispatch_copy_words(&client, &private_a, &private_out, 4).unwrap();
+
+    let read = client.read::<u32>(&private_out).unwrap();
+    assert_eq!(read, override_words);
+}
+
+#[test]
+fn discarded_uncommitted_command_buffer_does_not_deadlock_next_fence() {
+    let client = metal_client();
+    let backend = client.metal_backend().unwrap();
+    backend
+        .simulate_discarded_command_buffer_after_fence()
+        .expect("simulate discarded uncommitted command buffer");
+
+    let expected = hashed_words(1024);
+    let worker_client = client.clone();
+    let worker_words = expected.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let source = worker_client.upload(&worker_words).unwrap();
+        let target = worker_client.alloc(source.bytes()).unwrap();
+        dispatch_copy_words(&worker_client, &source, &target, 4).unwrap();
+        let copied = worker_client.read::<u32>(&target).unwrap();
+        let _ = done_tx.send(copied);
+    });
+
+    let copied = done_rx
+        .recv_timeout(STUCK_AFTER)
+        .expect("next command buffer deadlocked on discarded uncommitted fence");
+    assert_eq!(copied, expected);
 }
