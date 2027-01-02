@@ -44,7 +44,7 @@ const CHROMA_SAT_BANDS: usize = CHROMA_SAT_EDGES.len();
 const CHROMA_HUE_QUADRANTS: usize = 4;
 
 /// Total chroma bins: 1 neutral bin plus `5 x 4` saturated bins.
-const CHROMA_BINS: usize = 1 + CHROMA_SAT_BANDS * CHROMA_HUE_QUADRANTS;
+pub(super) const CHROMA_BINS: usize = 1 + CHROMA_SAT_BANDS * CHROMA_HUE_QUADRANTS;
 
 const _: () = assert!(CHROMA_BINS <= MAX_IRLS_POINTS);
 
@@ -73,7 +73,7 @@ struct ChromaBinPoint {
 
 /// Accumulator for one chroma bin.
 #[derive(Default)]
-struct ChromaBinAccum {
+pub(super) struct ChromaBinAccum {
     norm_level_keys: Vec<u32>,
     looks_keys: Vec<u32>,
     norm_spatial_keys: Vec<u32>,
@@ -81,6 +81,18 @@ struct ChromaBinAccum {
     cos_sum: f64,
     sin_sum: f64,
     cell_count: usize,
+}
+
+impl ChromaBinAccum {
+    pub(super) fn clear(&mut self) {
+        self.norm_level_keys.clear();
+        self.looks_keys.clear();
+        self.norm_spatial_keys.clear();
+        self.sat_sum = 0.0;
+        self.cos_sum = 0.0;
+        self.sin_sum = 0.0;
+        self.cell_count = 0;
+    }
 }
 
 fn chroma_bin_index(sample: &CellSample) -> usize {
@@ -113,9 +125,12 @@ pub(super) fn fit_chroma_stage(
     r_coarse: f64,
     sp_factor: f64,
     alpha_spatial: f64,
+    bins: &mut [ChromaBinAccum; CHROMA_BINS],
 ) -> Option<(bool, bool, f64, Vec<f64>, f64)> {
     let (low, high) = limits;
-    let mut bins: [ChromaBinAccum; CHROMA_BINS] = std::array::from_fn(|_| ChromaBinAccum::default());
+    for bin in bins.iter_mut() {
+        bin.clear();
+    }
 
     for sample in samples {
         let inside = sample.luma_min > low && sample.luma_max < high;
@@ -165,7 +180,7 @@ pub(super) fn fit_chroma_stage(
     }
 
     let mut points: Vec<ChromaBinPoint> = Vec::with_capacity(CHROMA_BINS);
-    for bin in &mut bins {
+    for bin in bins.iter_mut() {
         let t_count = bin.norm_level_keys.len();
         let s_count = bin.norm_spatial_keys.len();
         let sigma_s_res = if s_count >= MIN_BIN_CELLS {

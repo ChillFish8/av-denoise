@@ -573,6 +573,7 @@ impl CollabPass {
                 height: config.height,
                 channels: config.channels,
                 pooled: config.pooled,
+                write_group_weight: true,
             };
             return self
                 .client
@@ -611,6 +612,7 @@ impl CollabPass {
             channels: config.channels,
             spatial_radius: config.spatial_radius,
             pooled: config.pooled,
+            write_group_weight: true,
         };
 
         self.client.run_collab_fused(&fused, CollabVariant::BASELINE)

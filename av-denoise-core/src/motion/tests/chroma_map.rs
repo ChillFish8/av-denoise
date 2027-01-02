@@ -688,3 +688,188 @@ fn ragged_edge_chroma_blocks_take_the_lowest_in_bounds_confidence_on_rust_gpu() 
 fn the_lowest_footprint_confidence_is_chosen_on_rust_gpu() {
     check_the_lowest_footprint_confidence_is_chosen(map_confidence_on_rust_gpu);
 }
+
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[test]
+fn fused_window_map_matches_separate_maps_bit_exact_on_odd_yuv420_borders() {
+    use crate::motion::chroma_map::{
+        ConfidencePlanes,
+        WindowMapBuffers,
+        map_luma_confidence,
+        map_luma_fields,
+        map_luma_subpixel,
+        map_luma_window,
+    };
+
+    let client = test_gpu_client();
+    let subsampling = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
+    let fields = 2_u32;
+
+    // Odd 4:2:0 block grid (luma 19x13, chroma 10x7) hits clipped border footprints with count < 9.
+    let luma = FieldLayout {
+        blocks_x: 19,
+        blocks_y: 13,
+        step: 4,
+        blksize: 8,
+        stride: 19 * 13 * 2,
+    };
+    let chroma = FieldLayout {
+        blocks_x: 10,
+        blocks_y: 7,
+        step: 4,
+        blksize: 8,
+        stride: 10 * 7 * 2,
+    };
+    let luma_conf_stride = luma.blocks_x * luma.blocks_y;
+    let chroma_conf_stride = chroma.blocks_x * chroma.blocks_y;
+
+    let mut luma_vecs = vec![0_i32; (fields * luma.stride) as usize];
+    let mut luma_sub = vec![0.0_f32; (fields * luma.stride) as usize];
+    let mut luma_conf = vec![0.0_f32; (fields * luma_conf_stride) as usize];
+
+    for field in 0..fields as usize {
+        for block in 0..luma_conf_stride as usize {
+            let seed = (field * 997 + block * 37) as i32;
+            let vx = (seed % 23) - 11;
+            let vy = ((seed * 3) % 19) - 9;
+            luma_vecs[field * luma.stride as usize + block * 2] = vx;
+            luma_vecs[field * luma.stride as usize + block * 2 + 1] = vy;
+            luma_sub[field * luma.stride as usize + block * 2] =
+                vx as f32 + 0.125 * ((block % 7) as f32 - 3.0);
+            luma_sub[field * luma.stride as usize + block * 2 + 1] =
+                vy as f32 - 0.25 * ((block % 5) as f32 - 2.0);
+            luma_conf[field * luma_conf_stride as usize + block] = 0.1 + 0.01 * ((seed.abs() % 90) as f32);
+        }
+    }
+
+    let gpu_luma_vecs = client.upload_read_only(&luma_vecs).expect("upload luma vecs");
+    let gpu_luma_sub = client.upload_read_only(&luma_sub).expect("upload luma sub");
+    let gpu_luma_conf = client.upload_read_only(&luma_conf).expect("upload luma conf");
+
+    let vec_bytes = u64::from(fields * chroma.stride) * 4;
+    let conf_bytes = u64::from(fields * chroma_conf_stride) * 4;
+
+    let ref_vecs = client.alloc(vec_bytes).expect("ref vecs");
+    let ref_conf = client.alloc(conf_bytes).expect("ref conf");
+    let ref_sub = client.alloc(vec_bytes).expect("ref sub");
+
+    map_luma_fields(
+        &client,
+        &gpu_luma_vecs,
+        luma,
+        &ref_vecs,
+        chroma,
+        subsampling,
+        fields,
+    )
+    .expect("ref fields");
+    map_luma_confidence(
+        &client,
+        ConfidencePlanes {
+            planes: &gpu_luma_conf,
+            layout: luma,
+            stride: luma_conf_stride,
+        },
+        ConfidencePlanes {
+            planes: &ref_conf,
+            layout: chroma,
+            stride: chroma_conf_stride,
+        },
+        subsampling,
+        fields,
+    )
+    .expect("ref conf");
+    map_luma_subpixel(
+        &client,
+        &gpu_luma_sub,
+        luma,
+        &ref_sub,
+        chroma,
+        subsampling,
+        fields,
+    )
+    .expect("ref subpixel");
+
+    let fused_vecs_sub = client.alloc(vec_bytes).expect("fused vecs sub");
+    let fused_conf_sub = client.alloc(conf_bytes).expect("fused conf sub");
+    let fused_sub = client.alloc(vec_bytes).expect("fused sub");
+    map_luma_window(
+        &client,
+        WindowMapBuffers {
+            luma_vectors: &gpu_luma_vecs,
+            chroma_vectors: &fused_vecs_sub,
+            luma_confidence: &gpu_luma_conf,
+            chroma_confidence: &fused_conf_sub,
+            luma_subpixel: Some(&gpu_luma_sub),
+            chroma_subpixel: Some(&fused_sub),
+            luma,
+            chroma,
+            luma_conf_stride,
+            chroma_conf_stride,
+        },
+        subsampling,
+        fields,
+    )
+    .expect("fused window with subpixel");
+
+    let fused_vecs_only = client.alloc(vec_bytes).expect("fused vecs");
+    let fused_conf_only = client.alloc(conf_bytes).expect("fused conf");
+    map_luma_window(
+        &client,
+        WindowMapBuffers {
+            luma_vectors: &gpu_luma_vecs,
+            chroma_vectors: &fused_vecs_only,
+            luma_confidence: &gpu_luma_conf,
+            chroma_confidence: &fused_conf_only,
+            luma_subpixel: None,
+            chroma_subpixel: None,
+            luma,
+            chroma,
+            luma_conf_stride,
+            chroma_conf_stride,
+        },
+        subsampling,
+        fields,
+    )
+    .expect("fused window without subpixel");
+
+    let expected_vecs: Vec<i32> = client.read(&ref_vecs).expect("read ref vecs");
+    let expected_conf: Vec<f32> = client.read(&ref_conf).expect("read ref conf");
+    let expected_sub: Vec<f32> = client.read(&ref_sub).expect("read ref sub");
+
+    let actual_vecs_sub: Vec<i32> = client.read(&fused_vecs_sub).expect("read fused vecs sub");
+    let actual_conf_sub: Vec<f32> = client.read(&fused_conf_sub).expect("read fused conf sub");
+    let actual_sub: Vec<f32> = client.read(&fused_sub).expect("read fused sub");
+
+    let actual_vecs_only: Vec<i32> = client.read(&fused_vecs_only).expect("read fused vecs only");
+    let actual_conf_only: Vec<f32> = client.read(&fused_conf_only).expect("read fused conf only");
+
+    assert_eq!(
+        actual_vecs_sub, expected_vecs,
+        "fused subpixel vectors must be bit-exact"
+    );
+    assert_eq!(
+        actual_vecs_only, expected_vecs,
+        "fused non-subpixel vectors must be bit-exact"
+    );
+    for (idx, (a, b)) in actual_conf_sub.iter().zip(&expected_conf).enumerate() {
+        assert_eq!(a.to_bits(), b.to_bits(), "fused subpixel conf mismatch at {idx}");
+    }
+    for (idx, (a, b)) in actual_conf_only.iter().zip(&expected_conf).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "fused non-subpixel conf mismatch at {idx}"
+        );
+    }
+    for (idx, (a, b)) in actual_sub.iter().zip(&expected_sub).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "fused subpixel output mismatch at {idx}"
+        );
+    }
+}

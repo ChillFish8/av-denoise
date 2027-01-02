@@ -2,12 +2,14 @@ use super::reference::{assert_stabilise_gpu_cpu_parity, make_geom, run_stabilise
 use crate::gpu::{GpuError, WORD_BYTES};
 use crate::nl4d::stabilise::kernels::{
     MAX_NEIGHBOURS,
+    MAX_RING_FRAMES,
     StabiliseBindings,
     StabiliseBlendBindings,
     StabiliseWeightsBindings,
     launch_stabilise,
     launch_stabilise_blend,
     launch_stabilise_weights,
+    pack_neighbour_slots,
 };
 use crate::nl4d::stabilise::{StabilizeSmoothing, StabilizeStrength};
 use crate::testing::test_gpu_client;
@@ -247,18 +249,17 @@ fn frac_fast_path_preserves_checkerboard_and_catmull_rom_anti_rings_step_edge() 
     let frames_buf = client.upload(&step_ring).expect("upload step ring");
     let mv_buf = client.upload(&half_mv).expect("upload half mv");
     let weights_buf = client.upload(&half_weights).expect("upload weights");
-    let slots_buf = client.upload(&slots).expect("upload slots");
     let out_buf = client.alloc((frame_elems * 4) as u64).expect("alloc output");
 
     launch_stabilise_blend(
         &client,
         &geom,
         1,
+        &slots,
         StabiliseBlendBindings {
             frames: frames_buf.whole(),
             subpixel_mv: mv_buf.whole(),
             block_weights: weights_buf.whole(),
-            neighbour_slots: slots_buf.whole(),
             output: out_buf.whole(),
         },
     )
@@ -331,7 +332,7 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
     let frames_buf = client.upload(&ring).expect("upload frames");
     let mv_buf = client.upload(&vec![0.0_f32; mv_len]).expect("upload mv");
     let conf_buf = client.upload(&vec![1.0_f32; conf_len]).expect("upload conf");
-    let slots_buf = client.upload(&[0_u32, 2_u32]).expect("upload slots");
+    let slots = [0_u32, 2_u32];
     let weights_buf = client.alloc((conf_len * 4) as u64).expect("alloc weights");
     let output_buf = client
         .alloc((geom.width * geom.height * geom.channels * 4) as u64)
@@ -350,11 +351,11 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             StabilizeSmoothing::OFF,
             0.0,
             1,
+            &slots,
             StabiliseWeightsBindings {
                 frames: frames_buf.whole(),
                 subpixel_mv: mv_buf.whole(),
                 confidence: conf_buf.whole(),
-                neighbour_slots: slots_buf.whole(),
                 block_weights: weights_buf.whole(),
             },
         ),
@@ -389,6 +390,11 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
         },
         {
             let mut g = geom;
+            g.ring_frames = MAX_RING_FRAMES;
+            g
+        },
+        {
+            let mut g = geom;
             g.neighbours = MAX_NEIGHBOURS + 1;
             g
         },
@@ -413,11 +419,11 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
                 StabilizeSmoothing::OFF,
                 0.0,
                 0,
+                &slots,
                 StabiliseBindings {
                     frames: frames_buf.whole(),
                     subpixel_mv: mv_buf.whole(),
                     confidence: conf_buf.whole(),
-                    neighbour_slots: slots_buf.whole(),
                     block_weights: weights_buf.whole(),
                     output: output_buf.whole(),
                 },
@@ -431,11 +437,11 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             &client,
             &geom,
             geom.ring_frames,
+            &slots,
             StabiliseBlendBindings {
                 frames: frames_buf.whole(),
                 subpixel_mv: mv_buf.whole(),
                 block_weights: weights_buf.whole(),
-                neighbour_slots: slots_buf.whole(),
                 output: output_buf.whole(),
             },
         ),
@@ -453,11 +459,11 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             StabilizeSmoothing::OFF,
             0.0,
             1,
+            &slots,
             StabiliseWeightsBindings {
                 frames: frames_buf.whole(),
                 subpixel_mv: mv_buf.whole(),
                 confidence: conf_buf.whole(),
-                neighbour_slots: slots_buf.whole(),
                 block_weights: tiny_buf.whole(),
             },
         ),
@@ -469,11 +475,11 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
             &client,
             &geom,
             1,
+            &slots,
             StabiliseBlendBindings {
                 frames: frames_buf.whole(),
                 subpixel_mv: mv_buf.whole(),
                 block_weights: weights_buf.whole(),
-                neighbour_slots: slots_buf.whole(),
                 output: tiny_buf.whole(),
             },
         ),
@@ -495,11 +501,11 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
         StabilizeSmoothing::OFF,
         0.0,
         0,
+        &[],
         StabiliseBindings {
             frames: zero_frames_buf.whole(),
             subpixel_mv: tiny_buf.whole(),
             confidence: tiny_buf.whole(),
-            neighbour_slots: tiny_buf.whole(),
             block_weights: tiny_buf.whole(),
             output: zero_out_buf.whole(),
         },
@@ -511,4 +517,132 @@ fn launch_stabilise_validates_geometry_and_handles_zero_neighbours_passthrough()
         zero_out, zero_frame,
         "neighbours == 0 must passthrough centre bit-identically"
     );
+}
+
+#[test]
+fn pack_neighbour_slots_roundtrips_all_sixteen_lanes_and_sentinels() {
+    let unpack = |packed: &[u32; 4], idx: usize| -> u32 {
+        let byte = (packed[idx >> 2] >> ((idx & 3) * 8)) & 0xFF;
+        if byte == 0xFF { u32::MAX } else { byte }
+    };
+
+    let mixed: [u32; 16] = [
+        0,
+        u32::MAX,
+        2,
+        3,
+        4,
+        5,
+        u32::MAX,
+        7,
+        8,
+        9,
+        10,
+        u32::MAX,
+        12,
+        13,
+        15,
+        16,
+    ];
+    let packed_mixed = pack_neighbour_slots(&mixed);
+    for (idx, &expected) in mixed.iter().enumerate() {
+        assert_eq!(
+            unpack(&packed_mixed, idx),
+            expected,
+            "lane {idx} must roundtrip through [u32; 4] packing"
+        );
+    }
+
+    let packed_short = pack_neighbour_slots(&[1, 3, u32::MAX, 5]);
+    assert_eq!(unpack(&packed_short, 0), 1);
+    assert_eq!(unpack(&packed_short, 1), 3);
+    assert_eq!(unpack(&packed_short, 2), u32::MAX);
+    assert_eq!(unpack(&packed_short, 3), 5);
+    for idx in 4..16 {
+        assert_eq!(
+            unpack(&packed_short, idx),
+            u32::MAX,
+            "trailing lane {idx} must default to 0xFF sentinel"
+        );
+    }
+
+    let all_inactive = [u32::MAX; 16];
+    assert_eq!(
+        pack_neighbour_slots(&all_inactive),
+        [u32::MAX; 4],
+        "all-inactive slots must pack to all-0xFF bytes"
+    );
+}
+
+#[test]
+fn lds_catmull_rom_matches_cpu_across_border_blocks_and_pot_boundaries() {
+    let client = test_gpu_client();
+    let mv_cases = [
+        (0.049_f32, -0.049_f32),
+        (0.051, -0.051),
+        (0.37, -0.73),
+        (-1.63, 2.27),
+    ];
+
+    for channels in [1_u32, 2] {
+        let geom = make_geom(264, 136, channels, 2);
+        let ring = synthetic_ring(geom.width, geom.height, geom.channels, geom.ring_frames);
+        let blocks = (geom.blocks_x * geom.blocks_y) as usize;
+        let mut mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+        let conf = vec![0.95_f32; (geom.neighbours * geom.conf_stride) as usize];
+
+        for nb_k in 0..geom.neighbours as usize {
+            let (vx, vy) = mv_cases[nb_k % mv_cases.len()];
+            let base = nb_k * geom.mv_stride as usize;
+            for block_idx in 0..blocks {
+                mv[base + block_idx * 2] = vx;
+                mv[base + block_idx * 2 + 1] = vy;
+            }
+        }
+
+        let slots = [0_u32, 1, 3, 4];
+        assert_stabilise_gpu_cpu_parity(
+            &client,
+            &geom,
+            StabilizeStrength::HIGH.preset(),
+            StabilizeSmoothing::OFF,
+            2,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+            1e-5,
+        );
+
+        let first = run_stabilise_gpu(
+            &client,
+            &geom,
+            StabilizeStrength::HIGH.preset(),
+            StabilizeSmoothing::OFF,
+            2,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+        );
+        let second = run_stabilise_gpu(
+            &client,
+            &geom,
+            StabilizeStrength::HIGH.preset(),
+            StabilizeSmoothing::OFF,
+            2,
+            &ring,
+            &mv,
+            &conf,
+            &slots,
+        );
+        assert_eq!(
+            first.block_weights, second.block_weights,
+            "ch={channels}: stabilise_weights must be bit-exact deterministic across runs"
+        );
+        assert_eq!(
+            first.output, second.output,
+            "ch={channels}: stabilise output must be bit-exact deterministic across runs"
+        );
+    }
 }

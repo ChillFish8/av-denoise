@@ -16,6 +16,7 @@ use super::sites::{
     FLOW_IC_SUBPIXEL,
     FLOW_L0_REFINE,
     FLOW_PM_L1,
+    FLOW_PM_REFINE,
     NLM_ACCUMULATE,
     NLM_WINDOW,
 };
@@ -99,6 +100,7 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
             basis: Basis::Expected,
             order: &[
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
                 FamilyId("sub16"),
@@ -108,6 +110,13 @@ const AMD_VULKAN: PriorityTable = PriorityTable {
         // No timings, expected order
         SitePriority {
             site: FLOW_PM_L1,
+            basis: Basis::Expected,
+            order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_PM_REFINE,
             basis: Basis::Expected,
             order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
             skip: &[],
@@ -192,6 +201,7 @@ const NVIDIA: PriorityTable = PriorityTable {
             basis: Basis::Expected,
             order: &[
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
                 FamilyId("sub16"),
@@ -201,6 +211,13 @@ const NVIDIA: PriorityTable = PriorityTable {
         // No timings, expected order
         SitePriority {
             site: FLOW_PM_L1,
+            basis: Basis::Expected,
+            order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_PM_REFINE,
             basis: Basis::Expected,
             order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
             skip: &[],
@@ -306,6 +323,7 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
             basis: Basis::Expected,
             order: &[
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
                 FamilyId("sub16"),
@@ -315,6 +333,13 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
         // No timings, expected order
         SitePriority {
             site: FLOW_PM_L1,
+            basis: Basis::Expected,
+            order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_PM_REFINE,
             basis: Basis::Expected,
             order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
             skip: &[],
@@ -332,103 +357,123 @@ const NVIDIA_PRE_VOLTA: PriorityTable = PriorityTable {
 /// Apple GPUs, from Apple M6 timings on Metal.
 const APPLE: PriorityTable = PriorityTable {
     sites: &[
-        // Representatives against the fastest candidate on luma: centre_tiled +2.9%,
-        // groups4 +10.8%, groups16 +11.4%, batched_on +25.8%,
-        // centre_sliding +27.0%, walk_uniform +84.3%
+        // Representatives against baseline on 1080p luma / 540p chroma (f16 and f32):
+        // centre_tiled -4.8..+11.0%, batched_on -7.7..+16.4% (f32 best -24.0%),
+        // groups16 -0.9..+0.0%, groups4 +0.0..+0.3%, walk_uniform +12.2..+17.0%,
+        // centre_sliding +24.9..+31.0%
         SitePriority {
             site: COLLAB_FUSED,
             basis: Basis::Measured,
             order: &[
                 BASELINE_FAMILY,
                 FamilyId("centre_tiled"),
-                FamilyId("groups4"),
-                FamilyId("groups16"),
                 FamilyId("batched_on"),
-                FamilyId("centre_sliding"),
+                FamilyId("groups16"),
+                FamilyId("groups4"),
                 FamilyId("walk_uniform"),
+                FamilyId("centre_sliding"),
             ],
             skip: &[],
         },
-        // Representatives against the fastest candidate on luma: centre_tiled +1.4%,
-        // centre_sliding +31.5%, batched_on +31.8%, walk_uniform +95.6%
+        // Representatives against baseline on 1080p luma / 540p chroma (f16):
+        // centre_slidingboxexact -33.1..-15.8%, centre_tiled -4.8..-1.4%,
+        // walk_uniform +18.4..+19.2%, centre_sliding +36.5..+51.1%;
+        // slidingbox* families +365.7..+387.0% on AGX 32 KiB threadgroup memory
         SitePriority {
             site: COLLAB_SEARCH,
             basis: Basis::Measured,
             order: &[
                 BASELINE_FAMILY,
+                FamilyId("centre_slidingboxexact"),
                 FamilyId("centre_tiled"),
+                FamilyId("walk_uniform"),
                 FamilyId("centre_sliding"),
                 FamilyId("batched_on"),
-                FamilyId("walk_uniform"),
+                FamilyId("centre_stripshared"),
+                FamilyId("centre_slidingboxwidew32"),
+                FamilyId("centre_slidingboxwide"),
+                FamilyId("centre_slidingbox"),
             ],
-            skip: &[],
+            skip: &[
+                FamilyId("centre_slidingboxwidew32"),
+                FamilyId("centre_slidingboxwide"),
+                FamilyId("centre_slidingbox"),
+            ],
         },
-        // No timings, expected order
+        // shuffle 0% (groups8 1.902 ms luma, 1.327 ms chroma), lds +0.5..+11.1%
         SitePriority {
             site: COLLAB_FILTER,
-            basis: Basis::Expected,
+            basis: Basis::Measured,
             order: &[FamilyId("shuffle"), FamilyId("lds")],
             skip: &[],
         },
-        // No timings, expected order
+        // separable -62.9..-55.4% (32x16_separable), direct 0%
         SitePriority {
             site: NLM_WINDOW,
-            basis: Basis::Expected,
+            basis: Basis::Measured,
             order: &[FamilyId("separable"), FamilyId("direct")],
             skip: &[],
         },
-        // No timings, expected order
+        // thin32x8 -0.1..0.0%, thin32x16 0%
         SitePriority {
             site: NLM_ACCUMULATE,
-            basis: Basis::Expected,
+            basis: Basis::Measured,
             order: &[FamilyId("thin32x8"), FamilyId("thin32x16")],
             skip: &[],
         },
-        // No timings, expected order
+        // wg16x8 -14.7%, wg16x16 0%, subl1 +103.5%, subhist +106.6%
         SitePriority {
             site: FLOW_GUIDE_PREFILTER,
-            basis: Basis::Expected,
+            basis: Basis::Measured,
             order: &[
-                FamilyId("subl1"),
-                FamilyId("subhist"),
                 FamilyId("wg16x8"),
                 FamilyId("wg16x16"),
+                FamilyId("subl1"),
+                FamilyId("subhist"),
             ],
             skip: &[],
         },
-        // No timings, expected order
+        // sub32 -73.9% (sub32_b4 0.235 ms), wg64_tiled 0% (0.900 ms)
         SitePriority {
             site: FLOW_IC_SUBPIXEL,
-            basis: Basis::Expected,
+            basis: Basis::Measured,
             order: &[FamilyId("sub32"), FamilyId("wg64_tiled"), FamilyId("sub16")],
             skip: &[],
         },
-        // No timings, expected order
+        // sub32 -63.1% (sub32_b4 3.560 ms), wg8x8_tiled -9.4% (8.745 ms), wg16x16 0% (9.647 ms)
         SitePriority {
             site: FLOW_L0_REFINE,
-            basis: Basis::Expected,
+            basis: Basis::Measured,
             order: &[
                 FamilyId("sub32"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
+                FamilyId("sub64"),
                 FamilyId("sub16"),
             ],
             skip: &[],
         },
-        // No timings, expected order
+        // wg32x8 -0.1%, wg16x16 0%, wg8x8 +0.3%
         SitePriority {
             site: FLOW_PM_L1,
-            basis: Basis::Expected,
-            order: &[FamilyId("wg16x16"), FamilyId("wg32x8"), FamilyId("wg8x8")],
+            basis: Basis::Measured,
+            order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
+            skip: &[],
+        },
+        // wg32x8 -0.5%, wg16x16 0%, wg8x8 +1.0%
+        SitePriority {
+            site: FLOW_PM_REFINE,
+            basis: Basis::Measured,
+            order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
             skip: &[],
         },
     ],
-    // No timings, expected order
-    profiles_basis: Basis::Expected,
+    // split_search -7.4% (29.92 ms), f32_search -4.8% (30.75 ms), baseline 0% (32.31 ms)
+    profiles_basis: Basis::Measured,
     profiles: &[
         PipelineProfile::SplitSearch,
-        PipelineProfile::Baseline,
         PipelineProfile::F32Search,
+        PipelineProfile::Baseline,
     ],
 };
 
@@ -510,6 +555,7 @@ const INTEL: PriorityTable = PriorityTable {
             order: &[
                 FamilyId("sub16"),
                 FamilyId("sub32"),
+                FamilyId("sub64"),
                 FamilyId("wg8x8_tiled"),
                 FamilyId("wg16x16"),
             ],
@@ -518,6 +564,13 @@ const INTEL: PriorityTable = PriorityTable {
         // No timings, expected order
         SitePriority {
             site: FLOW_PM_L1,
+            basis: Basis::Expected,
+            order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
+            skip: &[],
+        },
+        // No timings, expected order
+        SitePriority {
+            site: FLOW_PM_REFINE,
             basis: Basis::Expected,
             order: &[FamilyId("wg32x8"), FamilyId("wg16x16"), FamilyId("wg8x8")],
             skip: &[],

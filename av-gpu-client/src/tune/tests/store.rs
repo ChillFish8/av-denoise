@@ -30,6 +30,7 @@ fn identity() -> DeviceIdentity {
         device_id: 0x7551,
         driver: "test driver 1.0".to_string(),
         os: "linux".to_string(),
+        subgroup_size: 32,
         compute_capability: None,
     }
 }
@@ -616,6 +617,23 @@ fn a_version_six_store_is_ignored() {
     let current = format!("\"format_version\": {FORMAT_VERSION}");
     let version_six = text.replace(&current, "\"format_version\": 6");
     std::fs::write(&path, version_six).unwrap();
+
+    let loaded = store.load(&device);
+
+    assert_eq!(loaded, TuneResult::default());
+}
+
+#[test]
+fn a_version_seven_store_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TuneStore::at(dir.path());
+    let device = identity();
+    let result = sample_result();
+    let path = store.save(&device, &result).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let current = format!("\"format_version\": {FORMAT_VERSION}");
+    let version_seven = text.replace(&current, "\"format_version\": 7");
+    std::fs::write(&path, version_seven).unwrap();
 
     let loaded = store.load(&device);
 

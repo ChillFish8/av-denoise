@@ -249,6 +249,7 @@ impl Nl4dDenoiser {
             pooled: self.pooled_threshold,
             grain_matching: pass.grain_matching,
             uniform_walk_only: self.uniform_walk_only,
+            write_group_weight: false,
         };
         let outputs = CollabOutputs {
             accum: self.accum.clone(),

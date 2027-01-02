@@ -724,3 +724,71 @@ fn frozen_run_ar_or_seed_regression_rolls_back_on_finalize() {
         "finalize must roll back regressed frozen-run AR coeffs"
     );
 }
+
+#[test]
+fn nl4d_pass_stagnation_guard_skips_convergence_after_regression_rollback() {
+    let target = [6.0 / 255.0; CURVE_KNOTS];
+    let mut coarse_ar = [0.0f64; AR_COEFFS];
+    coarse_ar[23] = 0.49;
+    coarse_ar[20] = 0.49;
+    let pinned_lags = lags_from_spectrum(&ar_spectrum(&coarse_ar));
+    let scene = SceneGrain {
+        first_frame: 0,
+        chunks: vec![synthetic_luma_chunk(24, target, &[5_000.0; 24], &pinned_lags)],
+        chroma_chunks: Vec::new(),
+    };
+    let options = FitOptions::default().with_static_grain(StaticGrain::Off);
+    let refine = RefineOptions {
+        max_passes: 3,
+        window_frames: 24,
+        tolerance: 0.05,
+    };
+    let mut scorer = FastMockScorer;
+    let mut sigmas = SeedSigmas::new();
+    let mut fitter = ClosedLoopFitter::new(&[scene], &options, &refine, &mut scorer).expect("fitter builds");
+
+    // Pass 1: mild curve error (gain = 0.92) with the rendered damped spectrum -> low best_error (~0.14).
+    let entries1 = fitter.current_entries();
+    let m1 = mock_measure_unit(
+        0,
+        0,
+        23,
+        &entries1,
+        0.92,
+        [0.0; CURVE_KNOTS],
+        None,
+        None,
+        1.0,
+        uniform_histogram(),
+        &mut sigmas,
+    );
+    let summary1 = fitter
+        .apply_pass_measurements(1, &[m1], &mut scorer)
+        .expect("pass 1 succeeds");
+    assert_eq!(summary1.converged_units, 0, "pass 1 should not converge yet");
+
+    // Pass 2: exact curve match (curves_ok == true) + white spectrum so LSD >> 0.15 pushes
+    // scalar error > REGRESSION_FACTOR * best_error (triggering rollback) while quantized AR stays
+    // pinned (ar_changed == false). Stagnation guard must NOT mark the rolled-back unit converged.
+    let white = white_lags();
+    let m2 = UnitMeasurement {
+        unit_id: 0,
+        luma_chunks: vec![synthetic_luma_chunk(24, target, &[5_000.0; 24], &white)],
+        chroma_chunks: Vec::new(),
+        luma_histogram: uniform_histogram(),
+    };
+
+    let summary2 = fitter
+        .apply_pass_measurements(2, &[m2], &mut scorer)
+        .expect("pass 2 succeeds");
+    assert!(
+        summary2.max_error > 1.05 * summary1.max_error,
+        "test setup must trigger regression rollback: pass1={} pass2={}",
+        summary1.max_error,
+        summary2.max_error
+    );
+    assert_eq!(
+        summary2.converged_units, 0,
+        "stagnation guard must skip convergence on the pass immediately following a regression rollback"
+    );
+}

@@ -44,6 +44,10 @@ use super::Args;
 use super::common::{parse_tuning_mode, parse_workers};
 use crate::pipeline::StagedFile;
 
+/// Default RAM budget in MiB for cached grain-free base windows (`1 GiB`).
+pub const DEFAULT_BASE_CACHE_MB: usize = 1024;
+const MAX_BASE_CACHE_MB: usize = 65_536;
+
 /// Builds grain outputs from a grain data file.
 #[derive(Debug, clap::Args)]
 pub struct SynthesizeArgs {
@@ -193,6 +197,7 @@ pub struct Av1ApplyArgs {
             "deterministic",
             "shared_device",
             "skip_base_scan",
+            "base_cache_mb",
             "planes",
             "fine_noise_floor",
             "strength",
@@ -275,6 +280,16 @@ pub struct Av1ApplyArgs {
     /// and runs Passes 1..=N with zero nl4d denoising.
     #[arg(long)]
     pub skip_base_scan: bool,
+
+    /// Maximum RAM budget in MiB for cached grain-free base windows (`0` disables caching).
+    #[arg(
+        long,
+        value_name = "MB",
+        default_value_t = DEFAULT_BASE_CACHE_MB,
+        value_parser = parse_base_cache_mb,
+        allow_negative_numbers = true
+    )]
+    pub base_cache_mb: usize,
 
     #[command(flatten)]
     pub fit: GrainFitArgs,
@@ -380,6 +395,11 @@ impl Av1ApplyArgs {
     /// Tuning mode with `AV_DENOISE_TUNE` applied.
     pub fn tuning_mode(&self) -> TuningMode {
         tuning_mode_from_env(self.tune)
+    }
+
+    /// Maximum RAM budget in bytes for cached grain-free base windows.
+    pub fn base_cache_bytes(&self) -> usize {
+        self.base_cache_mb.saturating_mul(1024 * 1024)
     }
 }
 
@@ -599,6 +619,17 @@ fn parse_tolerance(text: &str) -> Result<f64, String> {
     }
 
     Ok(tol)
+}
+
+fn parse_base_cache_mb(text: &str) -> Result<usize, String> {
+    let mb: usize = text
+        .parse()
+        .map_err(|_| format!("{text} is not a whole number"))?;
+    if mb > MAX_BASE_CACHE_MB {
+        return Err(format!("{mb} is not between 0 and {MAX_BASE_CACHE_MB}"));
+    }
+
+    Ok(mb)
 }
 
 fn parse_fps(text: &str) -> Result<(u64, u64), String> {

@@ -10,4 +10,6 @@ mod lock;
 mod plan;
 mod priority;
 mod result;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod sampler;
 mod store;

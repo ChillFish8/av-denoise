@@ -10,9 +10,12 @@ use crate::nl4d::wiener::kernels::{
     WienerGeometry,
     WienerOverlapBindings,
     launch_wiener_filter,
+    launch_wiener_filter_fallback,
+    launch_wiener_filter_sub,
     launch_wiener_overlap,
 };
 use crate::testing::test_gpu_client;
+use crate::tune::DeviceLimits;
 
 fn lcg_next(state: &mut u64) -> f32 {
     *state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -190,11 +193,11 @@ fn zero_neighbours_and_all_inactive_slots_are_bit_exact_passthrough() {
         &geom0,
         WienerStrength::VERY_HIGH.preset(),
         0,
+        &[],
         WienerFilterBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: tiny_buf.whole(),
             confidence: tiny_buf.whole(),
-            neighbour_slots: tiny_buf.whole(),
             filtered_blocks: tiny_buf.whole(),
         },
     )
@@ -204,10 +207,10 @@ fn zero_neighbours_and_all_inactive_slots_are_bit_exact_passthrough() {
         &client,
         &geom0,
         0,
+        false,
         WienerOverlapBindings {
             frames: frames_gpu.whole(),
             filtered_blocks: tiny_buf.whole(),
-            neighbour_slots: tiny_buf.whole(),
             output: out_gpu.whole(),
         },
     )
@@ -378,7 +381,7 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
     let conf = client
         .alloc(2 * u64::from(grid.conf_stride()) * WORD_BYTES)
         .expect("conf");
-    let slots = client.alloc(2 * WORD_BYTES).expect("slots");
+    let slots = [0_u32, 2_u32];
     let filtered = client
         .alloc(u64::from(grid.blocks_x * grid.blocks_y) * BLOCK_PIXELS * WORD_BYTES)
         .expect("filtered");
@@ -391,11 +394,11 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &bad_channels,
         WienerStrength::MEDIUM.preset(),
         0,
+        &slots,
         WienerFilterBindings {
             frames: frames.whole(),
             subpixel_mv: mv.whole(),
             confidence: conf.whole(),
-            neighbour_slots: slots.whole(),
             filtered_blocks: filtered.whole(),
         },
     )
@@ -410,11 +413,11 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &base_geom,
         WienerStrength::MEDIUM.preset(),
         3,
+        &slots,
         WienerFilterBindings {
             frames: frames.whole(),
             subpixel_mv: mv.whole(),
             confidence: conf.whole(),
-            neighbour_slots: slots.whole(),
             filtered_blocks: filtered.whole(),
         },
     )
@@ -437,11 +440,11 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &too_many_nb,
         WienerStrength::MEDIUM.preset(),
         0,
+        &slots,
         WienerFilterBindings {
             frames: frames.whole(),
             subpixel_mv: mv.whole(),
             confidence: conf.whole(),
-            neighbour_slots: slots.whole(),
             filtered_blocks: filtered.whole(),
         },
     )
@@ -464,11 +467,11 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &bad_mv_stride,
         WienerStrength::MEDIUM.preset(),
         0,
+        &slots,
         WienerFilterBindings {
             frames: frames.whole(),
             subpixel_mv: mv.whole(),
             confidence: conf.whole(),
-            neighbour_slots: slots.whole(),
             filtered_blocks: filtered.whole(),
         },
     )
@@ -492,12 +495,277 @@ fn kernel_launch_validation_rejects_bad_geometry_and_channels() {
         &client,
         &zero_strides,
         0,
+        false,
         WienerOverlapBindings {
             frames: frames.whole(),
             filtered_blocks: filtered.whole(),
-            neighbour_slots: slots.whole(),
             output: output.whole(),
         },
     )
     .expect("overlap ignores mv_stride/conf_stride");
+}
+
+#[test]
+fn wiener_packed_slots_full_sixteen_neighbours_with_sentinels_matches_cpu() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let radius = 8_u32;
+    let grid = fine_motion_ctx(25, 19, radius, align);
+    let geom = WienerGeometry {
+        width: 25,
+        height: 19,
+        channels: 1,
+        blocks_x: grid.blocks_x,
+        blocks_y: grid.blocks_y,
+        neighbours: 2 * radius,
+        mv_stride: grid.mv_stride(),
+        conf_stride: grid.conf_stride(),
+        ring_frames: 2 * radius + 1,
+    };
+    let (frames, mv, conf, mut slots) = synth_ring_and_fields(&geom, 4242, false);
+    slots[0] = u32::MAX;
+    slots[7] = u32::MAX;
+    slots[15] = u32::MAX;
+
+    assert_wiener_gpu_cpu_parity(
+        &client,
+        &geom,
+        WienerStrength::HIGH.preset(),
+        radius,
+        &frames,
+        &mv,
+        &conf,
+        &slots,
+        1.0e-5,
+        "16-neighbour packed slots with mixed active and 0xFF sentinels",
+    );
+}
+
+#[test]
+fn lds_catmull_rom_matches_cpu_across_border_blocks_and_pot_boundaries() {
+    let client = test_gpu_client();
+    let align = StorageAlign::from_gpu_client(&client);
+    let mv_cases = [
+        (0.049_f32, -0.049_f32),
+        (0.051, -0.051),
+        (0.37, -0.73),
+        (-1.63, 2.27),
+    ];
+
+    for channels in [1_u32, 2] {
+        let radius = 2_u32;
+        let width = 264_u32;
+        let height = 136_u32;
+        let grid = fine_motion_ctx(width, height, radius, align);
+        let geom = WienerGeometry {
+            width,
+            height,
+            channels,
+            blocks_x: grid.blocks_x,
+            blocks_y: grid.blocks_y,
+            neighbours: 2 * radius,
+            mv_stride: grid.mv_stride(),
+            conf_stride: grid.conf_stride(),
+            ring_frames: 2 * radius + 1,
+        };
+        let (frames, _, _, slots) = synth_ring_and_fields(&geom, 777 + u64::from(channels), false);
+        let blocks = (geom.blocks_x * geom.blocks_y) as usize;
+        let mut mv = vec![0.0_f32; (geom.neighbours * geom.mv_stride) as usize];
+        let conf = vec![0.95_f32; (geom.neighbours * geom.conf_stride) as usize];
+
+        for nb_k in 0..geom.neighbours as usize {
+            let (vx, vy) = mv_cases[nb_k % mv_cases.len()];
+            let base = nb_k * geom.mv_stride as usize;
+            for block_idx in 0..blocks {
+                mv[base + block_idx * 2] = vx;
+                mv[base + block_idx * 2 + 1] = vy;
+            }
+        }
+
+        let first = assert_wiener_gpu_cpu_parity(
+            &client,
+            &geom,
+            WienerStrength::HIGH.preset(),
+            radius,
+            &frames,
+            &mv,
+            &conf,
+            &slots,
+            1.0e-5,
+            &format!("264x136 PoT+border ch={channels}"),
+        );
+        let second = run_gpu_wiener(
+            &client,
+            &geom,
+            WienerStrength::HIGH.preset(),
+            radius,
+            &frames,
+            &mv,
+            &conf,
+            &slots,
+        );
+        assert_eq!(
+            first.filtered_blocks, second.filtered_blocks,
+            "ch={channels}: wiener_filter must be bit-exact deterministic across runs"
+        );
+        assert_eq!(
+            first.output, second.output,
+            "ch={channels}: wiener output must be bit-exact deterministic across runs"
+        );
+    }
+}
+
+#[test]
+fn wiener_filter_sub_matches_fallback_under_divergent_blocks() {
+    let client = test_gpu_client();
+    if DeviceLimits::from_gpu_client(&client).plane_size_min < 8 {
+        return;
+    }
+
+    let align = StorageAlign::from_gpu_client(&client);
+    let width = 67_u32;
+    let height = 39_u32;
+    let radius = 2_u32;
+    let grid = fine_motion_ctx(width, height, radius, align);
+    let blocks = (grid.blocks_x * grid.blocks_y) as usize;
+
+    for channels in [1_u32, 2] {
+        let geom = WienerGeometry {
+            width,
+            height,
+            channels,
+            blocks_x: grid.blocks_x,
+            blocks_y: grid.blocks_y,
+            neighbours: 2 * radius,
+            mv_stride: grid.mv_stride(),
+            conf_stride: grid.conf_stride(),
+            ring_frames: 2 * radius + 1,
+        };
+        let (mut frames, mut mv, mut conf, slots) =
+            synth_ring_and_fields(&geom, 8080 + u64::from(channels), false);
+        let frame_elems = (width * height * channels) as usize;
+
+        // Force sibling blocks within each 8-block workgroup to diverge across every branch:
+        // lane 0: occluded, lane 1: OOB MV, lane 2: near-integer fast path, lane 3: sub-pixel MV,
+        // lane 4: g_sum == 0.0 (extreme neighbour mismatch > th_gate), lanes 5..7: mixed valid.
+        for by in 0..grid.blocks_y as usize {
+            for bx in 0..grid.blocks_x as usize {
+                let blk = by * grid.blocks_x as usize + bx;
+                let slot_in_wg = bx & 7;
+
+                for nb_k in 0..geom.neighbours as usize {
+                    let mv_idx = nb_k * geom.mv_stride as usize + blk * 2;
+                    let conf_idx = nb_k * geom.conf_stride as usize + blk;
+
+                    match slot_in_wg {
+                        0 => {
+                            conf[conf_idx] = -1.0;
+                        },
+                        1 => {
+                            conf[conf_idx] = 0.95;
+                            mv[mv_idx] = 500.0;
+                            mv[mv_idx + 1] = -500.0;
+                        },
+                        2 => {
+                            conf[conf_idx] = 0.95;
+                            mv[mv_idx] = 0.02;
+                            mv[mv_idx + 1] = -0.03;
+                        },
+                        3 => {
+                            conf[conf_idx] = 0.95;
+                            mv[mv_idx] = 0.43;
+                            mv[mv_idx + 1] = -0.61;
+                        },
+                        4 => {
+                            conf[conf_idx] = 0.95;
+                            mv[mv_idx] = 0.0;
+                            mv[mv_idx + 1] = 0.0;
+                        },
+                        _ => {
+                            conf[conf_idx] = 0.90;
+                            mv[mv_idx] = if (nb_k + bx) % 2 == 0 { 0.01 } else { -0.37 };
+                            mv[mv_idx + 1] = if (nb_k + by) % 2 == 0 { 0.02 } else { 0.54 };
+                        },
+                    }
+                }
+            }
+        }
+
+        // Corrupt neighbour pixels covering lane-4 blocks so mse > th_gate -> g_sum == 0.0.
+        for nb_slot in slots.iter().copied().filter(|&slot| slot != u32::MAX) {
+            let slot_base = nb_slot as usize * frame_elems;
+            for py in 0..height as usize {
+                for px in 0..width as usize {
+                    if ((px / 4) & 7) == 4 {
+                        for lane in 0..channels as usize {
+                            let idx = (py * width as usize + px) * channels as usize + lane;
+                            frames[slot_base + idx] = if frames[idx] > 0.5 { 0.0 } else { 1.0 };
+                        }
+                    }
+                }
+            }
+        }
+
+        let frames_gpu = client.upload(&frames).expect("upload frames");
+        let mv_gpu = client.upload(&mv).expect("upload mv");
+        let conf_gpu = client.upload(&conf).expect("upload conf");
+        let filtered_elems = blocks * BLOCK_PIXELS as usize * channels as usize;
+        let out_fallback = client
+            .upload(&vec![f32::from_bits(0x3f80_0000); filtered_elems])
+            .expect("alloc fallback");
+        let out_sub = client
+            .upload(&vec![f32::from_bits(0x3f80_0000); filtered_elems])
+            .expect("alloc sub");
+
+        launch_wiener_filter_fallback(
+            &client,
+            &geom,
+            WienerStrength::HIGH.preset(),
+            0,
+            &slots,
+            WienerFilterBindings {
+                frames: frames_gpu.whole(),
+                subpixel_mv: mv_gpu.whole(),
+                confidence: conf_gpu.whole(),
+                filtered_blocks: out_fallback.whole(),
+            },
+        )
+        .expect("launch_wiener_filter_fallback");
+
+        launch_wiener_filter_sub(
+            &client,
+            &geom,
+            WienerStrength::HIGH.preset(),
+            0,
+            &slots,
+            WienerFilterBindings {
+                frames: frames_gpu.whole(),
+                subpixel_mv: mv_gpu.whole(),
+                confidence: conf_gpu.whole(),
+                filtered_blocks: out_sub.whole(),
+            },
+        )
+        .expect("launch_wiener_filter_sub");
+
+        let fallback_vals: Vec<f32> = client.read(&out_fallback).expect("read fallback");
+        let sub_vals: Vec<f32> = client.read(&out_sub).expect("read sub");
+
+        let mut max_diff = 0.0_f32;
+        for (idx, (&fb, &sb)) in fallback_vals.iter().zip(sub_vals.iter()).enumerate() {
+            assert!(
+                sb.is_finite(),
+                "ch={channels}: non-finite sub output at {idx}: {sb}"
+            );
+            let diff = (fb - sb).abs();
+            max_diff = max_diff.max(diff);
+            assert!(
+                diff <= 1.0e-5,
+                "ch={channels}: filtered_blocks[{idx}] fallback={fb} sub={sb} diff={diff} > 1e-5"
+            );
+        }
+        assert!(
+            max_diff <= 1.0e-5,
+            "ch={channels}: max diff {max_diff} exceeded 1e-5"
+        );
+    }
 }

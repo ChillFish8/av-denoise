@@ -1,4 +1,14 @@
-use crate::helpers::{fmax, fsqrt, read_unchecked, sync_cube, unroll, write_unchecked};
+use crate::helpers::{
+    fmax,
+    fmin,
+    fsqrt,
+    plane_max,
+    plane_min_f32,
+    read_unchecked,
+    sync_cube,
+    unroll,
+    write_unchecked,
+};
 use crate::shared::dct8::dct8_reg_fwd;
 
 /// Number of `8x8` DCT coefficients in the mid-band (`u + v` in `2..=5`).
@@ -22,6 +32,9 @@ const MAD_SCALE_5: f32 = 1.210_563_7;
 pub(super) fn spatial_mad_variance<const N: usize>(
     scratch: &mut [f32; N],
     unit: u32,
+    planes: u32,
+    subgroup: u32,
+    plane_lane: u32,
     pixel_var: f32,
     looks: u32,
 ) -> f32 {
@@ -30,7 +43,7 @@ pub(super) fn spatial_mad_variance<const N: usize>(
     sync_cube();
 
     let mut stage = 2_u32;
-    while stage <= 64 {
+    while stage < 64 {
         let mut stride = stage >> 1;
         while stride >= 1 {
             let partner = unit ^ stride;
@@ -44,15 +57,49 @@ pub(super) fn spatial_mad_variance<const N: usize>(
                     write_unchecked(scratch, partner, first);
                 }
             }
+
             sync_cube();
             stride >>= 1;
         }
+
         stage <<= 1;
     }
 
-    let low_mid = read_unchecked(scratch, 31);
-    let high_mid = read_unchecked(scratch, 32);
-    // Every thread must read the sorted median before caller reuses `scratch`.
+    // The final 64-element bitonic merge partitions the halves in one compare-exchange. The median
+    // only needs the extrema of each half.
+    let value = read_unchecked(scratch, unit);
+    let other = read_unchecked(scratch, unit ^ 32);
+    let low = if unit < 32 {
+        fmin(value, other)
+    } else {
+        f32::NEG_INFINITY
+    };
+    let high = if unit >= 32 {
+        fmax(value, other)
+    } else {
+        f32::INFINITY
+    };
+    let low_max = plane_max(low);
+    let high_min = plane_min_f32(high);
+    sync_cube();
+
+    if plane_lane == 0 {
+        write_unchecked(scratch, subgroup * 2, low_max);
+        write_unchecked(scratch, subgroup * 2 + 1, high_min);
+    }
+
+    sync_cube();
+
+    let mut low_mid = f32::NEG_INFINITY;
+    let mut high_mid = f32::INFINITY;
+    let mut group = 0_u32;
+    while group < planes {
+        low_mid = fmax(low_mid, read_unchecked(scratch, group * 2));
+        high_mid = fmin(high_mid, read_unchecked(scratch, group * 2 + 1));
+        group += 1;
+    }
+
+    // Every thread must read the median before caller reuses `scratch`.
     sync_cube();
     let median_std = 0.5 * (low_mid + high_mid);
     let scale = if looks <= 2 {

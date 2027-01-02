@@ -25,6 +25,7 @@ fn test_identity(tag: &str) -> DeviceIdentity {
         device_id: 0x25A0,
         driver: "test driver 1.0".to_string(),
         os: "linux".to_string(),
+        subgroup_size: 32,
         compute_capability: None,
     }
 }

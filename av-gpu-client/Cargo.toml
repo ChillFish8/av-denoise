@@ -20,10 +20,40 @@ zstd = { version = "0.14", optional = true }
 ash = { version = "0.38", optional = true }
 gpu-allocator = { version = "0.28", optional = true, default-features = false, features = ["std", "vulkan"] }
 etcetera = { version = "0.11", optional = true }
-wgpu-hal = { version = "31", optional = true, features = ["metal"] }
-wgpu-types = { version = "31", optional = true, default-features = false, features = ["std"] }
 objc2 = { version = "0.6", optional = true }
-objc2-metal = { version = "0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLBuffer", "MTLCommandBuffer", "MTLDevice", "MTLEvent", "MTLResource"] }
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSError",
+    "NSObject",
+    "NSRange",
+    "NSString",
+    "NSURL",
+] }
+objc2-metal = { version = "0.3.2", optional = true, default-features = false, features = [
+    "std",
+    "bitflags",
+    "MTLAllocation",
+    "MTLBinaryArchive",
+    "MTLBlitCommandEncoder",
+    "MTLBlitPass",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLComputeCommandEncoder",
+    "MTLComputePass",
+    "MTLComputePipeline",
+    "MTLCounters",
+    "MTLDevice",
+    "MTLEvent",
+    "MTLFence",
+    "MTLLibrary",
+    "MTLPipeline",
+    "MTLResource",
+    "MTLTypes",
+] }
 
 [features]
 default = []
@@ -31,9 +61,9 @@ vulkan = ["dep:zstd", "dep:bytemuck", "dep:ash", "dep:gpu-allocator", "dep:etcet
 metal = [
     "dep:zstd",
     "dep:bytemuck",
-    "dep:wgpu-hal",
-    "dep:wgpu-types",
+    "dep:etcetera",
     "dep:objc2",
+    "dep:objc2-foundation",
     "dep:objc2-metal",
 ]
 # Exposes internal inspection hooks for integration tests in downstream crates.

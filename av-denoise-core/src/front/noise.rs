@@ -148,6 +148,10 @@ impl FrameFront {
         let recorded = self.noise.stream_frame_count();
         let newest = recorded.saturating_sub(1);
         let first_frame = WindowBounds::around(0, newest);
+        if let Some(scene) = self.scene.as_mut() {
+            scene.poll_ready_and_prefetch()?;
+        }
+
         self.fold_noise_window(first_frame, newest)
     }
 

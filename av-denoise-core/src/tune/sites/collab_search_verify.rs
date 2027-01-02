@@ -11,8 +11,20 @@ use crate::collab::geometry::{ref_pos, refs_along};
 use crate::collab::{MAX_K, PATCH_SIZE};
 use crate::noise::GRAIN_LAGS;
 
-/// Float tie margin allowed when verifying reassociated search member picks.
+/// Float tie margin allowed when verifying reassociated f32 search member picks.
 pub(crate) const SEARCH_TIE_MARGIN: f32 = 1e-5;
+
+/// Float tie margin allowed when verifying f16 search member picks accumulated in `half2`.
+pub(crate) const SEARCH_TIE_MARGIN_F16: f32 = 5e-4;
+
+/// Returns the verification tie margin for the active search precision.
+pub(crate) const fn search_tie_margin(f16_search: bool) -> f32 {
+    if f16_search {
+        SEARCH_TIE_MARGIN_F16
+    } else {
+        SEARCH_TIE_MARGIN
+    }
+}
 
 /// Inputs needed to verify decoded `collab_search` member picks on the host.
 pub(crate) struct SearchVerifyContext<'a> {

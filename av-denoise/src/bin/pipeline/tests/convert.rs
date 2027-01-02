@@ -114,3 +114,35 @@ fn a_decoded_frame_only_unwraps_to_its_own_depth() {
 
     assert!(unwrapped.is_none());
 }
+
+#[test]
+fn collect_plane_u16_matches_scalar_le_encoding() {
+    for (width, height) in [(14_usize, 6_usize), (64_usize, 32_usize)] {
+        let mut frame: Frame<u16> = FrameBuilder::new(width, height, ChromaSubsampling::Yuv420, 10)
+            .luma_padding_top(88)
+            .luma_padding_bottom(88)
+            .luma_padding_left(88)
+            .luma_padding_right(88)
+            .build()
+            .expect("padded 10-bit frame builds");
+
+        let samples: Vec<u16> = (0..width * height)
+            .map(|index| ((index.wrapping_mul(37) + 13) & 0x3ff) as u16)
+            .collect();
+        frame
+            .y_plane
+            .copy_from_slice(&samples)
+            .expect("samples fill padded luma plane");
+
+        let actual = collect_plane_u16(&frame.y_plane);
+        let mut expected = Vec::with_capacity(samples.len() * 2);
+        for sample in samples {
+            expected.extend_from_slice(&sample.to_le_bytes());
+        }
+
+        assert_eq!(
+            actual, expected,
+            "collect_plane_u16 mismatch for padded {width}x{height} plane"
+        );
+    }
+}

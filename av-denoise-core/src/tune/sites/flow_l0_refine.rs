@@ -18,7 +18,7 @@ use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, zero_words};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::flow::guide::{GuideFrame, GuideLayout};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::flow::patchmatch::{l0_refine_kernel, run_l0_refine_direct};
+use crate::motion::flow::patchmatch::{FlowSoaBuffers, l0_refine_kernel, run_l0_refine_direct};
 
 /// Stage 2 full-resolution `L0` integer refinement site.
 pub const FLOW_L0_REFINE: &str = "flow_l0_refine";
@@ -26,6 +26,10 @@ pub const FLOW_L0_REFINE: &str = "flow_l0_refine";
 /// Maximum allowed SAD delta when candidate and baseline select the same integer vector.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 const L0_MATCHED_MAX_SAD_DELTA: f32 = 1.0e-5;
+
+/// Maximum allowed SAD delta when matched vectors cross the `src_mad < 0.001` flat early-out boundary.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const L0_FLAT_BOUNDARY_MAX_SAD_DELTA: f32 = 5.0e-3;
 
 /// Maximum allowed SAD delta on a tie-broken block where integer vectors differ.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -55,6 +59,8 @@ pub enum FlowL0RefineCandidate {
     Sub32B8,
     /// 8 blocks per 128-thread workgroup using wave16 subgroup cooperation.
     Sub16B8,
+    /// 4 blocks per 256-thread workgroup using wave64 subgroup cooperation.
+    Sub64B4,
 }
 
 impl FlowL0RefineCandidate {
@@ -63,7 +69,7 @@ impl FlowL0RefineCandidate {
         match self {
             Self::Wg16x16 => [l1_width.div_ceil(16), l1_height.div_ceil(16), 2],
             Self::Wg8x8Tiled => [l1_width.div_ceil(8), l1_height.div_ceil(8), 2],
-            Self::Sub32B4 => [l1_width.div_ceil(4), l1_height, 2],
+            Self::Sub32B4 | Self::Sub64B4 => [l1_width.div_ceil(4), l1_height, 2],
             Self::Sub32B8 | Self::Sub16B8 => [l1_width.div_ceil(8), l1_height, 2],
         }
     }
@@ -74,7 +80,7 @@ impl FlowL0RefineCandidate {
             Self::Wg16x16 => LaunchShape { x: 16, y: 16 },
             Self::Wg8x8Tiled => LaunchShape { x: 8, y: 8 },
             Self::Sub32B4 | Self::Sub16B8 => LaunchShape { x: 128, y: 1 },
-            Self::Sub32B8 => LaunchShape { x: 256, y: 1 },
+            Self::Sub32B8 | Self::Sub64B4 => LaunchShape { x: 256, y: 1 },
         }
     }
 
@@ -82,9 +88,9 @@ impl FlowL0RefineCandidate {
     pub const fn shared_bytes(self) -> usize {
         match self {
             Self::Wg16x16 => 0,
-            Self::Wg8x8Tiled => 7_056,
-            Self::Sub32B4 => 6_400,
-            Self::Sub32B8 | Self::Sub16B8 => 12_800,
+            Self::Wg8x8Tiled => 3_696,
+            Self::Sub32B4 | Self::Sub64B4 => 3_568,
+            Self::Sub32B8 | Self::Sub16B8 => 7_136,
         }
     }
 
@@ -94,6 +100,7 @@ impl FlowL0RefineCandidate {
             Self::Wg16x16 | Self::Wg8x8Tiled => true,
             Self::Sub32B4 | Self::Sub32B8 => supports_exact_subgroup(limits, 32),
             Self::Sub16B8 => supports_exact_subgroup(limits, 16),
+            Self::Sub64B4 => supports_exact_subgroup(limits, 64),
         }
     }
 
@@ -133,6 +140,11 @@ const FLOW_L0_REFINE_FAMILIES: &[FlatFamily<FlowL0RefineCandidate>] = &[
         representative: FlowL0RefineCandidate::Sub16B8,
         members: &[FlowL0RefineCandidate::Sub16B8],
     },
+    FlatFamily {
+        id: FamilyId("sub64"),
+        representative: FlowL0RefineCandidate::Sub64B4,
+        members: &[FlowL0RefineCandidate::Sub64B4],
+    },
 ];
 
 impl SiteCandidate for FlowL0RefineCandidate {
@@ -143,6 +155,7 @@ impl SiteCandidate for FlowL0RefineCandidate {
         Self::Sub32B4,
         Self::Sub32B8,
         Self::Sub16B8,
+        Self::Sub64B4,
     ];
 
     fn name(self) -> &'static str {
@@ -152,13 +165,14 @@ impl SiteCandidate for FlowL0RefineCandidate {
             Self::Sub32B4 => "sub32_b4",
             Self::Sub32B8 => "sub32_b8",
             Self::Sub16B8 => "sub16_b8",
+            Self::Sub64B4 => "sub64_b4",
         }
     }
 
     fn fidelity(self) -> Fidelity {
         match self {
             Self::Wg16x16 | Self::Wg8x8Tiled => Fidelity::Exact,
-            Self::Sub32B4 | Self::Sub32B8 | Self::Sub16B8 => L0_SUBGROUP_FIDELITY,
+            Self::Sub32B4 | Self::Sub32B8 | Self::Sub16B8 | Self::Sub64B4 => L0_SUBGROUP_FIDELITY,
         }
     }
 
@@ -174,15 +188,15 @@ pub(crate) struct FlowL0RefineSite<'a> {
     pub(crate) prev_guide: &'a GuideFrame,
     pub(crate) curr_guide: &'a GuideFrame,
     pub(crate) layout: &'a GuideLayout,
-    pub(crate) in_flows: &'a GpuBuffer,
-    pub(crate) out_flows: &'a GpuBuffer,
+    pub(crate) in_xy: &'a GpuBuffer,
+    pub(crate) out_flows: &'a FlowSoaBuffers,
     pub(crate) dir_stride_words: u32,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 impl VariantSite for FlowL0RefineSite<'_> {
     type Candidate = FlowL0RefineCandidate;
-    type Outputs = GpuBuffer;
+    type Outputs = FlowSoaBuffers;
 
     fn client(&self) -> &GpuClient {
         self.client
@@ -216,89 +230,97 @@ impl VariantSite for FlowL0RefineSite<'_> {
         candidate.legal_for(limits)
     }
 
-    fn launch(&self, candidate: FlowL0RefineCandidate, outputs: &GpuBuffer) -> Result<(), GpuError> {
+    fn launch(&self, candidate: FlowL0RefineCandidate, outputs: &FlowSoaBuffers) -> Result<(), GpuError> {
         run_l0_refine_direct(
             self.client,
             candidate,
             self.prev_guide,
             self.curr_guide,
             self.layout,
-            self.in_flows,
+            self.in_xy,
             outputs,
             self.dir_stride_words,
         )
     }
 
-    fn real_outputs(&self) -> GpuBuffer {
+    fn real_outputs(&self) -> FlowSoaBuffers {
         self.out_flows.clone()
     }
 
-    fn scratch_outputs(&self) -> Result<GpuBuffer, GpuError> {
-        let out_flows = self.client.alloc(self.out_flows.bytes())?;
-        self.clear_outputs(&out_flows)?;
+    fn scratch_outputs(&self) -> Result<FlowSoaBuffers, GpuError> {
+        let outputs = FlowSoaBuffers {
+            xy: self.client.alloc(self.out_flows.xy.bytes())?,
+            cost: self.client.alloc(self.out_flows.cost.bytes())?,
+        };
+        self.clear_outputs(&outputs)?;
 
-        Ok(out_flows)
+        Ok(outputs)
     }
 
-    fn clear_outputs(&self, outputs: &GpuBuffer) -> Result<(), GpuError> {
-        zero_words(self.client, outputs.whole())
+    fn clear_outputs(&self, outputs: &FlowSoaBuffers) -> Result<(), GpuError> {
+        zero_words(self.client, outputs.xy.whole())?;
+        zero_words(self.client, outputs.cost.whole())
     }
 
-    fn read_planes(&self, outputs: &GpuBuffer) -> Result<Vec<Vec<f32>>, GpuError> {
-        let flows: Vec<f32> = self.client.read(outputs)?;
+    fn read_planes(&self, outputs: &FlowSoaBuffers) -> Result<Vec<Vec<f32>>, GpuError> {
+        let xy: Vec<f32> = self.client.read(&outputs.xy)?;
+        let cost: Vec<f32> = self.client.read(&outputs.cost)?;
 
-        Ok(vec![flows])
+        Ok(vec![xy, cost])
     }
 
     fn verify_candidate(
         &self,
         candidate: FlowL0RefineCandidate,
-        baseline_outputs: &GpuBuffer,
-        candidate_outputs: &GpuBuffer,
+        baseline_outputs: &FlowSoaBuffers,
+        candidate_outputs: &FlowSoaBuffers,
     ) -> Result<CompareResult, GpuError> {
-        let base_flows: Vec<f32> = self.client.read(baseline_outputs)?;
-        let cand_flows: Vec<f32> = self.client.read(candidate_outputs)?;
+        let base_xy: Vec<f32> = self.client.read(&baseline_outputs.xy)?;
+        let base_cost: Vec<f32> = self.client.read(&baseline_outputs.cost)?;
+        let cand_xy: Vec<f32> = self.client.read(&candidate_outputs.xy)?;
+        let cand_cost: Vec<f32> = self.client.read(&candidate_outputs.cost)?;
         let l1 = self.layout.l1();
         let l1_blocks = (l1.width * l1.height) as usize;
         let dir_stride = self.dir_stride_words as usize;
         let exact = candidate.fidelity().class() == FidelityClass::Exact;
 
         Ok(compare_l0_refine_outputs(
-            &base_flows,
-            &cand_flows,
-            l1_blocks,
-            dir_stride,
-            exact,
+            &base_xy, &base_cost, &cand_xy, &cand_cost, l1_blocks, dir_stride, exact,
         ))
     }
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-fn compare_l0_refine_outputs(
-    base_flows: &[f32],
-    cand_flows: &[f32],
+pub(crate) fn compare_l0_refine_outputs(
+    base_xy: &[f32],
+    base_cost: &[f32],
+    cand_xy: &[f32],
+    cand_cost: &[f32],
     l1_blocks: usize,
     dir_stride: usize,
     exact: bool,
 ) -> CompareResult {
-    if base_flows.len() != cand_flows.len() {
+    if base_xy.len() != cand_xy.len() || base_cost.len() != cand_cost.len() {
         return CompareResult::Fail("flow_l0_refine output buffer lengths differ".to_string());
     }
 
     let total_blocks = l1_blocks * 2;
+    let cost_stride = dir_stride / 2;
     let mut tie_breaks = 0_usize;
 
     for dir in 0..2_usize {
         let dir_base = dir * dir_stride;
+        let cost_base = dir * cost_stride;
 
         for block in 0..l1_blocks {
-            let idx = dir_base + block * 3;
-            let base_vx = base_flows[idx];
-            let base_vy = base_flows[idx + 1];
-            let base_sad = base_flows[idx + 2];
-            let cand_vx = cand_flows[idx];
-            let cand_vy = cand_flows[idx + 1];
-            let cand_sad = cand_flows[idx + 2];
+            let idx = dir_base + block * 2;
+            let cost_idx = cost_base + block;
+            let base_vx = base_xy[idx];
+            let base_vy = base_xy[idx + 1];
+            let base_sad = base_cost[cost_idx];
+            let cand_vx = cand_xy[idx];
+            let cand_vy = cand_xy[idx + 1];
+            let cand_sad = cand_cost[cost_idx];
 
             if exact {
                 if base_vx.to_bits() != cand_vx.to_bits()
@@ -329,9 +351,15 @@ fn compare_l0_refine_outputs(
 
             let sad_delta = (cand_sad - base_sad).abs();
             if cand_vx == base_vx && cand_vy == base_vy {
-                if sad_delta > L0_MATCHED_MAX_SAD_DELTA {
+                let max_sad_delta = if base_sad == 0.0 || cand_sad == 0.0 {
+                    L0_FLAT_BOUNDARY_MAX_SAD_DELTA
+                } else {
+                    L0_MATCHED_MAX_SAD_DELTA
+                };
+
+                if sad_delta > max_sad_delta {
                     return CompareResult::Fail(format!(
-                        "matched L0 block SAD delta {sad_delta:.6} exceeded {L0_MATCHED_MAX_SAD_DELTA:.6} \
+                        "matched L0 block SAD delta {sad_delta:.6} exceeded {max_sad_delta:.6} \
                          at dir={dir} block={block}"
                     ));
                 }

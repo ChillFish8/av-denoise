@@ -7,7 +7,7 @@ use super::stabilise::{
     delay_ring_buffer_sizes,
     stabiliser_core_buffer_sizes,
 };
-use super::wiener::{SavedFieldRing, WienerStage, saved_field_ring_buffer_sizes, wiener_buffer_sizes};
+use super::wiener::{SavedFieldRing, WienerStage, saved_field_ring_buffer_sizes, wiener_buffer_sizes_for};
 use crate::engine::BufferSize;
 use crate::front::FrameFront;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError};
@@ -20,6 +20,27 @@ pub(crate) enum FirstStage {
 }
 
 impl FirstStage {
+    fn frames_buffer(&self) -> &GpuBuffer {
+        match self {
+            Self::Wiener(stage) => stage.frames_buffer(),
+            Self::Stabilise(stage) => stage.frames_buffer(),
+        }
+    }
+
+    fn slot_offset_elems(&self, stream_frame: u32) -> u32 {
+        match self {
+            Self::Wiener(stage) => stage.slot_offset_elems(stream_frame),
+            Self::Stabilise(stage) => stage.slot_offset_elems(stream_frame),
+        }
+    }
+
+    fn mark_resident(&mut self, stream_frame: u32, enqueue: bool) {
+        match self {
+            Self::Wiener(stage) => stage.mark_resident(stream_frame, enqueue),
+            Self::Stabilise(stage) => stage.mark_resident(stream_frame, enqueue),
+        }
+    }
+
     fn push_denoised(
         &mut self,
         client: &GpuClient,
@@ -29,18 +50,6 @@ impl FirstStage {
         match self {
             Self::Wiener(stage) => stage.push_denoised(client, stream_frame, frame),
             Self::Stabilise(stage) => stage.push_denoised(client, stream_frame, frame),
-        }
-    }
-
-    fn push_priming_denoised(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        frame: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        match self {
-            Self::Wiener(stage) => stage.push_priming_denoised(client, stream_frame, frame),
-            Self::Stabilise(stage) => stage.push_priming_denoised(client, stream_frame, frame),
         }
     }
 
@@ -152,17 +161,23 @@ impl ActivePostPipeline {
         )
     }
 
-    /// Copies one priming frame into Stage 1's ring without queueing or touching Stage 2.
-    pub(crate) fn push_priming(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        frame: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        self.stage1.push_priming_denoised(client, stream_frame, frame)
+    /// Stage 1's denoised-frame ring buffer, for zero-copy writes from `collab_normalise`.
+    pub(crate) fn stage1_frames_buffer(&self) -> &GpuBuffer {
+        self.stage1.frames_buffer()
     }
 
-    /// Pushes one normalised NL4D frame into Stage 1.
+    /// Starting `f32` element offset inside [Self::stage1_frames_buffer] for `stream_frame`.
+    pub(crate) fn stage1_slot_offset_elems(&self, stream_frame: u32) -> u32 {
+        self.stage1.slot_offset_elems(stream_frame)
+    }
+
+    /// Records that `stream_frame` was written directly into Stage 1's ring slot.
+    pub(crate) fn mark_stage1_resident(&mut self, stream_frame: u32, enqueue: bool) {
+        self.stage1.mark_resident(stream_frame, enqueue);
+    }
+
+    /// Pushes one normalised NL4D frame into Stage 1 (used when grain measurement requires
+    /// normalising into `self.outputs` first).
     pub(crate) fn push_denoised_stage1(
         &mut self,
         client: &GpuClient,
@@ -183,15 +198,30 @@ impl ActivePostPipeline {
     }
 
     /// Runs Stage 1 for its oldest queued frame and pushes the output into Stage 2.
+    ///
+    /// When Stage 1 is [FirstStage::Wiener] and Stage 2 is [SecondStage::Stabilise],
+    /// `nl4d_wiener_overlap` writes directly into Stage 2's ring slot with zero frame copies.
     pub(crate) fn pump_stage1_to_stage2(&mut self, client: &GpuClient) -> Result<(), GpuError> {
-        let Some((frame_id, output)) = self.stage1.emit_next(client, &self.fields)? else {
-            return Ok(());
-        };
-
-        let Some(stage2) = self.stage2.as_mut() else {
-            unreachable!("pump_stage1_to_stage2 requires stage2");
-        };
-        stage2.push(client, frame_id, &output)
+        match (&mut self.stage1, self.stage2.as_mut()) {
+            (FirstStage::Wiener(wiener), Some(SecondStage::Stabilise(stab))) => {
+                let Some(frame_id) = wiener.peek_next_frame() else {
+                    return Ok(());
+                };
+                let offset_elems = stab.slot_offset_elems(frame_id);
+                let emitted =
+                    wiener.wiener_next_into(client, &self.fields, stab.frames_buffer(), offset_elems)?;
+                debug_assert_eq!(emitted, Some(frame_id));
+                stab.mark_resident(frame_id, true);
+                Ok(())
+            },
+            (_, Some(stage2)) => {
+                let Some((frame_id, output)) = self.stage1.emit_next(client, &self.fields)? else {
+                    return Ok(());
+                };
+                stage2.push(client, frame_id, &output)
+            },
+            (_, None) => unreachable!("pump_stage1_to_stage2 requires stage2"),
+        }
     }
 
     /// Whether the final stage can emit a frame during streaming.
@@ -274,7 +304,14 @@ pub(crate) fn post_stage_buffer_sizes(
     ));
 
     if params.wiener.is_some() {
-        buffers.extend(wiener_buffer_sizes(width, height, channel_count, radius, grid));
+        buffers.extend(wiener_buffer_sizes_for(
+            width,
+            height,
+            channel_count,
+            radius,
+            grid,
+            both,
+        ));
     }
 
     if params.stabilize.is_some() {
@@ -368,7 +405,7 @@ pub(crate) fn build_post_pipeline(
             (FirstStage::Stabilise(Box::new(stabiliser)), second)
         },
         (Some(wiener_strength), Some(stab_strength)) => {
-            let wiener = WienerStage::new(
+            let wiener = WienerStage::new_chained(
                 client,
                 wiener_strength,
                 width,

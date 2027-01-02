@@ -56,7 +56,7 @@ fn export_chunks(
     output: &[f32],
 ) -> Vec<GrainChunk> {
     let client = make_client();
-    let mut export = GrainExport::new(&client, geometry, planes).expect("export");
+    let mut export = GrainExport::new(&client, geometry, planes, true).expect("export");
     let outputs = vec![output.to_vec(); frames.len()];
 
     measure_stream(&client, &mut export, frames, &outputs);

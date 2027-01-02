@@ -7,6 +7,10 @@ pub(crate) trait PlaneIo: Send {
     fn upload_into(&self, target: &GpuBuffer, bytes: &[u8]) -> Result<(), GpuError>;
 
     fn allocate(&self, bytes: usize) -> Result<GpuBuffer, GpuError>;
+
+    fn allocate_input(&self, bytes: usize) -> Result<GpuBuffer, GpuError> {
+        self.allocate(bytes)
+    }
 }
 
 pub(crate) struct ClientIo {
@@ -30,5 +34,9 @@ impl PlaneIo for ClientIo {
 
     fn allocate(&self, bytes: usize) -> Result<GpuBuffer, GpuError> {
         self.client.alloc(bytes as u64)
+    }
+
+    fn allocate_input(&self, bytes: usize) -> Result<GpuBuffer, GpuError> {
+        self.client.alloc_host_writable(bytes as u64)
     }
 }

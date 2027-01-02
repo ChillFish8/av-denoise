@@ -14,6 +14,9 @@ pub(super) struct PostTail {
 impl Nl4dDenoiser {
     /// Normalises a completed region (measuring grain on the pre-Wiener, unstabilised output) and
     /// pushes it into the post-denoising pipeline, or records its stream frame for `guides_only`.
+    ///
+    /// When grain measurement is inactive and Stage 1 is active, `collab_normalise` writes
+    /// directly into Stage 1's ring slot with zero intermediate frame copy.
     pub(crate) fn ingest_post_region(&mut self, region: CompletedRegion) -> Result<(), anyhow::Error> {
         let stream_frame = self.front.slot_frame(region.slot);
         if let Some(PostPipeline::GuidesDelay { queue, .. }) = self.post_pipeline.as_mut() {
@@ -21,8 +24,37 @@ impl Nl4dDenoiser {
             return Ok(());
         }
 
-        let frame = self.read_region(region)?;
         let client = self.front.client().clone();
+
+        if self.grain.is_none()
+            && let Some(PostPipeline::Active(pipeline)) = self.post_pipeline.as_ref()
+        {
+            let target_buf = pipeline.stage1_frames_buffer().clone();
+            let offset_elems = pipeline.stage1_slot_offset_elems(stream_frame);
+
+            timed(&client, self, move |denoiser| {
+                denoiser.normalise_region_into(region.slot, &target_buf, offset_elems)
+            })?;
+
+            let Some(PostPipeline::Active(pipeline)) = self.post_pipeline.as_mut() else {
+                unreachable!("active post-pipeline checked above");
+            };
+            pipeline.mark_stage1_resident(stream_frame, true);
+
+            if pipeline.needs_stage1_to_stage2_pump() {
+                let pump_client = client.clone();
+                timed(&client, self, move |denoiser| {
+                    let Some(PostPipeline::Active(active)) = denoiser.post_pipeline.as_mut() else {
+                        unreachable!("active post-pipeline checked above");
+                    };
+                    active.pump_stage1_to_stage2(&pump_client)
+                })?;
+            }
+
+            return Ok(());
+        }
+
+        let frame = self.read_region(region)?;
 
         match self.post_pipeline.as_mut() {
             Some(PostPipeline::Active(pipeline)) => {
@@ -48,23 +80,27 @@ impl Nl4dDenoiser {
         Ok(())
     }
 
-    /// Runs a priming pass during context ingestion and populates Stage 1's ring without measuring
-    /// grain, touching Stage 2, or queueing an emission.
+    /// Runs a priming pass during context ingestion and populates Stage 1's ring directly without
+    /// measuring grain, touching Stage 2, or queueing an emission.
     pub(crate) fn prime_post_pass(&mut self) -> Result<(), anyhow::Error> {
         let Some(region) = self.submit_passes()? else {
             return Ok(());
         };
 
-        if matches!(self.post_pipeline, Some(PostPipeline::Active(_))) {
+        if let Some(PostPipeline::Active(pipeline)) = self.post_pipeline.as_ref() {
             let stream_frame = self.front.slot_frame(region.slot);
             let client = self.front.client().clone();
-            let (buffer, _) = timed(&client, self, move |denoiser| {
-                denoiser.normalise_region(region.slot)
+            let target_buf = pipeline.stage1_frames_buffer().clone();
+            let offset_elems = pipeline.stage1_slot_offset_elems(stream_frame);
+
+            timed(&client, self, move |denoiser| {
+                denoiser.normalise_region_into(region.slot, &target_buf, offset_elems)
             })?;
+
             let Some(PostPipeline::Active(pipeline)) = self.post_pipeline.as_mut() else {
                 unreachable!("active post-pipeline checked above");
             };
-            pipeline.push_priming(&client, stream_frame, &buffer)?;
+            pipeline.mark_stage1_resident(stream_frame, false);
         }
 
         Ok(())

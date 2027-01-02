@@ -15,7 +15,7 @@ use crate::noise::scene::fit_math::{
     tukey_biweight_rho,
     weighted_median,
 };
-use crate::noise::scene::map::{frame_sigma, predicted_deviation};
+use crate::noise::scene::map::{fitted_cell, frame_sigma, frame_sigma_from_triplets, predicted_deviation};
 use crate::noise::scene::tests::samples::{LIMITS, plain_sample};
 
 #[test]
@@ -441,5 +441,61 @@ fn warm_tukey_only_immediately_zeroes_outliers_below_init() {
     assert!(
         sol[3].abs() < 0.05 && sol[4].abs() < 0.05,
         "WarmTukeyOnly let -2.4 outlier pull hue weights: {sol:?}"
+    );
+}
+
+#[test]
+fn frame_sigma_from_triplets_matches_full_readings_bit_identically() {
+    let samples: Vec<CellSample> = (0..512_u64).map(bench_synthetic_sample).collect();
+    let fit = fit_scene(&samples, LIMITS);
+    let fields = FIELDS as usize;
+
+    let mut mixed_readings = vec![0.0_f32; 64 * fields];
+    for (idx, cell) in mixed_readings.chunks_exact_mut(fields).enumerate() {
+        let luma = 20.0 + (idx as f32) * 3.0;
+        let is_unfitted = idx.is_multiple_of(5);
+        cell[LEVEL as usize] = if is_unfitted {
+            f32::NAN
+        } else {
+            4.5 + (idx % 7) as f32
+        };
+        cell[LUMA as usize] = luma;
+        cell[LUMA_MIN as usize] = luma - 1.0;
+        cell[LUMA_MAX as usize] = luma + 1.0;
+        cell[CB as usize] = 96.0 + (idx % 64) as f32;
+        cell[CR as usize] = 160.0 - (idx % 64) as f32;
+    }
+
+    let mixed_triplets: Vec<[f32; 3]> = mixed_readings
+        .chunks_exact(fields)
+        .filter(|reading| fitted_cell(reading, LIMITS))
+        .map(|reading| [reading[LUMA as usize], reading[CB as usize], reading[CR as usize]])
+        .collect();
+    assert!(!mixed_triplets.is_empty());
+
+    let expected_mixed = frame_sigma(&fit, &mixed_readings, LIMITS);
+    let actual_mixed = frame_sigma_from_triplets(&fit, &mixed_triplets);
+    assert_eq!(
+        actual_mixed.to_bits(),
+        expected_mixed.to_bits(),
+        "mixed fitted/unfitted readings must match frame_sigma bit-identically"
+    );
+
+    let mut all_unfitted_readings = mixed_readings.clone();
+    for cell in all_unfitted_readings.chunks_exact_mut(fields) {
+        cell[LEVEL as usize] = f32::NAN;
+    }
+
+    let fallback_triplets: Vec<[f32; 3]> = all_unfitted_readings
+        .chunks_exact(fields)
+        .map(|reading| [reading[LUMA as usize], reading[CB as usize], reading[CR as usize]])
+        .collect();
+
+    let expected_fallback = frame_sigma(&fit, &all_unfitted_readings, LIMITS);
+    let actual_fallback = frame_sigma_from_triplets(&fit, &fallback_triplets);
+    assert_eq!(
+        actual_fallback.to_bits(),
+        expected_fallback.to_bits(),
+        "all-unfitted fallback readings must match frame_sigma bit-identically"
     );
 }

@@ -24,7 +24,6 @@ struct IcFixture {
     layout: GuideLayout,
     guides: GuideRing,
     pm_scratch: PatchMatchScratch,
-    ic_active: crate::gpu::GpuBuffer,
     params: FlowParams,
 }
 
@@ -74,37 +73,29 @@ impl IcFixture {
         .expect("guide 1");
 
         let l1 = layout.l1();
-        let l1_blocks = (l1.width * l1.height) as usize;
         let dir_stride = pm_scratch.dir_stride_words() as usize;
-        let mut init_data = vec![0.0_f32; dir_stride * 2];
+        let mut init_xy = vec![0.0_f32; dir_stride * 2];
 
         for by in 0..l1.height {
             for bx in 0..l1.width {
                 let block = (by * l1.width + bx) as usize;
                 let fwd = init_fwd(bx, by);
                 let bwd = init_bwd(bx, by);
-                init_data[block * 3] = fwd[0];
-                init_data[block * 3 + 1] = fwd[1];
-                init_data[block * 3 + 2] = fwd[2];
-                init_data[dir_stride + block * 3] = bwd[0];
-                init_data[dir_stride + block * 3 + 1] = bwd[1];
-                init_data[dir_stride + block * 3 + 2] = bwd[2];
+                init_xy[block * 2] = fwd[0];
+                init_xy[block * 2 + 1] = fwd[1];
+                init_xy[dir_stride + block * 2] = bwd[0];
+                init_xy[dir_stride + block * 2 + 1] = bwd[1];
             }
         }
 
         client
-            .upload_into(&pm_scratch.ping, &init_data)
+            .upload_into(&pm_scratch.ping.xy, &init_xy)
             .expect("upload init flows");
-
-        let ic_active = client
-            .alloc((l1_blocks * 2) as u64 * WORD_BYTES)
-            .expect("alloc ic_active");
 
         Self {
             layout,
             guides,
             pm_scratch,
-            ic_active,
             params,
         }
     }
@@ -115,9 +106,9 @@ impl IcFixture {
             prev_guide: self.guides.slot(0),
             curr_guide: self.guides.slot(1),
             layout: &self.layout,
-            in_flows: &self.pm_scratch.ping,
-            out_flows: &self.pm_scratch.pong,
-            out_ic_active: &self.ic_active,
+            in_flows: &self.pm_scratch.ping.xy,
+            out_flows: &self.pm_scratch.pong.xy,
+            out_ic_active: &self.pm_scratch.pong.cost,
             dir_stride_words: self.pm_scratch.dir_stride_words(),
             params: self.params,
         }
@@ -195,7 +186,7 @@ fn flow_ic_subpixel_legality_filters_by_subgroup_width_and_slm() {
             FlowIcSubpixelCandidate::Sub32B8,
             FlowIcSubpixelCandidate::Sub16B8,
         ],
-        "16 KiB SLM must reject Sub16B16 (23,104 B)"
+        "16 KiB SLM must reject Sub16B16 (23,168 B)"
     );
     assert!(
         !FlowIcSubpixelCandidate::Sub16B16.fits_device(&xe2_16k, &legality),
@@ -239,8 +230,25 @@ fn flow_ic_subpixel_legality_filters_by_subgroup_width_and_slm() {
 fn flow_ic_subpixel_verify_candidate_passes_across_workloads_and_odd_dims() {
     let client = test_gpu_client();
 
-    for (width, height, label) in [(33_u32, 17_u32, "odd_33x17"), (70_u32, 45_u32, "odd_70x45")] {
-        let base = textured_frame(width, height);
+    for (width, height, label) in [
+        (33_u32, 17_u32, "odd_33x17"),
+        (70_u32, 45_u32, "odd_70x45"),
+        (333_u32, 217_u32, "odd_333x217_mixed_active"),
+    ] {
+        let mut base = textured_frame(width, height);
+        if width == 333 {
+            // Top half smooth all-inactive (exercises `any_active == 0` early-out); bottom half
+            // alternating 16-pixel vertical stripes (exercises mixed active/inactive subgroups
+            // inside the same workgroup plus WAR `sync_cube()`).
+            for row in 0..height {
+                for col in 0..width {
+                    let is_smooth_region = row < height / 2 || (col / 16).is_multiple_of(2);
+                    if is_smooth_region {
+                        base[(row * width + col) as usize] = 0.5;
+                    }
+                }
+            }
+        }
         let shifted = bilinear_shift(&base, width, height, 2.5, -0.25);
         let fixture = IcFixture::new(
             &client,
@@ -253,6 +261,26 @@ fn flow_ic_subpixel_verify_candidate_passes_across_workloads_and_odd_dims() {
         );
         let site = fixture.site(&client);
         assert_all_legal_ic_candidates_pass(&client, &site, label);
+    }
+
+    // Subtle sub-pixel shifts (0.25 px, 0.5 px) on textured patches verify convergence early-out
+    // preserves half-pixel accuracy and passes `compare_ic_outputs`.
+    let subtle0 = textured_frame(128, 96);
+    for (dx, dy, label) in [
+        (0.25_f32, 0.0_f32, "subtle_025px"),
+        (0.5_f32, -0.5_f32, "subtle_050px"),
+    ] {
+        let subtle1 = bilinear_shift(&subtle0, 128, 96, dx, dy);
+        let subtle_fix = IcFixture::new(
+            &client,
+            128,
+            96,
+            &subtle0,
+            &subtle1,
+            |_, _| [0.0, 0.0, 0.2],
+            |_, _| [0.0, 0.0, 0.2],
+        );
+        assert_all_legal_ic_candidates_pass(&client, &subtle_fix.site(&client), label);
     }
 
     let textured0 = textured_frame(128, 96);
@@ -467,7 +495,7 @@ fn flow_ic_subpixel_verify_candidate_rejects_perturbed_outputs() {
     let flow_offset = |block_flat: usize| -> usize {
         let dir = block_flat / l1_blocks;
         let block = block_flat % l1_blocks;
-        dir * dir_stride + block * 3
+        dir * dir_stride + block * 2
     };
 
     let make_perturbed = |flows: &[f32], active: &[f32]| -> FlowIcSubpixelOutputs {
@@ -490,18 +518,6 @@ fn flow_ic_subpixel_verify_candidate_rejects_perturbed_outputs() {
     assert!(
         matches!(flip_verdict, CompareResult::Fail(_)),
         "active flag flip must fail verify_candidate"
-    );
-
-    let mut cost_perturb = base_flows.clone();
-    let cost_idx = flow_offset(active_block) + 2;
-    cost_perturb[cost_idx] = f32::from_bits(cost_perturb[cost_idx].to_bits() + 1);
-    let cost_out = make_perturbed(&cost_perturb, &base_active);
-    let cost_verdict = site
-        .verify_candidate(FlowIcSubpixelCandidate::Sub32B4, &base_out, &cost_out)
-        .expect("verify cost perturb");
-    assert!(
-        matches!(cost_verdict, CompareResult::Fail(_)),
-        "prev_cost 1-ULP change must fail verify_candidate"
     );
 
     let mut inactive_perturb = base_flows.clone();
@@ -527,4 +543,44 @@ fn flow_ic_subpixel_verify_candidate_rejects_perturbed_outputs() {
         matches!(active_verdict, CompareResult::Fail(_)),
         "active block +0.08 px perturbation must fail verify_candidate"
     );
+}
+
+#[test]
+fn flow_ic_subpixel_hoisted_bilinear_and_integer_fast_path_cover_closed_domain_and_odd_widths() {
+    let client = test_gpu_client();
+
+    for (width, height, label) in [
+        (33_u32, 17_u32, "odd_33x17"),
+        (70_u32, 45_u32, "odd_70x45"),
+        (333_u32, 217_u32, "odd_333x217"),
+    ] {
+        let base = textured_frame(width, height);
+        let shifted = bilinear_shift(&base, width, height, 1.85, -0.85);
+        let fixture = IcFixture::new(
+            &client,
+            width,
+            height,
+            &base,
+            &shifted,
+            |bx, by| match (bx + by) % 5 {
+                0 => [2.0, -1.0, 0.1],
+                1 => [0.25, -0.75, 0.15],
+                2 => [0.75, 0.999_999_9, 0.2],
+                3 => [0.999_999_9, 0.999_999_9, 0.25],
+                _ => [-0.75, 0.25, 0.3],
+            },
+            |bx, by| match (bx + by) % 5 {
+                0 => [-2.0, 1.0, 0.1],
+                1 => [-0.25, 0.75, 0.15],
+                2 => [-0.75, -0.999_999_9, 0.2],
+                3 => [-0.999_999_9, -0.999_999_9, 0.25],
+                _ => [0.75, -0.25, 0.3],
+            },
+        );
+        assert_all_legal_ic_candidates_pass(
+            &client,
+            &fixture.site(&client),
+            &format!("{label}_closed_domain_and_integer_fast_path"),
+        );
+    }
 }

@@ -99,37 +99,33 @@ fn run_ic_case(
     let dir_stride = pm_scratch.dir_stride_words() as usize;
     let mut init_data = vec![0.0_f32; dir_stride * 2];
     for i in 0..l1_blocks {
-        init_data[i * 3] = init_fwd[0];
-        init_data[i * 3 + 1] = init_fwd[1];
-        init_data[dir_stride + i * 3] = init_bwd[0];
-        init_data[dir_stride + i * 3 + 1] = init_bwd[1];
+        init_data[i * 2] = init_fwd[0];
+        init_data[i * 2 + 1] = init_fwd[1];
+        init_data[dir_stride + i * 2] = init_bwd[0];
+        init_data[dir_stride + i * 2 + 1] = init_bwd[1];
     }
     client
-        .upload_into(&pm_scratch.ping, &init_data)
+        .upload_into(&pm_scratch.ping.xy, &init_data)
         .expect("upload init flows");
-
-    let ic_active = client
-        .alloc((l1_blocks * 2) as u64 * WORD_BYTES)
-        .expect("alloc ic_active");
 
     run_ic_subpixel(
         &client,
         guides.slot(0),
         guides.slot(1),
         &layout,
-        &pm_scratch.ping,
-        &pm_scratch.pong,
-        &ic_active,
+        &pm_scratch.ping.xy,
+        &pm_scratch.pong.xy,
+        &pm_scratch.pong.cost,
         pm_scratch.dir_stride_words(),
         &repeat_scratch,
         &params,
     )
     .expect("run ic subpixel");
 
-    let out_raw: Vec<f32> = client.read(&pm_scratch.pong).expect("read ic out");
-    let active_raw: Vec<f32> = client.read(&ic_active).expect("read ic_active");
+    let out_raw: Vec<f32> = client.read(&pm_scratch.pong.xy).expect("read ic out");
+    let active_raw: Vec<f32> = client.read(&pm_scratch.pong.cost).expect("read ic_active");
     let fwd = (0..l1_blocks)
-        .map(|i| [out_raw[i * 3], out_raw[i * 3 + 1]])
+        .map(|i| [out_raw[i * 2], out_raw[i * 2 + 1]])
         .collect();
 
     (fwd, active_raw[..l1_blocks].to_vec())

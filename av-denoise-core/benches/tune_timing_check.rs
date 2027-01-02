@@ -242,6 +242,7 @@ fn collab_site(client: &GpuClient) -> CollabSite {
         pooled: false,
         grain_matching: true,
         uniform_walk_only: false,
+        write_group_weight: false,
     };
 
     let pixels = (WIDTH * HEIGHT) as usize;

@@ -13,6 +13,7 @@ mod vulkan {
         assert!(!identity.adapter.is_empty());
         assert!(!identity.adapter.starts_with("unknown-"), "{identity:?}");
         assert_ne!(identity.vendor_id, 0);
+        assert!(identity.subgroup_size > 0);
     }
 
     #[test]

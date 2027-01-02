@@ -120,6 +120,7 @@ fn direct_zero_fused_normalise_pipeline_suppresses_noise_on_rust_gpu() {
         channels: 1,
         spatial_radius: 9,
         pooled: false,
+        write_group_weight: true,
     };
     gpu.run_collab_fused(&launch, CollabVariant::BASELINE)
         .expect("run collab_fused");

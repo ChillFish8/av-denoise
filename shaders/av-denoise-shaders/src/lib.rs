@@ -92,6 +92,12 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("collab_search_strip_c2_f32", 64),
     ("collab_search_strip_c1_f16", 64),
     ("collab_search_strip_c2_f16", 64),
+    ("collab_search_box_wide_w32_c1_f32_r9", 32),
+    ("collab_search_box_wide_w32_c1_f16_r9", 32),
+    ("collab_search_box_wide_w32_c2_f16_r9", 32),
+    ("collab_search_box_wide_w64_c1_f32_r9", 64),
+    ("collab_search_box_wide_w64_c1_f16_r9", 64),
+    ("collab_search_box_wide_w64_c2_f16_r9", 64),
     ("collab_fused_g4_c1_f32_r9", 32),
     ("collab_fused_g4_c1_f32_r16", 32),
     ("collab_fused_g8_c1_f32_r9", 64),
@@ -140,4 +146,5 @@ pub const ENTRY_SUBGROUP_SIZES: &[(&str, u32)] = &[
     ("flow_pm_l0_int_refine_sub32_b4", 32),
     ("flow_pm_l0_int_refine_sub32_b8", 32),
     ("flow_pm_l0_int_refine_sub16_b8", 16),
+    ("flow_pm_l0_int_refine_sub64_b4", 64),
 ];

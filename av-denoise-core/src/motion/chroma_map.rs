@@ -1,12 +1,24 @@
 use super::MotionCtx;
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 use crate::gpu::shader_index::{
     MC_MAP_LUMA_CONFIDENCE_YUV420,
     MC_MAP_LUMA_CONFIDENCE_YUV422,
     MC_MAP_LUMA_CONFIDENCE_YUV444,
+};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::gpu::shader_index::{
     MC_MAP_LUMA_FIELDS_YUV420,
     MC_MAP_LUMA_FIELDS_YUV422,
     MC_MAP_LUMA_FIELDS_YUV444,
+    MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV420,
+    MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV422,
+    MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV444,
+    MC_MAP_LUMA_WINDOW_YUV420,
+    MC_MAP_LUMA_WINDOW_YUV422,
+    MC_MAP_LUMA_WINDOW_YUV444,
+};
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+use crate::gpu::shader_index::{
     MC_MAP_LUMA_SUBPIXEL_YUV420,
     MC_MAP_LUMA_SUBPIXEL_YUV422,
     MC_MAP_LUMA_SUBPIXEL_YUV444,
@@ -64,19 +76,29 @@ const _: () = assert!(
         && runs_on_map_tile(&MC_MAP_LUMA_FIELDS_YUV420),
     "the field maps run one thread per chroma block of the tile"
 );
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 const _: () = assert!(
     runs_on_map_tile(&MC_MAP_LUMA_CONFIDENCE_YUV444)
         && runs_on_map_tile(&MC_MAP_LUMA_CONFIDENCE_YUV422)
         && runs_on_map_tile(&MC_MAP_LUMA_CONFIDENCE_YUV420),
     "the confidence maps run one thread per chroma block of the tile"
 );
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 const _: () = assert!(
     runs_on_map_tile(&MC_MAP_LUMA_SUBPIXEL_YUV444)
         && runs_on_map_tile(&MC_MAP_LUMA_SUBPIXEL_YUV422)
         && runs_on_map_tile(&MC_MAP_LUMA_SUBPIXEL_YUV420),
     "the subpixel field maps run one thread per chroma block of the tile"
+);
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+const _: () = assert!(
+    runs_on_map_tile(&MC_MAP_LUMA_WINDOW_YUV444)
+        && runs_on_map_tile(&MC_MAP_LUMA_WINDOW_YUV422)
+        && runs_on_map_tile(&MC_MAP_LUMA_WINDOW_YUV420)
+        && runs_on_map_tile(&MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV444)
+        && runs_on_map_tile(&MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV422)
+        && runs_on_map_tile(&MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV420),
+    "the fused window maps run one thread per chroma block of the tile"
 );
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -84,15 +106,21 @@ const fn runs_on_map_tile(entry: &KernelEntry) -> bool {
     entry.workgroup[0] == MAP_THREADS && entry.workgroup[1] == MAP_THREADS
 }
 
-/// The field, confidence and sub-pixel map entries sized for one chroma layout.
+/// The field, confidence, sub-pixel and fused window map entries sized for one chroma layout.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) struct ChromaEntries {
     /// The motion field map.
     pub fields: &'static KernelEntry,
     /// The block confidence map.
+    #[cfg(any(test, feature = "bench-api"))]
     pub confidence: &'static KernelEntry,
     /// The sub-pixel motion field map.
+    #[cfg(test)]
     pub subpixel: &'static KernelEntry,
+    /// The fused field + confidence window map.
+    pub window: &'static KernelEntry,
+    /// The fused field + confidence + sub-pixel window map.
+    pub window_subpixel: &'static KernelEntry,
 }
 
 /// The entries for mapping `luma` onto `chroma` at `subsampling`.
@@ -119,18 +147,30 @@ fn select_chroma_entries(
     match (covers_x, covers_y, shift_x, shift_y) {
         (1, 1, 0, 0) => Ok(ChromaEntries {
             fields: &MC_MAP_LUMA_FIELDS_YUV444,
+            #[cfg(any(test, feature = "bench-api"))]
             confidence: &MC_MAP_LUMA_CONFIDENCE_YUV444,
+            #[cfg(test)]
             subpixel: &MC_MAP_LUMA_SUBPIXEL_YUV444,
+            window: &MC_MAP_LUMA_WINDOW_YUV444,
+            window_subpixel: &MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV444,
         }),
         (3, 1, 1, 0) => Ok(ChromaEntries {
             fields: &MC_MAP_LUMA_FIELDS_YUV422,
+            #[cfg(any(test, feature = "bench-api"))]
             confidence: &MC_MAP_LUMA_CONFIDENCE_YUV422,
+            #[cfg(test)]
             subpixel: &MC_MAP_LUMA_SUBPIXEL_YUV422,
+            window: &MC_MAP_LUMA_WINDOW_YUV422,
+            window_subpixel: &MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV422,
         }),
         (3, 3, 1, 1) => Ok(ChromaEntries {
             fields: &MC_MAP_LUMA_FIELDS_YUV420,
+            #[cfg(any(test, feature = "bench-api"))]
             confidence: &MC_MAP_LUMA_CONFIDENCE_YUV420,
+            #[cfg(test)]
             subpixel: &MC_MAP_LUMA_SUBPIXEL_YUV420,
+            window: &MC_MAP_LUMA_WINDOW_YUV420,
+            window_subpixel: &MC_MAP_LUMA_WINDOW_SUBPIXEL_YUV420,
         }),
         _ => {
             let footprint = format!("{covers_x} by {covers_y} luma blocks");
@@ -199,7 +239,7 @@ pub(crate) fn map_luma_fields(
 }
 
 /// The confidence planes one side of [map_luma_confidence] reads or writes.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) struct ConfidencePlanes<'a> {
     /// One `f32` confidence per block, plane after plane.
     pub planes: &'a GpuBuffer,
@@ -210,7 +250,7 @@ pub(crate) struct ConfidencePlanes<'a> {
 }
 
 /// Queues the map of `fields` planes of luma block confidence onto the chroma block grid.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(any(test, feature = "bench-api"), any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn map_luma_confidence(
     client: &GpuClient,
     luma: ConfidencePlanes,
@@ -239,7 +279,7 @@ pub(crate) fn map_luma_confidence(
 }
 
 /// Queues the map of `fields` luma sub-pixel motion fields onto the chroma block grid.
-#[cfg(any(feature = "vulkan", feature = "metal"))]
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(crate) fn map_luma_subpixel(
     client: &GpuClient,
     luma_field: &GpuBuffer,
@@ -264,6 +304,87 @@ pub(crate) fn map_luma_subpixel(
         push: &[],
         bindings: &bindings,
         groups: map_groups(chroma, fields),
+    };
+
+    client.dispatch(&launch)
+}
+
+/// Fused inputs and outputs for [map_luma_window].
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) struct WindowMapBuffers<'a> {
+    pub luma_vectors: &'a GpuBuffer,
+    pub chroma_vectors: &'a GpuBuffer,
+    pub luma_confidence: &'a GpuBuffer,
+    pub chroma_confidence: &'a GpuBuffer,
+    pub luma_subpixel: Option<&'a GpuBuffer>,
+    pub chroma_subpixel: Option<&'a GpuBuffer>,
+    pub luma: FieldLayout,
+    pub chroma: FieldLayout,
+    pub luma_conf_stride: u32,
+    pub chroma_conf_stride: u32,
+}
+
+/// Queues the fused map of `fields` luma motion fields, confidence planes, and optional sub-pixel
+/// motion fields onto the chroma block grid in a single dispatch.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn map_luma_window(
+    client: &GpuClient,
+    buffers: WindowMapBuffers<'_>,
+    subsampling: Subsampling,
+    fields: u32,
+) -> Result<(), GpuError> {
+    let entries = chroma_entries(buffers.luma, buffers.chroma, subsampling)?;
+    let luma_vec_bytes = u64::from(fields) * u64::from(buffers.luma.stride) * WORD_BYTES;
+    let chroma_vec_bytes = u64::from(fields) * u64::from(buffers.chroma.stride) * WORD_BYTES;
+    let luma_conf_bytes = u64::from(fields) * u64::from(buffers.luma_conf_stride) * WORD_BYTES;
+    let chroma_conf_bytes = u64::from(fields) * u64::from(buffers.chroma_conf_stride) * WORD_BYTES;
+
+    let spec = [
+        buffers.luma.blocks_x,
+        buffers.luma.blocks_y,
+        buffers.luma.step,
+        buffers.luma.stride,
+        buffers.luma_conf_stride,
+        buffers.chroma.blocks_x,
+        buffers.chroma.blocks_y,
+        buffers.chroma.step,
+        buffers.chroma.stride,
+        buffers.chroma_conf_stride,
+    ];
+    let groups = map_groups(buffers.chroma, fields);
+
+    if let (Some(luma_subpixel), Some(chroma_subpixel)) = (buffers.luma_subpixel, buffers.chroma_subpixel) {
+        let bindings = [
+            buffers.luma_vectors.range(0, luma_vec_bytes),
+            buffers.chroma_vectors.range(0, chroma_vec_bytes),
+            buffers.luma_confidence.range(0, luma_conf_bytes),
+            buffers.chroma_confidence.range(0, chroma_conf_bytes),
+            luma_subpixel.range(0, luma_vec_bytes),
+            chroma_subpixel.range(0, chroma_vec_bytes),
+        ];
+        let launch = Launch {
+            kernel: entries.window_subpixel,
+            spec: &spec,
+            push: &[],
+            bindings: &bindings,
+            groups,
+        };
+
+        return client.dispatch(&launch);
+    }
+
+    let bindings = [
+        buffers.luma_vectors.range(0, luma_vec_bytes),
+        buffers.chroma_vectors.range(0, chroma_vec_bytes),
+        buffers.luma_confidence.range(0, luma_conf_bytes),
+        buffers.chroma_confidence.range(0, chroma_conf_bytes),
+    ];
+    let launch = Launch {
+        kernel: entries.window,
+        spec: &spec,
+        push: &[],
+        bindings: &bindings,
+        groups,
     };
 
     client.dispatch(&launch)

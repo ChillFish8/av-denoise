@@ -27,7 +27,7 @@ const CHROMA_HEIGHT: u32 = HEIGHT / 2;
 /// An even luma pan, so the chroma pan is a whole number of chroma pixels.
 const PAN: u32 = 4;
 const SIGMA: f32 = 2.0 / 255.0;
-const FRAMES: usize = 12 + lookahead_frames(2) as usize;
+const FRAMES: usize = 11 + lookahead_frames(2) as usize;
 /// Chroma pixels a scored block keeps from the plane's edge after moving.
 const MARGIN: u32 = 2;
 const FOUR_TWO_ZERO: Subsampling = Subsampling {
@@ -298,7 +298,6 @@ fn buffer_sizes_tracks_writer_subpixel_and_lockstep_delay_ring() {
         "post-stage saved confidence",
         "wiener denoised ring",
         "wiener filtered blocks",
-        "wiener output",
         "stabiliser denoised ring",
         "stabiliser block weights",
         "stabiliser output",
@@ -308,6 +307,10 @@ fn buffer_sizes_tracks_writer_subpixel_and_lockstep_delay_ring() {
             "two-stage pass must count {required}"
         );
     }
+    assert!(
+        !counts_buffer(&both_sizes, "wiener output"),
+        "chained two-stage pass omits standalone wiener output buffers"
+    );
 
     let single_vec = wiener_only
         .iter()
@@ -419,4 +422,50 @@ fn a_chroma_reader_reads_its_noise_along_the_shared_luma_pan() {
     });
 
     assert!(compared > 0, "no chroma frame was read with a sample");
+}
+
+#[test]
+fn zero_copy_post_stages_match_grain_enabled_path_bit_exact_on_non_aligned_dims() {
+    let client = crate::testing::test_gpu_client();
+    let width = 37_u32;
+    let height = 23_u32;
+    let clip = panning_frames(width, height, 1, 9, SIGMA, 77);
+
+    let run_mode = |grain_data: bool| -> Vec<Vec<f32>> {
+        let params = Nl4dParams {
+            temporal_radius: 1,
+            wiener: Some(crate::nl4d::WienerStrength::MEDIUM),
+            stabilize: Some(crate::nl4d::StabilizeStrength::MEDIUM),
+            grain_data,
+            ..Nl4dParams::default()
+        };
+        let mut denoiser = Nl4dDenoiser::new(&client, params, width, height).expect("create denoiser");
+        let mut outputs = Vec::new();
+
+        for frame in &clip {
+            denoiser.push_frame(frame);
+            if let Some(out) = denoiser.denoise().expect("denoise") {
+                outputs.push(out);
+            }
+        }
+        denoiser.flush(|out| outputs.push(out.to_vec())).expect("flush");
+
+        outputs
+    };
+
+    let without_grain = run_mode(false);
+    let with_grain = run_mode(true);
+
+    assert_eq!(without_grain.len(), clip.len());
+    assert_eq!(with_grain.len(), clip.len());
+    for (frame_idx, (no_grain, grain)) in without_grain.iter().zip(with_grain.iter()).enumerate() {
+        assert_eq!(no_grain.len(), grain.len());
+        for (px_idx, (&a, &b)) in no_grain.iter().zip(grain.iter()).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "frame {frame_idx} px {px_idx}: zero-copy and grain-enabled post-stage outputs must be bit-identical"
+            );
+        }
+    }
 }

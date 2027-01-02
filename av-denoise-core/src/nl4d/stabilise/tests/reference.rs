@@ -531,15 +531,8 @@ pub(super) fn run_stabilise_gpu_with_sigma(
     } else {
         confidence
     };
-    let slots_upload = if neighbour_slots.is_empty() {
-        &[u32::MAX][..]
-    } else {
-        neighbour_slots
-    };
-
     let mv_buf = client.upload(mv_upload).expect("upload subpixel_mv");
     let conf_buf = client.upload(conf_upload).expect("upload confidence");
-    let slots_buf = client.upload(slots_upload).expect("upload neighbour_slots");
     let block_weights_buf = client.alloc((conf_len * 4) as u64).expect("alloc block_weights");
     let output_buf = client.alloc((frame_elems * 4) as u64).expect("alloc output");
 
@@ -550,11 +543,11 @@ pub(super) fn run_stabilise_gpu_with_sigma(
         smoothing,
         scene_sigma,
         centre_slot,
+        neighbour_slots,
         StabiliseBindings {
             frames: frames_buf.whole(),
             subpixel_mv: mv_buf.whole(),
             confidence: conf_buf.whole(),
-            neighbour_slots: slots_buf.whole(),
             block_weights: block_weights_buf.whole(),
             output: output_buf.whole(),
         },

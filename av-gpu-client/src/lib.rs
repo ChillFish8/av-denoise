@@ -61,6 +61,11 @@ pub mod test_support {
     #[cfg(feature = "metal")]
     pub use crate::metal::MetalBackend;
 
+    #[cfg(feature = "metal")]
+    pub mod metal {
+        pub use crate::metal::{cache_file, is_stale_sibling};
+    }
+
     pub mod tune {
         pub use crate::tune::device::fnv1a_128_hex;
         pub use crate::tune::ledger::{LedgerChoice, Observed};

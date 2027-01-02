@@ -1,79 +1,65 @@
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::ffi::c_void;
 use std::fmt::Display;
-use std::num::NonZeroU64;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use wgpu_hal::metal::{
-    BindGroupLayout,
-    Buffer,
-    CommandEncoder,
-    ComputePipeline,
-    Device,
-    PipelineLayout,
-    QuerySet,
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::{NSArray, NSString};
+use objc2_metal::{
+    MTLBinaryArchive,
+    MTLBuffer,
+    MTLCompileOptions,
+    MTLComputeCommandEncoder,
+    MTLComputePipelineDescriptor,
+    MTLComputePipelineState,
+    MTLDevice,
+    MTLLanguageVersion,
+    MTLLibrary,
+    MTLMathFloatingPointFunctions,
+    MTLMathMode,
+    MTLMutability,
+    MTLPipelineOption,
+    MTLSize,
 };
-use wgpu_hal::{
-    BindGroupDescriptor,
-    BindGroupEntry,
-    BindGroupLayoutDescriptor,
-    BindGroupLayoutFlags,
-    BufferBinding,
-    CommandEncoder as _,
-    ComputePassDescriptor,
-    ComputePipelineDescriptor,
-    Device as _,
-    PassTimestampWrites,
-    PipelineLayoutDescriptor,
-    PipelineLayoutFlags,
-    ProgrammableStage,
-    ShaderInput,
-    ShaderModuleDescriptor,
-};
-use wgpu_types::{BindGroupLayoutEntry, BindingType, BufferBindingType, ShaderRuntimeChecks, ShaderStages};
 
-use super::lock;
-use crate::GpuError;
+use super::pipeline_cache::BinaryArchiveCache;
+use super::{MetalBuffer, lock};
 use crate::launch::check_push_size;
 use crate::shaders::{KernelEntry, msl_source};
+use crate::{BoundRange, GpuError};
 
 /// The most push constant bytes a kernel takes, matching the `setBytes` limit.
 const MAX_PUSH_BYTES: u32 = 4096;
 
-/// A pipeline and the layouts its buffers bind through.
-pub(super) struct BoundPipeline<'a> {
-    pub pipeline: &'a ComputePipeline,
-    pub group_layout: &'a BindGroupLayout,
-    pub layout: &'a PipelineLayout,
-}
+/// Math-mode identifier folded into the `MTLBinaryArchive` cache filename key.
+pub(super) const MATH_MODE_KEY: &str = "fast";
 
-/// A range of a buffer bound to one slot.
-#[derive(Clone, Copy)]
-pub(super) struct Binding<'a> {
-    pub buffer: &'a Buffer,
-    pub offset: u64,
-    pub bytes: u64,
-}
+type PipelineState = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
+type VariantCache = HashMap<Vec<u32>, PipelineState>;
 
 /// Compute pipelines built so far, one per kernel and set of spec values.
+///
+/// Hot-path lookups take only a read lock on `cache`. Cold compilations serialize on
+/// `compile_lock` without holding `cache` or `Core::state`.
 pub(super) struct Pipelines {
-    kernels: Mutex<HashMap<&'static str, Kernel>>,
+    cache: RwLock<HashMap<&'static str, VariantCache>>,
+    compile_lock: Mutex<()>,
     builds: AtomicU64,
 }
 
-/// The layouts of one kernel, shared by its pipelines.
-struct Kernel {
-    group_layout: BindGroupLayout,
-    layout: PipelineLayout,
-    /// Pipelines keyed by their spec values.
-    pipelines: HashMap<Vec<u32>, ComputePipeline>,
-}
+// SAFETY: `MTLComputePipelineState` objects are immutable and thread-safe in Metal.
+unsafe impl Send for Pipelines {}
+// SAFETY: `Pipelines` synchronizes cache reads/writes with `RwLock` and compiles with `Mutex`.
+unsafe impl Sync for Pipelines {}
 
 impl Pipelines {
     pub fn new() -> Pipelines {
         Pipelines {
-            kernels: Mutex::new(HashMap::new()),
+            cache: RwLock::new(HashMap::new()),
+            compile_lock: Mutex::new(()),
             builds: AtomicU64::new(0),
         }
     }
@@ -84,271 +70,238 @@ impl Pipelines {
         self.builds.load(Ordering::Relaxed)
     }
 
-    /// Runs `use_pipeline` with the pipeline for `kernel` with `spec`, built on first use.
-    ///
-    /// The set stays locked while `use_pipeline` runs, so threads dispatching take turns.
-    pub fn with<R>(
+    /// Returns the compute pipeline for `kernel` with `spec`, building it on first use.
+    pub fn get_or_build(
         &self,
-        device: &Device,
+        device: &ProtocolObject<dyn MTLDevice>,
+        archive: Option<&BinaryArchiveCache>,
+        subgroup_size: u32,
         kernel: &'static KernelEntry,
         spec: &[u32],
-        use_pipeline: impl FnOnce(BoundPipeline<'_>) -> Result<R, GpuError>,
-    ) -> Result<R, GpuError> {
-        let mut kernels = lock(&self.kernels);
-
-        let compiled = match kernels.entry(kernel.name) {
-            Entry::Occupied(occupied) => occupied.into_mut(),
-            Entry::Vacant(vacant) => {
-                let created = Kernel::new(device, kernel)?;
-                vacant.insert(created)
-            },
-        };
-
-        if !compiled.pipelines.contains_key(spec) {
-            let pipeline = compiled.build(device, kernel, spec)?;
-            compiled.pipelines.insert(spec.to_vec(), pipeline);
-            self.builds.fetch_add(1, Ordering::Relaxed);
+    ) -> Result<PipelineState, GpuError> {
+        if let Some(existing) = self.lookup(kernel.name, spec) {
+            return Ok(existing);
         }
 
-        let bound = BoundPipeline {
-            pipeline: &compiled.pipelines[spec],
-            group_layout: &compiled.group_layout,
-            layout: &compiled.layout,
-        };
-        use_pipeline(bound)
+        let _compile = lock(&self.compile_lock);
+        if let Some(existing) = self.lookup(kernel.name, spec) {
+            return Ok(existing);
+        }
+
+        let pipeline = build_pipeline(device, archive, subgroup_size, kernel, spec)?;
+        let mut cache = write_lock(&self.cache);
+        cache
+            .entry(kernel.name)
+            .or_default()
+            .insert(spec.to_vec(), pipeline.clone());
+        self.builds.fetch_add(1, Ordering::Relaxed);
+        Ok(pipeline)
     }
 
-    /// Destroys every pipeline and layout. The device must be idle.
-    pub fn destroy(&mut self, device: &Device) {
-        let kernels = self.kernels.get_mut();
-        let kernels = kernels.unwrap_or_else(PoisonError::into_inner);
-
-        for (_, kernel) in kernels.drain() {
-            kernel.destroy(device);
-        }
+    fn lookup(&self, name: &'static str, spec: &[u32]) -> Option<PipelineState> {
+        let cache = read_lock(&self.cache);
+        cache.get(name)?.get(spec).cloned()
     }
 }
 
-impl Kernel {
-    /// Creates the layouts of `kernel`.
-    ///
-    /// wgpu-hal numbers buffer slots in entry order when a layout has no immediates. Binding N is
-    /// then `[[buffer(N)]]`, and the push constants, when the kernel takes any, sit in the slot
-    /// after the highest binding. A stripped binding below the highest keeps its slot, so the
-    /// slots after it keep their numbers.
-    fn new(device: &Device, kernel: &'static KernelEntry) -> Result<Kernel, GpuError> {
-        check_push_size(kernel.name, kernel.push_bytes, MAX_PUSH_BYTES)?;
+/// Compiles `kernel`'s MSL with `spec` defined and builds its compute pipeline state.
+fn build_pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    archive: Option<&BinaryArchiveCache>,
+    subgroup_size: u32,
+    kernel: &'static KernelEntry,
+    spec: &[u32],
+) -> Result<PipelineState, GpuError> {
+    check_push_size(kernel.name, kernel.push_bytes, MAX_PUSH_BYTES)?;
 
-        let slots = slot_count(kernel);
-        let binding_slots = kernel.binding_slots();
-        let entries: Vec<BindGroupLayoutEntry> = (0..slots)
-            .map(|slot| storage_entry(slot, slot >= binding_slots))
-            .collect();
-        let group_info = BindGroupLayoutDescriptor {
-            label: Some(kernel.name),
-            flags: BindGroupLayoutFlags::empty(),
-            entries: &entries,
-        };
-        // SAFETY: the descriptor is valid for this device.
-        let created = unsafe { device.create_bind_group_layout(&group_info) };
-        let group_layout = created.map_err(|error| shader_error(kernel, error))?;
+    let source = msl_source(kernel, spec)?;
+    autoreleasepool(|_| {
+        let options = MTLCompileOptions::new();
+        options.setLanguageVersion(MTLLanguageVersion::Version3_0);
+        options.setMathMode(MTLMathMode::Fast);
+        options.setMathFloatingPointFunctions(MTLMathFloatingPointFunctions::Fast);
 
-        let group_layouts = [Some(&group_layout)];
-        let layout_info = PipelineLayoutDescriptor {
-            label: Some(kernel.name),
-            flags: PipelineLayoutFlags::empty(),
-            bind_group_layouts: &group_layouts,
-            immediate_size: 0,
-        };
-        // SAFETY: the descriptor is valid for this device and names a live group layout.
-        let created = unsafe { device.create_pipeline_layout(&layout_info) };
-        let layout = match created {
-            Ok(layout) => layout,
-            Err(error) => {
-                // SAFETY: nothing uses the group layout yet.
-                unsafe { device.destroy_bind_group_layout(group_layout) };
-                return Err(shader_error(kernel, error));
-            },
-        };
+        let source_ns = NSString::from_str(&source);
+        let library = device
+            .newLibraryWithSource_options_error(&source_ns, Some(&options))
+            .map_err(|error| shader_error(kernel, error.localizedDescription()))?;
 
-        Ok(Kernel {
-            group_layout,
-            layout,
-            pipelines: HashMap::new(),
-        })
-    }
+        let entry_ns = NSString::from_str(kernel.msl_entry);
+        let function = library
+            .newFunctionWithName(&entry_ns)
+            .ok_or_else(|| shader_error(kernel, format!("entry point '{}' not found", kernel.msl_entry)))?;
 
-    /// Compiles the kernel's MSL with `spec` defined and builds its pipeline.
-    fn build(
-        &self,
-        device: &Device,
-        kernel: &'static KernelEntry,
-        spec: &[u32],
-    ) -> Result<ComputePipeline, GpuError> {
-        let source = msl_source(kernel, spec)?;
-        let [width, height, depth] = kernel.workgroup;
-        let workgroup = (kernel.msl_entry.to_string(), (width, height, depth));
-        let num_workgroups = [workgroup].into_iter().collect();
-        let input = ShaderInput::Msl {
-            shader: &source,
-            num_workgroups,
-        };
+        let descriptor = MTLComputePipelineDescriptor::new();
+        let label = NSString::from_str(kernel.name);
+        descriptor.setLabel(Some(&label));
+        descriptor.setComputeFunction(Some(&function));
 
-        let module_info = ShaderModuleDescriptor {
-            label: Some(kernel.name),
-            runtime_checks: ShaderRuntimeChecks::unchecked(),
-        };
-        // SAFETY: the source is MSL for this device, with every spec value defined.
-        let created = unsafe { device.create_shader_module(&module_info, input) };
-        let module = created.map_err(|error| shader_error(kernel, error))?;
+        let wg_threads =
+            (kernel.workgroup[0] as usize) * (kernel.workgroup[1] as usize) * (kernel.workgroup[2] as usize);
+        descriptor.setMaxTotalThreadsPerThreadgroup(wg_threads);
 
-        let constants = Default::default();
-        let pipeline_info = ComputePipelineDescriptor {
-            label: Some(kernel.name),
-            layout: &self.layout,
-            stage: ProgrammableStage {
-                module: &module,
-                entry_point: kernel.msl_entry,
-                constants: &constants,
-                zero_initialize_workgroup_memory: false,
-            },
-            cache: None,
-        };
-        // SAFETY: the descriptor names a live module and layout made on this device.
-        let built = unsafe { device.create_compute_pipeline(&pipeline_info) };
-        // SAFETY: the pipeline keeps its own reference to the compiled function.
-        unsafe { device.destroy_shader_module(module) };
+        let is_multiple = subgroup_size > 0 && wg_threads.is_multiple_of(subgroup_size as usize);
+        // SAFETY: every dispatch of this pipeline uses `kernel.workgroup`, whose total thread
+        // count was checked to be a multiple of the device's probed `subgroup_size`.
+        unsafe { descriptor.setThreadGroupSizeIsMultipleOfThreadExecutionWidth(is_multiple) };
 
-        built.map_err(|error| shader_error(kernel, error))
-    }
-
-    fn destroy(self, device: &Device) {
-        // SAFETY: the device is idle, so no command buffer still uses these objects.
-        unsafe {
-            for (_, pipeline) in self.pipelines {
-                device.destroy_compute_pipeline(pipeline);
-            }
-
-            device.destroy_pipeline_layout(self.layout);
-            device.destroy_bind_group_layout(self.group_layout);
+        // Storage buffer slots `0..kernel.binding_slots()` intentionally remain `Mutable` because
+        // Metal's `Immutable` contract spans the entire command buffer, whereas buffers may be
+        // overwritten by later dispatches or blits in the same batch. Only the inline `setBytes`
+        // push-constant slot is guaranteed immutable for the entire command buffer lifetime.
+        if kernel.push_bytes > 0 {
+            let push_slot = kernel.binding_slots() as usize;
+            let buffer_descriptors = descriptor.buffers();
+            // SAFETY: `push_slot` is within Metal's compute buffer argument table (`<= MAX_BINDINGS`).
+            let push_descriptor = unsafe { buffer_descriptors.objectAtIndexedSubscript(push_slot) };
+            push_descriptor.setMutability(MTLMutability::Immutable);
         }
+
+        if let Some(cache) = archive {
+            return build_with_archive(device, &descriptor, cache, kernel);
+        }
+
+        device
+            .newComputePipelineStateWithDescriptor_options_reflection_error(
+                &descriptor,
+                MTLPipelineOption::None,
+                None,
+            )
+            .map_err(|error| shader_error(kernel, error.localizedDescription()))
+    })
+}
+
+fn build_with_archive(
+    device: &ProtocolObject<dyn MTLDevice>,
+    descriptor: &MTLComputePipelineDescriptor,
+    cache: &BinaryArchiveCache,
+    kernel: &'static KernelEntry,
+) -> Result<PipelineState, GpuError> {
+    let archives = NSArray::from_slice(&[cache.archive()]);
+    descriptor.setBinaryArchives(Some(&archives));
+
+    if let Ok(pipeline) = device.newComputePipelineStateWithDescriptor_options_reflection_error(
+        descriptor,
+        MTLPipelineOption::FailOnBinaryArchiveMiss,
+        None,
+    ) {
+        return Ok(pipeline);
     }
+
+    if let Err(error) = cache
+        .archive()
+        .addComputePipelineFunctionsWithDescriptor_error(descriptor)
+    {
+        tracing::warn!(
+            kernel = kernel.name,
+            error = %error.localizedDescription(),
+            "failed to add compute pipeline to Metal binary archive",
+        );
+    } else {
+        cache.mark_dirty();
+    }
+
+    device
+        .newComputePipelineStateWithDescriptor_options_reflection_error(
+            descriptor,
+            MTLPipelineOption::None,
+            None,
+        )
+        .map_err(|error| shader_error(kernel, error.localizedDescription()))
 }
 
-/// Opens a compute pass that writes `stamps` at its start and end when given.
-pub(super) fn begin_pass(
-    encoder: &mut CommandEncoder,
-    label: &str,
-    stamps: Option<PassTimestampWrites<'_, QuerySet>>,
-) {
-    let pass = ComputePassDescriptor {
-        label: Some(label),
-        timestamp_writes: stamps,
-    };
-    // SAFETY: the encoder is recording with no pass open.
-    unsafe { encoder.begin_compute_pass(&pass) };
-}
-
-/// Records one dispatch of `bound` with `bindings` bound in slot order, inside the open pass.
+/// Records one dispatch of `pipeline` with `buffers` and inline `push` constants inside the open pass.
 pub(super) fn record_dispatch(
-    device: &Device,
-    encoder: &mut CommandEncoder,
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    last_pipeline_ptr: &mut usize,
     kernel: &'static KernelEntry,
-    bound: &BoundPipeline<'_>,
-    bindings: &[Binding<'_>],
+    pipeline: &ProtocolObject<dyn MTLComputePipelineState>,
+    buffers: &[BoundRange<'_, MetalBuffer>],
+    push: &[u8],
     groups: [u32; 3],
-) -> Result<(), GpuError> {
-    with_bound_compute_pass(device, encoder, kernel, bound, bindings, |encoder| {
-        // SAFETY: the compute pipeline and bind group are bound inside the open compute pass.
-        unsafe { encoder.dispatch_workgroups(groups) };
-    })
-}
+) {
+    bind_compute_inputs(encoder, last_pipeline_ptr, kernel, pipeline, buffers, push);
 
-/// Records one indirect dispatch of `bound` reading `[x, y, z]` group counts from `indirect`.
-pub(super) fn record_dispatch_indirect(
-    device: &Device,
-    encoder: &mut CommandEncoder,
-    kernel: &'static KernelEntry,
-    bound: &BoundPipeline<'_>,
-    bindings: &[Binding<'_>],
-    indirect: &Buffer,
-    indirect_offset: u64,
-) -> Result<(), GpuError> {
-    with_bound_compute_pass(device, encoder, kernel, bound, bindings, |encoder| {
-        // SAFETY: the compute pipeline and bind group are bound inside the open compute pass, and
-        // `indirect` has at least 12 bytes at 4-byte aligned `indirect_offset`.
-        unsafe { encoder.dispatch_workgroups_indirect(indirect, indirect_offset) };
-    })
-}
-
-/// Binds `bound` and `bindings` inside the open compute pass and runs `dispatch`.
-fn with_bound_compute_pass(
-    device: &Device,
-    encoder: &mut CommandEncoder,
-    kernel: &'static KernelEntry,
-    bound: &BoundPipeline<'_>,
-    bindings: &[Binding<'_>],
-    dispatch: impl FnOnce(&mut CommandEncoder),
-) -> Result<(), GpuError> {
-    let mut buffers = Vec::with_capacity(bindings.len());
-    let mut entries = Vec::with_capacity(bindings.len());
-    for (slot, binding) in bindings.iter().enumerate() {
-        let size = NonZeroU64::new(binding.bytes).unwrap_or(NonZeroU64::MIN);
-        let buffer = BufferBinding::new_unchecked(binding.buffer, binding.offset, size);
-        buffers.push(buffer);
-        entries.push(BindGroupEntry {
-            binding: slot as u32,
-            resource_index: slot as u32,
-            count: 1,
-        });
-    }
-
-    let group_info = BindGroupDescriptor {
-        label: Some(kernel.name),
-        layout: bound.group_layout,
-        buffers: &buffers,
-        samplers: &[],
-        textures: &[],
-        entries: &entries,
-        acceleration_structures: &[],
-        external_textures: &[],
+    let grid = MTLSize {
+        width: groups[0] as usize,
+        height: groups[1] as usize,
+        depth: groups[2] as usize,
     };
-    // SAFETY: every binding lies inside its buffer, and the layout has one slot per binding number
-    // up to the highest, then the push slot.
-    let created = unsafe { device.create_bind_group(&group_info) };
-    let group = created.map_err(|error| shader_error(kernel, error))?;
+    let threads_per_group = workgroup_size(kernel);
+    encoder.dispatchThreadgroups_threadsPerThreadgroup(grid, threads_per_group);
+}
 
-    // SAFETY: a compute pass is open, and the pipeline, layout and group are live and match. The
-    // buffers are bound with `setBuffer`, so Metal makes them resident and tracks their hazards.
-    // The group only names its buffers, so it may go once they are bound.
+/// Records one indirect dispatch of `pipeline` reading `[x, y, z]` group counts from `indirect`.
+pub(super) fn record_dispatch_indirect(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    last_pipeline_ptr: &mut usize,
+    kernel: &'static KernelEntry,
+    pipeline: &ProtocolObject<dyn MTLComputePipelineState>,
+    buffers: &[BoundRange<'_, MetalBuffer>],
+    push: &[u8],
+    indirect: (&ProtocolObject<dyn MTLBuffer>, u64),
+) {
+    bind_compute_inputs(encoder, last_pipeline_ptr, kernel, pipeline, buffers, push);
+
+    let (indirect_buffer, indirect_offset) = indirect;
+    let threads_per_group = workgroup_size(kernel);
+    // SAFETY: the compute pipeline and all buffer bindings are set on the open compute encoder,
+    // and `indirect_buffer` has at least 12 bytes at 4-byte aligned `indirect_offset`.
     unsafe {
-        encoder.set_compute_pipeline(bound.pipeline);
-        encoder.set_bind_group(bound.layout, 0, &group, &[]);
+        encoder.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+            indirect_buffer,
+            indirect_offset as usize,
+            threads_per_group,
+        );
     }
-    dispatch(encoder);
-    // SAFETY: the group is no longer needed once its buffers are bound.
-    unsafe { device.destroy_bind_group(group) };
-
-    Ok(())
 }
 
-/// The buffer slots a kernel binds, its bindings and then its push constants.
-fn slot_count(kernel: &KernelEntry) -> u32 {
-    let push_slots = u32::from(kernel.push_bytes > 0);
-    kernel.binding_slots() + push_slots
+fn bind_compute_inputs(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    last_pipeline_ptr: &mut usize,
+    kernel: &'static KernelEntry,
+    pipeline: &ProtocolObject<dyn MTLComputePipelineState>,
+    buffers: &[BoundRange<'_, MetalBuffer>],
+    push: &[u8],
+) {
+    let pipeline_ptr = std::ptr::from_ref(pipeline) as usize;
+    if *last_pipeline_ptr != pipeline_ptr {
+        encoder.setComputePipelineState(pipeline);
+        *last_pipeline_ptr = pipeline_ptr;
+    }
+
+    for (slot, bound) in buffers.iter().enumerate() {
+        // SAFETY: the buffer is live for the command buffer's lifetime and `offset` lies inside
+        // the buffer at Metal's 4-byte compute alignment.
+        unsafe {
+            encoder.setBuffer_offset_atIndex(Some(&bound.buffer.memory.raw), bound.offset as usize, slot);
+        }
+    }
+
+    if !push.is_empty() {
+        let push_slot = kernel.binding_slots() as usize;
+        let ptr = NonNull::new(push.as_ptr().cast_mut().cast::<c_void>()).expect("non-empty push slice");
+        // SAFETY: `push` is non-empty, at most `MAX_PUSH_BYTES`, and `push_slot` sits directly
+        // after all bound storage buffer slots.
+        unsafe { encoder.setBytes_length_atIndex(ptr, push.len(), push_slot) };
+    }
 }
 
-fn storage_entry(slot: u32, read_only: bool) -> BindGroupLayoutEntry {
-    BindGroupLayoutEntry {
-        binding: slot,
-        visibility: ShaderStages::COMPUTE,
-        ty: BindingType::Buffer {
-            ty: BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
+fn workgroup_size(kernel: &'static KernelEntry) -> MTLSize {
+    let [width, height, depth] = kernel.workgroup;
+    MTLSize {
+        width: width as usize,
+        height: height as usize,
+        depth: depth as usize,
     }
+}
+
+fn read_lock<T>(rwlock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    rwlock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write_lock<T>(rwlock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    rwlock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn shader_error(kernel: &KernelEntry, error: impl Display) -> GpuError {

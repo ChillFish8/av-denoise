@@ -14,6 +14,8 @@ mod grain_autocov;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod history;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+mod nan_sentinels;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod noise_stream;
 mod records;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

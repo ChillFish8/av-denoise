@@ -1,3 +1,7 @@
+mod cache;
+#[cfg(feature = "vulkan")]
+mod pass0;
+
 use std::fs::File;
 #[cfg(feature = "vulkan")]
 use std::io::{Cursor, Read};
@@ -21,7 +25,7 @@ use clap::Parser;
 
 #[cfg(feature = "vulkan")]
 use super::{SharedBuffer, grainy_clip};
-use crate::cli::{Args, Av1ApplyArgs, GrainFitArgs, GrainPlane};
+use crate::cli::{Args, Av1ApplyArgs, DEFAULT_BASE_CACHE_MB, GrainFitArgs, GrainPlane};
 use crate::pipeline::av1_apply::{run_av1_apply, run_av1_apply_with_cache_budget};
 use crate::pipeline::bestsource::open_bestsource;
 #[cfg(feature = "vulkan")]
@@ -31,11 +35,11 @@ use crate::pipeline::{RunSettings, run_with};
 #[cfg(feature = "vulkan")]
 use crate::progress::ProgressVisibility;
 
-fn test_globals() -> Args {
+pub(super) fn test_globals() -> Args {
     Args::parse_from(["av-denoise", "list-devices"])
 }
 
-fn default_apply_args(input: PathBuf, avds: PathBuf, output: PathBuf) -> Av1ApplyArgs {
+pub(super) fn default_apply_args(input: PathBuf, avds: PathBuf, output: PathBuf) -> Av1ApplyArgs {
     Av1ApplyArgs {
         input,
         avds: Some(avds),
@@ -52,6 +56,7 @@ fn default_apply_args(input: PathBuf, avds: PathBuf, output: PathBuf) -> Av1Appl
         deterministic: false,
         shared_device: false,
         skip_base_scan: false,
+        base_cache_mb: DEFAULT_BASE_CACHE_MB,
         fit: GrainFitArgs {
             planes: vec![GrainPlane::Luma, GrainPlane::Chroma],
             fine_noise_floor: 0.5,
@@ -87,6 +92,7 @@ fn table_apply_args(
         deterministic: false,
         shared_device: false,
         skip_base_scan: false,
+        base_cache_mb: DEFAULT_BASE_CACHE_MB,
         fit: GrainFitArgs {
             planes: vec![GrainPlane::Luma, GrainPlane::Chroma],
             fine_noise_floor: 0.0,
@@ -101,7 +107,7 @@ fn table_apply_args(
 }
 
 /// Encodes a flat mid-grey 8-bit 4:2:0 AV1 IVF of `width x height` and `frames` frames.
-fn ffmpeg_flat_av1_ivf(
+pub(super) fn ffmpeg_flat_av1_ivf(
     directory: &Path,
     name: &str,
     width: u32,

@@ -25,6 +25,7 @@ use crate::helpers::{
     fexp,
     ffma,
     flog,
+    flog2,
     fmax,
     fpow,
     fsqrt,
@@ -100,6 +101,9 @@ pub(crate) const DERIVED_SPECTRUM: u32 = DERIVED_SIGMA_SCALE + 1;
 
 /// The derived word of the centre frame's flat cut, after the DC term and every band factor.
 pub(crate) const DERIVED_FLAT_CUT: u32 = DERIVED_SPECTRUM + SPECTRUM_BANDS + 1;
+
+/// The derived word of the DC log2 band factor (0.0), followed by one `log2(factor)` per band.
+pub(crate) const DERIVED_LOG2_SPECTRUM: u32 = DERIVED_FLAT_CUT + 1;
 
 /// The words of one state chain, its valid flag then one sigma per channel.
 const STATE_CHAIN_WORDS: u32 = 1 + NOISE_CHANNELS;
@@ -411,7 +415,11 @@ fn band_factor(records: &[f32], window: Window, word: u32) -> f32 {
     let ratio = fmax(1.0, quotient);
     let factor = fpow(ratio, SPECTRUM_POWER);
 
-    if usable { factor } else { 1.0 }
+    if usable {
+        factor
+    } else {
+        1.0
+    }
 }
 
 /// The factor that scales a temporal sigma up for grain correlation `rho`.
@@ -429,7 +437,11 @@ fn correlation_factor(rho: f32, scales: &ReadingScales) -> f32 {
     let third = ffma(third_fraction, FACTOR_SPAN_2, FACTOR_2);
 
     let later = if x <= RHO_2 { second } else { third };
-    if x <= RHO_1 { first } else { later }
+    if x <= RHO_1 {
+        first
+    } else {
+        later
+    }
 }
 
 /// One frame's reading for `chain` on `channel`, as the fold combines and scales it.
@@ -483,7 +495,11 @@ fn chain_reading(
         low_reading
     };
 
-    if chain == CHAIN_MEDIAN { raw } else { later_reading }
+    if chain == CHAIN_MEDIAN {
+        raw
+    } else {
+        later_reading
+    }
 }
 
 /// The median of `chain` on `channel` over `window`, floored at the sigma floor.
@@ -528,7 +544,11 @@ fn chain_median(
     let median = sorted_median(&mut values, count);
     let floored = fmax(median, SIGMA_FLOOR);
 
-    if count > 0 { floored } else { 0.0 }
+    if count > 0 {
+        floored
+    } else {
+        0.0
+    }
 }
 
 /// Writes the workgroup's median of median word `task` into `medians`.
@@ -733,10 +753,12 @@ fn write_window_state(
 
     write_unchecked(derived, DERIVED_SIGMA_SCALE, sigma_scale);
     write_unchecked(derived, DERIVED_SPECTRUM, 1.0);
+    write_unchecked(derived, DERIVED_LOG2_SPECTRUM, 0.0);
 
     unroll!(BAND in 0..14 => {
         let factor = read_unchecked(medians, MEDIAN_BANDS + BAND);
         write_unchecked(derived, DERIVED_SPECTRUM + 1 + BAND, factor);
+        write_unchecked(derived, DERIVED_LOG2_SPECTRUM + 1 + BAND, flog2(fmax(factor, 1.0e-6)));
     });
 
     let folded_rho = if any_scene_on { 0.0 } else { rho };
@@ -770,7 +792,11 @@ fn spatial_offset_factor(squared: i32, rho: f32) -> f32 {
     let correlated = 1.0 - shared;
     let off_centre = if rho <= 0.0 { 1.0 } else { correlated };
 
-    if squared == 0 { 0.0 } else { off_centre }
+    if squared == 0 {
+        0.0
+    } else {
+        off_centre
+    }
 }
 
 /// Writes both offset tables of a `radius` search window across the workgroup's threads.

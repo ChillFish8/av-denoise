@@ -123,7 +123,7 @@ fn export_frames(
     let frame_len = sources[0].len();
     let frame_count = sources.len();
     let mut ring = vec![0.0f32; frame_len * DIRECT_RING_FRAMES as usize];
-    let mut export = GrainExport::new(&client, geometry, planes).expect("export");
+    let mut export = GrainExport::new(&client, geometry, planes, true).expect("export");
 
     for index in 0..frame_count {
         let slot = ring_slot(index);
@@ -671,7 +671,7 @@ fn buffer_sizes_deduplicates_subpixel_field_and_zero_radius_grain_data_is_safe()
         ring_frames: DIRECT_RING_FRAMES,
     };
     let blocks = geometry.blocks_x * geometry.blocks_y;
-    let mut export = GrainExport::new(&client, geometry, LUMA_PASS).expect("export");
+    let mut export = GrainExport::new(&client, geometry, LUMA_PASS, true).expect("export");
     let mut fields = still_fields(&client, blocks);
     fields.subpixel_mv = None;
     export

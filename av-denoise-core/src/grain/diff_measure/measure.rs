@@ -64,6 +64,14 @@ struct CellSummary {
     sum: i32,
 }
 
+/// Reusable per-worker scratch buffers for allocation-free direct-diff frame measurement.
+#[derive(Debug, Default)]
+pub struct DiffScratch {
+    luma_summaries: Vec<CellSummary>,
+    cb_summaries: Vec<CellSummary>,
+    cr_summaries: Vec<CellSummary>,
+}
+
 #[inline]
 pub(super) fn read_u16_le(bytes: &[u8], index: usize) -> i32 {
     let offset = index * 2;
@@ -127,6 +135,48 @@ pub(super) fn validate_views(
     }
 
     Ok(())
+}
+
+pub(super) fn measure_diff_frame_with_scratch_inner(
+    base: &DiffFrameView<'_>,
+    fgs: &DiffFrameView<'_>,
+    format: DiffFrameFormat,
+    margins: DiffClipMargins,
+    need_nonsmooth: [bool; 3],
+    scratch: &mut DiffScratch,
+) -> Result<DiffFrameStats, anyhow::Error> {
+    validate_views(base, fgs, format)?;
+
+    if format.width == 0 || format.height == 0 {
+        return Ok(DiffFrameStats::default());
+    }
+
+    let bounds = ClipBounds::new(format, margins);
+    let macro_rows = (format.height as usize).div_ceil(16);
+    let stats = match format.depth {
+        DiffBitDepth::Eight => process_strip_with_scratch::<ReaderU8>(
+            base,
+            fgs,
+            format,
+            bounds,
+            0,
+            macro_rows,
+            need_nonsmooth,
+            scratch,
+        ),
+        DiffBitDepth::Ten | DiffBitDepth::Twelve => process_strip_with_scratch::<ReaderU16Le>(
+            base,
+            fgs,
+            format,
+            bounds,
+            0,
+            macro_rows,
+            need_nonsmooth,
+            scratch,
+        ),
+    };
+
+    Ok(stats)
 }
 
 pub(super) fn measure_diff_frame_inner(
@@ -224,6 +274,33 @@ fn process_strip<R: SampleReader>(
     macro_end: usize,
     need_nonsmooth: [bool; 3],
 ) -> DiffFrameStats {
+    let mut scratch = DiffScratch::default();
+    process_strip_with_scratch::<R>(
+        base,
+        fgs,
+        format,
+        bounds,
+        macro_start,
+        macro_end,
+        need_nonsmooth,
+        &mut scratch,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal strip worker reusing caller-owned summary scratch buffers"
+)]
+fn process_strip_with_scratch<R: SampleReader>(
+    base: &DiffFrameView<'_>,
+    fgs: &DiffFrameView<'_>,
+    format: DiffFrameFormat,
+    bounds: ClipBounds,
+    macro_start: usize,
+    macro_end: usize,
+    need_nonsmooth: [bool; 3],
+    scratch: &mut DiffScratch,
+) -> DiffFrameStats {
     let mut stats = DiffFrameStats::default();
     if macro_start >= macro_end {
         return stats;
@@ -301,11 +378,19 @@ fn process_strip<R: SampleReader>(
     let luma_cy_end = (2 * macro_end).min(luma_cells_y);
     let luma_summary_end = (2 * macro_end + 1).min(luma_cells_y);
 
-    let luma_summaries = if luma_cells_x > 0 && luma_cy_start < luma_summary_end {
-        build_cell_summaries::<R>(base.y, w, luma_cells_x, luma_cy_start, luma_summary_end)
+    if luma_cells_x > 0 && luma_cy_start < luma_summary_end {
+        build_cell_summaries_into::<R>(
+            base.y,
+            w,
+            luma_cells_x,
+            luma_cy_start,
+            luma_summary_end,
+            &mut scratch.luma_summaries,
+        );
     } else {
-        Vec::new()
-    };
+        scratch.luma_summaries.clear();
+    }
+    let luma_summaries = &scratch.luma_summaries;
 
     // Luma interior 8x8 cell autocovariance.
     if luma_cells_x >= 3 && luma_cells_y >= 2 {
@@ -313,7 +398,7 @@ fn process_strip<R: SampleReader>(
         for cy in luma_cy_start..interior_end {
             let local_cy = cy - luma_cy_start;
             for cx in 1..luma_cells_x - 1 {
-                let (halo_min, halo_max) = halo_min_max(&luma_summaries, luma_cells_x, cx, local_cy);
+                let (halo_min, halo_max) = halo_min_max(luma_summaries, luma_cells_x, cx, local_cy);
                 let cell_sum = luma_summaries[local_cy * luma_cells_x + cx].sum;
                 if halo_min < bounds.luma_lo
                     || halo_max > bounds.luma_hi
@@ -351,17 +436,31 @@ fn process_strip<R: SampleReader>(
             if c_cy_start < interior_end {
                 let (b_cb, b_cr) = base.chroma.expect("validated chroma present");
                 let (f_cb, f_cr) = fgs.chroma.expect("validated chroma present");
-                let cb_summaries =
-                    build_cell_summaries::<R>(b_cb, cw, chroma_cells_x, c_cy_start, c_summary_end);
-                let cr_summaries =
-                    build_cell_summaries::<R>(b_cr, cw, chroma_cells_x, c_cy_start, c_summary_end);
+                build_cell_summaries_into::<R>(
+                    b_cb,
+                    cw,
+                    chroma_cells_x,
+                    c_cy_start,
+                    c_summary_end,
+                    &mut scratch.cb_summaries,
+                );
+                build_cell_summaries_into::<R>(
+                    b_cr,
+                    cw,
+                    chroma_cells_x,
+                    c_cy_start,
+                    c_summary_end,
+                    &mut scratch.cr_summaries,
+                );
+                let cb_summaries = &scratch.cb_summaries;
+                let cr_summaries = &scratch.cr_summaries;
 
                 for cy in c_cy_start..interior_end {
                     let local_cy = cy - c_cy_start;
                     for cx in 1..chroma_cells_x - 1 {
                         let luma_smooth = if !luma_summaries.is_empty() {
                             chroma_luma_halo_range(
-                                &luma_summaries,
+                                luma_summaries,
                                 luma_cells_x,
                                 luma_cy_start,
                                 luma_summary_end,
@@ -372,7 +471,7 @@ fn process_strip<R: SampleReader>(
                             false
                         };
 
-                        let (cb_min, cb_max) = halo_min_max(&cb_summaries, chroma_cells_x, cx, local_cy);
+                        let (cb_min, cb_max) = halo_min_max(cb_summaries, chroma_cells_x, cx, local_cy);
                         if cb_min >= bounds.chroma_lo && cb_max <= bounds.chroma_hi {
                             if luma_smooth {
                                 accumulate_cell_autocov::<R>(b_cb, f_cb, cw, cx, cy, &mut stats.cb.smooth);
@@ -381,7 +480,7 @@ fn process_strip<R: SampleReader>(
                             }
                         }
 
-                        let (cr_min, cr_max) = halo_min_max(&cr_summaries, chroma_cells_x, cx, local_cy);
+                        let (cr_min, cr_max) = halo_min_max(cr_summaries, chroma_cells_x, cx, local_cy);
                         if cr_min >= bounds.chroma_lo && cr_max <= bounds.chroma_hi {
                             if luma_smooth {
                                 accumulate_cell_autocov::<R>(b_cr, f_cr, cw, cx, cy, &mut stats.cr.smooth);
@@ -398,15 +497,20 @@ fn process_strip<R: SampleReader>(
     stats
 }
 
-fn build_cell_summaries<R: SampleReader>(
+fn build_cell_summaries_into<R: SampleReader>(
     plane: &[u8],
     width: usize,
     cells_x: usize,
     cy_start: usize,
     cy_end: usize,
-) -> Vec<CellSummary> {
+    out: &mut Vec<CellSummary>,
+) {
     let rows = cy_end - cy_start;
-    let mut summaries = Vec::with_capacity(rows * cells_x);
+    let needed = rows * cells_x;
+    out.clear();
+    if out.capacity() < needed {
+        out.reserve(needed - out.len());
+    }
     for cy in cy_start..cy_end {
         let base_y = cy * CELL as usize;
         for cx in 0..cells_x {
@@ -423,15 +527,13 @@ fn build_cell_summaries<R: SampleReader>(
                     sum_v += v;
                 }
             }
-            summaries.push(CellSummary {
+            out.push(CellSummary {
                 min: min_v,
                 max: max_v,
                 sum: sum_v,
             });
         }
     }
-
-    summaries
 }
 
 #[inline]

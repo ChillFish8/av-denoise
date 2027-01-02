@@ -380,3 +380,31 @@ fn chroma_template_cache_rejects_seeds_exceeding_chroma_marginal_banding_limit()
         "expected NINETY_ONE_DAYS Cb mask to filter at least one seed solely by marginal_banding"
     );
 }
+
+#[test]
+fn chroma_pass_mask_parallel_matches_serial_guard_exactly() {
+    use crate::grain::guard::check_template_guard;
+    use crate::grain::repeat::{ChromaTemplateCache, MAX_CHROMA_MARGINAL_BANDING};
+    use crate::grain::seeds::FGSE_SEEDS;
+    use crate::grain::template::{ChromaPlane, TemplatePlane, chroma_template};
+
+    const COEFFS: [i32; AR_COEFFS] = [
+        2, -7, 2, 15, 11, -4, 2, -10, 14, -5, -4, -12, 14, -6, 3, -2, 2, 81, 35, 5, 8, 6, -13, 88,
+    ];
+    let scale = (1u32 << 8) as f64;
+    let coeffs_f64 = COEFFS.map(|coeff| coeff as f64 / scale);
+    let mut cache = ChromaTemplateCache::new();
+
+    for plane in [ChromaPlane::Cb, ChromaPlane::Cr] {
+        let parallel_mask = *cache.pass_mask(&COEFFS, 8, 0, plane);
+        for (idx, &seed) in FGSE_SEEDS.iter().enumerate() {
+            let template = chroma_template(&COEFFS, 8, 0, seed, plane);
+            let report = check_template_guard(&template, TemplatePlane::Chroma(plane), &coeffs_f64, 0);
+            let expected = report.passed && report.marginal_banding <= MAX_CHROMA_MARGINAL_BANDING;
+            assert_eq!(
+                parallel_mask[idx], expected,
+                "parallel chroma pass_mask mismatch for {plane:?} seed {seed}"
+            );
+        }
+    }
+}

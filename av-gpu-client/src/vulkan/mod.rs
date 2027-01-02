@@ -11,6 +11,7 @@ mod timestamps;
 mod transfer;
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ash::vk;
@@ -45,7 +46,7 @@ use self::transfer::{
     record_copy_region,
     record_host_read_barrier,
 };
-use crate::client::MAX_BINDINGS;
+use crate::client::{MAX_BINDINGS, MAX_WRITE_SMALL_BYTES};
 use crate::features::sanitize_app_name;
 use crate::shaders::KernelEntry;
 use crate::{
@@ -179,6 +180,30 @@ impl VulkanBackend {
             return Ok(());
         }
 
+        if target.placement == Placement::HostMappedDevice {
+            let _guard = lock(&target.write_lock);
+            let last_use = target.last_use.load(Ordering::Acquire);
+            self.core.wait_for(last_use)?;
+
+            let Some(mapped) = target.memory.as_ref().and_then(BufferMemory::mapped_ptr) else {
+                let message = "host-mapped buffer has no mapped pointer".to_string();
+                return Err(GpuError::Backend(message));
+            };
+
+            // SAFETY: `write_lock` serializes host writes, `wait_for(last_use)` guarantees the GPU
+            // has finished all prior commands referencing `target`, `target` is host-coherent, and
+            // `data.len() <= target.bytes <= mapped allocation size` was checked above.
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.as_ptr().cast::<u8>(), data.len());
+            }
+
+            return Ok(());
+        }
+
+        if bytes <= MAX_WRITE_SMALL_BYTES as u64 && bytes.is_multiple_of(4) {
+            return self.write_small(target, data);
+        }
+
         if bytes > MAX_POOLED_TRANSFER_BYTES {
             let mut slot = Slot::default();
             let recorded = self.record_upload(&mut slot, target, data);
@@ -186,12 +211,31 @@ impl VulkanBackend {
             return recorded;
         }
 
-        let mut slot = self.core.staging.next_slot();
+        let mut slot = match self
+            .core
+            .staging
+            .try_completed_fit_slot(self.core.cached_completed(), bytes)
+        {
+            Some(slot) => slot,
+            None => {
+                let refreshed = self.core.completed()?;
+                self.core.staging.next_slot_preferring(refreshed, bytes)
+            },
+        };
         self.record_upload(&mut slot, target, data)
     }
 
     fn record_upload(&self, slot: &mut Slot, target: &VulkanBuffer, data: &[u8]) -> Result<(), GpuError> {
         let bytes = data.len() as u64;
+
+        #[cfg(any(test, feature = "test-support"))]
+        if slot.last_use > 0 && slot.last_use > self.core.cached_completed() {
+            let completed = self.core.completed()?;
+            if slot.last_use > completed {
+                self.core.staging_waits.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
         self.core.prepare_slot(slot, bytes)?;
         let staged = slot.mapped_mut(data.len())?;
         staged.copy_from_slice(data);
@@ -210,6 +254,7 @@ impl VulkanBackend {
             },
         )?;
         slot.last_use = last_use;
+        target.last_use.fetch_max(last_use, Ordering::Release);
 
         Ok(())
     }
@@ -217,6 +262,58 @@ impl VulkanBackend {
     /// Allocates a device buffer of `bytes`. Its contents are undefined.
     pub(crate) fn alloc(&self, bytes: u64) -> Result<VulkanBuffer, GpuError> {
         self.allocate(bytes, Placement::Device)
+    }
+
+    /// Allocates a host-writable buffer of `bytes`, placing it in ReBAR host-mapped device memory
+    /// when available with headroom, or falling back to staged device memory.
+    pub(crate) fn alloc_host_writable(&self, bytes: u64) -> Result<VulkanBuffer, GpuError> {
+        let placement = {
+            let mut memory = lock(&self.core.memory);
+            self.core.refresh_budgets(&mut memory);
+            memory.fit.choose_host_writable(bytes)
+        };
+
+        if placement != Placement::HostMappedDevice {
+            return self.allocate(bytes, Placement::DeviceWithStaging);
+        }
+
+        let device = &self.core.device.device;
+        let memory = {
+            let mut memory = lock(&self.core.memory);
+            let label = &self.core.device.buffer_label;
+            let created = BufferMemory::new(
+                device,
+                &mut memory.allocator,
+                label,
+                bytes,
+                MemoryLocation::CpuToGpu,
+                true,
+            );
+            let buffer_memory = match created {
+                Ok(buffer_memory) => buffer_memory,
+                Err(GpuError::OutOfMemory { .. }) => {
+                    drop(memory);
+                    return self.allocate(bytes, Placement::DeviceWithStaging);
+                },
+                Err(other) => return Err(other),
+            };
+
+            let valid_host_mapped = buffer_memory.is_device_local()
+                && buffer_memory.is_host_coherent()
+                && buffer_memory.mapped_ptr().is_some();
+            if !valid_host_mapped {
+                buffer_memory.destroy(device, &mut memory.allocator);
+                drop(memory);
+                return self.allocate(bytes, Placement::DeviceWithStaging);
+            }
+
+            memory
+                .fit
+                .track(Placement::HostMappedDevice, buffer_memory.size());
+            buffer_memory
+        };
+
+        Ok(self.wrap(memory, bytes, Placement::HostMappedDevice))
     }
 
     /// Queues a copy of `region` from `source` into `target`.
@@ -240,7 +337,7 @@ impl VulkanBackend {
 
         let device = &self.core.device.device;
         let mut state = lock(&self.core.state);
-        self.core.record(
+        let last_use = self.core.record(
             &mut state,
             QueueRole::Compute,
             &[source.buffer],
@@ -250,6 +347,8 @@ impl VulkanBackend {
                 record_copy_region(device, command_buffer, source.buffer, target.buffer, copy);
             },
         )?;
+        source.last_use.fetch_max(last_use, Ordering::Release);
+        target.last_use.fetch_max(last_use, Ordering::Release);
 
         Ok(())
     }
@@ -263,7 +362,7 @@ impl VulkanBackend {
 
         let device = &self.core.device.device;
         let mut state = lock(&self.core.state);
-        self.core.record(
+        let last_use = self.core.record(
             &mut state,
             QueueRole::Compute,
             &[],
@@ -273,6 +372,7 @@ impl VulkanBackend {
                 record_update_buffer(device, command_buffer, target.buffer, data);
             },
         )?;
+        target.last_use.fetch_max(last_use, Ordering::Release);
 
         Ok(())
     }
@@ -336,7 +436,7 @@ impl VulkanBackend {
         let pipeline = state
             .pipeline_cache
             .get(&self.core.pipelines, &device.device, kernel, spec)?;
-        self.core.record(
+        let last_use = self.core.record(
             &mut state,
             QueueRole::Compute,
             reads,
@@ -348,6 +448,12 @@ impl VulkanBackend {
                 record_dispatch(device, command_buffer, pipeline, bind, descriptors, push, groups);
             },
         )?;
+        for &binding in kernel.bindings {
+            buffers[binding as usize]
+                .buffer
+                .last_use
+                .fetch_max(last_use, Ordering::Release);
+        }
 
         Ok(())
     }
@@ -414,7 +520,7 @@ impl VulkanBackend {
         let pipeline = state
             .pipeline_cache
             .get(&self.core.pipelines, &device.device, kernel, spec)?;
-        self.core.record(
+        let last_use = self.core.record(
             &mut state,
             QueueRole::Compute,
             reads,
@@ -435,6 +541,13 @@ impl VulkanBackend {
                 );
             },
         )?;
+        for &binding in kernel.bindings {
+            buffers[binding as usize]
+                .buffer
+                .last_use
+                .fetch_max(last_use, Ordering::Release);
+        }
+        indirect.last_use.fetch_max(last_use, Ordering::Release);
 
         Ok(())
     }
@@ -469,6 +582,22 @@ impl VulkanBackend {
     pub(crate) fn read_async_batch(
         &self,
         ranges: &[BoundRange<'_, VulkanBuffer>],
+    ) -> Result<VulkanPendingBatch, GpuError> {
+        self.read_async_batch_inner(ranges, true)
+    }
+
+    /// Queues a single batched copy of `ranges` into one staging buffer without flushing.
+    pub(crate) fn read_async_batch_deferred(
+        &self,
+        ranges: &[BoundRange<'_, VulkanBuffer>],
+    ) -> Result<VulkanPendingBatch, GpuError> {
+        self.read_async_batch_inner(ranges, false)
+    }
+
+    fn read_async_batch_inner(
+        &self,
+        ranges: &[BoundRange<'_, VulkanBuffer>],
+        flush_now: bool,
     ) -> Result<VulkanPendingBatch, GpuError> {
         let mut slices = Vec::with_capacity(ranges.len());
         let mut reads = Vec::with_capacity(ranges.len());
@@ -543,11 +672,25 @@ impl VulkanBackend {
                 },
             )?;
             slot.last_use = last_use;
+            for range in ranges {
+                if range.bytes > 0 {
+                    range.buffer.last_use.fetch_max(last_use, Ordering::Release);
+                }
+            }
             pending.timeline_value = last_use;
-            self.core.flush(&mut state)?;
+            if flush_now {
+                self.core.flush(&mut state)?;
+            }
         }
 
         Ok(pending)
+    }
+
+    /// Submits any open command buffer without waiting for it to finish.
+    pub(crate) fn flush(&self) -> Result<(), GpuError> {
+        let mut state = lock(&self.core.state);
+        self.core.flush(&mut state)?;
+        Ok(())
     }
 
     /// Submits everything queued and waits for the GPU to finish it.
@@ -558,7 +701,7 @@ impl VulkanBackend {
         };
 
         if value > 0 {
-            self.core.queues.wait(&self.core.device.device, value)?;
+            self.core.wait_for(value)?;
         }
 
         self.core.reclaim()
@@ -646,6 +789,8 @@ impl VulkanBackend {
             memory: Some(memory),
             bytes,
             placement,
+            last_use: AtomicU64::new(0),
+            write_lock: Mutex::new(()),
         }
     }
 
@@ -677,6 +822,12 @@ impl VulkanBackend {
     pub(crate) fn barriers_emitted(&self) -> u64 {
         let state = lock(&self.core.state);
         state.recorders.iter().map(Recorder::barriers_emitted).sum()
+    }
+
+    /// Blocking waits incurred on incomplete upload staging slots so far.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn staging_waits(&self) -> u64 {
+        self.core.staging_waits.load(Ordering::Relaxed)
     }
 }
 

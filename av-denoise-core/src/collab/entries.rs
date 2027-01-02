@@ -3,17 +3,22 @@ use std::sync::LazyLock;
 
 use super::SEARCH_GROUPS;
 use super::constants::{
+    SLIDING_BOX_EXACT_CAND_PIXELS,
+    SLIDING_BOX_EXACT_MEMBER_WORDS,
     SLIDING_BOX_SUB_FLOATS,
     SLIDING_BOX_TILE_PIXELS,
     SLIDING_BOX_WIDE_CAND_PIXELS,
     SLIDING_BOX_WIDE_SUB_FLOATS,
+    SLIDING_BOX_WIDE_W32_SUB_FLOATS,
+    SLIDING_BOX_WIDE_W64_CAND_PIXELS,
+    SLIDING_BOX_WIDE_W64_SUB_FLOATS,
     STRIP_SHARED_QUAD_FLOATS,
     TRANSPOSE_STRIDE9_PINGPONG_FLOATS,
     tile_height,
     tile_width,
 };
 use crate::gpu::{GpuError, KernelEntry, shader_index};
-use crate::noise::GRAIN_LAGS;
+use crate::noise::{GRAIN_AUTOCOV_WORDS, GRAIN_LAGS};
 
 /// The size bucket a user-sized collab workgroup array takes, by the largest spatial radius it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,6 +64,12 @@ pub(crate) enum CollabKind {
     SearchBox,
     /// The search alone sharing 4x4 sub-block SSDs across a 15x7 grid using an LDS candidate tile.
     SearchBoxWide,
+    /// The search alone using Wave32 intra-wave row shuffles and a 3-seam LDS buffer across 15x7 refs.
+    SearchBoxWideW32,
+    /// The search alone using a single Wave64 subgroup across 7x7 refs with zero loop barriers.
+    SearchBoxWideW64,
+    /// Exact wide search sharing two-column SSDs across a 7x8 grid from an LDS tile.
+    SearchBoxExact,
     /// The filter alone with subgroup-shuffle transpose, reading the members the search wrote.
     Filter,
     /// The filter alone with stride-9 LDS transpose, reading the members the search wrote.
@@ -228,6 +239,33 @@ const SEARCH_BOX_WIDE: [[Option<&str>; 2]; 2] = [
     [None, Some("collab_search_box_wide_c2_f16_r9")],
 ];
 
+/// Wave32 128-thread sliding-box search entries at R9, by channels and search type.
+const SEARCH_BOX_WIDE_W32: [[Option<&str>; 2]; 2] = [
+    [
+        Some("collab_search_box_wide_w32_c1_f32_r9"),
+        Some("collab_search_box_wide_w32_c1_f16_r9"),
+    ],
+    [None, Some("collab_search_box_wide_w32_c2_f16_r9")],
+];
+
+/// Wave64 64-thread single-wave sliding-box search entries at R9, by channels and search type.
+const SEARCH_BOX_WIDE_W64: [[Option<&str>; 2]; 2] = [
+    [
+        Some("collab_search_box_wide_w64_c1_f32_r9"),
+        Some("collab_search_box_wide_w64_c1_f16_r9"),
+    ],
+    [None, Some("collab_search_box_wide_w64_c2_f16_r9")],
+];
+
+/// Exact 128-thread wide search entries at R9, by channels and search type.
+const SEARCH_BOX_EXACT: [[Option<&str>; 2]; 2] = [
+    [
+        Some("collab_search_box_exact_c1_f32_r9"),
+        Some("collab_search_box_exact_c1_f16_r9"),
+    ],
+    [None, Some("collab_search_box_exact_c2_f16_r9")],
+];
+
 /// Filter entries, by group count and channels.
 const FILTER: [[&str; 2]; 3] = [
     ["collab_filter_g4_c1", "collab_filter_g4_c2"],
@@ -270,7 +308,10 @@ pub(crate) fn collab_entry_name(key: CollabEntryKey) -> Result<&'static str, Gpu
         CollabKind::Search => search_name(key),
         CollabKind::SearchStrip => search_unbucketed_name(key, &SEARCH_STRIP),
         CollabKind::SearchBox => search_unbucketed_name(key, &SEARCH_BOX),
-        CollabKind::SearchBoxWide => search_box_wide_name(key),
+        CollabKind::SearchBoxWide => search_box_wide_name(key, &SEARCH_BOX_WIDE),
+        CollabKind::SearchBoxWideW32 => search_box_wide_name(key, &SEARCH_BOX_WIDE_W32),
+        CollabKind::SearchBoxWideW64 => search_box_wide_name(key, &SEARCH_BOX_WIDE_W64),
+        CollabKind::SearchBoxExact => search_box_wide_name(key, &SEARCH_BOX_EXACT),
         CollabKind::Filter => filter_name(key, &FILTER),
         CollabKind::FilterLds => filter_name(key, &FILTER_LDS),
     };
@@ -334,7 +375,7 @@ fn search_unbucketed_name(key: CollabEntryKey, table: &[[&'static str; 2]; 2]) -
     Some(table[channels][search])
 }
 
-fn search_box_wide_name(key: CollabEntryKey) -> Option<&'static str> {
+fn search_box_wide_name(key: CollabEntryKey, table: &[[Option<&'static str>; 2]; 2]) -> Option<&'static str> {
     let valid = (key.groups == SEARCH_GROUPS) & !key.tiled & (key.bucket == Some(RadiusBucket::R9));
     if !valid {
         return None;
@@ -342,7 +383,7 @@ fn search_box_wide_name(key: CollabEntryKey) -> Option<&'static str> {
 
     let channels = channels_index(key.channels)?;
     let search = search_index(key.search);
-    SEARCH_BOX_WIDE[channels][search]
+    table[channels][search]
 }
 
 /// The filter reads the f32 ring and has no tile, so only an untiled f32 key without a bucket
@@ -413,7 +454,40 @@ pub(crate) fn collab_entry_shared_bytes(key: CollabEntryKey) -> usize {
     if key.kind == CollabKind::SearchBoxWide {
         let cand_tile_bytes = (SLIDING_BOX_WIDE_CAND_PIXELS * key.channels) as usize * search_bytes;
         let sub_buf_bytes = SLIDING_BOX_WIDE_SUB_FLOATS as usize * word_bytes;
-        return cand_tile_bytes + sub_buf_bytes;
+        let grain_tile_bytes = if key.channels == 1 {
+            GRAIN_AUTOCOV_WORDS as usize * word_bytes
+        } else {
+            word_bytes
+        };
+        return cand_tile_bytes + sub_buf_bytes + grain_tile_bytes;
+    }
+
+    if key.kind == CollabKind::SearchBoxWideW32 {
+        let cand_tile_bytes = (SLIDING_BOX_WIDE_CAND_PIXELS * key.channels) as usize * search_bytes;
+        let sub_buf_bytes = SLIDING_BOX_WIDE_W32_SUB_FLOATS as usize * word_bytes;
+        let grain_tile_bytes = if key.channels == 1 {
+            GRAIN_AUTOCOV_WORDS as usize * word_bytes
+        } else {
+            word_bytes
+        };
+        return cand_tile_bytes + sub_buf_bytes + grain_tile_bytes;
+    }
+
+    if key.kind == CollabKind::SearchBoxWideW64 {
+        let cand_tile_bytes = (SLIDING_BOX_WIDE_W64_CAND_PIXELS * key.channels) as usize * search_bytes;
+        let sub_buf_bytes = SLIDING_BOX_WIDE_W64_SUB_FLOATS as usize * word_bytes;
+        let grain_tile_bytes = if key.channels == 1 {
+            GRAIN_AUTOCOV_WORDS as usize * word_bytes
+        } else {
+            word_bytes
+        };
+        return cand_tile_bytes + sub_buf_bytes + grain_tile_bytes;
+    }
+
+    if key.kind == CollabKind::SearchBoxExact {
+        let cand_tile_bytes = (SLIDING_BOX_EXACT_CAND_PIXELS * key.channels) as usize * search_bytes;
+        let member_bytes = SLIDING_BOX_EXACT_MEMBER_WORDS as usize * word_bytes;
+        return cand_tile_bytes + member_bytes;
     }
 
     let transpose_bytes = match key.kind {
@@ -423,7 +497,10 @@ pub(crate) fn collab_entry_shared_bytes(key: CollabEntryKey) -> usize {
         | CollabKind::Search
         | CollabKind::SearchStrip
         | CollabKind::SearchBox
-        | CollabKind::SearchBoxWide => 0,
+        | CollabKind::SearchBoxWide
+        | CollabKind::SearchBoxWideW32
+        | CollabKind::SearchBoxWideW64
+        | CollabKind::SearchBoxExact => 0,
     };
 
     let is_filter = matches!(key.kind, CollabKind::Filter | CollabKind::FilterLds);
@@ -453,6 +530,9 @@ fn missing_entry(key: CollabEntryKey) -> GpuError {
         CollabKind::SearchStrip => "collab_search_strip",
         CollabKind::SearchBox => "collab_search_box",
         CollabKind::SearchBoxWide => "collab_search_box_wide",
+        CollabKind::SearchBoxWideW32 => "collab_search_box_wide_w32",
+        CollabKind::SearchBoxWideW64 => "collab_search_box_wide_w64",
+        CollabKind::SearchBoxExact => "collab_search_box_exact",
         CollabKind::Filter => "collab_filter",
         CollabKind::FilterLds => "collab_filter_lds",
     };

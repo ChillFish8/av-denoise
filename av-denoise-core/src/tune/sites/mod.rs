@@ -7,6 +7,7 @@ mod flow_guide_prefilter;
 mod flow_ic_subpixel;
 mod flow_l0_refine;
 mod flow_pm_l1;
+mod flow_pm_refine;
 mod window;
 
 use std::collections::BTreeMap;
@@ -21,7 +22,12 @@ pub use self::accumulate::AccumulateSite;
 pub use self::collab::{CollabInputs, CollabOutputs, CollabSite};
 pub use self::collab::{CollabShape, CollabValues};
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
-pub(crate) use self::collab_search_verify::{SEARCH_TIE_MARGIN, SearchVerifyContext, verify_search_members};
+pub(crate) use self::collab_search_verify::{
+    SEARCH_TIE_MARGIN,
+    SearchVerifyContext,
+    search_tie_margin,
+    verify_search_members,
+};
 pub use self::collab_split::{COLLAB_FILTER, COLLAB_SEARCH, FilterCandidate, SearchVariant};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub use self::collab_split::{CollabFilterSite, CollabSearchSite, SearchOutputs};
@@ -39,12 +45,17 @@ pub(crate) use self::flow_ic_subpixel::FlowIcSubpixelOutputs;
 pub use self::flow_ic_subpixel::{FLOW_IC_SUBPIXEL, FlowIcSubpixelCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::flow_ic_subpixel::{FlowIcSubpixelSite, flow_ic_subpixel_key};
+#[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
+pub(crate) use self::flow_l0_refine::compare_l0_refine_outputs;
 pub use self::flow_l0_refine::{FLOW_L0_REFINE, FlowL0RefineCandidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::flow_l0_refine::{FlowL0RefineSite, flow_l0_refine_key};
 pub use self::flow_pm_l1::{FLOW_PM_L1, FlowPmL1Candidate};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 pub(crate) use self::flow_pm_l1::{FlowPmL1Site, flow_pm_l1_key};
+pub use self::flow_pm_refine::{FLOW_PM_REFINE, FlowPmRefineCandidate};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) use self::flow_pm_refine::{FlowPmRefineSite, flow_pm_refine_key};
 pub use self::window::WindowCandidate;
 #[cfg(test)]
 pub(crate) use self::window::estimate_planes;
@@ -75,6 +86,7 @@ pub fn candidate_known(site: &str, name: &str) -> bool {
         FLOW_IC_SUBPIXEL => FlowIcSubpixelCandidate::from_name(name).is_some(),
         FLOW_L0_REFINE => FlowL0RefineCandidate::from_name(name).is_some(),
         FLOW_PM_L1 => FlowPmL1Candidate::from_name(name).is_some(),
+        FLOW_PM_REFINE => FlowPmRefineCandidate::from_name(name).is_some(),
         _ => false,
     }
 }
@@ -135,6 +147,10 @@ fn matches_flow_pm_l1(name: &str) -> bool {
     name.starts_with("flow_pm_propagate")
 }
 
+fn matches_flow_pm_refine(name: &str) -> bool {
+    name.starts_with("flow_pm_refine")
+}
+
 pub(crate) type ShaderMatcher = fn(&str) -> bool;
 
 fn site_digest<C: SiteCandidate>(matches_shader: ShaderMatcher) -> u64 {
@@ -192,6 +208,7 @@ fn build_site_catalog() -> BTreeMap<String, u64> {
     insert_site::<FlowIcSubpixelCandidate>(&mut catalog, FLOW_IC_SUBPIXEL, matches_flow_ic_subpixel);
     insert_site::<FlowL0RefineCandidate>(&mut catalog, FLOW_L0_REFINE, matches_flow_l0_refine);
     insert_site::<FlowPmL1Candidate>(&mut catalog, FLOW_PM_L1, matches_flow_pm_l1);
+    insert_site::<FlowPmRefineCandidate>(&mut catalog, FLOW_PM_REFINE, matches_flow_pm_refine);
     catalog
 }
 
@@ -214,5 +231,6 @@ pub(crate) fn site_shader_matchers() -> Vec<(&'static str, ShaderMatcher)> {
         (FLOW_IC_SUBPIXEL, matches_flow_ic_subpixel),
         (FLOW_L0_REFINE, matches_flow_l0_refine),
         (FLOW_PM_L1, matches_flow_pm_l1),
+        (FLOW_PM_REFINE, matches_flow_pm_refine),
     ]
 }

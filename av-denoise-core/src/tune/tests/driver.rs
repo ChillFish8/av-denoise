@@ -11,7 +11,14 @@ use crate::tune::driver::{TuneOutcome, TuneReport, TuneRequest, is_tuned, tune_f
 use crate::tune::engine_set::EngineSet;
 use crate::tune::profile_key::spec_profile_keys;
 use crate::tune::setup::{KernelSetup, device_priority};
-use crate::tune::sites::{FLOW_GUIDE_PREFILTER, FLOW_IC_SUBPIXEL, FLOW_L0_REFINE, FLOW_PM_L1, site_catalog};
+use crate::tune::sites::{
+    FLOW_GUIDE_PREFILTER,
+    FLOW_IC_SUBPIXEL,
+    FLOW_L0_REFINE,
+    FLOW_PM_L1,
+    FLOW_PM_REFINE,
+    site_catalog,
+};
 use crate::tune::{
     DeviceIdentity,
     DeviceLimits,
@@ -777,7 +784,13 @@ fn tune_frames_tunes_all_four_flow_pass_sites_on_moving_clip() {
         "saved store must stamp current site_catalog"
     );
 
-    for expected_site in [FLOW_GUIDE_PREFILTER, FLOW_PM_L1, FLOW_L0_REFINE, FLOW_IC_SUBPIXEL] {
+    for expected_site in [
+        FLOW_GUIDE_PREFILTER,
+        FLOW_PM_L1,
+        FLOW_PM_REFINE,
+        FLOW_L0_REFINE,
+        FLOW_IC_SUBPIXEL,
+    ] {
         let found = stored
             .sites
             .keys()

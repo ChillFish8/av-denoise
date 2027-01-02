@@ -73,6 +73,8 @@ pub struct Nl4dParams {
     /// changes the output. Measured chunks stay on the GPU until drained, so callers drain after
     /// each flush.
     pub grain_data: bool,
+    /// Whether grain data export runs temporal persistence measurement. Defaults to `true`.
+    pub grain_persistence: bool,
     /// Post-denoising frequency-domain residual Wiener strength, or `None` when disabled.
     pub wiener: Option<WienerStrength>,
     /// Post-denoising temporal stabilization strength, or `None` when disabled.
@@ -98,6 +100,7 @@ impl Default for Nl4dParams {
             frame_spectrum: true,
             pooled_threshold: true,
             grain_data: false,
+            grain_persistence: true,
             wiener: None,
             stabilize: None,
             stabilize_smoothing: StabilizeSmoothing::OFF,

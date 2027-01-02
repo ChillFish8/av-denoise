@@ -4,7 +4,10 @@ pub mod removed;
 pub mod seed_score;
 pub mod spatial_measure;
 
-use crate::helpers::read_unchecked;
+use crate::helpers::{read_unchecked, unroll};
+
+/// Number of geometric std buckets in the grain strength histograms.
+pub(super) const STD_BUCKETS: u32 = 64;
 
 /// The side of one measured cell, in pixels.
 const CELL: u32 = 8;
@@ -107,4 +110,23 @@ fn in_band(mean: f32, luma_band: u32) -> bool {
     }
 
     inside
+}
+
+/// The highest bucket whose lower edge is at or below `grain_std`, using a 6-step binary search.
+#[inline(always)]
+pub(super) fn bucket_for(grain_std: f32, edges: &[f32]) -> u32 {
+    let mut low = 0_u32;
+    let mut high = STD_BUCKETS;
+
+    unroll!(STEP in 0..6 => {
+        let _ = STEP;
+        let mid = (low + high) >> 1;
+        let edge = read_unchecked(edges, mid);
+        let above = grain_std >= edge;
+        low = if above { mid } else { low };
+        high = if above { high } else { mid };
+    });
+
+    let _ = high;
+    low.min(STD_BUCKETS - 1)
 }

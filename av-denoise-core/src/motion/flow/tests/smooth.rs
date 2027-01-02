@@ -89,28 +89,28 @@ fn smooth_diffuses_edge_subpixel_into_flat_interior_and_snaps_to_cel_boundary() 
             let block = (by * l1_w + bx) as usize;
             if bx == seam_bx - 1 {
                 // Edge-anchored sub-pixel MV `(2.5, 0.0)` with `ic_active = 1`.
-                in_flows[block * 3] = 2.5;
-                in_flows[block * 3 + 1] = 0.0;
+                in_flows[block * 2] = 2.5;
+                in_flows[block * 2 + 1] = 0.0;
                 ic_active[block] = 1.0;
             } else if bx < seam_bx - 1 {
                 // Flat cel interior `(2.0, 0.0)` with `ic_active = 0`.
-                in_flows[block * 3] = 2.0;
-                in_flows[block * 3 + 1] = 0.0;
+                in_flows[block * 2] = 2.0;
+                in_flows[block * 2 + 1] = 0.0;
             } else {
                 // Distinct-luma background `(0.0, 0.0)`.
-                in_flows[block * 3] = 0.0;
-                in_flows[block * 3 + 1] = 0.0;
+                in_flows[block * 2] = 0.0;
+                in_flows[block * 2 + 1] = 0.0;
             }
         }
     }
 
     // Plant a single-block outlier `(30.0, -30.0)` inside the flat cel interior.
     let outlier_block = (8 * l1_w + 6) as usize;
-    in_flows[outlier_block * 3] = 30.0;
-    in_flows[outlier_block * 3 + 1] = -30.0;
+    in_flows[outlier_block * 2] = 30.0;
+    in_flows[outlier_block * 2 + 1] = -30.0;
 
     client
-        .upload_into(&pm_scratch.ping, &in_flows)
+        .upload_into(&pm_scratch.ping.xy, &in_flows)
         .expect("upload flows");
     let ic_buf = client.upload(&ic_active).expect("upload ic_active");
 
@@ -119,7 +119,7 @@ fn smooth_diffuses_edge_subpixel_into_flat_interior_and_snaps_to_cel_boundary() 
         guides.slot(0),
         guides.slot(1),
         &layout,
-        &pm_scratch.ping,
+        &pm_scratch.ping.xy,
         &ic_buf,
         pm_scratch.dir_stride_words(),
         true,
@@ -269,17 +269,17 @@ fn smooth_preserves_thin_isoluminant_chroma_line_and_stops_at_chroma_edge() {
 
     for by in 0..l1_h {
         let block = (by * l1_w + line_bx) as usize;
-        in_flows[block * 3] = 12.0;
-        in_flows[block * 3 + 1] = 0.0;
+        in_flows[block * 2] = 12.0;
+        in_flows[block * 2 + 1] = 0.0;
     }
 
     // Plant a single-block outlier on the thin line at by = 8.
     let outlier_block = (8 * l1_w + line_bx) as usize;
-    in_flows[outlier_block * 3] = 30.0;
-    in_flows[outlier_block * 3 + 1] = -30.0;
+    in_flows[outlier_block * 2] = 30.0;
+    in_flows[outlier_block * 2 + 1] = -30.0;
 
     client
-        .upload_into(&pm_scratch.ping, &in_flows)
+        .upload_into(&pm_scratch.ping.xy, &in_flows)
         .expect("upload flows");
     let ic_buf = client.upload(&ic_active).expect("upload ic");
 
@@ -288,7 +288,7 @@ fn smooth_preserves_thin_isoluminant_chroma_line_and_stops_at_chroma_edge() {
         guides.slot(0),
         guides.slot(1),
         &layout,
-        &pm_scratch.ping,
+        &pm_scratch.ping.xy,
         &ic_buf,
         pm_scratch.dir_stride_words(),
         false,

@@ -12,8 +12,10 @@ use super::pm_patch::{
     TGT_LUMA_WORDS,
     TGT_SIDE,
     TILE,
-    eval_patch_data_cost_tiled_chroma,
-    eval_patch_data_cost_tiled_luma,
+    eval_coarse_cols_chroma,
+    eval_coarse_cols_luma,
+    load_coarse_col_chroma,
+    load_coarse_col_luma,
     load_ref_patch_tiled_chroma,
     load_ref_patch_tiled_luma,
 };
@@ -206,9 +208,10 @@ pub fn flow_pm_init_coarse(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] _prev_chroma: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] _curr_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_xy: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] prev_sigma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] curr_sigma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] out_cost: &mut [f32],
     #[spirv(workgroup)] ref_luma_packed: &mut [u32; REF_LUMA_WORDS],
     #[spirv(workgroup)] ref_census: &mut [u32; REF_LEN],
     #[spirv(workgroup)] tgt_luma_packed: &mut [u32; TGT_LUMA_WORDS],
@@ -252,16 +255,19 @@ pub fn flow_pm_init_coarse(
 
     let mut vy = -COARSE_RADIUS;
     while vy <= COARSE_RADIUS {
+        let t_y0 = ((local.y + 1) as i32 + COARSE_RADIUS + vy - 1) as u32;
+        let x0 = local.x;
+        let mut col0 = load_coarse_col_luma(tgt_luma_packed, tgt_census, x0, t_y0);
+        let mut col1 = load_coarse_col_luma(tgt_luma_packed, tgt_census, x0 + 1, t_y0);
         let mut vx = -COARSE_RADIUS;
         while vx <= COARSE_RADIUS {
-            let data_cost = eval_patch_data_cost_tiled_luma(
+            let t_x2 = x0 + (vx + COARSE_RADIUS) as u32 + 2;
+            let col2 = load_coarse_col_luma(tgt_luma_packed, tgt_census, t_x2, t_y0);
+            let data_cost = eval_coarse_cols_luma(
                 &ref_luma,
-                tgt_luma_packed,
-                tgt_census,
-                local.x,
-                local.y,
-                vx,
-                vy,
+                &col0,
+                &col1,
+                &col2,
                 push.weight_census,
                 push.weight_mrsad,
             );
@@ -276,15 +282,19 @@ pub fn flow_pm_init_coarse(
                 best_vx = vx;
                 best_vy = vy;
             }
+            col0 = col1;
+            col1 = col2;
             vx += 1;
         }
         vy += 1;
     }
 
-    let out_idx = dir * push.dir_stride_words + (py * push.width + px) * 3;
-    write_unchecked(out_flow, out_idx, best_vx as f32);
-    write_unchecked(out_flow, out_idx + 1, best_vy as f32);
-    write_unchecked(out_flow, out_idx + 2, best_data_cost);
+    let block = py * push.width + px;
+    let xy_idx = dir * push.dir_stride_words + block * 2;
+    let cost_idx = dir * (push.dir_stride_words >> 1) + block;
+    write_unchecked(out_xy, xy_idx, best_vx as f32);
+    write_unchecked(out_xy, xy_idx + 1, best_vy as f32);
+    write_unchecked(out_cost, cost_idx, best_data_cost);
 }
 
 /// Initializes the coarsest level (`L3` or `L4`) with chroma-assisted tiled `±8` exhaustive search.
@@ -306,9 +316,10 @@ pub fn flow_pm_init_coarse_chroma(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] prev_chroma: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] curr_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] out_xy: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] prev_sigma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] curr_sigma: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 9)] out_cost: &mut [f32],
     #[spirv(workgroup)] ref_luma_packed: &mut [u32; REF_LUMA_WORDS],
     #[spirv(workgroup)] ref_census: &mut [u32; REF_LEN],
     #[spirv(workgroup)] ref_chroma: &mut [u32; REF_LEN],
@@ -394,18 +405,26 @@ pub fn flow_pm_init_coarse_chroma(
 
     let mut vy = -COARSE_RADIUS;
     while vy <= COARSE_RADIUS {
+        let t_y0 = ((local.y + 1) as i32 + COARSE_RADIUS + vy - 1) as u32;
+        let x0 = local.x;
+        let mut l0 = load_coarse_col_luma(tgt_luma_packed, tgt_census, x0, t_y0);
+        let mut l1 = load_coarse_col_luma(tgt_luma_packed, tgt_census, x0 + 1, t_y0);
+        let mut c0 = load_coarse_col_chroma(tgt_chroma, x0, t_y0);
+        let mut c1 = load_coarse_col_chroma(tgt_chroma, x0 + 1, t_y0);
         let mut vx = -COARSE_RADIUS;
         while vx <= COARSE_RADIUS {
-            let data_cost = eval_patch_data_cost_tiled_chroma(
+            let t_x2 = x0 + (vx + COARSE_RADIUS) as u32 + 2;
+            let l2 = load_coarse_col_luma(tgt_luma_packed, tgt_census, t_x2, t_y0);
+            let c2 = load_coarse_col_chroma(tgt_chroma, t_x2, t_y0);
+            let data_cost = eval_coarse_cols_chroma(
                 &ref_luma,
                 &ref_chroma_patch,
-                tgt_luma_packed,
-                tgt_census,
-                tgt_chroma,
-                local.x,
-                local.y,
-                vx,
-                vy,
+                &l0,
+                &l1,
+                &l2,
+                &c0,
+                &c1,
+                &c2,
                 push.weight_census,
                 push.weight_mrsad,
                 push.weight_chroma,
@@ -421,15 +440,21 @@ pub fn flow_pm_init_coarse_chroma(
                 best_vx = vx;
                 best_vy = vy;
             }
+            l0 = l1;
+            l1 = l2;
+            c0 = c1;
+            c1 = c2;
             vx += 1;
         }
         vy += 1;
     }
 
-    let out_idx = dir * push.dir_stride_words + (py * push.width + px) * 3;
-    write_unchecked(out_flow, out_idx, best_vx as f32);
-    write_unchecked(out_flow, out_idx + 1, best_vy as f32);
-    write_unchecked(out_flow, out_idx + 2, best_data_cost);
+    let block = py * push.width + px;
+    let xy_idx = dir * push.dir_stride_words + block * 2;
+    let cost_idx = dir * (push.dir_stride_words >> 1) + block;
+    write_unchecked(out_xy, xy_idx, best_vx as f32);
+    write_unchecked(out_xy, xy_idx + 1, best_vy as f32);
+    write_unchecked(out_cost, cost_idx, best_data_cost);
 }
 
 /// Shared implementation for `flow_pm_init_level` and `flow_pm_init_level_chroma`.
@@ -446,10 +471,11 @@ fn run_pm_init_level<const HAS_CHROMA: bool>(
     prev_census: &[u32],
     curr_luma: &[f32],
     curr_census: &[u32],
-    parent_flow: &[f32],
+    parent_xy: &[f32],
     prev_chroma: &[u32],
     curr_chroma: &[u32],
-    out_flow: &mut [f32],
+    out_xy: &mut [f32],
+    out_cost: &mut [f32],
 ) {
     let px = global.x;
     let py = global.y;
@@ -463,9 +489,9 @@ fn run_pm_init_level<const HAS_CHROMA: bool>(
     let parent_base = dir * push.parent_dir_stride_words;
     let p_cx = (px >> 1).min(push.parent_width - 1);
     let p_cy = (py >> 1).min(push.parent_height - 1);
-    let p_idx = parent_base + (p_cy * push.parent_width + p_cx) * 3;
-    let med_x = fround(read_unchecked(parent_flow, p_idx) * 2.0);
-    let med_y = fround(read_unchecked(parent_flow, p_idx + 1) * 2.0);
+    let p_idx = parent_base + (p_cy * push.parent_width + p_cx) * 2;
+    let med_x = fround(read_unchecked(parent_xy, p_idx) * 2.0);
+    let med_y = fround(read_unchecked(parent_xy, p_idx + 1) * 2.0);
 
     let (ref_luma, ref_chroma) = if HAS_CHROMA {
         load_ref_patch_global_with_chroma(
@@ -510,19 +536,19 @@ fn run_pm_init_level<const HAS_CHROMA: bool>(
     let uy = sclamp(p_cy as i32 - 1, 0, p_max_y) as u32;
     let dy = sclamp(p_cy as i32 + 1, 0, p_max_y) as u32;
 
-    let n0_idx = parent_base + (p_cy * push.parent_width + lx) * 3;
-    let n1_idx = parent_base + (p_cy * push.parent_width + rx) * 3;
-    let n2_idx = parent_base + (uy * push.parent_width + p_cx) * 3;
-    let n3_idx = parent_base + (dy * push.parent_width + p_cx) * 3;
+    let n0_idx = parent_base + (p_cy * push.parent_width + lx) * 2;
+    let n1_idx = parent_base + (p_cy * push.parent_width + rx) * 2;
+    let n2_idx = parent_base + (uy * push.parent_width + p_cx) * 2;
+    let n3_idx = parent_base + (dy * push.parent_width + p_cx) * 2;
 
-    let n0_x = to_i32_fast(fround(read_unchecked(parent_flow, n0_idx) * 2.0));
-    let n0_y = to_i32_fast(fround(read_unchecked(parent_flow, n0_idx + 1) * 2.0));
-    let n1_x = to_i32_fast(fround(read_unchecked(parent_flow, n1_idx) * 2.0));
-    let n1_y = to_i32_fast(fround(read_unchecked(parent_flow, n1_idx + 1) * 2.0));
-    let n2_x = to_i32_fast(fround(read_unchecked(parent_flow, n2_idx) * 2.0));
-    let n2_y = to_i32_fast(fround(read_unchecked(parent_flow, n2_idx + 1) * 2.0));
-    let n3_x = to_i32_fast(fround(read_unchecked(parent_flow, n3_idx) * 2.0));
-    let n3_y = to_i32_fast(fround(read_unchecked(parent_flow, n3_idx + 1) * 2.0));
+    let n0_x = to_i32_fast(fround(read_unchecked(parent_xy, n0_idx) * 2.0));
+    let n0_y = to_i32_fast(fround(read_unchecked(parent_xy, n0_idx + 1) * 2.0));
+    let n1_x = to_i32_fast(fround(read_unchecked(parent_xy, n1_idx) * 2.0));
+    let n1_y = to_i32_fast(fround(read_unchecked(parent_xy, n1_idx + 1) * 2.0));
+    let n2_x = to_i32_fast(fround(read_unchecked(parent_xy, n2_idx) * 2.0));
+    let n2_y = to_i32_fast(fround(read_unchecked(parent_xy, n2_idx + 1) * 2.0));
+    let n3_x = to_i32_fast(fround(read_unchecked(parent_xy, n3_idx) * 2.0));
+    let n3_y = to_i32_fast(fround(read_unchecked(parent_xy, n3_idx + 1) * 2.0));
 
     let mut best_vx = c0_x;
     let mut best_vy = c0_y;
@@ -609,10 +635,12 @@ fn run_pm_init_level<const HAS_CHROMA: bool>(
         step += 1;
     }
 
-    let out_idx = dir * push.dir_stride_words + (py * push.width + px) * 3;
-    write_unchecked(out_flow, out_idx, best_vx as f32);
-    write_unchecked(out_flow, out_idx + 1, best_vy as f32);
-    write_unchecked(out_flow, out_idx + 2, best_data_cost);
+    let block = py * push.width + px;
+    let xy_idx = dir * push.dir_stride_words + block * 2;
+    let cost_idx = dir * (push.dir_stride_words >> 1) + block;
+    write_unchecked(out_xy, xy_idx, best_vx as f32);
+    write_unchecked(out_xy, xy_idx + 1, best_vy as f32);
+    write_unchecked(out_cost, cost_idx, best_data_cost);
 }
 
 /// Initializes a finer level (`L3` at 4K, `L2`, `L1`) on luma-only inputs.
@@ -628,10 +656,11 @@ pub fn flow_pm_init_level(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] parent_flow: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] parent_xy: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] prev_chroma: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] curr_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_xy: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] out_cost: &mut [f32],
 ) {
     run_pm_init_level::<false>(
         global,
@@ -640,10 +669,11 @@ pub fn flow_pm_init_level(
         prev_census,
         curr_luma,
         curr_census,
-        parent_flow,
+        parent_xy,
         prev_chroma,
         curr_chroma,
-        out_flow,
+        out_xy,
+        out_cost,
     );
 }
 
@@ -660,10 +690,11 @@ pub fn flow_pm_init_level_chroma(
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] prev_census: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] curr_luma: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] curr_census: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] parent_flow: &[f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] parent_xy: &[f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] prev_chroma: &[u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 6)] curr_chroma: &[u32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_flow: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 7)] out_xy: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 8)] out_cost: &mut [f32],
 ) {
     run_pm_init_level::<true>(
         global,
@@ -672,9 +703,10 @@ pub fn flow_pm_init_level_chroma(
         prev_census,
         curr_luma,
         curr_census,
-        parent_flow,
+        parent_xy,
         prev_chroma,
         curr_chroma,
-        out_flow,
+        out_xy,
+        out_cost,
     );
 }

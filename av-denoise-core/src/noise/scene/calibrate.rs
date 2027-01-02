@@ -15,6 +15,7 @@ use super::fit_math::{
     median_u32_in_place,
     quantile_u32_in_place,
 };
+use crate::noise::NOISE_WINDOW_RADIUS;
 
 /// Upper tolerance multiplier on calibrated spatial sigma inside [softmin_log].
 pub(crate) const GAMMA_TOL: f64 = 1.15;
@@ -42,6 +43,10 @@ pub(crate) const CALM_BASELINE_MIN: f32 = 0.50;
 
 /// Rolling ring capacity for `alpha_spatial` and calm baseline trackers.
 const RING_CAPACITY: usize = 32;
+
+const _: () = assert!(
+    2 * RING_CAPACITY >= NOISE_WINDOW_RADIUS as usize + 8 + crate::front::lookahead_frames(8) as usize
+);
 
 /// Number of `8x8` DCT coefficients in the mid-band (`u + v` in `2..=5`).
 const MID_BAND_COEFFS: f64 = 18.0;
@@ -161,35 +166,8 @@ pub(crate) fn temporal_dc_boost(r_coarse: f64, sigma_t_raw: f64, sigma_s_raw: Op
     1.0 + weight * (base_boost - 1.0)
 }
 
-/// Returns whether unclipped spatial DCT energies look like plausible physical film grain rather
-/// than clean rich texture or 8-bit quantization noise.
-pub(crate) fn spatial_grain_plausible(samples: &[CellSample], limits: (f32, f32)) -> bool {
-    let (low, high) = limits;
-    let mut mid_keys: Vec<u32> = Vec::new();
-    let mut fine_keys: Vec<u32> = Vec::new();
-
-    for sample in samples {
-        let inside = sample.luma_min > low && sample.luma_max < high;
-        if !inside {
-            continue;
-        }
-
-        if sample.spatial_mid.is_finite()
-            && sample.spatial_fine.is_finite()
-            && sample.spatial_mid >= 0.0
-            && sample.spatial_fine >= 0.0
-        {
-            mid_keys.push(f32_total_key(sample.spatial_mid));
-            fine_keys.push(f32_total_key(sample.spatial_fine));
-        }
-    }
-
-    if fine_keys.is_empty() {
-        return false;
-    }
-
-    let q_mid = quantile_u32_in_place(&mut mid_keys, LOWER_ENVELOPE_Q);
-    let q_fine = quantile_u32_in_place(&mut fine_keys, LOWER_ENVELOPE_Q);
+/// Evaluates spatial grain plausibility from precomputed lower-envelope mid and fine quantiles.
+pub(super) fn spatial_plausible_from_quantiles(q_mid: f64, q_fine: f64) -> bool {
     if !q_fine.is_finite() || q_fine <= 0.0 || !q_mid.is_finite() {
         return false;
     }
@@ -200,39 +178,14 @@ pub(crate) fn spatial_grain_plausible(samples: &[CellSample], limits: (f32, f32)
     sigma_fine_est >= CLEAN_SPATIAL_FINE_FLOOR && (q_mid / q_fine) <= MAX_SPATIAL_GRAIN_R_COARSE
 }
 
-/// Estimates the normalised (`0..1`) spatial grain standard deviation from unclipped cell
-/// energies when [spatial_grain_plausible] holds, or `0.0` otherwise.
-///
-/// Used as a CPU-only floor on the `sigma_hint` passed to `grain_project` and
-/// `grain_spatial_measure` so strongly temporally correlated grain (where temporal `sigma_t`
-/// under-reports the spatial residual left in the denoised frame) still passes strict `noise_ok`
-/// without loosening the gate on textured fresh-grain scenes.
-pub(crate) fn spatial_grain_sigma_hint(samples: &[CellSample], limits: (f32, f32)) -> f32 {
-    if !spatial_grain_plausible(samples, limits) {
+/// Evaluates the normalised (`0..1`) spatial grain standard deviation hint from precomputed
+/// lower-envelope quantiles and spectral slope `r_coarse`.
+pub(super) fn spatial_hint_from_quantiles(q_mid: f64, q_fine: f64, q_sp: f64, r_coarse: f64) -> f32 {
+    if !spatial_plausible_from_quantiles(q_mid, q_fine) {
         return 0.0;
     }
 
-    let (low, high) = limits;
-    let mut sp_keys: Vec<u32> = Vec::new();
-    for sample in samples {
-        let inside = sample.luma_min > low && sample.luma_max < high;
-        if !inside {
-            continue;
-        }
-
-        let sp_energy = spatial_energy(sample);
-        if sp_energy > SPATIAL_ENERGY_FLOOR {
-            sp_keys.push(f32_total_key(sp_energy as f32));
-        }
-    }
-
-    if sp_keys.is_empty() {
-        return 0.0;
-    }
-
-    let r_coarse = estimate_r_coarse(samples, limits);
     let sp_factor = chi2_quantile_factor(spatial_dof(r_coarse), LOWER_ENVELOPE_Q);
-    let q_sp = quantile_u32_in_place(&mut sp_keys, LOWER_ENVELOPE_Q);
     let sigma_codes = cold_start_alpha(r_coarse) * (q_sp / sp_factor).max(0.0).sqrt();
     let sigma_norm = (sigma_codes / 255.0) as f32;
     if sigma_norm.is_finite() && sigma_norm > 0.0 {
@@ -240,6 +193,18 @@ pub(crate) fn spatial_grain_sigma_hint(samples: &[CellSample], limits: (f32, f32
     } else {
         0.0
     }
+}
+
+/// Evaluates spectral coarseness `r_coarse` from precomputed lower-envelope mid and fine quantiles.
+pub(super) fn r_coarse_from_quantiles(q_mid: f64, q_fine: f64) -> f64 {
+    if !q_mid.is_finite() || !q_fine.is_finite() || q_fine <= 0.0 {
+        return 1.0;
+    }
+
+    let mid_mean_est = q_mid / chi2_quantile_factor(MID_BAND_COEFFS, LOWER_ENVELOPE_Q);
+    let fine_mean_est = q_fine / chi2_quantile_factor(FINE_BAND_COEFFS, LOWER_ENVELOPE_Q);
+
+    (mid_mean_est / fine_mean_est).clamp(0.25, 25.0)
 }
 
 /// C1-continuous log-space soft minimum between positive `temporal` and `spatial_guard`.
@@ -266,11 +231,15 @@ pub(crate) fn softmin_log(temporal: f64, spatial_guard: f64) -> f64 {
     (log_t.min(log_s) - 0.25 * SOFTMIN_BAND * blend * blend).exp()
 }
 
-/// Estimates spectral coarseness `r_coarse = Q_0.15(E_mid) / Q_0.15(E_fine)` over unclipped cells.
-pub(crate) fn estimate_r_coarse(samples: &[CellSample], limits: (f32, f32)) -> f64 {
+fn estimate_r_coarse_with(
+    samples: &[CellSample],
+    limits: (f32, f32),
+    mid_keys: &mut Vec<u32>,
+    fine_keys: &mut Vec<u32>,
+) -> f64 {
     let (low, high) = limits;
-    let mut mid_keys: Vec<u32> = Vec::new();
-    let mut fine_keys: Vec<u32> = Vec::new();
+    mid_keys.clear();
+    fine_keys.clear();
 
     for sample in samples {
         let inside = sample.luma_min > low && sample.luma_max < high;
@@ -292,24 +261,25 @@ pub(crate) fn estimate_r_coarse(samples: &[CellSample], limits: (f32, f32)) -> f
         return 1.0;
     }
 
-    let q_mid = quantile_u32_in_place(&mut mid_keys, LOWER_ENVELOPE_Q);
-    let q_fine = quantile_u32_in_place(&mut fine_keys, LOWER_ENVELOPE_Q);
-    if !q_mid.is_finite() || !q_fine.is_finite() || q_fine <= 0.0 {
-        return 1.0;
-    }
+    let q_mid = quantile_u32_in_place(mid_keys, LOWER_ENVELOPE_Q);
+    let q_fine = quantile_u32_in_place(fine_keys, LOWER_ENVELOPE_Q);
 
-    let mid_mean_est = q_mid / chi2_quantile_factor(MID_BAND_COEFFS, LOWER_ENVELOPE_Q);
-    let fine_mean_est = q_fine / chi2_quantile_factor(FINE_BAND_COEFFS, LOWER_ENVELOPE_Q);
-
-    (mid_mean_est / fine_mean_est).clamp(0.25, 25.0)
+    r_coarse_from_quantiles(q_mid, q_fine)
 }
 
-/// Computes a frame's calm weight in `0.0..=1.0` from valid temporal coverage and median motion.
-pub(crate) fn frame_calm_weight(samples: &[CellSample], limits: (f32, f32)) -> f32 {
+/// Estimates spectral coarseness `r_coarse = Q_0.15(E_mid) / Q_0.15(E_fine)` over unclipped cells.
+pub(crate) fn estimate_r_coarse(samples: &[CellSample], limits: (f32, f32)) -> f64 {
+    let mut mid_keys = Vec::new();
+    let mut fine_keys = Vec::new();
+
+    estimate_r_coarse_with(samples, limits, &mut mid_keys, &mut fine_keys)
+}
+
+fn frame_calm_weight_with(samples: &[CellSample], limits: (f32, f32), motion_keys: &mut Vec<u32>) -> f32 {
     let (low, high) = limits;
     let mut unclipped = 0usize;
     let mut temporal_valid = 0usize;
-    let mut motion_keys: Vec<u32> = Vec::new();
+    motion_keys.clear();
 
     for sample in samples {
         let inside = sample.luma_min > low && sample.luma_max < high;
@@ -332,10 +302,17 @@ pub(crate) fn frame_calm_weight(samples: &[CellSample], limits: (f32, f32)) -> f
     }
 
     let valid_frac = temporal_valid as f64 / unclipped as f64;
-    let med_motion = f64::from(median_u32_in_place(&mut motion_keys));
+    let med_motion = f64::from(median_u32_in_place(motion_keys));
     let still_weight = 1.0 / (1.0 + (med_motion / 2.0).powi(2));
 
     (valid_frac * still_weight).clamp(0.0, 1.0) as f32
+}
+
+/// Computes a frame's calm weight in `0.0..=1.0` from valid temporal coverage and median motion.
+pub(crate) fn frame_calm_weight(samples: &[CellSample], limits: (f32, f32)) -> f32 {
+    let mut motion_keys = Vec::new();
+
+    frame_calm_weight_with(samples, limits, &mut motion_keys)
 }
 
 fn median_f64(values: &mut [f64]) -> f64 {
@@ -348,12 +325,42 @@ fn median_f64(values: &mut [f64]) -> f64 {
     }
 }
 
+/// Reusable scratch buffers for [SpatialCalibrator::observe_frame].
+struct CalibrateScratch {
+    mid_keys: Vec<u32>,
+    fine_keys: Vec<u32>,
+    motion_keys: Vec<u32>,
+    conf_keys: Vec<u32>,
+    temporal_bins: [Vec<u32>; LUMA_BINS],
+    looks_bins: [Vec<u32>; LUMA_BINS],
+    spatial_bins: [Vec<u32>; LUMA_BINS],
+    ratios: Vec<f64>,
+    temporal_sigmas: Vec<f64>,
+}
+
+impl CalibrateScratch {
+    fn new() -> Self {
+        Self {
+            mid_keys: Vec::new(),
+            fine_keys: Vec::new(),
+            motion_keys: Vec::new(),
+            conf_keys: Vec::new(),
+            temporal_bins: std::array::from_fn(|_| Vec::new()),
+            looks_bins: std::array::from_fn(|_| Vec::new()),
+            spatial_bins: std::array::from_fn(|_| Vec::new()),
+            ratios: Vec::with_capacity(LUMA_BINS),
+            temporal_sigmas: Vec::with_capacity(LUMA_BINS),
+        }
+    }
+}
+
 /// Clip-level rolling calibration of `alpha_spatial = sigma_temporal / sigma_spatial` and
 /// calm-frame temporal sigma keyed by frame index.
 pub(crate) struct SpatialCalibrator {
     entries: VecDeque<(u64, f64, f64)>,
     reset_frames: VecDeque<u64>,
     last_r_coarse: Option<f64>,
+    scratch: CalibrateScratch,
 }
 
 impl SpatialCalibrator {
@@ -362,6 +369,7 @@ impl SpatialCalibrator {
             entries: VecDeque::with_capacity(2 * RING_CAPACITY),
             reset_frames: VecDeque::with_capacity(RING_CAPACITY),
             last_r_coarse: None,
+            scratch: CalibrateScratch::new(),
         }
     }
 
@@ -388,7 +396,12 @@ impl SpatialCalibrator {
             return;
         }
 
-        let r_coarse = estimate_r_coarse(samples, limits);
+        let r_coarse = estimate_r_coarse_with(
+            samples,
+            limits,
+            &mut self.scratch.mid_keys,
+            &mut self.scratch.fine_keys,
+        );
         if cut
             && let Some(prev_r) = self.last_r_coarse
             && (r_coarse / prev_r).max(prev_r / r_coarse) > STOCK_RESET_RATIO
@@ -400,11 +413,12 @@ impl SpatialCalibrator {
         }
         self.last_r_coarse = Some(r_coarse);
 
-        if frame_calm_weight(samples, limits) < CALM_CALIBRATE_MIN {
+        if frame_calm_weight_with(samples, limits, &mut self.scratch.motion_keys) < CALM_CALIBRATE_MIN {
             return;
         }
 
-        let mut conf_keys: Vec<u32> = Vec::new();
+        let conf_keys = &mut self.scratch.conf_keys;
+        conf_keys.clear();
         for sample in samples {
             let inside = sample.luma_min > low && sample.luma_max < high;
             if inside && sample.conf_mean.is_finite() {
@@ -412,13 +426,18 @@ impl SpatialCalibrator {
             }
         }
 
-        if conf_keys.is_empty() || median_u32_in_place(&mut conf_keys) < CALM_CONF_MIN {
+        if conf_keys.is_empty() || median_u32_in_place(conf_keys) < CALM_CONF_MIN {
             return;
         }
 
-        let mut temporal_bins: [Vec<u32>; LUMA_BINS] = std::array::from_fn(|_| Vec::new());
-        let mut looks_bins: [Vec<u32>; LUMA_BINS] = std::array::from_fn(|_| Vec::new());
-        let mut spatial_bins: [Vec<u32>; LUMA_BINS] = std::array::from_fn(|_| Vec::new());
+        let temporal_bins = &mut self.scratch.temporal_bins;
+        let looks_bins = &mut self.scratch.looks_bins;
+        let spatial_bins = &mut self.scratch.spatial_bins;
+        for bin in 0..LUMA_BINS {
+            temporal_bins[bin].clear();
+            looks_bins[bin].clear();
+            spatial_bins[bin].clear();
+        }
 
         for sample in samples {
             let inside = sample.luma_min > low && sample.luma_max < high;
@@ -434,6 +453,7 @@ impl SpatialCalibrator {
                 temporal_bins[bin].push(f32_total_key(sample.level));
                 looks_bins[bin].push(f32_total_key(sample.looks));
             }
+
             let sp_energy = spatial_energy(sample);
             if sp_energy > SPATIAL_ENERGY_FLOOR {
                 spatial_bins[bin].push(f32_total_key(sp_energy as f32));
@@ -441,8 +461,10 @@ impl SpatialCalibrator {
         }
 
         let sp_factor = chi2_quantile_factor(spatial_dof(r_coarse), LOWER_ENVELOPE_Q);
-        let mut ratios: Vec<f64> = Vec::with_capacity(LUMA_BINS);
-        let mut temporal_sigmas: Vec<f64> = Vec::with_capacity(LUMA_BINS);
+        let ratios = &mut self.scratch.ratios;
+        let temporal_sigmas = &mut self.scratch.temporal_sigmas;
+        ratios.clear();
+        temporal_sigmas.clear();
         for bin in 0..LUMA_BINS {
             if temporal_bins[bin].len() < MIN_BIN_CELLS || spatial_bins[bin].len() < MIN_BIN_CELLS {
                 continue;
@@ -468,8 +490,8 @@ impl SpatialCalibrator {
             return;
         }
 
-        let alpha = median_f64(&mut ratios);
-        let calm_sigma = median_f64(&mut temporal_sigmas);
+        let alpha = median_f64(ratios);
+        let calm_sigma = median_f64(temporal_sigmas);
         if self.entries.len() == 2 * RING_CAPACITY {
             self.entries.pop_front();
         }
@@ -482,7 +504,7 @@ impl SpatialCalibrator {
         &self,
         first_frame: u64,
         last_frame: u64,
-        fallback_r_coarse: f64,
+        fallback_r_coarse: impl FnOnce() -> f64,
     ) -> f64 {
         let reset_min = self
             .reset_frames
@@ -492,19 +514,24 @@ impl SpatialCalibrator {
             .max()
             .unwrap_or(0);
         let min_frame = reset_min.max(first_frame);
-        let mut eligible: Vec<f64> = self
+
+        let mut eligible = [0.0_f64; RING_CAPACITY];
+        let mut count = 0_usize;
+        for &(_, alpha, _) in self
             .entries
             .iter()
             .rev()
             .filter(|(entry_frame, _, _)| *entry_frame >= min_frame && *entry_frame <= last_frame)
             .take(RING_CAPACITY)
-            .map(|(_, alpha, _)| *alpha)
-            .collect();
+        {
+            eligible[count] = alpha;
+            count += 1;
+        }
 
-        if eligible.is_empty() {
-            cold_start_alpha(fallback_r_coarse)
+        if count == 0 {
+            cold_start_alpha(fallback_r_coarse())
         } else {
-            median_f64(&mut eligible)
+            median_f64(&mut eligible[..count])
         }
     }
 
@@ -519,19 +546,24 @@ impl SpatialCalibrator {
             .max()
             .unwrap_or(0);
         let min_frame = reset_min.max(first_frame);
-        let mut eligible: Vec<f64> = self
+
+        let mut eligible = [0.0_f64; RING_CAPACITY];
+        let mut count = 0_usize;
+        for &(_, _, sigma_t) in self
             .entries
             .iter()
             .rev()
             .filter(|(entry_frame, _, _)| *entry_frame >= min_frame && *entry_frame <= last_frame)
             .take(RING_CAPACITY)
-            .map(|(_, _, sigma_t)| *sigma_t)
-            .collect();
+        {
+            eligible[count] = sigma_t;
+            count += 1;
+        }
 
-        if eligible.is_empty() {
+        if count == 0 {
             None
         } else {
-            Some(median_f64(&mut eligible))
+            Some(median_f64(&mut eligible[..count]))
         }
     }
 
@@ -539,7 +571,12 @@ impl SpatialCalibrator {
     /// active stock segment up to `max_frame`, falling back to [cold_start_alpha] when none exist.
     #[cfg(test)]
     pub(crate) fn alpha_spatial_at(&self, max_frame: u64, fallback_r_coarse: f64) -> f64 {
-        self.alpha_spatial_in_window(0, max_frame, fallback_r_coarse)
+        self.alpha_spatial_in_window(0, max_frame, || fallback_r_coarse)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scratch_capacity_for_test(&self) -> usize {
+        self.scratch.mid_keys.capacity()
     }
 }
 
@@ -580,4 +617,84 @@ impl SceneCalmTracker {
         let mut values: Vec<f64> = self.sigmas.iter().copied().collect();
         Some(median_f64(&mut values))
     }
+}
+
+/// Returns whether unclipped spatial DCT energies look like plausible physical film grain rather
+/// than clean rich texture or 8-bit quantization noise.
+#[cfg(test)]
+pub(crate) fn spatial_grain_plausible(samples: &[CellSample], limits: (f32, f32)) -> bool {
+    let (low, high) = limits;
+    let mut mid_keys: Vec<u32> = Vec::new();
+    let mut fine_keys: Vec<u32> = Vec::new();
+
+    for sample in samples {
+        let inside = sample.luma_min > low && sample.luma_max < high;
+        if !inside {
+            continue;
+        }
+
+        if sample.spatial_mid.is_finite()
+            && sample.spatial_fine.is_finite()
+            && sample.spatial_mid >= 0.0
+            && sample.spatial_fine >= 0.0
+        {
+            mid_keys.push(f32_total_key(sample.spatial_mid));
+            fine_keys.push(f32_total_key(sample.spatial_fine));
+        }
+    }
+
+    if fine_keys.is_empty() {
+        return false;
+    }
+
+    let q_mid = quantile_u32_in_place(&mut mid_keys, LOWER_ENVELOPE_Q);
+    let q_fine = quantile_u32_in_place(&mut fine_keys, LOWER_ENVELOPE_Q);
+
+    spatial_plausible_from_quantiles(q_mid, q_fine)
+}
+
+/// Estimates the normalised (`0..1`) spatial grain standard deviation from unclipped cell
+/// energies when [spatial_grain_plausible] holds, or `0.0` otherwise.
+#[cfg(test)]
+pub(crate) fn spatial_grain_sigma_hint(samples: &[CellSample], limits: (f32, f32)) -> f32 {
+    let (low, high) = limits;
+    let mut plausible_mid_keys: Vec<u32> = Vec::new();
+    let mut plausible_fine_keys: Vec<u32> = Vec::new();
+    let mut sp_keys: Vec<u32> = Vec::new();
+
+    for sample in samples {
+        let inside = sample.luma_min > low && sample.luma_max < high;
+        if !inside {
+            continue;
+        }
+
+        if sample.spatial_mid.is_finite()
+            && sample.spatial_fine.is_finite()
+            && sample.spatial_mid >= 0.0
+            && sample.spatial_fine >= 0.0
+        {
+            plausible_mid_keys.push(f32_total_key(sample.spatial_mid));
+            plausible_fine_keys.push(f32_total_key(sample.spatial_fine));
+        }
+
+        let sp_energy = spatial_energy(sample);
+        if sp_energy > SPATIAL_ENERGY_FLOOR {
+            sp_keys.push(f32_total_key(sp_energy as f32));
+        }
+    }
+
+    if plausible_fine_keys.is_empty() || sp_keys.is_empty() {
+        return 0.0;
+    }
+
+    let q_mid = quantile_u32_in_place(&mut plausible_mid_keys, LOWER_ENVELOPE_Q);
+    let q_fine = quantile_u32_in_place(&mut plausible_fine_keys, LOWER_ENVELOPE_Q);
+    if !spatial_plausible_from_quantiles(q_mid, q_fine) {
+        return 0.0;
+    }
+
+    let r_coarse = estimate_r_coarse(samples, limits);
+    let q_sp = quantile_u32_in_place(&mut sp_keys, LOWER_ENVELOPE_Q);
+
+    spatial_hint_from_quantiles(q_mid, q_fine, q_sp, r_coarse)
 }

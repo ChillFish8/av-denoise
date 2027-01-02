@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use super::spectrum::{log_spectral_distance, normalized_ar_spectrum, spectrum_from_record};
 use super::update::{
     build_pass_summary,
-    check_unit_converged,
+    check_unit_ar_converged,
+    check_unit_curves_converged,
     compute_delivered_eff,
     compute_scalar_error,
     update_scaling_curve,
@@ -96,13 +97,15 @@ impl ClosedLoopFitter {
         let mut chroma_sat_ceil_map: HashMap<usize, [[bool; CURVE_KNOTS]; CHROMA_PLANES]> = HashMap::new();
         let mut lsd_y_map: HashMap<usize, Option<f64>> = HashMap::new();
         let mut lsd_c_map: HashMap<usize, [Option<f64>; CHROMA_PLANES]> = HashMap::new();
+        let mut rolled_back_map: HashMap<usize, bool> = HashMap::new();
         let mut rendered_luma_spec_map: HashMap<usize, Vec<f64>> = HashMap::new();
         let mut rendered_chroma_spec_map: HashMap<usize, Option<[Vec<f64>; CHROMA_PLANES]>> = HashMap::new();
 
         for (&unit_id, parsed) in &parsed_map {
             let unit = &self.units[unit_id];
+            let sigmas = self.sigmas.get_mut().expect("seed sigma cache lock poisoned");
             let (eff_luma, eff_chroma, luma_ceil, chroma_ceil) =
-                compute_delivered_eff(unit, &self.frozen_runs, &mut self.sigmas);
+                compute_delivered_eff(unit, &self.frozen_runs, sigmas);
 
             let rendered_luma_w = unit
                 .frozen_run_id
@@ -143,6 +146,7 @@ impl ClosedLoopFitter {
             let error = compute_scalar_error(unit, parsed, lsd_y, lsd_c);
             let unit_mut = &mut self.units[unit_id];
             unit_mut.latest_error = Some(error);
+            let mut rolled_back = false;
             if error <= unit_mut.best_error {
                 unit_mut.best_error = error;
                 unit_mut.best_state = unit_mut.snapshot();
@@ -150,6 +154,7 @@ impl ClosedLoopFitter {
                 let best = unit_mut.best_state.clone();
                 unit_mut.restore(&best);
                 unit_mut.step_scale = (unit_mut.step_scale * 0.5).max(0.125);
+                rolled_back = true;
             }
 
             eff_luma_map.insert(unit_id, eff_luma);
@@ -162,6 +167,7 @@ impl ClosedLoopFitter {
             }
             lsd_y_map.insert(unit_id, lsd_y);
             lsd_c_map.insert(unit_id, lsd_c);
+            rolled_back_map.insert(unit_id, rolled_back);
         }
 
         // Update best-observed frozen-run AR/seed snapshot from aggregate error across its segments.
@@ -216,6 +222,7 @@ impl ClosedLoopFitter {
         // Per-unit convergence check, fresh AR update, and scaling update.
         let mut unit_ids: Vec<usize> = parsed_map.keys().copied().collect();
         unit_ids.sort_unstable();
+        let mut ar_stagnated = 0usize;
         for unit_id in unit_ids {
             let parsed = &parsed_map[&unit_id];
             let eff_luma = eff_luma_map[&unit_id];
@@ -224,26 +231,28 @@ impl ClosedLoopFitter {
             let chroma_ceil = chroma_sat_ceil_map.get(&unit_id).copied();
             let lsd_y = lsd_y_map[&unit_id];
             let lsd_c = lsd_c_map[&unit_id];
+            let rolled_back = rolled_back_map[&unit_id];
 
             let run_changed = self.units[unit_id]
                 .frozen_run_id
                 .and_then(|id| frozen_run_changed.get(&id).copied())
                 .unwrap_or(false);
 
-            let is_converged = !run_changed
-                && check_unit_converged(
-                    &self.units[unit_id],
-                    parsed,
-                    &eff_luma,
-                    eff_chroma.as_ref(),
-                    &luma_ceil,
-                    chroma_ceil.as_ref(),
-                    lsd_y,
-                    lsd_c,
-                    self.refine.tolerance,
-                );
+            let curves_ok = check_unit_curves_converged(
+                &self.units[unit_id],
+                parsed.meas_luma.as_ref(),
+                &parsed.populated_luma,
+                parsed.meas_chroma.as_ref(),
+                &parsed.populated_chroma,
+                &eff_luma,
+                eff_chroma.as_ref(),
+                &luma_ceil,
+                chroma_ceil.as_ref(),
+                self.refine.tolerance,
+            );
+            let ar_ok = check_unit_ar_converged(&self.units[unit_id], lsd_y, lsd_c);
 
-            if is_converged {
+            if !run_changed && curves_ok && ar_ok {
                 self.units[unit_id].converged = true;
                 continue;
             }
@@ -272,7 +281,16 @@ impl ClosedLoopFitter {
 
             // Fresh-unit AR update (Y, and Cb/Cr if chroma) + joint reconciliation + fresh pool refresh.
             if self.units[unit_id].frozen_run_id.is_none() {
-                self.update_fresh_unit_ar(unit_id, parsed, scorer)?;
+                let ar_changed = self.update_fresh_unit_ar(unit_id, parsed, scorer)?;
+                if curves_ok && !rolled_back && !ar_changed {
+                    self.units[unit_id].converged = true;
+                    ar_stagnated += 1;
+                    continue;
+                }
+            } else if !run_changed && curves_ok && !rolled_back {
+                self.units[unit_id].converged = true;
+                ar_stagnated += 1;
+                continue;
             }
 
             // Scaling curve updates (luma and chroma).
@@ -330,6 +348,14 @@ impl ClosedLoopFitter {
 
             unit.prev_cmd_luma_spec = Some(rendered_luma_spec);
             unit.prev_cmd_chroma_spec = rendered_chroma_spec;
+        }
+
+        if ar_stagnated > 0 {
+            tracing::debug!(
+                pass,
+                ar_stagnated,
+                "units converged via AR quantization stagnation guard"
+            );
         }
 
         // Build PassSummary.

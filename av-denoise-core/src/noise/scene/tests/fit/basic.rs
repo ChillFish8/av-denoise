@@ -13,8 +13,16 @@ use super::{
     coloured_sample,
     curve_log_level,
 };
-use crate::noise::scene::calibrate::CalibrationSnapshot;
-use crate::noise::scene::fit::{CellSample, ColourGroups, MIN_BIN_CELLS, fit_scene, fit_scene_calibrated};
+use crate::noise::scene::calibrate::{CalibrationSnapshot, spatial_grain_sigma_hint};
+use crate::noise::scene::fit::{
+    CellSample,
+    ColourGroups,
+    MIN_BIN_CELLS,
+    SceneFitScratch,
+    fit_scene,
+    fit_scene_calibrated,
+    fit_scene_with_hint,
+};
 use crate::noise::scene::tests::samples::{LIMITS, Noise, plain_sample};
 
 #[test]
@@ -651,4 +659,103 @@ fn midtone_peaked_curve_with_unpopulated_shadows_bounds_k0_and_preserves_well_su
         expected_knots,
         "well-supported curve must match predict_sigma bit-for-bit"
     );
+}
+
+#[test]
+fn fit_scene_with_hint_matches_calibrated_and_spatial_hint_bit_for_bit() {
+    let mut noise = Noise::new(713);
+
+    // Calibrated grain across multiple luma bins (normal temporal + spatial).
+    let calibrated_samples: Vec<CellSample> = (0..CELLS)
+        .map(|_| coloured_sample(&mut noise, |luma, _| curve_log_level(luma).exp()))
+        .collect();
+
+    // Spatial-only plausible grain (level = NaN, positive spatial_mid/spatial_fine) with a few
+    // zero-energy flat blocks mixed in to exercise distinct plausible vs coarse key filters.
+    let spatial_only_samples: Vec<CellSample> = (0..2_000)
+        .map(|index| {
+            let luma = noise.uniform(LUMA_RANGE.0, LUMA_RANGE.1);
+            let mut sample = plain_sample(16.0, luma);
+            sample.level = f32::NAN;
+            if index % 20 == 0 {
+                sample.spatial_mid = 0.0;
+                sample.spatial_fine = 0.0;
+            } else {
+                sample.spatial_mid = (18.0 * chi2_ratio(&mut noise, 18.0)) as f32;
+                sample.spatial_fine = (12.0 * chi2_ratio(&mut noise, 40.0)) as f32;
+            }
+            sample
+        })
+        .collect();
+
+    // Clean textured / non-plausible spatial (high mid, near-zero fine).
+    let clean_textured: Vec<CellSample> = (0..500)
+        .map(|_| {
+            let luma = noise.uniform(LUMA_RANGE.0, LUMA_RANGE.1);
+            let mut sample = plain_sample(0.0, luma);
+            sample.level = f32::NAN;
+            sample.spatial_mid = 40.0;
+            sample.spatial_fine = 0.01;
+            sample
+        })
+        .collect();
+
+    // Sub-threshold (< MIN_BIN_CELLS) spatial-only plausible samples.
+    let sub_threshold_spatial: Vec<CellSample> = (0..(MIN_BIN_CELLS / 2))
+        .map(|_| {
+            let mut sample = plain_sample(16.0, 120.0);
+            sample.level = f32::NAN;
+            sample.spatial_mid = 16.0;
+            sample.spatial_fine = 12.0;
+            sample
+        })
+        .collect();
+
+    // All-clipped samples.
+    let all_clipped: Vec<CellSample> = (0..200)
+        .map(|_| {
+            let mut sample = plain_sample(9.0, 12.0);
+            sample.luma_min = 4.0;
+            sample.luma_max = 12.0;
+            sample
+        })
+        .collect();
+
+    // Empty slice.
+    let empty: Vec<CellSample> = Vec::new();
+
+    let cal_cold = CalibrationSnapshot {
+        alpha_spatial: 1.05,
+        scene_calm_sigma: None,
+    };
+    let cal_warm = CalibrationSnapshot {
+        alpha_spatial: 1.18,
+        scene_calm_sigma: Some(3.2),
+    };
+
+    let cases: [(&str, &[CellSample], CalibrationSnapshot, f32); 7] = [
+        ("calibrated_curve", &calibrated_samples, cal_warm, 0.85),
+        ("spatial_only_plausible", &spatial_only_samples, cal_cold, 0.0),
+        ("clean_textured", &clean_textured, cal_cold, 0.0),
+        ("sub_threshold_spatial", &sub_threshold_spatial, cal_cold, 0.0),
+        ("all_clipped", &all_clipped, cal_cold, 0.0),
+        ("empty", &empty, cal_cold, 0.0),
+        // Re-run a smaller case after the large calibrated_curve and empty cases to ensure
+        // SceneFitScratch::clear leaves zero stale entries.
+        ("spatial_only_reused", &spatial_only_samples[..400], cal_warm, 0.2),
+    ];
+
+    let mut scratch = SceneFitScratch::new();
+    for (name, samples, cal, calm_weight) in cases {
+        let (fit_fused, hint_fused) = fit_scene_with_hint(samples, LIMITS, cal, calm_weight, &mut scratch);
+        let fit_ref = fit_scene_calibrated(samples, LIMITS, cal, calm_weight);
+        let hint_ref = spatial_grain_sigma_hint(samples, LIMITS);
+
+        assert_eq!(fit_fused, fit_ref, "{name}: SceneFit mismatch");
+        assert_eq!(
+            hint_fused.to_bits(),
+            hint_ref.to_bits(),
+            "{name}: spatial hint mismatch ({hint_fused} vs {hint_ref})"
+        );
+    }
 }

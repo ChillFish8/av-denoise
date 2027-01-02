@@ -92,6 +92,8 @@ pub struct RepeatDecidePush {
     pub l0_groups_y: u32,
     pub pm_l1_groups_x: u32,
     pub pm_l1_groups_y: u32,
+    pub pm_refine_groups_x: u32,
+    pub pm_refine_groups_y: u32,
 }
 
 /// Push constants for `flow_emit_zero`.
@@ -292,6 +294,7 @@ pub fn flow_repeat_decide(
             write_indirect(indirect, 6, 0, 1, 1);
             write_indirect(indirect, 7, 0, 1, 1);
             write_indirect(indirect, 8, 0, 1, 1);
+            write_indirect(indirect, 9, 0, 1, 1);
         } else {
             write_indirect(indirect, 0, 0, 1, 1);
             if push.has_l4 != 0 {
@@ -310,6 +313,7 @@ pub fn flow_repeat_decide(
             write_indirect(indirect, 6, 1, 1, 1);
             write_indirect(indirect, 7, push.l0_groups_x, push.l0_groups_y, 2);
             write_indirect(indirect, 8, push.pm_l1_groups_x, push.pm_l1_groups_y, 2);
+            write_indirect(indirect, 9, push.pm_refine_groups_x, push.pm_refine_groups_y, 2);
         }
     }
 }

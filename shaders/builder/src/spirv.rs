@@ -236,8 +236,8 @@ pub fn group_of(entry: &str) -> anyhow::Result<String> {
         (
             "collab",
             Some((
-                "split_search" | "sliding_box_wide" | "search" | "sliding" | "sliding_box"
-                | "sliding_box_tiled" | "batched",
+                "split_search" | "sliding_box_exact" | "sliding_box_wide" | "search" | "sliding"
+                | "sliding_box" | "sliding_box_tiled" | "batched",
                 _,
             )),
         ) => "collab_search",

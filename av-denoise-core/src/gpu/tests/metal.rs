@@ -3,12 +3,23 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use av_gpu_client::tune::{DeviceLimits, Legality, legal_candidates, supports_exact_subgroup};
 use half::f16;
 
 use super::kernels::{BLOCK_1D, dispatch_copy_words, hashed_words};
+use crate::collab::constants::Centre;
 use crate::gpu::shader_index::{COPY_WORDS, INGEST_F32};
 use crate::gpu::{GpuApi, GpuBuffer, GpuClient, GpuError, Launch, OpenOptions, Placement};
 use crate::testing::test_gpu_client_with;
+use crate::tune::sites::{
+    CollabInputs,
+    CollabSearchSite,
+    CollabShape,
+    CollabValues,
+    FlowIcSubpixelCandidate,
+    FlowL0RefineCandidate,
+    SearchOutputs,
+};
 
 /// How long a test waits on another thread before calling it stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(30);
@@ -102,14 +113,22 @@ fn profile_copy(client: &GpuClient, words: usize) -> Duration {
 }
 
 #[test]
-fn every_buffer_is_host_mapped() {
+fn buffer_placement_matches_shared_vs_private_storage() {
     let client = metal_client();
 
     let uploaded = client.upload(&[1_u32, 2, 3]).unwrap();
+    let uploaded_ro = client.upload_read_only(&[4_u32, 5, 6]).unwrap();
+    let host_writable = client.alloc_host_writable(64).unwrap();
     let allocated = client.alloc(64).unwrap();
 
     assert_eq!(uploaded.placement(), Placement::HostMappedDevice);
-    assert_eq!(allocated.placement(), Placement::HostMappedDevice);
+    assert!(uploaded.is_host_visible());
+    assert_eq!(uploaded_ro.placement(), Placement::HostMappedDevice);
+    assert!(uploaded_ro.is_host_visible());
+    assert_eq!(host_writable.placement(), Placement::HostMappedDevice);
+    assert!(host_writable.is_host_visible());
+    assert_eq!(allocated.placement(), Placement::Device);
+    assert!(!allocated.is_host_visible());
 }
 
 #[test]
@@ -687,4 +706,156 @@ fn profiles_on_two_threads_take_turns() {
     for elapsed in results {
         assert!(elapsed > Duration::ZERO, "{elapsed:?}");
     }
+}
+
+#[test]
+fn apple_silicon_reports_exact_wave32_subgroup_and_enables_wave32_candidates() {
+    let client = metal_client();
+    let props = client.properties();
+
+    assert!(
+        props.subgroup_size >= 8 && props.subgroup_size.is_power_of_two(),
+        "unexpected Metal subgroup_size {}",
+        props.subgroup_size,
+    );
+    assert_eq!(props.pinnable_subgroup_sizes, None);
+
+    if props.name.starts_with("Apple") {
+        assert_eq!(props.subgroup_size, 32, "Apple Silicon must report Wave32");
+
+        let limits = DeviceLimits::from_gpu_client(&client);
+        let legality = Legality::default();
+
+        assert!(
+            supports_exact_subgroup(&limits, 32),
+            "Apple Silicon must support exact Wave32"
+        );
+        assert!(
+            !supports_exact_subgroup(&limits, 64),
+            "Apple Silicon must reject Wave64"
+        );
+
+        assert!(FlowL0RefineCandidate::Sub32B4.fits_device(&limits, &legality));
+        assert!(FlowL0RefineCandidate::Sub32B8.fits_device(&limits, &legality));
+        assert!(!FlowL0RefineCandidate::Sub64B4.fits_device(&limits, &legality));
+
+        assert!(FlowIcSubpixelCandidate::Sub32B4.fits_device(&limits, &legality));
+        assert!(FlowIcSubpixelCandidate::Sub32B8.fits_device(&limits, &legality));
+
+        let dummy = client.alloc(64).expect("dummy buffer for legality check");
+        let inputs = CollabInputs {
+            ring: dummy.clone(),
+            search_ring: Some(dummy.clone()),
+            mv_field: dummy.clone(),
+            confidence: dummy.clone(),
+            neighbour_slots: dummy.clone(),
+            noise: dummy.clone(),
+            noise_map: None,
+            dct_profile: dummy.clone(),
+            kaiser: dummy.clone(),
+            grain_autocov: None,
+        };
+        let values = CollabValues {
+            centre_slot: 0,
+            c_min: 0.25,
+            lambda_ht: 2.7,
+            accum_scale: 1.0,
+            pool_ratio: 0.0,
+        };
+        let shape = CollabShape {
+            f16_search: limits.supports_f16_search(),
+            radius: 1,
+            grid_frames: 3,
+            mv_stride: 1,
+            conf_stride: 1,
+            blk_step: 8,
+            blksize: 8,
+            blocks_x: 8,
+            blocks_y: 6,
+            width: 64,
+            height: 48,
+            channels: 1,
+            spatial_radius: 9,
+            refs_x: 16,
+            refs_y: 12,
+            pooled: false,
+            grain_matching: false,
+            uniform_walk_only: false,
+            write_group_weight: true,
+        };
+        let outputs = SearchOutputs {
+            members: dummy,
+            refs: 192,
+        };
+        let search_site =
+            CollabSearchSite::new(client.clone(), inputs, values, shape, outputs).expect("valid search site");
+        let search_legal =
+            legal_candidates(&search_site, &limits, &legality).expect("legal search candidates");
+
+        assert!(
+            search_legal
+                .iter()
+                .any(|variant| variant.0.centre == Centre::SlidingBoxWideW32),
+            "Apple Silicon collab_search must include SlidingBoxWideW32",
+        );
+        assert!(
+            search_legal
+                .iter()
+                .all(|variant| variant.0.centre != Centre::SlidingBoxWideW64),
+            "Apple Silicon collab_search must exclude SlidingBoxWideW64",
+        );
+    }
+}
+
+#[test]
+fn private_buffer_reuse_across_compute_and_blit_in_one_batch_stays_coherent() {
+    let client = metal_client();
+    let first_words = hashed_words(1024);
+    let override_words = hashed_words(1024)
+        .into_iter()
+        .map(|word| word ^ 0xA5A5_5A5A)
+        .collect::<Vec<_>>();
+    let source = client.upload(&first_words).unwrap();
+    let private_a = client.alloc(source.bytes()).unwrap();
+    let private_b = client.alloc(source.bytes()).unwrap();
+    let private_out = client.alloc(source.bytes()).unwrap();
+
+    assert_eq!(private_a.placement(), Placement::Device);
+    assert_eq!(private_b.placement(), Placement::Device);
+    assert_eq!(private_out.placement(), Placement::Device);
+
+    dispatch_copy_words(&client, &source, &private_a, 4).unwrap();
+    client.copy(&private_a, &private_b).unwrap();
+    dispatch_copy_words(&client, &private_b, &private_a, 4).unwrap();
+    client.write_small(&private_a, &override_words).unwrap();
+    dispatch_copy_words(&client, &private_a, &private_out, 4).unwrap();
+
+    let read = client.read::<u32>(&private_out).unwrap();
+    assert_eq!(read, override_words);
+}
+
+#[test]
+fn discarded_uncommitted_command_buffer_does_not_deadlock_next_fence() {
+    let client = metal_client();
+    let backend = client.metal_backend().unwrap();
+    backend
+        .simulate_discarded_command_buffer_after_fence()
+        .expect("simulate discarded uncommitted command buffer");
+
+    let expected = hashed_words(1024);
+    let worker_client = client.clone();
+    let worker_words = expected.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let source = worker_client.upload(&worker_words).unwrap();
+        let target = worker_client.alloc(source.bytes()).unwrap();
+        dispatch_copy_words(&worker_client, &source, &target, 4).unwrap();
+        let copied = worker_client.read::<u32>(&target).unwrap();
+        let _ = done_tx.send(copied);
+    });
+
+    let copied = done_rx
+        .recv_timeout(STUCK_AFTER)
+        .expect("next command buffer deadlocked on discarded uncommitted fence");
+    assert_eq!(copied, expected);
 }

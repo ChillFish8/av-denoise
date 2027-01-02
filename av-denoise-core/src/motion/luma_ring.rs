@@ -2,14 +2,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::MotionCtx;
-use super::chroma_map::{
-    ConfidencePlanes,
-    FieldLayout,
-    Subsampling,
-    map_luma_confidence,
-    map_luma_fields,
-    map_luma_subpixel,
-};
+use super::chroma_map::{FieldLayout, Subsampling, WindowMapBuffers, map_luma_fields, map_luma_window};
 use super::flow::compose::{
     ComposeLagEntry,
     ComposeScratch,
@@ -21,6 +14,7 @@ use super::flow::compose::{
 use super::flow::ring::{FlowRingBuffers, FlowRingLayout};
 use super::pass::grid::PassGrid;
 use super::pass::ring::{PAIR_STATS_WORDS, lag_slice};
+use crate::engine::align::StorageAlign;
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, WORD_BYTES};
 
 /// The luma pass's motion fields mapped onto the chroma block grid.
@@ -158,11 +152,22 @@ impl SharedScenePass {
     }
 }
 
+/// One stream frame's composed luma scene lags (`±1, ±2`), shared directly with chroma so chroma
+/// reads the [PassRing](super::pass::ring::PassRing) without re-running `flow_compose_lags`.
+#[derive(Clone)]
+pub(crate) struct SharedComposedSceneLags {
+    pub(crate) lags: Arc<ComposedSceneLags>,
+    pub(crate) vector_grid: PassGrid,
+    pub(crate) held: Vec<i32>,
+}
+
 /// The stream frame each slot holds, `None` for an empty slot.
 struct Tags {
     window: Vec<Option<u32>>,
     readings: Vec<Option<u32>>,
     scene_passes: Vec<Option<(u64, SharedScenePass)>>,
+    composed_scene_slots: Vec<Arc<ComposedSceneLags>>,
+    composed_scene_tags: Vec<Option<(u64, PassGrid, Vec<i32>)>>,
 }
 
 impl fmt::Debug for LumaMotionRing {
@@ -222,6 +227,8 @@ impl LumaMotionRing {
             window: vec![None; slots as usize],
             readings: vec![None; reading_slots as usize],
             scene_passes: vec![None; reading_slots as usize],
+            composed_scene_slots: Vec::new(),
+            composed_scene_tags: Vec::new(),
         };
 
         Ok(Self {
@@ -291,6 +298,76 @@ impl LumaMotionRing {
         (*tag == centre).then(|| pass.clone())
     }
 
+    /// Number of ring slots for shared composed scene lags, sized to cover both look-ahead readings
+    /// and lockstep post-stage windows.
+    fn scene_lag_slot_count(&self) -> usize {
+        self.readings.len().max(self.fields.len())
+    }
+
+    /// Returns (lazily allocating on first use) the [ComposedSceneLags] ring slot for
+    /// `centre_stream` so the luma pass can compose directly into it and share it with chroma.
+    pub(crate) fn acquire_scene_lags_slot(
+        &self,
+        client: &GpuClient,
+        vector_grid: PassGrid,
+        centre_stream: u64,
+    ) -> Result<Arc<ComposedSceneLags>, GpuError> {
+        let slot_count = self.scene_lag_slot_count();
+        let index = (centre_stream as usize) % slot_count;
+
+        {
+            let tags = self.lock_tags();
+            if !tags.composed_scene_slots.is_empty() {
+                return Ok(Arc::clone(&tags.composed_scene_slots[index]));
+            }
+        }
+
+        let align = StorageAlign::from_gpu_client(client);
+        let mut allocated = Vec::with_capacity(slot_count);
+        for _ in 0..slot_count {
+            let slot = ComposedSceneLags::new(client, &vector_grid, align)?;
+            allocated.push(Arc::new(slot));
+        }
+
+        let mut tags = self.lock_tags();
+        if tags.composed_scene_slots.is_empty() {
+            tags.composed_scene_slots = allocated;
+            tags.composed_scene_tags = vec![None; slot_count];
+        }
+
+        Ok(Arc::clone(&tags.composed_scene_slots[index]))
+    }
+
+    /// Marks the [ComposedSceneLags] ring slot of `centre_stream` as ready with `held` lags.
+    pub(crate) fn publish_scene_lags(&self, centre_stream: u64, vector_grid: PassGrid, held: Vec<i32>) {
+        let mut tags = self.lock_tags();
+        if tags.composed_scene_slots.is_empty() {
+            return;
+        }
+        let index = (centre_stream as usize) % tags.composed_scene_slots.len();
+        tags.composed_scene_tags[index] = Some((centre_stream, vector_grid, held));
+    }
+
+    /// Returns the already-composed luma scene lags for stream frame `centre`, or `None` if not
+    /// published or overwritten by another frame.
+    pub(crate) fn composed_scene_lags(&self, centre: u64) -> Option<SharedComposedSceneLags> {
+        let tags = self.lock_tags();
+        if tags.composed_scene_slots.is_empty() {
+            return None;
+        }
+        let index = (centre as usize) % tags.composed_scene_slots.len();
+        let (tag, vector_grid, held) = tags.composed_scene_tags[index].as_ref()?;
+        if *tag != centre {
+            return None;
+        }
+
+        Some(SharedComposedSceneLags {
+            lags: Arc::clone(&tags.composed_scene_slots[index]),
+            vector_grid: *vector_grid,
+            held: held.clone(),
+        })
+    }
+
     /// The sub-pixel motion fields of the window slot of centre stream frame `frame`, when
     /// allocated.
     pub(crate) fn subpixel_slot(&self, frame: u32) -> Option<GpuBuffer> {
@@ -357,7 +434,7 @@ impl LumaMotionRing {
     }
 
     /// Maps `count` luma window motion fields, confidence planes and optional sub-pixel motion
-    /// fields into the slot of `centre_frame`.
+    /// fields into the slot of `centre_frame` in a single fused dispatch.
     #[expect(
         clippy::too_many_arguments,
         reason = "the window share passes luma buffers, grid, frame and count"
@@ -375,46 +452,27 @@ impl LumaMotionRing {
         let luma = FieldLayout::window(luma_grid);
         let chroma = self.window;
         let chroma_vectors = self.window_slot(centre_frame);
-
-        map_luma_fields(
-            client,
-            luma_vectors,
-            luma,
-            &chroma_vectors,
-            chroma,
-            self.subsampling,
-            count,
-        )?;
-
         let chroma_confidence = self.confidence_slot(centre_frame);
-        let luma_planes = ConfidencePlanes {
-            planes: luma_confidence,
-            layout: luma,
-            stride: luma_grid.conf_stride(),
-        };
-        let chroma_planes = ConfidencePlanes {
-            planes: &chroma_confidence,
-            layout: chroma,
-            stride: self.confidence_stride,
+        let chroma_subpixel = self.subpixel_slot(centre_frame);
+        let (luma_sub, chroma_sub) = match (luma_subpixel, chroma_subpixel.as_ref()) {
+            (Some(luma_sub), Some(chroma_sub)) => (Some(luma_sub), Some(chroma_sub)),
+            _ => (None, None),
         };
 
-        map_luma_confidence(client, luma_planes, chroma_planes, self.subsampling, count)?;
+        let buffers = WindowMapBuffers {
+            luma_vectors,
+            chroma_vectors: &chroma_vectors,
+            luma_confidence,
+            chroma_confidence: &chroma_confidence,
+            luma_subpixel: luma_sub,
+            chroma_subpixel: chroma_sub,
+            luma,
+            chroma,
+            luma_conf_stride: luma_grid.conf_stride(),
+            chroma_conf_stride: self.confidence_stride,
+        };
 
-        if let (Some(luma_subpixel), Some(chroma_subpixel)) =
-            (luma_subpixel, self.subpixel_slot(centre_frame))
-        {
-            map_luma_subpixel(
-                client,
-                luma_subpixel,
-                luma,
-                &chroma_subpixel,
-                chroma,
-                self.subsampling,
-                count,
-            )?;
-        }
-
-        Ok(())
+        map_luma_window(client, buffers, self.subsampling, count)
     }
 
     /// Maps one luma reading motion field and copies its pair stats into the reading slot of
@@ -453,6 +511,7 @@ impl LumaMotionRing {
         let mut tags = self.lock_tags();
         tags.readings.fill(None);
         tags.scene_passes.fill(None);
+        tags.composed_scene_tags.fill(None);
     }
 
     /// Empties every slot.
@@ -461,6 +520,7 @@ impl LumaMotionRing {
         tags.window.fill(None);
         tags.readings.fill(None);
         tags.scene_passes.fill(None);
+        tags.composed_scene_tags.fill(None);
     }
 
     fn slot_index(&self, frame: u32) -> usize {

@@ -4,7 +4,9 @@ use super::fit::{CHROMA_RANGE, CODE_RANGE};
 use crate::collab::geometry::{CELL_SIZE, cell_map_len};
 use crate::gpu::shader_index::{
     SCENE_CELL_COLOUR,
+    SCENE_CELL_COLOUR_C2,
     SCENE_CELL_READINGS,
+    SCENE_CELL_READINGS_C2,
     SCENE_MAP_EB_APPLY,
     SCENE_MAP_EB_BLOCKS,
     SCENE_MAP_PREDICT,
@@ -50,6 +52,15 @@ const _: () = assert!(
     SCENE_CELL_READINGS.workgroup[0] == CELL_UNITS,
     "scene_cell_readings runs one thread per pixel of a cell"
 );
+const _: () = assert!(
+    SCENE_CELL_READINGS_C2.workgroup[0] == CELL_UNITS
+        && CELL_PUSH_WORDS * WORD_BYTES as usize == SCENE_CELL_READINGS_C2.push_bytes as usize,
+    "scene_cell_readings_c2 matches scene_cell_readings workgroup and push layout"
+);
+const _: () = assert!(
+    SCENE_CELL_COLOUR_C2.workgroup[0] == COLOUR_UNITS,
+    "scene_cell_colour_c2 runs COLOUR_UNITS threads per workgroup"
+);
 
 /// Subsampling shifts and channel stride for reading a plane against a motion ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +91,7 @@ pub(crate) struct StackMember<'a> {
     /// The frame's lag from the centre.
     pub lag: i32,
     /// The frame's luma plane.
-    pub plane: &'a GpuBuffer,
+    pub plane: BufferRange<'a>,
 }
 
 /// The frames of one centre's cell stacks, each plane holding values between 0 and 1.
@@ -88,7 +99,7 @@ pub(crate) struct CellStack<'a> {
     /// The size of every frame of the stack.
     pub frame: FrameGeometry,
     /// The centre frame's luma plane.
-    pub centre: &'a GpuBuffer,
+    pub centre: BufferRange<'a>,
     /// At most four members, each at a lag the pass ring holds for the centre.
     pub members: &'a [StackMember<'a>],
 }
@@ -184,6 +195,24 @@ fn cell_push(
     push
 }
 
+/// Validates that `range` covers `plane_bytes` and returns a sub-range trimmed to `plane_bytes`.
+fn plane_view<'a>(
+    name: &'static str,
+    range: BufferRange<'a>,
+    plane_bytes: u64,
+) -> Result<BufferRange<'a>, GpuError> {
+    if range.bytes < plane_bytes {
+        return Err(GpuError::LaunchMismatch {
+            name,
+            what: "plane bytes",
+            expected: plane_bytes as usize,
+            got: range.bytes as usize,
+        });
+    }
+
+    Ok(range.buffer.range(range.offset, plane_bytes))
+}
+
 /// Reads every cell of `stack` into `out`, [cell_readings_len] values.
 ///
 /// Each member moves by the vectors and offsets of the ring's lag to it from `centre_slot`. A
@@ -228,13 +257,15 @@ pub(crate) fn run_scene_cells_sampled(
 
     let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
     let plane_bytes = plane_pixels * u64::from(sampling.channel_stride) * WORD_BYTES;
+    let kernel_name = SCENE_CELL_READINGS.name;
+    let centre = plane_view(kernel_name, stack.centre, plane_bytes)?;
     let dummy = client.dummy_buffer().whole();
     let member_planes: Vec<BufferRange> = (0..STACK_MEMBERS as usize)
         .map(|index| match members.get(index) {
-            Some(member) => member.plane.range(0, plane_bytes),
-            None => dummy,
+            Some(member) => plane_view(kernel_name, member.plane, plane_bytes),
+            None => Ok(dummy),
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
     let vector_bytes = layout.vector_bytes();
     let conf_bytes = layout.confidence_bytes();
@@ -242,7 +273,7 @@ pub(crate) fn run_scene_cells_sampled(
     let out_words = cell_readings_len(frame.width, frame.height) as u64;
     let out_bytes = out_words * WORD_BYTES;
     let bindings = [
-        stack.centre.range(0, plane_bytes),
+        centre,
         member_planes[0],
         member_planes[1],
         member_planes[2],
@@ -255,6 +286,81 @@ pub(crate) fn run_scene_cells_sampled(
     ];
     let launch = Launch {
         kernel: &SCENE_CELL_READINGS,
+        spec: &spec,
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [cells_x, cells_y, 1],
+    };
+    client.dispatch(&launch)
+}
+
+/// Fused dual-channel variant of [run_scene_cells_sampled] for interleaved 2-channel chroma
+/// (`Cb`, `Cr`), reading motion fields and interleaved pixels once and writing both `out_cb` and
+/// `out_cr` in a single dispatch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "binds client, pass ring, centre slot, stack, grid, sampling, and both outputs"
+)]
+pub(crate) fn run_scene_cells_sampled_c2(
+    client: &GpuClient,
+    ring: &PassRing,
+    centre_slot: u32,
+    stack: &CellStack,
+    vector_grid: &PassGrid,
+    sampling: CellSampling,
+    out_cb: &GpuBuffer,
+    out_cr: &GpuBuffer,
+) -> Result<(), GpuError> {
+    debug_assert_eq!(sampling.channel_stride, 2);
+    debug_assert_eq!(sampling.channel_offset, 0);
+
+    let members = stack.members;
+    let layout = ring.layout;
+    let span = layout.span();
+    check_members(members, span)?;
+
+    let frame = stack.frame;
+    let cells_x = frame.width.div_ceil(CELL_SIZE);
+    let cells_y = frame.height.div_ceil(CELL_SIZE);
+    if cells_x * cells_y == 0 {
+        return Ok(());
+    }
+
+    let push = cell_push(layout, centre_slot, members, frame, vector_grid, sampling);
+    let spec = [SHIFT_TILE.to_bits()];
+
+    let plane_pixels = u64::from(frame.width) * u64::from(frame.height);
+    let plane_bytes = plane_pixels * 2 * WORD_BYTES;
+    let kernel_name = SCENE_CELL_READINGS_C2.name;
+    let centre = plane_view(kernel_name, stack.centre, plane_bytes)?;
+    let dummy = client.dummy_buffer().whole();
+    let member_planes: Vec<BufferRange> = (0..STACK_MEMBERS as usize)
+        .map(|index| match members.get(index) {
+            Some(member) => plane_view(kernel_name, member.plane, plane_bytes),
+            None => Ok(dummy),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let vector_bytes = layout.vector_bytes();
+    let conf_bytes = layout.confidence_bytes();
+    let stats_bytes = layout.stats_bytes();
+    let out_words = cell_readings_len(frame.width, frame.height) as u64;
+    let out_bytes = out_words * WORD_BYTES;
+    let bindings = [
+        centre,
+        member_planes[0],
+        member_planes[1],
+        member_planes[2],
+        member_planes[3],
+        ring.vectors.range(0, vector_bytes),
+        ring.offsets.range(0, vector_bytes),
+        ring.stats.range(0, stats_bytes),
+        out_cb.range(0, out_bytes),
+        out_cr.range(0, out_bytes),
+        ring.confidence.range(0, conf_bytes),
+    ];
+    let launch = Launch {
+        kernel: &SCENE_CELL_READINGS_C2,
         spec: &spec,
         push: bytemuck::cast_slice(&push),
         bindings: &bindings,
@@ -302,6 +408,45 @@ pub(crate) fn run_cell_colour_with_luma(
     let bindings = [means.range(0, means_bytes), readings.range(0, readings_bytes)];
     let launch = Launch {
         kernel: &SCENE_CELL_COLOUR,
+        spec: &[],
+        push: bytemuck::cast_slice(&push),
+        bindings: &bindings,
+        groups: [cells.div_ceil(COLOUR_UNITS), 1, 1],
+    };
+    client.dispatch(&launch)
+}
+
+/// Fused dual-channel variant of [run_cell_colour_with_luma] that reads `means` once and writes
+/// both `readings_cb` and `readings_cr` in a single dispatch.
+pub(crate) fn run_cell_colour_with_luma_c2(
+    client: &GpuClient,
+    means: &GpuBuffer,
+    readings_cb: &GpuBuffer,
+    readings_cr: &GpuBuffer,
+    frame: FrameGeometry,
+    write_luma: bool,
+) -> Result<(), GpuError> {
+    let cells_x = frame.width.div_ceil(CELL_SIZE);
+    let cells_y = frame.height.div_ceil(CELL_SIZE);
+    let cells = cells_x * cells_y;
+    if cells == 0 {
+        return Ok(());
+    }
+
+    let (blocks_x, blocks_y) = temporal_stats_blocks(frame.width, frame.height);
+    let means_words = blocks_x * blocks_y * COLOUR_MEAN_FIELDS;
+    let means_bytes = u64::from(means_words) * WORD_BYTES;
+    let readings_words = cell_readings_len(frame.width, frame.height) as u64;
+    let readings_bytes = readings_words * WORD_BYTES;
+
+    let push = [cells_x, cells_y, blocks_x, u32::from(write_luma)];
+    let bindings = [
+        means.range(0, means_bytes),
+        readings_cb.range(0, readings_bytes),
+        readings_cr.range(0, readings_bytes),
+    ];
+    let launch = Launch {
+        kernel: &SCENE_CELL_COLOUR_C2,
         spec: &[],
         push: bytemuck::cast_slice(&push),
         bindings: &bindings,

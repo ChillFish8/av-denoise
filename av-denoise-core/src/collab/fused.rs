@@ -3,6 +3,7 @@ use bytemuck::{Pod, Zeroable};
 use super::PATCH_SIZE;
 use super::constants::{Centre, CollabVariant, Walk};
 use super::entries::{CollabEntryKey, CollabKind, RadiusBucket, SearchType, collab_kernel_entry};
+use super::filter::empty_noise_map;
 use super::geometry::{fused_cubes_x, ref_count, refs_along};
 use crate::gpu::{GpuBuffer, GpuClient, GpuError, KernelEntry, Launch, WORD_BYTES, check_channels};
 use crate::noise::{DERIVED_WORDS, GRAIN_AUTOCOV_WORDS, check_bytes};
@@ -90,6 +91,8 @@ pub struct CollabFusedLaunch<'a> {
     pub spatial_radius: u32,
     /// Whether the filter runs the pooled threshold.
     pub pooled: bool,
+    /// Whether the filter writes per-group weights into `group_weight`.
+    pub write_group_weight: bool,
 }
 
 /// Picks the `collab_fused` shader entry for `channels`, `spatial_radius`, `search` and `variant`.
@@ -101,7 +104,12 @@ pub(crate) fn fused_kernel(
 ) -> Result<&'static KernelEntry, GpuError> {
     if matches!(
         variant.centre,
-        Centre::StripShared | Centre::SlidingBox | Centre::SlidingBoxWide
+        Centre::StripShared
+            | Centre::SlidingBox
+            | Centre::SlidingBoxWide
+            | Centre::SlidingBoxWideW32
+            | Centre::SlidingBoxWideW64
+            | Centre::SlidingBoxExact
     ) {
         let name = variant.centre.name_suffix().trim_start_matches('_').to_string();
         return Err(GpuError::MissingVariant {
@@ -144,7 +152,12 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::Global => 0,
         Centre::Tiled => 1,
         Centre::Sliding => 2,
-        Centre::StripShared | Centre::SlidingBox | Centre::SlidingBoxWide => {
+        Centre::StripShared
+        | Centre::SlidingBox
+        | Centre::SlidingBoxWide
+        | Centre::SlidingBoxWideW32
+        | Centre::SlidingBoxWideW64
+        | Centre::SlidingBoxExact => {
             unreachable!("search-only centre variant")
         },
     }
@@ -202,6 +215,7 @@ pub(crate) fn fused_spec(
         u32::from(variant.batched),
         u32::from(shape.grain_matching),
         u32::from(shape.pooled),
+        u32::from(shape.write_group_weight),
     ];
 
     spec_values(kernel, &all_spec)
@@ -277,7 +291,11 @@ pub(crate) fn run_collab_fused(
     let profile_bytes = 8 * WORD_BYTES;
     let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
     let refs = ref_count(launch.width, launch.height) as u64;
-    let weight_bytes = refs * WORD_BYTES;
+    let weight_bytes = if launch.write_group_weight {
+        refs * WORD_BYTES
+    } else {
+        WORD_BYTES
+    };
 
     let ring_range = launch.ring.whole();
     let mv_range = launch.mv_field.whole();
@@ -313,9 +331,13 @@ pub(crate) fn run_collab_fused(
     };
 
     let dummy = client.dummy_buffer();
+    let fallback_noise_map;
     let noise_map_range = match launch.noise_map {
         Some(buffer) => buffer.whole(),
-        None => dummy.whole(),
+        None => {
+            fallback_noise_map = empty_noise_map(client, launch.width, launch.height, launch.channels)?;
+            fallback_noise_map.whole()
+        },
     };
 
     let grain_range = match launch.grain_autocov {
@@ -350,6 +372,7 @@ pub(crate) fn run_collab_fused(
         u32::from(variant.batched),
         u32::from(launch.grain_autocov.is_some()),
         u32::from(launch.pooled),
+        u32::from(launch.write_group_weight),
     ];
     let (spec_buf, spec_len) = spec_values_stack(kernel, &all_spec)?;
     let spec = &spec_buf[..spec_len];

@@ -276,3 +276,80 @@ fn stabilised_seek_after_cut_is_bit_identical() {
         "V must be bit-identical after cut inside warmup window"
     );
 }
+
+#[test]
+fn sequential_render_keeps_frames_in_flight_and_matches_drained_output() {
+    use av_denoise::{PlanarDenoiser, push_needs_retry};
+
+    let frame_layout = layout();
+    let frames = synthetic_clip(&frame_layout);
+    let options = nl4d_options();
+
+    // Standalone PlanarDenoiser reference.
+    let mut reference_denoiser =
+        PlanarDenoiser::create(&options, frame_layout).expect("reference denoiser creation");
+    let mut reference = Vec::with_capacity(frames.len());
+    for frame in &frames {
+        let first_attempt = reference_denoiser.push(frame);
+        if push_needs_retry(first_attempt).expect("reference push") {
+            let received = reference_denoiser.recv().expect("reference recv");
+            reference.extend(received);
+            reference_denoiser.push(frame).expect("reference retry push");
+        }
+    }
+    reference_denoiser
+        .flush(|planes| reference.push(planes))
+        .expect("reference flush");
+
+    // Sequential StreamDriver must keep frames in flight during steady state and match bit-for-bit.
+    let stream_driver = driver(&options, frame_layout);
+    let mut observed_in_flight = false;
+    for (frame_index, expected) in reference.iter().enumerate().take(20) {
+        let got = request(&stream_driver, &frames, frame_index);
+        if stream_driver.in_flight_count() > 0 {
+            observed_in_flight = true;
+        }
+
+        assert_eq!(got.y, expected.y, "Y diverged at sequential frame {frame_index}");
+        assert_eq!(got.u, expected.u, "U diverged at sequential frame {frame_index}");
+        assert_eq!(got.v, expected.v, "V diverged at sequential frame {frame_index}");
+    }
+
+    assert!(
+        observed_in_flight,
+        "sequential rendering must keep frames in flight instead of draining to 0 on every frame"
+    );
+}
+
+#[test]
+fn random_seek_and_tail_after_non_draining_stream_matches_reference() {
+    let frame_layout = layout();
+    let frames = synthetic_clip(&frame_layout);
+    let options = nl4d_options();
+
+    let linear = driver(&options, frame_layout);
+    let reference: Vec<Planes> = (0..CLIP_FRAMES)
+        .map(|frame_index| request(&linear, &frames, frame_index))
+        .collect();
+
+    let seeker = driver(&options, frame_layout);
+    for (frame_index, expected) in reference.iter().enumerate().take(10) {
+        let got = request(&seeker, &frames, frame_index);
+        assert_eq!(got.y, expected.y, "Y diverged at {frame_index}");
+        assert_eq!(got.u, expected.u, "U diverged at {frame_index}");
+        assert_eq!(got.v, expected.v, "V diverged at {frame_index}");
+    }
+
+    assert!(
+        seeker.in_flight_count() > 0,
+        "expected frames still in flight before backward seek"
+    );
+
+    // Backward reseed to frame 3, then clip-end flush at last frame.
+    for target in [3_usize, CLIP_FRAMES - 1] {
+        let got = request(&seeker, &frames, target);
+        assert_eq!(got.y, reference[target].y, "Y diverged at seek target {target}");
+        assert_eq!(got.u, reference[target].u, "U diverged at seek target {target}");
+        assert_eq!(got.v, reference[target].v, "V diverged at seek target {target}");
+    }
+}

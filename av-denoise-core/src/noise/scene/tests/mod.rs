@@ -10,7 +10,11 @@ mod fit;
 mod kernels;
 mod limits;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+mod planes;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
 mod predict;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+mod prefetch;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 mod reference;
 #[cfg(any(feature = "vulkan", feature = "metal"))]

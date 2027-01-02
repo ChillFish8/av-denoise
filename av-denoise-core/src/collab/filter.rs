@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::PATCH_SIZE;
 use super::constants::{FilterTranspose, MEMBER_WORDS};
-use super::geometry::{fused_cubes_x, ref_count, refs_along};
+use super::geometry::{cell_map_len, fused_cubes_x, ref_count, refs_along};
 use crate::gpu::shader_index::{
     COLLAB_FILTER_G4_C1,
     COLLAB_FILTER_G4_C2,
@@ -70,6 +70,8 @@ pub struct CollabFilterLaunch<'a> {
     pub channels: u32,
     /// Whether the filter runs the pooled threshold.
     pub pooled: bool,
+    /// Whether the filter writes per-group weights into `group_weight`.
+    pub write_group_weight: bool,
 }
 
 pub(crate) fn filter_kernel(
@@ -131,9 +133,22 @@ pub(crate) fn filter_spec(kernel: &KernelEntry, shape: &crate::tune::sites::Coll
         shape.height,
         shape.refs_x,
         u32::from(shape.pooled),
+        u32::from(shape.write_group_weight),
     ];
 
     kernel.spec_ids.iter().map(|&id| all_spec[id as usize]).collect()
+}
+
+/// Uploads a zeroed cell map covering `width` by `height` for `channels` when no noise map is bound.
+pub(super) fn empty_noise_map(
+    client: &GpuClient,
+    width: u32,
+    height: u32,
+    channels: u32,
+) -> Result<GpuBuffer, GpuError> {
+    let len = cell_map_len(width, height) * channels as usize;
+    let zeros = vec![0.0_f32; len];
+    client.upload_read_only(&zeros)
 }
 
 /// Queues one split collaborative filter pass over `launch` with `groups` 8-lane groups per
@@ -181,7 +196,11 @@ pub(crate) fn run_collab_filter_with(
     let kaiser_bytes = u64::from(PATCH_SIZE) * WORD_BYTES;
     let min_accum_bytes = min_ring_bytes;
     let min_wsum_bytes = min_slots * frame_pixels * WORD_BYTES;
-    let group_weight_bytes = refs * WORD_BYTES;
+    let group_weight_bytes = if launch.write_group_weight {
+        refs * WORD_BYTES
+    } else {
+        WORD_BYTES
+    };
 
     let ring_range = launch.ring.whole();
     let members_range = launch.members.whole();
@@ -206,10 +225,13 @@ pub(crate) fn run_collab_filter_with(
         weight_range,
     )?;
 
-    let dummy = client.dummy_buffer();
+    let fallback_noise_map;
     let noise_map_range = match launch.noise_map {
         Some(buffer) => buffer.whole(),
-        None => dummy.whole(),
+        None => {
+            fallback_noise_map = empty_noise_map(client, launch.width, launch.height, launch.channels)?;
+            fallback_noise_map.whole()
+        },
     };
 
     let spec = [
@@ -218,6 +240,7 @@ pub(crate) fn run_collab_filter_with(
         launch.height,
         refs_x,
         u32::from(launch.pooled),
+        u32::from(launch.write_group_weight),
     ];
     let push = FilterPush {
         centre_slot: launch.centre_slot,

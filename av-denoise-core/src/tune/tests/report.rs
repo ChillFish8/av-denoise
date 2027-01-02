@@ -44,6 +44,7 @@ fn report_device() -> DeviceIdentity {
         device_id: 0x25a0,
         driver: "test driver 1.0".to_string(),
         os: "linux".to_string(),
+        subgroup_size: 32,
         compute_capability: Some(86),
     }
 }
@@ -476,7 +477,10 @@ fn collab_nanos(variant: CollabVariant) -> u64 {
         Centre::Sliding => 0.97,
         Centre::StripShared => 0.99,
         Centre::SlidingBox => 0.99,
-        Centre::SlidingBoxWide => 0.99,
+        Centre::SlidingBoxWide
+        | Centre::SlidingBoxWideW32
+        | Centre::SlidingBoxWideW64
+        | Centre::SlidingBoxExact => 0.99,
     };
 
     let batched = match (variant.batched, variant.centre) {

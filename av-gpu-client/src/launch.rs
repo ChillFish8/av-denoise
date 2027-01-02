@@ -151,6 +151,13 @@ pub(crate) struct BoundRange<'a, B> {
     pub offset: u64,
     pub bytes: u64,
     /// Whether the window covers the whole buffer, which binds it as one.
+    #[cfg_attr(
+        not(feature = "vulkan"),
+        expect(
+            dead_code,
+            reason = "only Vulkan binds whole-buffer ranges via vk::WHOLE_SIZE"
+        )
+    )]
     pub whole: bool,
 }
 

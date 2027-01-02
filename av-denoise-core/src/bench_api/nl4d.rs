@@ -241,8 +241,8 @@ pub struct StabiliseBenchBuffers<'a> {
     pub subpixel_mv: &'a GpuBuffer,
     /// Tightly packed forward-backward confidence planes (`2 * temporal_radius` neighbours).
     pub confidence: &'a GpuBuffer,
-    /// Ring slot indices for each neighbour (`2 * temporal_radius` words).
-    pub neighbour_slots: &'a GpuBuffer,
+    /// Ring slot indices for each neighbour (`2 * temporal_radius` entries).
+    pub neighbour_slots: &'a [u32],
     /// Normalized block weights written by Pass 1 and read by Pass 2.
     pub block_weights: &'a GpuBuffer,
     /// Stabilised output plane.
@@ -263,7 +263,6 @@ pub fn stabilise_weights(
         frames: buffers.frames.whole(),
         subpixel_mv: buffers.subpixel_mv.whole(),
         confidence: buffers.confidence.whole(),
-        neighbour_slots: buffers.neighbour_slots.whole(),
         block_weights: buffers.block_weights.whole(),
     };
 
@@ -274,6 +273,7 @@ pub fn stabilise_weights(
         smoothing,
         0.0,
         plane.temporal_radius,
+        buffers.neighbour_slots,
         bindings,
     )
 }
@@ -289,11 +289,16 @@ pub fn stabilise_blend(
         frames: buffers.frames.whole(),
         subpixel_mv: buffers.subpixel_mv.whole(),
         block_weights: buffers.block_weights.whole(),
-        neighbour_slots: buffers.neighbour_slots.whole(),
         output: buffers.output.whole(),
     };
 
-    launch_stabilise_blend(client, &geom, plane.temporal_radius, bindings)
+    launch_stabilise_blend(
+        client,
+        &geom,
+        plane.temporal_radius,
+        buffers.neighbour_slots,
+        bindings,
+    )
 }
 
 /// Dispatches both MDegrain temporal stabiliser passes (`weights` + `blend`) for benchmarking.
@@ -310,7 +315,6 @@ pub fn stabilise(
         frames: buffers.frames.whole(),
         subpixel_mv: buffers.subpixel_mv.whole(),
         confidence: buffers.confidence.whole(),
-        neighbour_slots: buffers.neighbour_slots.whole(),
         block_weights: buffers.block_weights.whole(),
         output: buffers.output.whole(),
     };
@@ -322,6 +326,7 @@ pub fn stabilise(
         smoothing,
         0.0,
         plane.temporal_radius,
+        buffers.neighbour_slots,
         bindings,
     )
 }
@@ -368,8 +373,8 @@ pub struct WienerBenchBuffers<'a> {
     pub subpixel_mv: &'a GpuBuffer,
     /// Tightly packed forward-backward confidence planes (`2 * temporal_radius` neighbours).
     pub confidence: &'a GpuBuffer,
-    /// Ring slot indices for each neighbour (`2 * temporal_radius` words).
-    pub neighbour_slots: &'a GpuBuffer,
+    /// Ring slot indices for each neighbour (`2 * temporal_radius` entries).
+    pub neighbour_slots: &'a [u32],
     /// Per-block Wiener deltas written by Pass 1 and read by Pass 2.
     pub filtered_blocks: &'a GpuBuffer,
     /// Wiener-filtered output plane.
@@ -389,11 +394,17 @@ pub fn wiener_filter(
         frames: buffers.frames.whole(),
         subpixel_mv: buffers.subpixel_mv.whole(),
         confidence: buffers.confidence.whole(),
-        neighbour_slots: buffers.neighbour_slots.whole(),
         filtered_blocks: buffers.filtered_blocks.whole(),
     };
 
-    launch_wiener_filter(client, &geom, preset, plane.temporal_radius, bindings)
+    launch_wiener_filter(
+        client,
+        &geom,
+        preset,
+        plane.temporal_radius,
+        buffers.neighbour_slots,
+        bindings,
+    )
 }
 
 /// Dispatches Pass 2 (`nl4d_wiener_overlap`) for benchmarking.
@@ -403,14 +414,18 @@ pub fn wiener_overlap(
     buffers: &WienerBenchBuffers<'_>,
 ) -> Result<(), GpuError> {
     let geom = plane.geometry();
+    let has_active = buffers
+        .neighbour_slots
+        .iter()
+        .take(geom.neighbours as usize)
+        .any(|&slot| slot != u32::MAX);
     let bindings = WienerOverlapBindings {
         frames: buffers.frames.whole(),
         filtered_blocks: buffers.filtered_blocks.whole(),
-        neighbour_slots: buffers.neighbour_slots.whole(),
         output: buffers.output.whole(),
     };
 
-    launch_wiener_overlap(client, &geom, plane.temporal_radius, bindings)
+    launch_wiener_overlap(client, &geom, plane.temporal_radius, has_active, bindings)
 }
 
 /// Dispatches both frequency-domain Wiener passes (`filter` + `overlap`) for benchmarking.
@@ -426,10 +441,16 @@ pub fn wiener(
         frames: buffers.frames.whole(),
         subpixel_mv: buffers.subpixel_mv.whole(),
         confidence: buffers.confidence.whole(),
-        neighbour_slots: buffers.neighbour_slots.whole(),
         filtered_blocks: buffers.filtered_blocks.whole(),
         output: buffers.output.whole(),
     };
 
-    launch_wiener(client, &geom, preset, plane.temporal_radius, bindings)
+    launch_wiener(
+        client,
+        &geom,
+        preset,
+        plane.temporal_radius,
+        buffers.neighbour_slots,
+        bindings,
+    )
 }

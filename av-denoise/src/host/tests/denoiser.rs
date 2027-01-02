@@ -19,7 +19,15 @@ use av_denoise_core::{
     WindowSpan,
 };
 
-use crate::host::{Algorithm, ChannelIntent, DenoiserError, DenoiserOptions, HostDenoiser, OUTPUT_SETS};
+use crate::host::{
+    Algorithm,
+    ChannelIntent,
+    DenoiserError,
+    DenoiserOptions,
+    HostDenoiser,
+    MAX_PENDING,
+    OUTPUT_SETS,
+};
 
 fn luma_options(mode: DenoisingMode) -> DenoiserOptions {
     DenoiserOptions::builder()
@@ -44,12 +52,12 @@ fn create(width: u32, height: u32, options: DenoiserOptions) -> Result<HostDenoi
     HostDenoiser::create(&[accelerator], &device, width, height, options)
 }
 
-fn luma_denoiser(mode: DenoisingMode) -> HostDenoiser {
+pub(super) fn luma_denoiser(mode: DenoisingMode) -> HostDenoiser {
     let options = luma_options(mode);
     create(16, 16, options).expect("denoiser construction failed")
 }
 
-fn frame(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn frame(width: u32, height: u32) -> Vec<u8> {
     vec![128u8; (width * height) as usize]
 }
 
@@ -350,6 +358,10 @@ impl Engine for ScriptedEngine {
         (self.emit_outcome)()
     }
 
+    fn emit_discard(&mut self) -> Result<(), av_denoise_core::Error> {
+        (self.emit_outcome)()
+    }
+
     fn finish(&mut self) -> Result<usize, av_denoise_core::Error> {
         (self.finish_outcome)()
     }
@@ -559,13 +571,13 @@ fn window_span_is_doubled_and_looks_ahead_on_both_sides_for_nl4d() {
 
     let span = denoiser.window_span();
 
-    // Twice the radius, plus the 8 frames, the radius, and the prefetch frame the noise look-ahead holds.
+    // Twice the radius, plus the 8 frames, the radius, and the two prefetch frames the noise look-ahead holds.
     assert_eq!(
-        span.behind, 18,
+        span.behind, 19,
         "behind should equal 2 * the temporal radius plus the look-ahead"
     );
     assert_eq!(
-        span.ahead, 18,
+        span.ahead, 19,
         "ahead should equal 2 * the temporal radius plus the look-ahead"
     );
     assert_eq!(span.edges, EdgePadding::Shifted);
@@ -584,13 +596,13 @@ fn window_span_adds_the_lookahead_for_nlmeans_hq() {
 
     let span = denoiser.window_span();
 
-    // The radius, plus the 8 frames, the radius, and the prefetch frame the noise look-ahead holds.
+    // The radius, plus the 8 frames, the radius, and the two prefetch frames the noise look-ahead holds.
     assert_eq!(
-        span.behind, 15,
+        span.behind, 16,
         "behind should equal the temporal radius plus the look-ahead"
     );
     assert_eq!(
-        span.ahead, 15,
+        span.ahead, 16,
         "ahead should equal the temporal radius plus the look-ahead"
     );
     assert_eq!(span.edges, EdgePadding::Repeat);
@@ -641,8 +653,9 @@ fn push_after_pending_returns_queue_full() {
     let mut denoiser = luma_denoiser(DenoisingMode::Spacial);
     let plane = frame(16, 16);
 
-    denoiser.push(&[&plane]).unwrap();
-    denoiser.push(&[&plane]).unwrap();
+    for _ in 0..MAX_PENDING {
+        denoiser.push(&[&plane]).unwrap();
+    }
     let error = denoiser.push(&[&plane]).expect_err("expected QueueFull");
     assert!(matches!(error, DenoiserError::QueueFull));
 
@@ -660,8 +673,9 @@ fn queue_full_does_not_poison() {
     let mut denoiser = luma_denoiser(DenoisingMode::Spacial);
     let plane = frame(16, 16);
 
-    denoiser.push(&[&plane]).unwrap();
-    denoiser.push(&[&plane]).unwrap();
+    for _ in 0..MAX_PENDING {
+        denoiser.push(&[&plane]).unwrap();
+    }
     let error = denoiser.push(&[&plane]).expect_err("expected QueueFull");
     assert!(matches!(error, DenoiserError::QueueFull));
     assert!(!denoiser.poisoned, "QueueFull must not poison the denoiser");
@@ -877,5 +891,63 @@ fn flush_sink_time_is_left_out_of_submit_time() {
         timing.submit < total_sleep,
         "submit {:?} includes the sink's {total_sleep:?}",
         timing.submit
+    );
+}
+
+#[test]
+fn push_priming_and_lookahead_flushes_deferred_scene_readbacks() {
+    use av_denoise_core::Nl4dOptions;
+
+    use crate::Algorithm;
+
+    let run_once = || {
+        let options = DenoiserOptions::builder()
+            .intent(ChannelIntent::LumaChroma)
+            .chroma(ChromaLayout::Yuv420)
+            .mode(DenoisingMode::Temporal { radius: 2 })
+            .algorithm(Algorithm::Nl4d(Nl4dOptions::default()))
+            .deterministic(true)
+            .build();
+        let mut denoiser = create(64, 64, options).expect("nl4d denoiser creation failed");
+
+        let priming_y = ramp(64, 64, 10);
+        let priming_u = ramp(32, 32, 20);
+        let priming_v = ramp(32, 32, 30);
+        for _ in 0..2 {
+            denoiser
+                .push_priming(&[&priming_y, &priming_u, &priming_v])
+                .expect("push_priming failed");
+        }
+
+        let mut outputs: Vec<Vec<Vec<u8>>> = Vec::new();
+        for index in 0..6_u8 {
+            let y_plane = ramp(64, 64, 40 + index * 11);
+            let u_plane = ramp(32, 32, 50 + index * 7);
+            let v_plane = ramp(32, 32, 60 + index * 5);
+            loop {
+                match denoiser.push(&[&y_plane, &u_plane, &v_plane]) {
+                    Ok(()) => break,
+                    Err(DenoiserError::QueueFull) => {
+                        let received = denoiser.recv().expect("recv failed");
+                        outputs.extend(received);
+                    },
+                    Err(error) => panic!("unexpected push error: {error:?}"),
+                }
+            }
+        }
+
+        denoiser
+            .flush(|planes| outputs.push(planes))
+            .expect("flush failed");
+
+        outputs
+    };
+
+    let first = run_once();
+    let second = run_once();
+    assert_eq!(first.len(), 6, "expected 6 emitted frames");
+    assert_eq!(
+        first, second,
+        "deterministic primed nl4d outputs must be bit-identical"
     );
 }

@@ -351,3 +351,64 @@ fn unbiased_autocov_rejects_empty_zero_or_non_finite_records() {
     nan_lag[LAG_COUNT] = 100.0;
     assert!(unbiased_autocov(&nan_lag).is_none());
 }
+
+#[test]
+fn ar_denominators_lut_matches_reference_sin_cos_within_1e13() {
+    use crate::grain::consts::AR_OFFSETS;
+    use crate::grain::fit::{SPECTRUM_STEPS, ar_denominators};
+
+    let cases: [[f64; AR_COEFFS]; 5] = [
+        [0.0; AR_COEFFS],
+        {
+            let mut w = [0.0; AR_COEFFS];
+            w[23] = 0.45;
+            w[20] = 0.35;
+            w
+        },
+        {
+            let mut w = [0.0; AR_COEFFS];
+            w[23] = 0.59;
+            w[20] = 0.59;
+            w[19] = -0.35;
+            w
+        },
+        {
+            let mut w = [0.0; AR_COEFFS];
+            w[23] = -0.40;
+            w[22] = 0.20;
+            w[20] = -0.30;
+            w[15] = 0.15;
+            w
+        },
+        std::array::from_fn(|idx| ((idx as f64 - 11.5) * 0.035).sin() * 0.18),
+    ];
+
+    let step = std::f64::consts::TAU / SPECTRUM_STEPS as f64;
+    for (case_idx, coeffs) in cases.iter().enumerate() {
+        let got = ar_denominators(coeffs);
+        assert_eq!(got.len(), SPECTRUM_STEPS * SPECTRUM_STEPS);
+        let mut max_diff = 0.0f64;
+        for row in 0..SPECTRUM_STEPS {
+            let fy = row as f64 * step;
+            for col in 0..SPECTRUM_STEPS {
+                let fx = col as f64 * step;
+                let mut real = 1.0;
+                let mut imag = 0.0;
+                for (&(dy, dx), &coeff) in AR_OFFSETS.iter().zip(coeffs) {
+                    let phase = fy * dy as f64 + fx * dx as f64;
+                    real -= coeff * phase.cos();
+                    imag -= coeff * phase.sin();
+                }
+                let expected = real * real + imag * imag;
+                let diff = (got[row * SPECTRUM_STEPS + col] - expected).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                }
+            }
+        }
+        assert!(
+            max_diff <= 1e-13,
+            "case {case_idx}: LUT ar_denominators drifted by {max_diff:e} (> 1e-13)"
+        );
+    }
+}

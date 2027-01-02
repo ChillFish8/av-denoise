@@ -33,16 +33,17 @@ use crate::backend::accelerate::Accelerator;
 use crate::backend::{Device, DevicePlacement, build_engine};
 
 /// How many readbacks a [HostDenoiser] keeps in flight at once.
-pub const MAX_PENDING: usize = 2;
+pub const MAX_PENDING: usize = 3;
 
 /// How many output frames a [HostDenoiser] rotates through, each holding every plane.
-const OUTPUT_SETS: usize = 2;
+const OUTPUT_SETS: usize = 3;
 
 /// How many input frames a [HostDenoiser] rotates through, each holding every plane.
-const INPUT_SETS: usize = 4;
+const INPUT_SETS: usize = 5;
 
 /// Each frame in flight reads its own output set, so a set is never rewritten before its readback lands.
 const _: () = assert!(OUTPUT_SETS >= MAX_PENDING);
+const _: () = assert!(INPUT_SETS > MAX_PENDING);
 
 /// Errors reported by a [HostDenoiser].
 #[derive(Debug, thiserror::Error)]
@@ -285,18 +286,27 @@ impl HostDenoiser {
         self.poison_on_error(result)
     }
 
-    fn push_inner(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
+    fn ensure_input_slot(&mut self) -> Result<usize, DenoiserError> {
         let input_slot = self.next_input;
         self.next_input = (input_slot + 1) % INPUT_SETS;
 
         while self.inputs.len() <= input_slot {
             let mut set = Vec::with_capacity(self.device_plane_bytes.len());
             for &bytes in &self.device_plane_bytes {
-                let buffer = self.io.allocate(bytes).map_err(av_denoise_core::Error::from)?;
+                let buffer = self
+                    .io
+                    .allocate_input(bytes)
+                    .map_err(av_denoise_core::Error::from)?;
                 set.push(buffer);
             }
             self.inputs.push(set);
         }
+
+        Ok(input_slot)
+    }
+
+    fn push_inner(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
+        let input_slot = self.ensure_input_slot()?;
 
         let mut source = ReusableWireFrame {
             io: self.io.as_ref(),
@@ -315,13 +325,54 @@ impl HostDenoiser {
             return Err(DenoiserError::Other(error));
         }
 
-        for _ in 0..ready {
-            let slot = self.next_output;
-            self.next_output = (slot + 1) % OUTPUT_SETS;
+        if ready == 0 {
+            self.client.flush().map_err(av_denoise_core::Error::from)?;
+        } else {
+            for _ in 0..ready {
+                let slot = self.next_output;
+                self.next_output = (slot + 1) % OUTPUT_SETS;
 
-            let pending = self.emit_into_slot(slot)?;
-            self.pending.push_back(pending);
+                let pending = self.emit_into_slot(slot)?;
+                self.pending.push_back(pending);
+            }
         }
+
+        Ok(())
+    }
+
+    /// Uploads one frame and advances ready frames without writing or downloading denoised output.
+    ///
+    /// Rejects calls while unread normal-mode outputs are still in flight (`QueueFull`).
+    pub fn push_discard(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        if !self.pending.is_empty() {
+            return Err(DenoiserError::QueueFull);
+        }
+
+        self.check_planes(planes)?;
+
+        let result = self.clocked(|denoiser| denoiser.push_discard_inner(planes));
+        self.poison_on_error(result)
+    }
+
+    fn push_discard_inner(&mut self, planes: &[&[u8]]) -> Result<(), DenoiserError> {
+        let input_slot = self.ensure_input_slot()?;
+
+        let mut source = ReusableWireFrame {
+            io: self.io.as_ref(),
+            planes,
+            device_plane_bytes: &self.device_plane_bytes,
+            targets: &self.inputs[input_slot],
+        };
+        let ready = self.engine.push_from(&mut source)?;
+        for _ in 0..ready {
+            self.engine.emit_discard()?;
+        }
+
+        self.client.flush().map_err(av_denoise_core::Error::from)?;
 
         Ok(())
     }
@@ -344,6 +395,7 @@ impl HostDenoiser {
         let buffers = self.upload_frame(planes)?;
         let device_planes = device_planes(&buffers, &self.plane_dims);
         self.engine.push_context(&device_planes)?;
+        self.client.flush().map_err(av_denoise_core::Error::from)?;
 
         Ok(())
     }
@@ -360,6 +412,38 @@ impl HostDenoiser {
         self.poison_on_error(result)
     }
 
+    /// Blocks until the oldest frame in flight lands and passes its mapped plane slices to `reader`.
+    ///
+    /// Returns `Ok(None)` when nothing is in flight.
+    pub fn recv_with<R>(&mut self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<Option<R>, DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        let result = self.clocked(|denoiser| denoiser.recv_with_inner(reader));
+        self.poison_on_error(result)
+    }
+
+    /// Blocks until the oldest frame in flight lands and copies its planes into `dst`, reusing
+    /// existing vector capacities.
+    ///
+    /// Returns `Ok(false)` when nothing is in flight.
+    pub fn recv_into(&mut self, dst: &mut [Vec<u8>]) -> Result<bool, DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        let plane_count = self.plane_lengths.len();
+        if dst.len() != plane_count {
+            let message = format!("expected {plane_count} planes, got {}", dst.len());
+            let error = av_denoise_core::Error::PlaneMismatch(message);
+            return Err(DenoiserError::Engine(error));
+        }
+
+        let result = self.clocked(|denoiser| denoiser.recv_into_inner(dst));
+        self.poison_on_error(result)
+    }
+
     fn recv_inner(&mut self) -> Result<Option<Vec<Vec<u8>>>, DenoiserError> {
         let Some(pending) = self.pending.pop_front() else {
             return Ok(None);
@@ -369,23 +453,83 @@ impl HostDenoiser {
         Ok(Some(planes))
     }
 
-    /// Drains the frames in flight and the temporal tail, handing each frame to `sink`.
+    fn recv_with_inner<R>(&mut self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<Option<R>, DenoiserError> {
+        let Some(pending) = self.pending.pop_front() else {
+            return Ok(None);
+        };
+
+        let value = self.wait_for_output_with(pending, reader)?;
+        Ok(Some(value))
+    }
+
+    fn recv_into_inner(&mut self, dst: &mut [Vec<u8>]) -> Result<bool, DenoiserError> {
+        let Some(pending) = self.pending.pop_front() else {
+            return Ok(false);
+        };
+
+        self.output_clocked(|| pending.wait_into(dst))?;
+        self.frames_emitted += 1;
+
+        Ok(true)
+    }
+
+    /// Ends the stream and advances all tail frames without writing or downloading output planes.
     ///
-    /// The denoiser is ready for a fresh stream afterwards.
-    pub fn flush(&mut self, sink: impl FnMut(Vec<Vec<u8>>)) -> Result<(), DenoiserError> {
+    /// Drains any pre-existing normal-mode outputs first. The denoiser is ready for a fresh stream
+    /// afterwards without stalling on GPU completion.
+    pub fn flush_discard(&mut self) -> Result<(), DenoiserError> {
         if self.poisoned {
             return Err(DenoiserError::Poisoned);
         }
 
-        let result = self.clocked(|denoiser| denoiser.flush_inner(sink));
+        let result = self.clocked(Self::flush_discard_inner);
         self.poison_on_error(result)
     }
 
-    fn flush_inner(&mut self, mut sink: impl FnMut(Vec<Vec<u8>>)) -> Result<(), DenoiserError> {
-        while let Some(planes) = self.recv_inner()? {
-            self.hand_to_sink(&mut sink, planes);
+    fn flush_discard_inner(&mut self) -> Result<(), DenoiserError> {
+        while self.recv_inner()?.is_some() {}
+
+        let tail = self.engine.finish()?;
+        for _ in 0..tail {
+            self.engine.emit_discard()?;
         }
 
+        self.next_output = 0;
+        self.client.flush().map_err(av_denoise_core::Error::from)?;
+
+        Ok(())
+    }
+
+    /// Drains the frames in flight and the temporal tail, handing each frame to `sink`.
+    ///
+    /// The denoiser is ready for a fresh stream afterwards.
+    pub fn flush(&mut self, sink: impl FnMut(Vec<Vec<u8>>)) -> Result<(), DenoiserError> {
+        let plane_count = self.device_plane_bytes.len();
+        self.flush_into(|| vec![Vec::new(); plane_count], sink)
+    }
+
+    /// Drains the frames in flight and the temporal tail into caller-supplied buffers from
+    /// `next_buf`, handing each filled frame to `sink`.
+    ///
+    /// The denoiser is ready for a fresh stream afterwards.
+    pub fn flush_into(
+        &mut self,
+        next_buf: impl FnMut() -> Vec<Vec<u8>>,
+        sink: impl FnMut(Vec<Vec<u8>>),
+    ) -> Result<(), DenoiserError> {
+        if self.poisoned {
+            return Err(DenoiserError::Poisoned);
+        }
+
+        let result = self.clocked(|denoiser| denoiser.flush_inner_into(next_buf, sink));
+        self.poison_on_error(result)
+    }
+
+    fn flush_inner_into(
+        &mut self,
+        mut next_buf: impl FnMut() -> Vec<Vec<u8>>,
+        mut sink: impl FnMut(Vec<Vec<u8>>),
+    ) -> Result<(), DenoiserError> {
         let tail = self.engine.finish()?;
         let mut emitted = 0;
 
@@ -399,13 +543,19 @@ impl HostDenoiser {
                 emitted += 1;
             }
 
-            if let Some(planes) = self.recv_inner()? {
-                self.hand_to_sink(&mut sink, planes);
+            if !self.pending.is_empty() {
+                let mut dst = next_buf();
+                if self.recv_into_inner(&mut dst)? {
+                    self.hand_to_sink(&mut sink, dst);
+                }
             }
         }
 
-        while let Some(planes) = self.recv_inner()? {
-            self.hand_to_sink(&mut sink, planes);
+        while !self.pending.is_empty() {
+            let mut dst = next_buf();
+            if self.recv_into_inner(&mut dst)? {
+                self.hand_to_sink(&mut sink, dst);
+            }
         }
 
         self.next_output = 0;
@@ -492,6 +642,18 @@ impl HostDenoiser {
         self.frames_emitted += 1;
 
         Ok(planes)
+    }
+
+    /// Blocks until `pending` lands, passing its mapped plane slices to `reader`.
+    fn wait_for_output_with<R>(
+        &mut self,
+        pending: Pending,
+        reader: impl FnOnce(&[&[u8]]) -> R,
+    ) -> Result<R, DenoiserError> {
+        let value = self.output_clocked(|| pending.wait_with(reader))?;
+        self.frames_emitted += 1;
+
+        Ok(value)
     }
 
     /// Hands one frame to `sink`, adding the time it takes to the sink clock.

@@ -132,7 +132,7 @@ fn measured_scenes(clip: Vec<u8>, intent: ChannelIntent) -> Vec<SceneGrain> {
     let (grain_tx, grain_rx) = crossbeam_channel::unbounded::<SceneGrain>();
     let settings = WorkerSettings::for_run(1, false, false);
     let layout = opened.info.layout;
-    let (job_tx, handles, output_rx) = spawn_workers(&options, layout, 1, settings, Some(&grain_tx));
+    let (job_tx, handles, output_rx) = spawn_workers(&options, layout, 1, settings, Some(&grain_tx), None);
     drop(grain_tx);
 
     let frames = frames_rx.iter();

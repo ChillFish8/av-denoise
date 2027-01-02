@@ -16,7 +16,7 @@ use crate::collab::constants::{
 };
 use crate::collab::filter::CollabFilterLaunch;
 use crate::collab::geometry::{cell_map_len, ref_count, ref_pos, refs_along};
-use crate::collab::{CollabClientExt, PATCH_SIZE, grid_frames};
+use crate::collab::{CollabClientExt, MAX_K, PATCH_SIZE, STEP, grid_frames};
 use crate::gpu::{GpuClient, WORD_BYTES};
 use crate::nl4d::nl4d_pool_ratio;
 use crate::noise::{DERIVED_WORDS, DerivedValues, SPECTRUM_FACTORS};
@@ -120,6 +120,7 @@ fn run_pure_filter(gpu: &GpuClient, case: &PureFilterCase) -> PureFilterOutput {
         height: case.height,
         channels: case.channels,
         pooled: case.pooled,
+        write_group_weight: true,
     };
 
     gpu.run_collab_filter_with(&launch, case.groups, case.transpose)
@@ -189,11 +190,13 @@ fn synthetic_local_members(width: u32, height: u32) -> Vec<u32> {
 /// Builds a derived noise buffer for standalone filter tests.
 fn derived_noise(sigma: [f32; 2], spectrum: [f32; FACTORS], flat_cut: f32) -> [f32; DERIVED_WORDS as usize] {
     let profile = dct_noise_profile(0.0);
+    let log2_spectrum = spectrum.map(|factor| factor.max(1.0e-6).log2());
     let values = DerivedValues {
         sigma,
         weight_scale: weight_scale(sigma[0], &profile),
         spectrum,
         flat_cut,
+        log2_spectrum,
         ..DerivedValues::default()
     };
     values.to_words()
@@ -769,4 +772,149 @@ fn shuffle_and_stride9_lds_filter_variants_match_bit_for_bit() {
             }
         }
     }
+}
+
+#[test]
+fn filter_with_partial_k_use_matches_full_group_for_shuffle_and_lds_transpose() {
+    let gpu = test_gpu_client();
+    // 52x32 gives refs_x = 12 (not a multiple of 8 or 16), exercising `!info.live` groups.
+    let width = 52_u32;
+    let height = 32_u32;
+    let refs_x = refs_along(width);
+    let refs_y = refs_along(height);
+    let k_cycle = [1_u32, 2, 4, 8];
+
+    let mut members = Vec::with_capacity((refs_x * refs_y * MEMBER_WORDS) as usize);
+    for ry in 0..refs_y {
+        for rx in 0..refs_x {
+            let ref_idx = (ry * refs_x + rx) as usize;
+            let k_use = k_cycle[ref_idx % k_cycle.len()];
+            let base_x = rx * STEP;
+            let base_y = ry * STEP;
+
+            for m in 0..MAX_K {
+                let mx = (base_x + m).min(width - PATCH_SIZE);
+                let my = (base_y + (m / 2)).min(height - PATCH_SIZE);
+                members.push(pack_pos_t_host(mx, my, 0));
+            }
+            members.push(k_use);
+        }
+    }
+
+    let luma: Vec<f32> = (0..(width * height) as usize)
+        .map(|i| ((i * 37 + 11) % 251) as f32 / 255.0)
+        .collect();
+    let chroma: Vec<f32> = (0..(width * height * 2) as usize)
+        .map(|i| ((i * 53 + 7) % 251) as f32 / 255.0)
+        .collect();
+
+    for (channels, ring) in [(1_u32, luma), (2_u32, chroma)] {
+        let make_case = |groups: u32, transpose: FilterTranspose| PureFilterCase {
+            ring: ring.clone(),
+            members: members.clone(),
+            neighbour_slots: vec![0; 4],
+            noise: derived_noise(CHANNEL_SIGMAS, UNIT_SPECTRUM, 0.0),
+            noise_map: None,
+            kaiser_beta: 2.0,
+            centre_slot: 0,
+            lambda_ht: 2.7,
+            pool_ratio: 0.0,
+            grid_frames: grid_frames(2),
+            width,
+            height,
+            channels,
+            pooled: false,
+            groups,
+            transpose,
+        };
+
+        let reference = run_pure_filter(&gpu, &make_case(8, FilterTranspose::Lds));
+        for groups in [8_u32, 16] {
+            for transpose in [FilterTranspose::Shuffle, FilterTranspose::Lds] {
+                let got = run_pure_filter(&gpu, &make_case(groups, transpose));
+                assert_eq!(
+                    got.accum, reference.accum,
+                    "c={channels} groups={groups} transpose={transpose:?}: accum"
+                );
+                assert_eq!(
+                    got.wsum, reference.wsum,
+                    "c={channels} groups={groups} transpose={transpose:?}: wsum"
+                );
+                assert_eq!(
+                    got.group_weight, reference.group_weight,
+                    "c={channels} groups={groups} transpose={transpose:?}: group_weight"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn filter_with_write_group_weight_false_leaves_placeholder_untouched() {
+    let gpu = test_gpu_client();
+    let width = 32_u32;
+    let height = 32_u32;
+    let ring_data: Vec<f32> = (0..(width * height) as usize)
+        .map(|i| ((i * 29 + 5) % 251) as f32 / 255.0)
+        .collect();
+    let case = base_luma_case(ring_data, width, height, 0.03);
+    let expected = run_pure_filter(&gpu, &case);
+
+    let ring = gpu.upload_read_only(&case.ring).expect("ring");
+    let members = gpu.upload_read_only(&case.members).expect("members");
+    let neighbour_slots = gpu
+        .upload_read_only(&case.neighbour_slots)
+        .expect("neighbour_slots");
+    let noise = gpu.upload_read_only(&case.noise).expect("noise");
+    let dct_profile = gpu
+        .upload_read_only(&dct_noise_profile(0.0))
+        .expect("dct_profile");
+    let kaiser = gpu
+        .upload_read_only(&kaiser_window(case.kaiser_beta))
+        .expect("kaiser");
+
+    let pixels = (width * height) as usize;
+    let accum = gpu.upload(&vec![0_i32; pixels]).expect("accum");
+    let wsum = gpu.upload(&vec![0_i32; pixels]).expect("wsum");
+    let sentinel = [0xDEAD_BEEF_u32];
+    let placeholder_weight = gpu.upload(&sentinel).expect("placeholder group_weight");
+
+    let launch = CollabFilterLaunch {
+        ring: &ring,
+        members: &members,
+        neighbour_slots: &neighbour_slots,
+        noise: &noise,
+        noise_map: None,
+        dct_profile: &dct_profile,
+        kaiser: &kaiser,
+        accum: &accum,
+        wsum: &wsum,
+        group_weight: &placeholder_weight,
+        centre_slot: case.centre_slot,
+        lambda_ht: case.lambda_ht,
+        accum_scale: ACCUM_SCALE,
+        pool_ratio: case.pool_ratio,
+        grid_frames: case.grid_frames,
+        width,
+        height,
+        channels: 1,
+        pooled: false,
+        write_group_weight: false,
+    };
+    gpu.run_collab_filter(&launch, 8)
+        .expect("run_collab_filter with write_group_weight=false");
+
+    let got_accum: Vec<i32> = gpu.read(&accum).expect("read accum");
+    let got_wsum: Vec<i32> = gpu.read(&wsum).expect("read wsum");
+    let got_sentinel: Vec<u32> = gpu.read(&placeholder_weight).expect("read sentinel");
+
+    assert_eq!(
+        got_accum, expected.accum,
+        "accum must match write_group_weight=true"
+    );
+    assert_eq!(got_wsum, expected.wsum, "wsum must match write_group_weight=true");
+    assert_eq!(
+        got_sentinel, sentinel,
+        "4-byte placeholder group_weight must remain untouched"
+    );
 }

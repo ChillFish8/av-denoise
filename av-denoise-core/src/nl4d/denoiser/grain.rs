@@ -54,7 +54,9 @@ pub(super) fn grain_buffer_sizes(
     let removed_partials = cell_count(width, height).checked_mul(REMOVED_PARTIAL_LEN as u64);
     buffers.push(("grain removed partials", removed_partials));
 
-    if let Some(planes) = grain_planes(params, params.channels) {
+    if params.grain_persistence
+        && let Some(planes) = grain_planes(params, params.channels)
+    {
         let (history, partials) = planes.buffer_lens(width, height);
         buffers.push(("grain persistence history", Some(history)));
         buffers.push(("grain persistence partials", Some(partials)));

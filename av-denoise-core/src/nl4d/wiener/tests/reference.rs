@@ -551,15 +551,8 @@ pub(super) fn run_gpu_wiener(
     } else {
         confidence.to_vec()
     };
-    let slots_upload = if neighbour_slots.is_empty() {
-        vec![u32::MAX; 1]
-    } else {
-        neighbour_slots.to_vec()
-    };
-
     let mv_gpu = client.upload(&mv_upload).expect("upload subpixel_mv");
     let conf_gpu = client.upload(&conf_upload).expect("upload confidence");
-    let slots_gpu = client.upload(&slots_upload).expect("upload neighbour_slots");
 
     let filtered_elems = if geom.neighbours == 0 {
         1
@@ -578,11 +571,11 @@ pub(super) fn run_gpu_wiener(
         geom,
         preset,
         centre_slot,
+        neighbour_slots,
         WienerBindings {
             frames: frames_gpu.whole(),
             subpixel_mv: mv_gpu.whole(),
             confidence: conf_gpu.whole(),
-            neighbour_slots: slots_gpu.whole(),
             filtered_blocks: filtered_gpu.whole(),
             output: output_gpu.whole(),
         },

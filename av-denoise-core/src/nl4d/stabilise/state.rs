@@ -41,7 +41,6 @@ pub(crate) struct StabiliserCore {
     conf_set_bytes: u64,
     frames: GpuBuffer,
     block_weights: GpuBuffer,
-    neighbour_slots: GpuBuffer,
     outputs: [GpuBuffer; 2],
     next_output_slot: usize,
     ready_frames: VecDeque<u32>,
@@ -49,8 +48,7 @@ pub(crate) struct StabiliserCore {
 }
 
 impl StabiliserCore {
-    /// Allocates the `2R + 1` denoised ring, block-weights scratch buffer, neighbour slot buffer,
-    /// and ping-pong outputs.
+    /// Allocates the `2R + 1` denoised ring, block-weights scratch buffer, and ping-pong outputs.
     #[expect(
         clippy::too_many_arguments,
         reason = "takes GPU client, stabilisation strength/smoothing, plane geometry, and motion grid"
@@ -85,11 +83,9 @@ impl StabiliserCore {
 
         let frame_bytes = u64::from(width) * u64::from(height) * u64::from(channels) * WORD_BYTES;
         let conf_set_bytes = u64::from(neighbours) * u64::from(conf_stride) * WORD_BYTES;
-        let slots_bytes = (u64::from(neighbours) * WORD_BYTES).max(WORD_BYTES);
 
         let frames = client.alloc((u64::from(ring_frames) * frame_bytes).max(WORD_BYTES))?;
         let block_weights = client.alloc(conf_set_bytes.max(WORD_BYTES))?;
-        let neighbour_slots = client.alloc(slots_bytes)?;
         let output_0 = client.alloc(frame_bytes.max(WORD_BYTES))?;
         let output_1 = client.alloc(frame_bytes.max(WORD_BYTES))?;
 
@@ -102,7 +98,6 @@ impl StabiliserCore {
             conf_set_bytes,
             frames,
             block_weights,
-            neighbour_slots,
             outputs: [output_0, output_1],
             next_output_slot: 0,
             ready_frames: VecDeque::with_capacity(ring_frames as usize),
@@ -110,38 +105,32 @@ impl StabiliserCore {
         })
     }
 
-    /// Copies one denoised frame into the `2R + 1` ring and queues it for stabilised emission.
-    pub(crate) fn push_denoised(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        frame: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        self.store_denoised(client, stream_frame, frame)?;
-        self.ready_frames.push_back(stream_frame);
-        Ok(())
+    /// The `2R + 1` denoised-frame ring buffer, for zero-copy writes via `output_offset_elems`.
+    pub(crate) fn frames_buffer(&self) -> &GpuBuffer {
+        &self.frames
     }
 
-    /// Copies one priming denoised frame into the `2R + 1` ring without queueing it for emission.
-    pub(crate) fn push_priming_denoised(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        frame: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        self.store_denoised(client, stream_frame, frame)
+    /// Starting `f32` element offset inside [Self::frames_buffer] for `stream_frame`.
+    pub(crate) fn slot_offset_elems(&self, stream_frame: u32) -> u32 {
+        let slot = stream_frame % self.geom.ring_frames;
+        slot * self.geom.width * self.geom.height * self.geom.channels
     }
 
-    fn store_denoised(
-        &mut self,
-        client: &GpuClient,
-        stream_frame: u32,
-        frame: &GpuBuffer,
-    ) -> Result<(), GpuError> {
-        let slot = u64::from(stream_frame % self.geom.ring_frames);
-        let src = frame.range(0, self.frame_bytes);
-        let dst = self.frames.range(slot * self.frame_bytes, self.frame_bytes);
-        client.copy_range(src, dst)?;
+    /// Records that `stream_frame` has been written directly into its ring slot and optionally
+    /// queues it for stabilised emission.
+    pub(crate) fn mark_resident(&mut self, stream_frame: u32, enqueue: bool) {
+        #[cfg(debug_assertions)]
+        for &queued in &self.ready_frames {
+            let win_lo = queued.saturating_sub(self.temporal_radius);
+            let win_hi = queued.saturating_add(self.temporal_radius);
+            if stream_frame > win_hi {
+                let overwritten = stream_frame.saturating_sub(self.geom.ring_frames);
+                debug_assert!(
+                    overwritten < win_lo,
+                    "stabiliser ring slot collision: frame {stream_frame} overwrites {overwritten} inside queued frame {queued}'s window [{win_lo}..={win_hi}]"
+                );
+            }
+        }
 
         let ring_span = self.geom.ring_frames - 1;
         self.resident_range = Some(match self.resident_range {
@@ -152,6 +141,45 @@ impl StabiliserCore {
                 (new_min, new_max)
             },
         });
+
+        if enqueue {
+            self.ready_frames.push_back(stream_frame);
+        }
+    }
+
+    /// Copies one denoised frame into the `2R + 1` ring and queues it for stabilised emission.
+    pub(crate) fn push_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        self.store_denoised(client, stream_frame, frame, true)
+    }
+
+    /// Copies one priming denoised frame into the `2R + 1` ring without queueing it for emission.
+    #[cfg(test)]
+    pub(crate) fn push_priming_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+    ) -> Result<(), GpuError> {
+        self.store_denoised(client, stream_frame, frame, false)
+    }
+
+    fn store_denoised(
+        &mut self,
+        client: &GpuClient,
+        stream_frame: u32,
+        frame: &GpuBuffer,
+        enqueue: bool,
+    ) -> Result<(), GpuError> {
+        let slot = u64::from(stream_frame % self.geom.ring_frames);
+        let src = frame.range(0, self.frame_bytes);
+        let dst = self.frames.range(slot * self.frame_bytes, self.frame_bytes);
+        client.copy_range(src, dst)?;
+        self.mark_resident(stream_frame, enqueue);
 
         Ok(())
     }
@@ -197,10 +225,6 @@ impl StabiliserCore {
             }
         }
 
-        if neighbours > 0 {
-            client.write_small(&self.neighbour_slots, &slots[..neighbours])?;
-        }
-
         let out_slot = self.next_output_slot;
         self.next_output_slot = 1 - out_slot;
 
@@ -208,13 +232,6 @@ impl StabiliserCore {
             self.block_weights.range(0, self.conf_set_bytes)
         } else {
             self.block_weights.range(0, WORD_BYTES)
-        };
-
-        let slots_range = if self.geom.neighbours > 0 {
-            self.neighbour_slots
-                .range(0, u64::from(self.geom.neighbours) * WORD_BYTES)
-        } else {
-            self.neighbour_slots.range(0, WORD_BYTES)
         };
 
         let scene_sigma = fields.scene_sigma(stream_frame);
@@ -226,11 +243,11 @@ impl StabiliserCore {
             self.smoothing,
             scene_sigma,
             centre_slot,
+            &slots[..neighbours],
             StabiliseBindings {
                 frames: self.frames.whole(),
                 subpixel_mv: fields.mv_range(stream_frame),
                 confidence: fields.conf_range(stream_frame),
-                neighbour_slots: slots_range,
                 block_weights: weights_range,
                 output: self.outputs[out_slot].whole(),
             },

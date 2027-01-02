@@ -1,20 +1,28 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use anyhow::Context;
 use av_denoise::grain::{DiffBitDepth, DiffFrameFormat, DiffFrameView, TargetUnitWindow, UnitMeasurement};
-use av_denoise::{Depth, FrameLayout, PlanarDenoiser, PlaneOptions, Planes, SharedDevice, push_needs_retry};
-use av1_fgs::{FrameGrainMap, IvfIndex, slice_and_rewrite_ivf};
+use av_denoise::{
+    Depth,
+    FrameLayout,
+    GrainChunk,
+    IndexedGrainChunk,
+    PlanarDenoiser,
+    PlaneOptions,
+    Planes,
+    SharedDevice,
+};
+use av1_fgs::{FrameGrainMap, IvfIndex, slice_and_rewrite_ivf, slice_ivf_raw};
 
-use crate::cli::Av1ApplyArgs;
 use crate::pipeline::bestsource::BestSourceReader;
 use crate::pipeline::worker::{WorkerPlacement, WorkerSettings};
 use crate::progress::ApplyProgressBar;
 
-pub(super) fn diff_frame_format(
+pub(crate) fn diff_frame_format(
     layout: FrameLayout,
     color_range: bool,
     measure_chroma: bool,
@@ -72,17 +80,19 @@ impl CachedBaseFrame {
     }
 }
 
-pub(super) struct BaseWindowCache {
+pub(crate) struct BaseWindowCache {
     budget_bytes: usize,
     used_bytes: usize,
     reserved_bytes: usize,
     pub(super) entries: HashMap<usize, Vec<CachedBaseFrame>>,
     pub(super) hits: u64,
     pub(super) misses: u64,
+    pub(super) pass_hits: u64,
+    pub(super) pass_misses: u64,
 }
 
 impl BaseWindowCache {
-    pub(super) fn new(budget_bytes: usize) -> Self {
+    pub(crate) fn new(budget_bytes: usize) -> Self {
         Self {
             budget_bytes,
             used_bytes: 0,
@@ -90,6 +100,32 @@ impl BaseWindowCache {
             entries: HashMap::new(),
             hits: 0,
             misses: 0,
+            pass_hits: 0,
+            pass_misses: 0,
+        }
+    }
+
+    pub(super) fn contains(&self, unit_id: usize) -> bool {
+        self.entries.contains_key(&unit_id)
+    }
+
+    pub(super) fn reset_pass_stats(&mut self) {
+        self.pass_hits = 0;
+        self.pass_misses = 0;
+    }
+
+    pub(super) fn remaining_bytes(&self) -> usize {
+        self.budget_bytes
+            .saturating_sub(self.used_bytes.saturating_add(self.reserved_bytes))
+    }
+
+    pub(super) fn record_lookup(&mut self, hit: bool) {
+        if hit {
+            self.hits += 1;
+            self.pass_hits += 1;
+        } else {
+            self.misses += 1;
+            self.pass_misses += 1;
         }
     }
 
@@ -148,16 +184,6 @@ impl BaseWindowCache {
         true
     }
 
-    pub(super) fn get(&mut self, unit_id: usize) -> Option<&[CachedBaseFrame]> {
-        if let Some(frames) = self.entries.get(&unit_id) {
-            self.hits += 1;
-            Some(frames.as_slice())
-        } else {
-            self.misses += 1;
-            None
-        }
-    }
-
     pub(super) fn retain_active(&mut self, active_unit_ids: &[usize]) {
         self.entries.retain(|unit_id, frames| {
             let keep = active_unit_ids.contains(unit_id);
@@ -190,91 +216,151 @@ fn accumulate_luma_histogram(planes: &Planes, depth: Depth, hist: &mut [u64; 256
     }
 }
 
-fn measure_window_on_denoiser(
+/// Maximum number of Pass-0 windows accumulated before one batched grain-chunk drain.
+const PASS0_DRAIN_BATCH_WINDOWS: usize = 8;
+
+/// Caps in-flight unretired staging uploads per worker (critical on Metal where each frame plane
+/// allocates a fresh staging buffer until GPU completion).
+const PASS0_MAX_BATCH_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
+
+pub(super) fn pass0_drain_batch_windows(
+    ordered: &[(TargetUnitWindow, RangeInclusive<u64>)],
+    layout: FrameLayout,
+) -> usize {
+    let frame_wire_bytes = layout.luma_bytes() + 2 * layout.chroma_bytes();
+    let max_window_frames = ordered
+        .iter()
+        .map(|(_, range)| (*range.end() - *range.start() + 1) as usize)
+        .max()
+        .unwrap_or(1);
+    let window_upload_bytes = max_window_frames.saturating_mul(frame_wire_bytes).max(1);
+
+    PASS0_DRAIN_BATCH_WINDOWS.min((PASS0_MAX_BATCH_UPLOAD_BYTES / window_upload_bytes).max(1))
+}
+
+fn push_and_flush_window_discard(
     denoiser: &mut PlanarDenoiser,
     frames: &[Planes],
-    unit_id: usize,
-    luma_histogram: [u64; 256],
-) -> Result<UnitMeasurement, anyhow::Error> {
+) -> Result<(), anyhow::Error> {
     for planes in frames {
-        let push_result = denoiser.push(planes);
-        if push_needs_retry(push_result)? {
-            let _ = denoiser.recv()?;
-            denoiser.push(planes)?;
-        }
+        denoiser.push_discard(planes)?;
     }
 
-    denoiser.flush(|_| {})?;
-    let drained = denoiser.drain_grain_chunks()?;
-
-    Ok(UnitMeasurement {
-        unit_id,
-        luma_chunks: drained.luma,
-        chroma_chunks: drained.chroma,
-        luma_histogram,
-    })
+    denoiser.flush_discard()
 }
 
-fn wrap_measurement_outcome(
-    outcome: Result<UnitMeasurement, anyhow::Error>,
-    frames: Vec<Planes>,
-    keep_for_cache: bool,
+fn split_indexed_chunks_by_stream(
+    chunks: Vec<IndexedGrainChunk>,
+    expected_streams: usize,
+    plane_label: &str,
+) -> Result<Vec<Vec<GrainChunk>>, anyhow::Error> {
+    let mut groups: Vec<Vec<GrainChunk>> = Vec::with_capacity(expected_streams);
+    for entry in chunks {
+        if entry.first_stream_frame == 0 {
+            groups.push(Vec::new());
+        }
+
+        let group = groups.last_mut().ok_or_else(|| {
+            anyhow::anyhow!(
+                "batched Pass-0 {plane_label} drain started at non-zero stream frame {}",
+                entry.first_stream_frame
+            )
+        })?;
+        group.push(entry.chunk);
+    }
+
+    if groups.len() != expected_streams {
+        anyhow::bail!(
+            "batched Pass-0 {plane_label} drain returned {} stream groups for {expected_streams} pending windows",
+            groups.len()
+        );
+    }
+
+    Ok(groups)
+}
+
+fn drain_batched_measurements(
+    denoiser: &mut PlanarDenoiser,
+    pending_units: &mut Vec<(usize, [u64; 256])>,
     keep_chroma: bool,
-    reserved_bytes: usize,
-) -> WorkerOutcome {
-    match outcome {
-        Ok(measurement) => {
-            let cached = if keep_for_cache {
-                let moved: Vec<CachedBaseFrame> = frames
-                    .into_iter()
-                    .map(|planes| CachedBaseFrame::from_planes(planes, keep_chroma))
-                    .collect();
-                Some((moved, reserved_bytes))
-            } else {
-                drop(frames);
-                None
-            };
-
-            Ok((measurement, cached))
-        },
-        Err(err) => {
-            drop(frames);
-            Err((err, reserved_bytes))
-        },
+) -> Result<Vec<UnitMeasurement>, anyhow::Error> {
+    if pending_units.is_empty() {
+        return Ok(Vec::new());
     }
+
+    let units = std::mem::take(pending_units);
+    let drained = denoiser.drain_indexed_grain_chunks()?;
+    let luma_groups = split_indexed_chunks_by_stream(drained.luma, units.len(), "luma")?;
+    let chroma_groups = if keep_chroma {
+        split_indexed_chunks_by_stream(drained.chroma, units.len(), "chroma")?
+    } else {
+        vec![Vec::new(); units.len()]
+    };
+
+    let measurements = units
+        .into_iter()
+        .zip(luma_groups)
+        .zip(chroma_groups)
+        .map(
+            |(((unit_id, luma_histogram), luma_chunks), chroma_chunks)| UnitMeasurement {
+                unit_id,
+                luma_chunks,
+                chroma_chunks,
+                luma_histogram,
+            },
+        )
+        .collect();
+
+    Ok(measurements)
 }
 
-pub(super) fn prepare_base_ivf(
-    args: &Av1ApplyArgs,
+pub(super) fn build_base_ivf(
+    input: &Path,
     index: &IvfIndex,
-    initial_windows: &[TargetUnitWindow],
-    temp_dir: &tempfile::TempDir,
-    progress: &ApplyProgressBar,
-) -> anyhow::Result<(PathBuf, HashMap<usize, RangeInclusive<u64>>)> {
-    let mut base_ranges: HashMap<usize, RangeInclusive<u64>> = HashMap::with_capacity(initial_windows.len());
-    if !index.sequence().film_grain_params_present {
-        for window in initial_windows {
-            base_ranges.insert(window.unit_id, window.window_first..=window.window_last);
-        }
-
-        return Ok((args.input.clone(), base_ranges));
-    }
-
-    progress.set_spinner("stripping existing FGS");
-    let base_ivf = temp_dir.path().join("base.ivf");
-    let base_file = File::create(&base_ivf)
-        .with_context(|| format!("unable to create temp base IVF at {}", base_ivf.display()))?;
-    let window_ranges: Vec<RangeInclusive<u64>> = initial_windows
+    windows: &[TargetUnitWindow],
+    dest_path: &Path,
+    progress: Option<&ApplyProgressBar>,
+) -> anyhow::Result<(PathBuf, HashMap<usize, RangeInclusive<u64>>, u64)> {
+    let mut base_ranges: HashMap<usize, RangeInclusive<u64>> = HashMap::with_capacity(windows.len());
+    let window_ranges: Vec<RangeInclusive<u64>> = windows
         .iter()
         .map(|window| window.window_first..=window.window_last)
         .collect();
-    let zero_map = FrameGrainMap::new(index.display_frame_count() as usize);
-    let (_, sliced_map) = slice_and_rewrite_ivf(&args.input, base_file, index, &window_ranges, &zero_map)?;
-    for (window, range) in initial_windows.iter().zip(sliced_map.window_ranges) {
-        base_ranges.insert(window.unit_id, range);
+
+    if index.sequence().film_grain_params_present {
+        if let Some(bar) = progress {
+            bar.set_spinner("stripping existing FGS");
+        }
+        let base_file = File::create(dest_path)
+            .with_context(|| format!("unable to create temp base IVF at {}", dest_path.display()))?;
+        let zero_map = FrameGrainMap::new(index.display_frame_count() as usize);
+        let (_, sliced_map) = slice_and_rewrite_ivf(input, base_file, index, &window_ranges, &zero_map)?;
+        for (window, range) in windows.iter().zip(sliced_map.window_ranges) {
+            base_ranges.insert(window.unit_id, range);
+        }
+
+        return Ok((dest_path.to_path_buf(), base_ranges, sliced_map.total_frames));
     }
 
-    Ok((base_ivf, base_ranges))
+    if index.selected_gop_frames(&window_ranges) < index.display_frame_count() {
+        if let Some(bar) = progress {
+            bar.set_spinner("slicing base IVF");
+        }
+        let base_file = File::create(dest_path)
+            .with_context(|| format!("unable to create temp base IVF at {}", dest_path.display()))?;
+        let (_, sliced_map) = slice_ivf_raw(input, base_file, index, &window_ranges)?;
+        for (window, range) in windows.iter().zip(sliced_map.window_ranges) {
+            base_ranges.insert(window.unit_id, range);
+        }
+
+        return Ok((dest_path.to_path_buf(), base_ranges, sliced_map.total_frames));
+    }
+
+    for window in windows {
+        base_ranges.insert(window.unit_id, window.window_first..=window.window_last);
+    }
+
+    Ok((input.to_path_buf(), base_ranges, index.display_frame_count()))
 }
 
 struct WindowJob {
@@ -284,23 +370,139 @@ struct WindowJob {
     keep_for_cache: bool,
     keep_chroma: bool,
     reserved_bytes: usize,
+    batch_windows: usize,
 }
 
-type WorkerOutcome = Result<(UnitMeasurement, Option<(Vec<CachedBaseFrame>, usize)>), (anyhow::Error, usize)>;
+enum WorkerEvent {
+    Cached {
+        unit_id: usize,
+        frames: Vec<CachedBaseFrame>,
+        reserved_bytes: usize,
+    },
+    Measurements(Vec<UnitMeasurement>),
+    Error {
+        err: anyhow::Error,
+        reserved_bytes: usize,
+    },
+}
 
-pub(super) struct MeasureRunner(MeasureRunnerInner);
+struct MeasureWorker {
+    worker_id: usize,
+    opts: PlaneOptions,
+    layout: FrameLayout,
+    shared: SharedDevice,
+    placement: WorkerPlacement,
+    job_rx: crossbeam_channel::Receiver<WindowJob>,
+    res_tx: crossbeam_channel::Sender<WorkerEvent>,
+    denoiser: Option<PlanarDenoiser>,
+    pending_units: Vec<(usize, [u64; 256])>,
+    keep_chroma: bool,
+}
+
+impl MeasureWorker {
+    fn ensure_denoiser(&mut self) -> Result<&mut PlanarDenoiser, anyhow::Error> {
+        if self.denoiser.is_none() {
+            let created = match self.placement {
+                WorkerPlacement::SharedDevice => {
+                    PlanarDenoiser::create_on_lane(&self.opts, self.layout, &self.shared, self.worker_id)
+                },
+                WorkerPlacement::SharedQueuesOrOwnDevice => PlanarDenoiser::create_on_lane_or_own(
+                    &self.opts,
+                    self.layout,
+                    &self.shared,
+                    self.worker_id,
+                ),
+            }?;
+            self.denoiser = Some(created);
+        }
+
+        Ok(self.denoiser.as_mut().expect("denoiser initialized"))
+    }
+
+    fn flush_pending(&mut self) -> bool {
+        if self.pending_units.is_empty() {
+            return true;
+        }
+
+        let Some(denoiser) = self.denoiser.as_mut() else {
+            return true;
+        };
+
+        let drained = drain_batched_measurements(denoiser, &mut self.pending_units, self.keep_chroma);
+        let event = match drained {
+            Ok(batch) => WorkerEvent::Measurements(batch),
+            Err(err) => WorkerEvent::Error {
+                err,
+                reserved_bytes: 0,
+            },
+        };
+
+        self.res_tx.send(event).is_ok()
+    }
+
+    fn run(mut self) {
+        while let Ok(job) = self.job_rx.recv() {
+            self.keep_chroma = job.keep_chroma;
+
+            let push_outcome = self
+                .ensure_denoiser()
+                .and_then(|denoiser| push_and_flush_window_discard(denoiser, &job.frames));
+            if let Err(err) = push_outcome {
+                drop(job.frames);
+                if self
+                    .res_tx
+                    .send(WorkerEvent::Error {
+                        err,
+                        reserved_bytes: job.reserved_bytes,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
+
+            if job.keep_for_cache {
+                let cached: Vec<CachedBaseFrame> = job
+                    .frames
+                    .into_iter()
+                    .map(|planes| CachedBaseFrame::from_planes(planes, job.keep_chroma))
+                    .collect();
+                let sent = self.res_tx.send(WorkerEvent::Cached {
+                    unit_id: job.unit_id,
+                    frames: cached,
+                    reserved_bytes: job.reserved_bytes,
+                });
+                if sent.is_err() {
+                    return;
+                }
+            } else {
+                drop(job.frames);
+            }
+
+            self.pending_units.push((job.unit_id, job.luma_histogram));
+            if self.pending_units.len() >= job.batch_windows && !self.flush_pending() {
+                return;
+            }
+        }
+
+        let _ = self.flush_pending();
+    }
+}
+
+pub(crate) struct MeasureRunner(MeasureRunnerInner);
 
 enum MeasureRunnerInner {
     Single(Box<PlanarDenoiser>),
     Pool {
         tx: Option<crossbeam_channel::Sender<WindowJob>>,
-        rx: crossbeam_channel::Receiver<WorkerOutcome>,
+        rx: crossbeam_channel::Receiver<WorkerEvent>,
         handles: Vec<thread::JoinHandle<()>>,
     },
 }
 
 impl MeasureRunner {
-    pub(super) fn new(
+    pub(crate) fn new(
         opts: &PlaneOptions,
         layout: FrameLayout,
         workers: usize,
@@ -316,52 +518,23 @@ impl MeasureRunner {
         }
 
         let (job_tx, job_rx) = crossbeam_channel::bounded::<WindowJob>(0);
-        let (res_tx, res_rx) = crossbeam_channel::unbounded::<WorkerOutcome>();
+        let (res_tx, res_rx) = crossbeam_channel::unbounded::<WorkerEvent>();
         let mut handles = Vec::with_capacity(workers);
 
         for worker_id in 0..workers {
-            let opts = opts.clone();
-            let shared = shared.clone();
-            let job_rx = job_rx.clone();
-            let res_tx = res_tx.clone();
-            let placement = settings.placement;
-
-            let handle = thread::spawn(move || {
-                let mut denoiser_slot: Option<PlanarDenoiser> = None;
-                while let Ok(job) = job_rx.recv() {
-                    if denoiser_slot.is_none() {
-                        let created = match placement {
-                            WorkerPlacement::SharedDevice => {
-                                PlanarDenoiser::create_on_lane(&opts, layout, &shared, worker_id)
-                            },
-                            WorkerPlacement::SharedQueuesOrOwnDevice => {
-                                PlanarDenoiser::create_on_lane_or_own(&opts, layout, &shared, worker_id)
-                            },
-                        };
-
-                        match created {
-                            Ok(denoiser) => denoiser_slot = Some(denoiser),
-                            Err(err) => {
-                                let _ = res_tx.send(Err((err, job.reserved_bytes)));
-                                continue;
-                            },
-                        }
-                    }
-                    let denoiser = denoiser_slot.as_mut().expect("denoiser initialized");
-                    let outcome =
-                        measure_window_on_denoiser(denoiser, &job.frames, job.unit_id, job.luma_histogram);
-                    let wrapped = wrap_measurement_outcome(
-                        outcome,
-                        job.frames,
-                        job.keep_for_cache,
-                        job.keep_chroma,
-                        job.reserved_bytes,
-                    );
-                    if res_tx.send(wrapped).is_err() {
-                        break;
-                    }
-                }
-            });
+            let worker = MeasureWorker {
+                worker_id,
+                opts: opts.clone(),
+                layout,
+                shared: shared.clone(),
+                placement: settings.placement,
+                job_rx: job_rx.clone(),
+                res_tx: res_tx.clone(),
+                denoiser: None,
+                pending_units: Vec::new(),
+                keep_chroma: false,
+            };
+            let handle = thread::spawn(move || worker.run());
             handles.push(handle);
         }
 
@@ -372,7 +545,7 @@ impl MeasureRunner {
         }))
     }
 
-    pub(super) fn measure_base_pass(
+    pub(crate) fn measure_base_pass(
         &mut self,
         base_reader: &mut BestSourceReader,
         ivf_layout: FrameLayout,
@@ -384,10 +557,12 @@ impl MeasureRunner {
         let active_count = ordered.len();
         let keep_chroma = diff_format.measure_chroma;
         let frame_bytes = BaseWindowCache::frame_byte_len(diff_format);
+        let batch_windows = pass0_drain_batch_windows(ordered, ivf_layout);
 
         match &mut self.0 {
             MeasureRunnerInner::Single(denoiser) => {
                 let mut measurements = Vec::with_capacity(active_count);
+                let mut pending_units = Vec::with_capacity(batch_windows);
                 for (scene_idx, (window, base_range)) in ordered.iter().enumerate() {
                     progress.set_base_scene(scene_idx + 1, active_count);
                     let len = (*base_range.end() - *base_range.start() + 1) as usize;
@@ -399,7 +574,9 @@ impl MeasureRunner {
                         frames.push(planes);
                         progress.inc_frame();
                     }
-                    let measurement = measure_window_on_denoiser(denoiser, &frames, window.unit_id, hist)?;
+
+                    push_and_flush_window_discard(denoiser, &frames)?;
+
                     let window_bytes = len.saturating_mul(frame_bytes);
                     if base_cache.can_fit(window_bytes) {
                         let cached: Vec<CachedBaseFrame> = frames
@@ -407,8 +584,20 @@ impl MeasureRunner {
                             .map(|planes| CachedBaseFrame::from_planes(planes, keep_chroma))
                             .collect();
                         base_cache.insert_if_fits(window.unit_id, cached);
+                    } else {
+                        drop(frames);
                     }
-                    measurements.push(measurement);
+
+                    pending_units.push((window.unit_id, hist));
+                    if pending_units.len() >= batch_windows {
+                        let batch = drain_batched_measurements(denoiser, &mut pending_units, keep_chroma)?;
+                        measurements.extend(batch);
+                    }
+                }
+
+                if !pending_units.is_empty() {
+                    let batch = drain_batched_measurements(denoiser, &mut pending_units, keep_chroma)?;
+                    measurements.extend(batch);
                 }
 
                 Ok(measurements)
@@ -437,6 +626,7 @@ impl MeasureRunner {
                             keep_for_cache,
                             keep_chroma,
                             reserved_bytes,
+                            batch_windows,
                         })
                         .is_err()
                     {
@@ -445,21 +635,25 @@ impl MeasureRunner {
                     }
                 }
 
+                // Close the job channel so workers flush their final partial batches and exit.
+                drop(tx.take());
+
                 let mut measurements = Vec::with_capacity(active_count);
                 let mut first_err: Option<anyhow::Error> = None;
-                for _ in 0..active_count {
-                    match rx
-                        .recv()
-                        .map_err(|_| anyhow::anyhow!("closed-loop measurement worker disconnected"))?
-                    {
-                        Ok((measurement, cached)) => {
-                            if let Some((frames, reserved)) = cached {
-                                base_cache.commit_reserved(measurement.unit_id, frames, reserved);
-                            }
-                            measurements.push(measurement);
+                while let Ok(event) = rx.recv() {
+                    match event {
+                        WorkerEvent::Cached {
+                            unit_id,
+                            frames,
+                            reserved_bytes,
+                        } => {
+                            base_cache.commit_reserved(unit_id, frames, reserved_bytes);
                         },
-                        Err((err, reserved)) => {
-                            base_cache.release_reserved(reserved);
+                        WorkerEvent::Measurements(batch) => {
+                            measurements.extend(batch);
+                        },
+                        WorkerEvent::Error { err, reserved_bytes } => {
+                            base_cache.release_reserved(reserved_bytes);
                             if first_err.is_none() {
                                 first_err = Some(err);
                             }
@@ -471,12 +665,19 @@ impl MeasureRunner {
                     return Err(err);
                 }
 
+                if measurements.len() != active_count {
+                    anyhow::bail!(
+                        "Pass-0 measurement pool returned {} measurements for {active_count} active windows",
+                        measurements.len()
+                    );
+                }
+
                 Ok(measurements)
             },
         }
     }
 
-    pub(super) fn shutdown(mut self) -> Result<(), anyhow::Error> {
+    pub(crate) fn shutdown(mut self) -> Result<(), anyhow::Error> {
         if let MeasureRunnerInner::Pool { tx, handles, .. } = &mut self.0 {
             drop(tx.take());
             for handle in handles.drain(..) {

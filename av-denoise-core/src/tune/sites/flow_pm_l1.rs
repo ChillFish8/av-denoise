@@ -19,7 +19,7 @@ use crate::motion::flow::guide::{GuideFrame, GuideLayout};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::motion::flow::params::FlowParams;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::motion::flow::patchmatch::{pm_propagate_kernel, run_pm_l1_propagate_direct};
+use crate::motion::flow::patchmatch::{FlowSoaBuffers, pm_propagate_kernel, run_pm_l1_propagate_direct};
 
 /// Stage 2 `L1` PatchMatch propagation site (`luma` and `chroma`).
 pub const FLOW_PM_L1: &str = "flow_pm_l1";
@@ -123,8 +123,8 @@ pub(crate) struct FlowPmL1Site<'a> {
     pub(crate) prev_guide: &'a GuideFrame,
     pub(crate) curr_guide: &'a GuideFrame,
     pub(crate) layout: &'a GuideLayout,
-    pub(crate) in_flows: &'a GpuBuffer,
-    pub(crate) out_flows: &'a GpuBuffer,
+    pub(crate) in_flows: &'a FlowSoaBuffers,
+    pub(crate) out_flows: &'a FlowSoaBuffers,
     pub(crate) dir_stride_words: u32,
     pub(crate) stride: u32,
     pub(crate) frame_idx: u32,
@@ -136,7 +136,7 @@ pub(crate) struct FlowPmL1Site<'a> {
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 impl VariantSite for FlowPmL1Site<'_> {
     type Candidate = FlowPmL1Candidate;
-    type Outputs = GpuBuffer;
+    type Outputs = FlowSoaBuffers;
 
     fn client(&self) -> &GpuClient {
         self.client
@@ -167,7 +167,7 @@ impl VariantSite for FlowPmL1Site<'_> {
         Vec::new()
     }
 
-    fn launch(&self, candidate: FlowPmL1Candidate, outputs: &GpuBuffer) -> Result<(), GpuError> {
+    fn launch(&self, candidate: FlowPmL1Candidate, outputs: &FlowSoaBuffers) -> Result<(), GpuError> {
         run_pm_l1_propagate_direct(
             self.client,
             candidate,
@@ -185,24 +185,29 @@ impl VariantSite for FlowPmL1Site<'_> {
         )
     }
 
-    fn real_outputs(&self) -> GpuBuffer {
+    fn real_outputs(&self) -> FlowSoaBuffers {
         self.out_flows.clone()
     }
 
-    fn scratch_outputs(&self) -> Result<GpuBuffer, GpuError> {
-        let out_flows = self.client.alloc(self.out_flows.bytes())?;
-        self.clear_outputs(&out_flows)?;
+    fn scratch_outputs(&self) -> Result<FlowSoaBuffers, GpuError> {
+        let outputs = FlowSoaBuffers {
+            xy: self.client.alloc(self.out_flows.xy.bytes())?,
+            cost: self.client.alloc(self.out_flows.cost.bytes())?,
+        };
+        self.clear_outputs(&outputs)?;
 
-        Ok(out_flows)
+        Ok(outputs)
     }
 
-    fn clear_outputs(&self, outputs: &GpuBuffer) -> Result<(), GpuError> {
-        zero_words(self.client, outputs.whole())
+    fn clear_outputs(&self, outputs: &FlowSoaBuffers) -> Result<(), GpuError> {
+        zero_words(self.client, outputs.xy.whole())?;
+        zero_words(self.client, outputs.cost.whole())
     }
 
-    fn read_planes(&self, outputs: &GpuBuffer) -> Result<Vec<Vec<f32>>, GpuError> {
-        let flows: Vec<f32> = self.client.read(outputs)?;
+    fn read_planes(&self, outputs: &FlowSoaBuffers) -> Result<Vec<Vec<f32>>, GpuError> {
+        let xy: Vec<f32> = self.client.read(&outputs.xy)?;
+        let cost: Vec<f32> = self.client.read(&outputs.cost)?;
 
-        Ok(vec![flows])
+        Ok(vec![xy, cost])
     }
 }

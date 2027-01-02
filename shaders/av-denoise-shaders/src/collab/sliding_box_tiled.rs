@@ -2,20 +2,26 @@ use spirv_std::glam::UVec3;
 
 use super::distance::{F16ChromaSearch, F16LumaSearch, F32Search};
 use super::grain_distance::{grain_share_unit, lag_zero_share};
-use super::group::pack_pos_t;
 use super::motion_members::MotionGrid;
-use super::sliding_box::{BoxSearch, finish_sliding_box_group, sliding_box_edge_centre};
+use super::sliding_box::{finish_sliding_box_group, sliding_box_edge_centre, BoxSearch};
+use super::sliding_box_exchange::sliding_box_tiled_interior_centre;
+use super::sliding_box_grid::finish_sliding_box_group_from_tile;
 use super::split_search::SearchPush;
-use super::{MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP, UNFILLED_DISTANCE, channel_scale};
+use super::{channel_scale, MAX_K, MEMBER_WORDS, PATCH_SIZE, STEP};
 use crate::helpers::{
     ffma,
+    fma_f16x2,
     half2_from_bits,
+    half2_to_bits,
     half2_to_f32x2,
-    plane_shuffle_down_f32,
+    pack_f16x2,
     read_unchecked,
-    sync_cube,
+    sub_f16x2,
+    sum_f16x2_to_f32,
+    unpack_f16x2,
     unroll,
     write_unchecked,
+    Half2,
 };
 use crate::noise::GRAIN_LAGS;
 
@@ -25,29 +31,21 @@ pub const BOX_TILED_MAX_RADIUS: u32 = 9;
 /// Consecutive `dx` offsets scored per workgroup barrier.
 pub const BOX_TILED_BATCH: u32 = 4;
 
+/// Words in the cooperatively staged luma grain autocovariance table (`GRAIN_LAGS^2`).
+pub(super) const BOX_GRAIN_TILE_WORDS: usize = (GRAIN_LAGS * GRAIN_LAGS) as usize;
+
 /// Signed grain lag table side.
 const LAGS: i32 = GRAIN_LAGS as i32;
 
-/// Unpacked `f32` register cache of a 4x4 chroma reference sub-block.
-#[derive(Clone, Copy)]
-pub(super) struct ChromaRefCache {
-    u: [f32; 16],
-    v: [f32; 16],
-}
-
-/// Seven unpacked horizontal chroma candidate samples for one row of a 4-offset batch.
-#[derive(Clone, Copy)]
-pub(super) struct ChromaCandRow {
-    u: [f32; 7],
-    v: [f32; 7],
-}
-
 /// Precision-specific candidate-tile loading and 4-offset sub-block scoring.
 pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
+    /// Element stored in the workgroup candidate tile (`u32` `f16x2` pairs for `F16LumaSearch`).
+    type TileElem: Copy;
+
     /// Per-thread register cache of the 4x4 reference sub-block.
     type RefCache: Copy;
 
-    /// Seven horizontal candidate samples for one row of a 4-offset horizontal batch.
+    /// Horizontal candidate samples for one row of a 4-offset horizontal batch.
     type CandRow: Copy;
 
     /// Cooperatively loads the `active_w x active_h` candidate tile from `(tile_x0, tile_y0)`
@@ -59,7 +57,7 @@ pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
     fn load_cand_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
         ring: &[f32],
         search_ring: &[Self::Elem],
-        cand_tile: &mut [Self::Elem; CAND_ELEMS],
+        cand_tile: &mut [Self::TileElem; CAND_ELEMS],
         tile_x0: u32,
         tile_y0: u32,
         active_w: u32,
@@ -72,14 +70,14 @@ pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
 
     /// Loads this thread's 4x4 reference sub-block from `cand_tile` at `(ref_lx, ref_ly)`.
     fn load_ref_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
-        cand_tile: &[Self::Elem; CAND_ELEMS],
+        cand_tile: &[Self::TileElem; CAND_ELEMS],
         ref_lx: u32,
         ref_ly: u32,
     ) -> Self::RefCache;
 
-    /// Loads seven consecutive horizontal candidate samples at `(cand_lx_base, cand_y)`.
+    /// Loads horizontal candidate samples at `(cand_lx_base, cand_y)` for a 4-offset batch.
     fn load_cand_row<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
-        cand_tile: &[Self::Elem; CAND_ELEMS],
+        cand_tile: &[Self::TileElem; CAND_ELEMS],
         cand_lx_base: u32,
         cand_y: u32,
     ) -> Self::CandRow;
@@ -90,10 +88,38 @@ pub(super) trait TiledBoxSearch<const C: u32>: BoxSearch {
         cand_row: &Self::CandRow,
         acc: [f32; 4],
     ) -> [f32; 4];
+
+    /// Scores an 8x8 interior anchor in `cand_tile` at `(anchor_lx, anchor_ly)` against a temporal
+    /// candidate at `(bx, by)` in `b_slot`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument is a buffer, tile coordinate or frame dimension"
+    )]
+    fn patch_ssd_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+        ring: &[f32],
+        search_ring: &[Self::Elem],
+        cand_tile: &[Self::TileElem; CAND_ELEMS],
+        anchor_lx: u32,
+        anchor_ly: u32,
+        bx: u32,
+        by: u32,
+        b_slot: u32,
+        width: u32,
+        height: u32,
+    ) -> f32;
 }
 
-/// Cooperatively loads `active_w x active_h` elements in 4-load batches and zero-pads trailing
-/// columns up to `CAND_STRIDE`.
+/// Advances `(cur_x, cur_y)` by `step_x + step_y * active_w` without integer division.
+#[inline(always)]
+fn advance_tile_coord(cur_x: &mut u32, cur_y: &mut u32, step_x: u32, step_y: u32, active_w: u32) {
+    let next_x = *cur_x + step_x;
+    let wrap = next_x >= active_w;
+    *cur_x = if wrap { next_x - active_w } else { next_x };
+    *cur_y += step_y + u32::from(wrap);
+}
+
+/// Cooperatively loads `active_w x active_h` elements in 4-load batches without inner-loop division
+/// and zero-pads trailing columns up to `CAND_STRIDE`.
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
@@ -115,6 +141,10 @@ fn load_cand_tile_batched<T: Copy, const CAND_ELEMS: usize, const CAND_STRIDE: u
     let total = active_w * active_h;
     let slot_base = centre_slot * height;
     let stride4 = 4 * THREADS;
+    let step_y = THREADS / active_w;
+    let step_x = THREADS - step_y * active_w;
+    let mut cur_y = lid / active_w;
+    let mut cur_x = lid - cur_y * active_w;
     let mut index = lid;
 
     if index + 3 * THREADS < total {
@@ -123,14 +153,12 @@ fn load_cand_tile_batched<T: Copy, const CAND_ELEMS: usize, const CAND_STRIDE: u
             let mut tile_indices = [0_u32; 4];
 
             unroll!(K in 0..4 => {
-                let current = index + K * THREADS;
-                let local_y = current / active_w;
-                let local_x = current - local_y * active_w;
-                let global_x = tile_x0 + local_x;
-                let global_y = tile_y0 + local_y;
+                let global_x = tile_x0 + cur_x;
+                let global_y = tile_y0 + cur_y;
                 let ring_index = (slot_base + global_y) * width + global_x;
                 samples[K as usize] = read_unchecked(src, ring_index);
-                tile_indices[K as usize] = local_y * CAND_STRIDE + local_x;
+                tile_indices[K as usize] = cur_y * CAND_STRIDE + cur_x;
+                advance_tile_coord(&mut cur_x, &mut cur_y, step_x, step_y, active_w);
             });
 
             unroll!(K in 0..4 => {
@@ -146,14 +174,13 @@ fn load_cand_tile_batched<T: Copy, const CAND_ELEMS: usize, const CAND_STRIDE: u
 
     if index < total {
         loop {
-            let local_y = index / active_w;
-            let local_x = index - local_y * active_w;
-            let global_x = tile_x0 + local_x;
-            let global_y = tile_y0 + local_y;
+            let global_x = tile_x0 + cur_x;
+            let global_y = tile_y0 + cur_y;
             let ring_index = (slot_base + global_y) * width + global_x;
             let sample = read_unchecked(src, ring_index);
-            let tile_index = local_y * CAND_STRIDE + local_x;
+            let tile_index = cur_y * CAND_STRIDE + cur_x;
             write_unchecked(cand_tile, tile_index, sample);
+            advance_tile_coord(&mut cur_x, &mut cur_y, step_x, step_y, active_w);
 
             index += THREADS;
             if index >= total {
@@ -167,14 +194,17 @@ fn load_cand_tile_batched<T: Copy, const CAND_ELEMS: usize, const CAND_STRIDE: u
 
     if pad_cols > 0 {
         let pad_total = pad_cols * active_h;
+        let pad_step_y = THREADS / pad_cols;
+        let pad_step_x = THREADS - pad_step_y * pad_cols;
+        let mut pad_y = lid / pad_cols;
+        let mut pad_x = lid - pad_y * pad_cols;
         let mut pad_index = lid;
 
         if pad_index < pad_total {
             loop {
-                let local_y = pad_index / pad_cols;
-                let local_x = active_w + (pad_index - local_y * pad_cols);
-                let tile_index = local_y * CAND_STRIDE + local_x;
+                let tile_index = pad_y * CAND_STRIDE + active_w + pad_x;
                 write_unchecked(cand_tile, tile_index, zero);
+                advance_tile_coord(&mut pad_x, &mut pad_y, pad_step_x, pad_step_y, pad_cols);
 
                 pad_index += THREADS;
                 if pad_index >= pad_total {
@@ -206,6 +236,7 @@ fn accumulate_luma_row<const REF_ROW: u32>(
 }
 
 impl TiledBoxSearch<1> for F32Search {
+    type TileElem = f32;
     type RefCache = [f32; 16];
     type CandRow = [f32; 7];
 
@@ -282,17 +313,49 @@ impl TiledBoxSearch<1> for F32Search {
     ) -> [f32; 4] {
         accumulate_luma_row::<REF_ROW>(ref_cache, cand_row, acc)
     }
+
+    #[inline(always)]
+    fn patch_ssd_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+        ring: &[f32],
+        _search_ring: &[f32],
+        cand_tile: &[f32; CAND_ELEMS],
+        anchor_lx: u32,
+        anchor_ly: u32,
+        bx: u32,
+        by: u32,
+        b_slot: u32,
+        width: u32,
+        height: u32,
+    ) -> f32 {
+        let b_base = b_slot * height;
+        let mut acc = 0.0_f32;
+
+        unroll!(R in 0..8 => {
+            let a_row = (anchor_ly + R) * CAND_STRIDE + anchor_lx;
+            let b_row = (b_base + by + R) * width + bx;
+
+            unroll!(COL in 0..8 => {
+                let a_val = read_unchecked(cand_tile, a_row + COL);
+                let b_val = read_unchecked(ring, b_row + COL);
+                let diff = a_val - b_val;
+                acc = ffma(diff, diff, acc);
+            });
+        });
+
+        acc
+    }
 }
 
 impl TiledBoxSearch<1> for F16LumaSearch {
-    type RefCache = [f32; 16];
-    type CandRow = [f32; 7];
+    type TileElem = u32;
+    type RefCache = [f16; 16];
+    type CandRow = [Half2; 6];
 
     #[inline(always)]
     fn load_cand_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
         _ring: &[f32],
         search_ring: &[f16],
-        cand_tile: &mut [f16; CAND_ELEMS],
+        cand_tile: &mut [u32; CAND_ELEMS],
         tile_x0: u32,
         tile_y0: u32,
         active_w: u32,
@@ -302,36 +365,117 @@ impl TiledBoxSearch<1> for F16LumaSearch {
         height: u32,
         lid: u32,
     ) {
-        load_cand_tile_batched::<f16, CAND_ELEMS, CAND_STRIDE, THREADS>(
-            search_ring,
-            cand_tile,
-            tile_x0,
-            tile_y0,
-            active_w,
-            active_h,
-            centre_slot,
-            width,
-            height,
-            lid,
-            0.0_f16,
-        );
+        let stride_words = CAND_STRIDE >> 1;
+        let active_words = (active_w + 1) >> 1;
+        let total = active_words * active_h;
+        let slot_base = centre_slot * height;
+        let stride4 = 4 * THREADS;
+        let step_y = THREADS / active_words;
+        let step_x = THREADS - step_y * active_words;
+        let mut cur_y = lid / active_words;
+        let mut cur_x = lid - cur_y * active_words;
+        let mut index = lid;
+
+        if index + 3 * THREADS < total {
+            loop {
+                let mut words = [0_u32; 4];
+                let mut tile_indices = [0_u32; 4];
+
+                unroll!(K in 0..4 => {
+                    let lx0 = cur_x << 1;
+                    let global_y = tile_y0 + cur_y;
+                    let row_base = (slot_base + global_y) * width + tile_x0 + lx0;
+                    let lo = read_unchecked(search_ring, row_base);
+                    let hi = if lx0 + 1 < active_w {
+                        read_unchecked(search_ring, row_base + 1)
+                    } else {
+                        0.0_f16
+                    };
+                    words[K as usize] = half2_to_bits(pack_f16x2(lo, hi));
+                    tile_indices[K as usize] = cur_y * stride_words + cur_x;
+                    advance_tile_coord(&mut cur_x, &mut cur_y, step_x, step_y, active_words);
+                });
+
+                unroll!(K in 0..4 => {
+                    write_unchecked(cand_tile, tile_indices[K as usize], words[K as usize]);
+                });
+
+                index += stride4;
+                if index + 3 * THREADS >= total {
+                    break;
+                }
+            }
+        }
+
+        if index < total {
+            loop {
+                let lx0 = cur_x << 1;
+                let global_y = tile_y0 + cur_y;
+                let row_base = (slot_base + global_y) * width + tile_x0 + lx0;
+                let lo = read_unchecked(search_ring, row_base);
+                let hi = if lx0 + 1 < active_w {
+                    read_unchecked(search_ring, row_base + 1)
+                } else {
+                    0.0_f16
+                };
+                let packed = half2_to_bits(pack_f16x2(lo, hi));
+                write_unchecked(cand_tile, cur_y * stride_words + cur_x, packed);
+                advance_tile_coord(&mut cur_x, &mut cur_y, step_x, step_y, active_words);
+
+                index += THREADS;
+                if index >= total {
+                    break;
+                }
+            }
+        }
+
+        let pad_words = (active_words + 2).min(stride_words);
+        let pad_cols = pad_words - active_words;
+
+        if pad_cols > 0 {
+            let pad_total = pad_cols * active_h;
+            let pad_step_y = THREADS / pad_cols;
+            let pad_step_x = THREADS - pad_step_y * pad_cols;
+            let mut pad_y = lid / pad_cols;
+            let mut pad_x = lid - pad_y * pad_cols;
+            let mut pad_index = lid;
+
+            if pad_index < pad_total {
+                loop {
+                    let tile_index = pad_y * stride_words + active_words + pad_x;
+                    write_unchecked(cand_tile, tile_index, 0_u32);
+                    advance_tile_coord(&mut pad_x, &mut pad_y, pad_step_x, pad_step_y, pad_cols);
+
+                    pad_index += THREADS;
+                    if pad_index >= pad_total {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     #[inline(always)]
     fn load_ref_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
-        cand_tile: &[f16; CAND_ELEMS],
+        cand_tile: &[u32; CAND_ELEMS],
         ref_lx: u32,
         ref_ly: u32,
-    ) -> [f32; 16] {
-        let mut cache = [0.0_f32; 16];
+    ) -> [f16; 16] {
+        let stride_words = CAND_STRIDE >> 1;
+        let word_base = ref_lx >> 1;
+        let odd = (ref_lx & 1) != 0;
+        let mut cache = [0.0_f16; 16];
 
         unroll!(R in 0..4 => {
-            let row_base = (ref_ly + R) * CAND_STRIDE + ref_lx;
-
-            unroll!(COL in 0..4 => {
-                let sample = read_unchecked(cand_tile, row_base + COL) as f32;
-                cache[(R * 4 + COL) as usize] = sample;
-            });
+            let row_base = (ref_ly + R) * stride_words + word_base;
+            let (p0, p1) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base)));
+            let (p2, p3) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 1)));
+            let (p4, _) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 2)));
+            let base = (R * 4) as usize;
+            cache[base] = if odd { p1 } else { p0 };
+            cache[base + 1] = if odd { p2 } else { p1 };
+            cache[base + 2] = if odd { p3 } else { p2 };
+            cache[base + 3] = if odd { p4 } else { p3 };
         });
 
         cache
@@ -339,33 +483,118 @@ impl TiledBoxSearch<1> for F16LumaSearch {
 
     #[inline(always)]
     fn load_cand_row<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
-        cand_tile: &[f16; CAND_ELEMS],
+        cand_tile: &[u32; CAND_ELEMS],
         cand_lx_base: u32,
         cand_y: u32,
-    ) -> [f32; 7] {
-        let row_base = cand_y * CAND_STRIDE + cand_lx_base;
-        let mut cand_row = [0.0_f32; 7];
+    ) -> [Half2; 6] {
+        let stride_words = CAND_STRIDE >> 1;
+        let word_base = cand_lx_base >> 1;
+        let odd = (cand_lx_base & 1) != 0;
+        let row_base = cand_y * stride_words + word_base;
 
-        unroll!(K in 0..7 => {
-            cand_row[K as usize] = read_unchecked(cand_tile, row_base + K) as f32;
-        });
+        let (p0, p1) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base)));
+        let (p2, p3) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 1)));
+        let (p4, p5) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 2)));
+        let (p6, p7) = unpack_f16x2(half2_from_bits(read_unchecked(cand_tile, row_base + 3)));
 
-        cand_row
+        if odd {
+            [
+                pack_f16x2(p1, p2),
+                pack_f16x2(p2, p3),
+                pack_f16x2(p3, p4),
+                pack_f16x2(p4, p5),
+                pack_f16x2(p5, p6),
+                pack_f16x2(p6, p7),
+            ]
+        } else {
+            [
+                pack_f16x2(p0, p1),
+                pack_f16x2(p1, p2),
+                pack_f16x2(p2, p3),
+                pack_f16x2(p3, p4),
+                pack_f16x2(p4, p5),
+                pack_f16x2(p5, p6),
+            ]
+        }
     }
 
     #[inline(always)]
     fn accumulate_row<const REF_ROW: u32>(
-        ref_cache: &[f32; 16],
-        cand_row: &[f32; 7],
+        ref_cache: &[f16; 16],
+        cand_row: &[Half2; 6],
         acc: [f32; 4],
     ) -> [f32; 4] {
-        accumulate_luma_row::<REF_ROW>(ref_cache, cand_row, acc)
+        let mut row01 = Half2::ZERO;
+        let mut row23 = Half2::ZERO;
+
+        unroll!(COL in 0..4 => {
+            let ref_val = ref_cache[(REF_ROW * 4 + COL) as usize];
+            let ref_pair = pack_f16x2(ref_val, ref_val);
+
+            let diff01 = sub_f16x2(ref_pair, cand_row[COL as usize]);
+            row01 = fma_f16x2(diff01, diff01, row01);
+
+            let diff23 = sub_f16x2(ref_pair, cand_row[(COL + 2) as usize]);
+            row23 = fma_f16x2(diff23, diff23, row23);
+        });
+
+        let (sum0, sum1) = half2_to_f32x2(row01);
+        let (sum2, sum3) = half2_to_f32x2(row23);
+        [acc[0] + sum0, acc[1] + sum1, acc[2] + sum2, acc[3] + sum3]
+    }
+
+    #[inline(always)]
+    fn patch_ssd_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+        _ring: &[f32],
+        search_ring: &[f16],
+        cand_tile: &[u32; CAND_ELEMS],
+        anchor_lx: u32,
+        anchor_ly: u32,
+        bx: u32,
+        by: u32,
+        b_slot: u32,
+        width: u32,
+        height: u32,
+    ) -> f32 {
+        let stride_words = CAND_STRIDE >> 1;
+        let word_base = anchor_lx >> 1;
+        let w4_offset = (word_base + 4).min(stride_words - 1);
+        let odd = (anchor_lx & 1) != 0;
+        let b_base = b_slot * height;
+        let mut acc = 0.0_f32;
+
+        unroll!(R in 0..8 => {
+            let row_start = (anchor_ly + R) * stride_words;
+            let a_row = row_start + word_base;
+            let (p0, p1) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, a_row)));
+            let (p2, p3) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, a_row + 1)));
+            let (p4, p5) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, a_row + 2)));
+            let (p6, p7) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, a_row + 3)));
+            let (p8, _) = half2_to_f32x2(half2_from_bits(read_unchecked(cand_tile, row_start + w4_offset)));
+            let a_vals = if odd {
+                [p1, p2, p3, p4, p5, p6, p7, p8]
+            } else {
+                [p0, p1, p2, p3, p4, p5, p6, p7]
+            };
+
+            let b_row = (b_base + by + R) * width + bx;
+
+            unroll!(COL in 0..8 => {
+                let a_val = a_vals[COL as usize];
+                let b_val = read_unchecked(search_ring, b_row + COL) as f32;
+                let diff = a_val - b_val;
+                acc = ffma(diff, diff, acc);
+            });
+        });
+
+        acc
     }
 }
 
 impl TiledBoxSearch<2> for F16ChromaSearch {
-    type RefCache = ChromaRefCache;
-    type CandRow = ChromaCandRow;
+    type TileElem = u32;
+    type RefCache = [Half2; 16];
+    type CandRow = [Half2; 7];
 
     #[inline(always)]
     fn load_cand_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32, const THREADS: u32>(
@@ -401,24 +630,19 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
         cand_tile: &[u32; CAND_ELEMS],
         ref_lx: u32,
         ref_ly: u32,
-    ) -> ChromaRefCache {
-        let mut ref_u = [0.0_f32; 16];
-        let mut ref_v = [0.0_f32; 16];
+    ) -> [Half2; 16] {
+        let mut cache = [Half2::ZERO; 16];
 
         unroll!(R in 0..4 => {
             let row_base = (ref_ly + R) * CAND_STRIDE + ref_lx;
 
             unroll!(COL in 0..4 => {
                 let packed_word = read_unchecked(cand_tile, row_base + COL);
-                let ref_pair = half2_from_bits(packed_word);
-                let (val_u, val_v) = half2_to_f32x2(ref_pair);
-                let index = (R * 4 + COL) as usize;
-                ref_u[index] = val_u;
-                ref_v[index] = val_v;
+                cache[(R * 4 + COL) as usize] = half2_from_bits(packed_word);
             });
         });
 
-        ChromaRefCache { u: ref_u, v: ref_v }
+        cache
     }
 
     #[inline(always)]
@@ -426,39 +650,74 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
         cand_tile: &[u32; CAND_ELEMS],
         cand_lx_base: u32,
         cand_y: u32,
-    ) -> ChromaCandRow {
+    ) -> [Half2; 7] {
         let row_base = cand_y * CAND_STRIDE + cand_lx_base;
-        let mut cand_u = [0.0_f32; 7];
-        let mut cand_v = [0.0_f32; 7];
+        let mut cand_row = [Half2::ZERO; 7];
 
         unroll!(K in 0..7 => {
             let cand_word = read_unchecked(cand_tile, row_base + K);
-            let cand_pair = half2_from_bits(cand_word);
-            let (val_u, val_v) = half2_to_f32x2(cand_pair);
-            cand_u[K as usize] = val_u;
-            cand_v[K as usize] = val_v;
+            cand_row[K as usize] = half2_from_bits(cand_word);
         });
 
-        ChromaCandRow { u: cand_u, v: cand_v }
+        cand_row
     }
 
     #[inline(always)]
     fn accumulate_row<const REF_ROW: u32>(
-        ref_cache: &ChromaRefCache,
-        cand_row: &ChromaCandRow,
-        mut acc: [f32; 4],
+        ref_cache: &[Half2; 16],
+        cand_row: &[Half2; 7],
+        acc: [f32; 4],
     ) -> [f32; 4] {
+        let mut row_acc = [Half2::ZERO; 4];
+
         unroll!(COL in 0..4 => {
-            let ref_index = (REF_ROW * 4 + COL) as usize;
-            let ref_u = ref_cache.u[ref_index];
-            let ref_v = ref_cache.v[ref_index];
+            let ref_pair = ref_cache[(REF_ROW * 4 + COL) as usize];
 
             unroll!(B in 0..4 => {
-                let offset = (COL + B) as usize;
-                let diff_u = ref_u - cand_row.u[offset];
-                let diff_v = ref_v - cand_row.v[offset];
-                let next = ffma(diff_u, diff_u, acc[B as usize]);
-                acc[B as usize] = ffma(diff_v, diff_v, next);
+                let diff = sub_f16x2(ref_pair, cand_row[(COL + B) as usize]);
+                row_acc[B as usize] = fma_f16x2(diff, diff, row_acc[B as usize]);
+            });
+        });
+
+        [
+            acc[0] + sum_f16x2_to_f32(row_acc[0]),
+            acc[1] + sum_f16x2_to_f32(row_acc[1]),
+            acc[2] + sum_f16x2_to_f32(row_acc[2]),
+            acc[3] + sum_f16x2_to_f32(row_acc[3]),
+        ]
+    }
+
+    #[inline(always)]
+    fn patch_ssd_from_tile<const CAND_ELEMS: usize, const CAND_STRIDE: u32>(
+        _ring: &[f32],
+        search_ring: &[u32],
+        cand_tile: &[u32; CAND_ELEMS],
+        anchor_lx: u32,
+        anchor_ly: u32,
+        bx: u32,
+        by: u32,
+        b_slot: u32,
+        width: u32,
+        height: u32,
+    ) -> f32 {
+        let b_base = b_slot * height;
+        let mut acc = 0.0_f32;
+
+        unroll!(R in 0..8 => {
+            let a_row = (anchor_ly + R) * CAND_STRIDE + anchor_lx;
+            let b_row = (b_base + by + R) * width + bx;
+
+            unroll!(COL in 0..8 => {
+                let a_word = read_unchecked(cand_tile, a_row + COL);
+                let b_word = read_unchecked(search_ring, b_row + COL);
+                let a_pair = half2_from_bits(a_word);
+                let b_pair = half2_from_bits(b_word);
+                let (a0, a1) = half2_to_f32x2(a_pair);
+                let (b0, b1) = half2_to_f32x2(b_pair);
+                let d0 = a0 - b0;
+                let d1 = a1 - b1;
+                acc = ffma(d0, d0, acc);
+                acc = ffma(d1, d1, acc);
             });
         });
 
@@ -468,7 +727,7 @@ impl TiledBoxSearch<2> for F16ChromaSearch {
 
 /// Inserts `(dist, packed)` into a sorted per-thread top-8 list.
 #[inline(always)]
-fn insert_top8(best_d: &mut [f32; 8], best_pos: &mut [u32; 8], dist: f32, packed: u32) {
+pub(super) fn insert_top8(best_d: &mut [f32; 8], best_pos: &mut [u32; 8], dist: f32, packed: u32) {
     let mut carry_d = dist;
     let mut carry_pos = packed;
 
@@ -488,7 +747,7 @@ fn insert_top8(best_d: &mut [f32; 8], best_pos: &mut [u32; 8], dist: f32, packed
 
 /// Largest power of two up to `MAX_K` that does not exceed `n_live`.
 #[inline(always)]
-fn power_of_two_k(n_live: u32) -> u32 {
+pub(super) fn power_of_two_k(n_live: u32) -> u32 {
     let mut k_use = 1_u32;
     let mut next_k = 2_u32;
 
@@ -507,19 +766,22 @@ fn power_of_two_k(n_live: u32) -> u32 {
 
 /// Uniform grain correction factors `(col_unit, lagged)` for offset `(dx, dy)`.
 #[inline(always)]
-fn uniform_grain_offset(dx: i32, dy: i32, autocov: &[f32], grain_unit: f32) -> (f32, f32) {
+pub(super) fn uniform_grain_offset<const GRAIN_TILE: usize>(
+    dx: i32,
+    dy: i32,
+    autocov: &[f32; GRAIN_TILE],
+    grain_unit: f32,
+) -> (f32, f32) {
     let abs_x = if dx < 0 { -dx } else { dx };
-    let inside_x = abs_x < LAGS;
-    let col_offset = abs_x.min(LAGS - 1) as u32;
-    let col_unit = if inside_x { grain_unit } else { 0.0 };
-
     let abs_y = if dy < 0 { -dy } else { dy };
-    let inside_y = abs_y < LAGS;
-    let row_offset = abs_y.min(LAGS - 1) as u32 * GRAIN_LAGS;
-    let table_value = read_unchecked(autocov, row_offset + col_offset);
-    let lagged = if inside_y { table_value } else { 0.0 };
 
-    (col_unit, lagged)
+    if (abs_x >= LAGS) | (abs_y >= LAGS) {
+        return (0.0, 0.0);
+    }
+
+    let row_offset = abs_y as u32 * GRAIN_LAGS;
+    let lagged = read_unchecked(autocov, row_offset + abs_x as u32);
+    (grain_unit, lagged)
 }
 
 /// Whether workgroup `(bx, by)` qualifies for the LDS-tiled interior fast path.
@@ -554,179 +816,6 @@ fn is_interior_box_dims<const REFS_X: u32, const REFS_Y: u32, const SUB_X: u32>(
     (spatial_radius <= BOX_TILED_MAX_RADIUS) & inside_x & inside_y
 }
 
-/// Runs the LDS-tiled interior centre search with 4-`dx` batching and double-buffered `sub_buf`.
-#[inline(always)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "every argument is a buffer, coordinate or search parameter"
-)]
-fn sliding_box_tiled_interior_centre<
-    const C: u32,
-    S: TiledBoxSearch<C>,
-    const REFS_X: u32,
-    const REFS_Y: u32,
-    const SUB_X: u32,
-    const THREADS: u32,
-    const CAND_STRIDE: u32,
-    const CAND_ELEMS: usize,
-    const SUB_BUF: usize,
->(
-    ring: &[f32],
-    search_ring: &[S::Elem],
-    cand_tile: &mut [S::Elem; CAND_ELEMS],
-    sub_buf: &mut [f32; SUB_BUF],
-    grain_autocov: &[f32],
-    x0: u32,
-    y0: u32,
-    lid: u32,
-    tx: u32,
-    ty: u32,
-    centre_slot: u32,
-    width: u32,
-    height: u32,
-    spatial_radius: u32,
-    scale: f32,
-    grain_unit: f32,
-    grain_zero: f32,
-    grain_on: bool,
-    best_pos: &mut [u32; 8],
-) -> u32 {
-    let ref_w = SUB_X * STEP;
-    let ref_h = (REFS_Y + 1) * STEP;
-    let tile_x0 = x0 - spatial_radius;
-    let tile_y0 = y0 - spatial_radius;
-    let active_w = ref_w + 2 * spatial_radius;
-    let active_h = ref_h + 2 * spatial_radius;
-
-    S::load_cand_tile::<CAND_ELEMS, CAND_STRIDE, THREADS>(
-        ring,
-        search_ring,
-        cand_tile,
-        tile_x0,
-        tile_y0,
-        active_w,
-        active_h,
-        centre_slot,
-        width,
-        height,
-        lid,
-    );
-    sync_cube();
-
-    let ref_lx = spatial_radius + tx * STEP;
-    let ref_ly = spatial_radius + ty * STEP;
-    let ref_cache = S::load_ref_from_tile::<CAND_ELEMS, CAND_STRIDE>(cand_tile, ref_lx, ref_ly);
-
-    let is_ref = (tx < REFS_X) & (ty < REFS_Y);
-    let ref_x = x0 + tx * STEP;
-    let ref_y = y0 + ty * STEP;
-
-    let mut best_d = [UNFILLED_DISTANCE; 8];
-    let radius_i32 = spatial_radius as i32;
-    let span = 2 * spatial_radius + 1;
-    let sub_slice = REFS_Y * SUB_X;
-    let mut batch_iter = 0_u32;
-    let mut dx_base = 0_u32;
-
-    if dx_base < span {
-        loop {
-            let cand_lx_base = tx * STEP + dx_base;
-            let cand_y0 = ty * STEP;
-            let mut row0 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0);
-            let mut row1 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0 + 1);
-            let mut row2 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(cand_tile, cand_lx_base, cand_y0 + 2);
-            let mut dy_step = 0_u32;
-
-            if dy_step < span {
-                loop {
-                    let dy = dy_step as i32 - radius_i32;
-                    let cand_ref_y = (ref_y as i32 + dy) as u32;
-                    let bank = (batch_iter & 1) * (BOX_TILED_BATCH * sub_slice);
-
-                    let acc = S::accumulate_row::<0>(&ref_cache, &row0, [0.0_f32; 4]);
-                    row0 = row1;
-                    let acc = S::accumulate_row::<1>(&ref_cache, &row0, acc);
-                    row1 = row2;
-                    let acc = S::accumulate_row::<2>(&ref_cache, &row1, acc);
-                    row2 = S::load_cand_row::<CAND_ELEMS, CAND_STRIDE>(
-                        cand_tile,
-                        cand_lx_base,
-                        cand_y0 + dy_step + 3,
-                    );
-                    let ssds = S::accumulate_row::<3>(&ref_cache, &row2, acc);
-
-                    let mut pair_sums = [0.0_f32; 4];
-
-                    unroll!(B in 0..4 => {
-                        let b_index = B as usize;
-                        let right = plane_shuffle_down_f32(ssds[b_index], 1);
-                        pair_sums[b_index] = ssds[b_index] + right;
-                    });
-
-                    if ty > 0 {
-                        let write_offset = lid - SUB_X;
-
-                        unroll!(B in 0..4 => {
-                            let slot = bank + B * sub_slice + write_offset;
-                            write_unchecked(sub_buf, slot, pair_sums[B as usize]);
-                        });
-                    }
-                    sync_cube();
-
-                    unroll!(B in 0..4 => {
-                        let dx_step = dx_base + B;
-
-                        if dx_step < span {
-                            let dx = dx_step as i32 - radius_i32;
-                            let (col_unit, lagged) = if grain_on {
-                                uniform_grain_offset(dx, dy, grain_autocov, grain_unit)
-                            } else {
-                                (0.0, 0.0)
-                            };
-                            let is_self = (dx == 0) & (dy == 0);
-
-                            if is_ref {
-                                let slot = bank + B * sub_slice + lid;
-                                let below = read_unchecked(sub_buf, slot);
-                                let raw_ssd = pair_sums[B as usize] + below;
-                                let scored = raw_ssd * scale;
-
-                                let corrected = if grain_on {
-                                    let unshared = scored - grain_zero;
-                                    ffma(col_unit, lagged, unshared)
-                                } else {
-                                    scored
-                                };
-                                let dist = if is_self { -1.0e38_f32 } else { corrected };
-
-                                if dist < best_d[7] {
-                                    let cand_ref_x = (ref_x as i32 + dx) as u32;
-                                    let packed = pack_pos_t(cand_ref_x, cand_ref_y, 0);
-                                    insert_top8(&mut best_d, best_pos, dist, packed);
-                                }
-                            }
-                        }
-                    });
-
-                    batch_iter += 1;
-                    dy_step += 1;
-                    if dy_step >= span {
-                        break;
-                    }
-                }
-            }
-
-            dx_base += BOX_TILED_BATCH;
-            if dx_base >= span {
-                break;
-            }
-        }
-    }
-
-    let n_live = span * span;
-    power_of_two_k(n_live)
-}
-
 /// Searches the centre frame for one tiled sliding-box thread, taking the interior or edge path.
 #[inline(always)]
 #[expect(
@@ -743,11 +832,14 @@ fn resolve_tiled_member_count<
     const CAND_STRIDE: u32,
     const CAND_ELEMS: usize,
     const SUB_BUF: usize,
+    const GRAIN_TILE: usize,
+    const ROW_EXCHANGE: u32,
 >(
     ring: &[f32],
     search_ring: &[S::Elem],
-    cand_tile: &mut [S::Elem; CAND_ELEMS],
+    cand_tile: &mut [S::TileElem; CAND_ELEMS],
     sub_buf: &mut [f32; SUB_BUF],
+    grain_tile: &mut [f32; GRAIN_TILE],
     grain_autocov: &[f32],
     bx: u32,
     by: u32,
@@ -783,11 +875,14 @@ fn resolve_tiled_member_count<
             CAND_STRIDE,
             CAND_ELEMS,
             SUB_BUF,
+            GRAIN_TILE,
+            ROW_EXCHANGE,
         >(
             ring,
             search_ring,
             cand_tile,
             sub_buf,
+            grain_tile,
             grain_autocov,
             x0,
             y0,
@@ -848,6 +943,8 @@ pub(super) fn collab_search_box_tiled_body<
     const CAND_STRIDE: u32,
     const CAND_ELEMS: usize,
     const SUB_BUF: usize,
+    const GRAIN_TILE: usize,
+    const ROW_EXCHANGE: u32,
 >(
     local_id: UVec3,
     group_id: UVec3,
@@ -858,8 +955,9 @@ pub(super) fn collab_search_box_tiled_body<
     neighbour_slots: &[u32],
     grain_autocov: &[f32],
     members: &mut [u32],
-    cand_tile: &mut [S::Elem; CAND_ELEMS],
+    cand_tile: &mut [S::TileElem; CAND_ELEMS],
     sub_buf: &mut [f32; SUB_BUF],
+    grain_tile: &mut [f32; GRAIN_TILE],
     push: &SearchPush,
     radius: u32,
     grid_frames: u32,
@@ -908,52 +1006,87 @@ pub(super) fn collab_search_box_tiled_body<
         is_interior_box_dims::<REFS_X, REFS_Y, SUB_X>(bx, by, spatial_radius, width, height, refs_x, refs_y);
     let mut member_pos = [0_u32; 8];
 
-    let k_use =
-        resolve_tiled_member_count::<C, S, REFS_X, REFS_Y, SUB_X, THREADS, CAND_STRIDE, CAND_ELEMS, SUB_BUF>(
-            ring,
-            search_ring,
-            cand_tile,
-            sub_buf,
-            grain_autocov,
-            bx,
-            by,
-            lid,
-            tx,
-            ty,
-            ref_ix,
-            ref_iy,
-            max_x,
-            max_y,
-            push.centre_slot,
-            width,
-            height,
-            spatial_radius,
-            scale,
-            grain_unit,
-            grain_zero,
-            grain_on,
-            interior,
-            live,
-            &mut member_pos,
-        );
+    let k_use = resolve_tiled_member_count::<
+        C,
+        S,
+        REFS_X,
+        REFS_Y,
+        SUB_X,
+        THREADS,
+        CAND_STRIDE,
+        CAND_ELEMS,
+        SUB_BUF,
+        GRAIN_TILE,
+        ROW_EXCHANGE,
+    >(
+        ring,
+        search_ring,
+        cand_tile,
+        sub_buf,
+        grain_tile,
+        grain_autocov,
+        bx,
+        by,
+        lid,
+        tx,
+        ty,
+        ref_ix,
+        ref_iy,
+        max_x,
+        max_y,
+        push.centre_slot,
+        width,
+        height,
+        spatial_radius,
+        scale,
+        grain_unit,
+        grain_zero,
+        grain_on,
+        interior,
+        live,
+        &mut member_pos,
+    );
 
     if live {
-        let group_word = finish_sliding_box_group::<S, C>(
-            ring,
-            search_ring,
-            mv_field,
-            confidence,
-            neighbour_slots,
-            push.centre_slot,
-            scale,
-            push.c_min,
-            grid_frames,
-            width,
-            height,
-            motion,
-            k_use,
-            &mut member_pos,
-        );
+        let group_word = if interior {
+            let tile_x0 = bx * REFS_X * STEP - spatial_radius;
+            let tile_y0 = by * REFS_Y * STEP - spatial_radius;
+            finish_sliding_box_group_from_tile::<C, S, CAND_ELEMS, CAND_STRIDE>(
+                ring,
+                search_ring,
+                cand_tile,
+                mv_field,
+                confidence,
+                neighbour_slots,
+                tile_x0,
+                tile_y0,
+                scale,
+                push.c_min,
+                grid_frames,
+                width,
+                height,
+                motion,
+                k_use,
+                &mut member_pos,
+            )
+        } else {
+            finish_sliding_box_group::<S, C>(
+                ring,
+                search_ring,
+                mv_field,
+                confidence,
+                neighbour_slots,
+                push.centre_slot,
+                scale,
+                push.c_min,
+                grid_frames,
+                width,
+                height,
+                motion,
+                k_use,
+                &mut member_pos,
+            )
+        };
 
         let ref_idx = ref_iy * refs_x + ref_ix;
         let first_word = ref_idx * MEMBER_WORDS;

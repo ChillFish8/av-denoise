@@ -91,6 +91,13 @@ impl FramePass {
         }
     }
 
+    pub(crate) fn emit_discard(&mut self) -> Result<(), Error> {
+        match self {
+            FramePass::Nlmeans(engine) => engine.emit_discard(),
+            FramePass::Nl4d(engine) => engine.emit_discard(),
+        }
+    }
+
     pub(crate) fn finish(&mut self) -> Result<usize, Error> {
         match self {
             FramePass::Nlmeans(engine) => engine.flush(),

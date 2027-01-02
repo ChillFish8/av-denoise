@@ -647,3 +647,33 @@ fn synthetic_marginal_banding_is_measured_on_luma_and_chroma_templates() {
         "TemplateGuardReport::passed must remain independent of marginal_banding"
     );
 }
+
+#[test]
+fn check_template_guard_with_var_factor_matches_inline_bit_identically() {
+    use crate::grain::guard::{check_template_guard_with_var_factor, precompute_clump_var_factor};
+    use crate::grain::template::{ChromaPlane, chroma_template};
+
+    const COEFFS: [i32; AR_COEFFS] = [
+        2, -7, 2, 15, 11, -4, 2, -10, 14, -5, -4, -12, 14, -6, 3, -2, 2, 81, 35, 5, 8, 6, -13, 88,
+    ];
+    let coeffs_f64 = quantized_f64(&COEFFS, 8);
+    let var_factor = precompute_clump_var_factor(&coeffs_f64);
+
+    for &seed in &FGSE_SEEDS[..8] {
+        let luma_t = luma_template(&COEFFS, 8, 0, seed);
+        let inline = check_template_guard(&luma_t, TemplatePlane::Luma, &coeffs_f64, 0);
+        let hoisted = check_template_guard_with_var_factor(&luma_t, TemplatePlane::Luma, var_factor, 0);
+        assert_eq!(hoisted, inline, "luma guard mismatch for seed {seed}");
+
+        for plane in [ChromaPlane::Cb, ChromaPlane::Cr] {
+            let chroma_t = chroma_template(&COEFFS, 8, 0, seed, plane);
+            let inline_c = check_template_guard(&chroma_t, TemplatePlane::Chroma(plane), &coeffs_f64, 0);
+            let hoisted_c =
+                check_template_guard_with_var_factor(&chroma_t, TemplatePlane::Chroma(plane), var_factor, 0);
+            assert_eq!(
+                hoisted_c, inline_c,
+                "chroma {plane:?} guard mismatch for seed {seed}"
+            );
+        }
+    }
+}

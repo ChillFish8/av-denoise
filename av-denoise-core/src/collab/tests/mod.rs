@@ -14,6 +14,7 @@ mod normalise_shape;
 mod plane_ops;
 mod probes;
 mod search;
+mod search_exact;
 mod spectrum;
 mod transforms;
 mod walks;

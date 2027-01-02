@@ -13,6 +13,12 @@ const LOW_VRAM_DEVICE_BLOCK_BYTES: u64 = 64 * 1024 * 1024;
 /// Host memory block size for low-VRAM GPUs.
 const LOW_VRAM_HOST_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
 
+/// Minimum host-visible device-local heap size required to treat the device as ReBAR-capable.
+const MIN_REBAR_HEAP_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Headroom reserved on the ReBAR heap before placing host-writable buffers in it.
+const MIN_HOST_MAPPED_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
+
 /// How the host uses a new buffer.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[cfg_attr(
@@ -102,6 +108,24 @@ impl FitCheck {
                     Placement::DeviceWithStaging
                 }
             },
+        }
+    }
+
+    /// Chooses placement for a repeatedly host-written buffer of `bytes`.
+    ///
+    /// Selects [Placement::HostMappedDevice] only on a ReBAR-sized host-visible device-local heap
+    /// (`>= 512 MiB`) with at least `64 MiB` of headroom beyond `bytes`, falling back to
+    /// [Placement::DeviceWithStaging] otherwise.
+    pub fn choose_host_writable(&self, bytes: u64) -> Placement {
+        let Some(heap) = self.host_mapped_heap else {
+            return Placement::DeviceWithStaging;
+        };
+
+        let required = bytes.saturating_add(MIN_HOST_MAPPED_HEADROOM_BYTES);
+        if self.heap_sizes[heap] >= MIN_REBAR_HEAP_BYTES && self.remaining(heap) >= required {
+            Placement::HostMappedDevice
+        } else {
+            Placement::DeviceWithStaging
         }
     }
 
@@ -276,6 +300,11 @@ impl BufferMemory {
         flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
     }
 
+    pub fn is_host_coherent(&self) -> bool {
+        let flags = self.allocation.memory_properties();
+        flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn is_host_visible(&self) -> bool {
         let flags = self.allocation.memory_properties();
@@ -288,6 +317,11 @@ impl BufferMemory {
 
     pub fn buffer_size(&self) -> u64 {
         self.buffer_size
+    }
+
+    /// The mapped pointer, for memory the host can see.
+    pub fn mapped_ptr(&self) -> Option<std::ptr::NonNull<std::ffi::c_void>> {
+        self.allocation.mapped_ptr()
     }
 
     /// The mapped bytes, for memory the host can see.

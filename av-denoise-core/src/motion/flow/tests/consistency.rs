@@ -9,6 +9,7 @@ use crate::motion::flow::guide::{ChromaInput, GuideLayout, GuideRing, build_guid
 use crate::motion::flow::params::FlowParams;
 use crate::motion::flow::repeat::{
     RepeatScratch,
+    STATE_CUT_COUNTERS,
     STATE_HAS_NON_REPEAT,
     STATE_LAST_NON_REPEAT_SLOT,
     run_repeat_check,
@@ -681,4 +682,272 @@ fn negative_fb_conf_with_photometric_mismatch_demotes_to_hard_occlusion() {
         "noisy flat wall negative-FB block must stay above -0.99 and below 0.0, got {}",
         flat_conf_fwd[fwd_block]
     );
+}
+
+#[test]
+fn odd_dimension_cut_counters_exclude_oob_lanes_and_backward_dir() {
+    let client = test_gpu_client();
+    let (width, height) = (333u32, 217u32);
+    let align = StorageAlign::new(client.properties().storage_offset_alignment);
+    let layout = GuideLayout::new(width, height);
+    let grid = fine_motion_ctx(width, height, 2, align);
+    let ring_layout = FlowRingLayout::new(&grid, 2, align);
+    let ring = FlowRing::new(&client, ring_layout.clone()).expect("flow ring");
+    let placeholder = client.alloc(WORD_BYTES).expect("placeholder");
+    let repeat_scratch = RepeatScratch::new(&client, &layout).expect("repeat scratch");
+    let params = FlowParams::default();
+
+    let l1_width = layout.l1().width;
+    let l1_height = layout.l1().height;
+    let l1_blocks = l1_width * l1_height;
+    assert_ne!(l1_width % 16, 0, "test expects non-multiple-of-16 l1 width");
+    assert_ne!(l1_height % 16, 0, "test expects non-multiple-of-16 l1 height");
+
+    let flow_stride = ring_layout.flow_stride_words() as usize;
+    let noise0 = gaussian_noise((width * height) as usize, 2.0 / 255.0, 1101);
+    let noise1 = gaussian_noise((width * height) as usize, 2.0 / 255.0, 1102);
+    let mut frame0 = vec![0.0_f32; (width * height) as usize];
+    let mut frame1 = vec![0.0_f32; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            let base = if x < width / 2 {
+                let sx = (x as f32 * 0.29).sin();
+                let cy = (y as f32 * 0.23).cos();
+                0.5 + 0.30 * sx * cy
+            } else {
+                0.45
+            };
+            frame0[idx] = (base + noise0[idx]).clamp(0.0, 1.0);
+            frame1[idx] = (base + noise1[idx]).clamp(0.0, 1.0);
+        }
+    }
+
+    let sub = Subsampling {
+        shift_x: 1,
+        shift_y: 1,
+    };
+    let cw = width.div_ceil(2);
+    let ch = height.div_ceil(2);
+    let mut cb0 = vec![0.5_f32; (cw * ch) as usize];
+    let mut cr0 = vec![0.5_f32; (cw * ch) as usize];
+    for y in 0..ch {
+        for x in 0..cw {
+            let idx = (y * cw + x) as usize;
+            let wave = (x as f32 * 0.31).sin() * (y as f32 * 0.27).cos();
+            cb0[idx] = (0.5 + 0.25 * wave).clamp(0.0, 1.0);
+            cr0[idx] = (0.5 - 0.25 * wave).clamp(0.0, 1.0);
+        }
+    }
+
+    let f0_buf = client.upload(&frame0).expect("f0");
+    let f1_buf = client.upload(&frame1).expect("f1");
+    let cb_buf = client
+        .upload(&pack_native_chroma(&cb0, SampleFormat::U8))
+        .expect("cb");
+    let cr_buf = client
+        .upload(&pack_native_chroma(&cr0, SampleFormat::U8))
+        .expect("cr");
+
+    for has_chroma in [false, true] {
+        let guides = GuideRing::new(&client, &layout, has_chroma).expect("guide ring");
+        let chroma_in = if has_chroma {
+            ChromaInput::Planes {
+                cb: &cb_buf,
+                cr: &cr_buf,
+                format: SampleFormat::U8,
+                subsampling: sub,
+            }
+        } else {
+            ChromaInput::None
+        };
+
+        build_guide_frame(
+            &client,
+            &f0_buf,
+            0,
+            None,
+            &layout,
+            &guides,
+            chroma_in,
+            &placeholder,
+            CENSUS_TAU_MIN,
+            CENSUS_TAU_SCALE,
+        )
+        .expect("g0");
+        build_guide_frame(
+            &client,
+            &f1_buf,
+            1,
+            Some(0),
+            &layout,
+            &guides,
+            chroma_in,
+            &placeholder,
+            CENSUS_TAU_MIN,
+            CENSUS_TAU_SCALE,
+        )
+        .expect("g1");
+
+        // Case 1: all-valid zero flow -> valid_count must equal exact l1_blocks (no OOB, no dir=1).
+        repeat_scratch.reset(&client).expect("reset 1");
+        run_repeat_check(
+            &client,
+            guides.slot(0),
+            guides.slot(1),
+            &layout,
+            0,
+            false,
+            &ring,
+            &repeat_scratch,
+            has_chroma,
+            &placeholder,
+        )
+        .expect("repeat 1");
+
+        let zeros = vec![0.0_f32; flow_stride * 2];
+        client.upload_into(&ring.flow_fwd, &zeros).expect("fwd 1");
+        client.upload_into(&ring.flow_bwd, &zeros).expect("bwd 1");
+        run_fb_consistency_and_cut(
+            &client,
+            guides.slot(0),
+            guides.slot(1),
+            &layout,
+            &ring,
+            0,
+            &repeat_scratch,
+            &params,
+            has_chroma,
+            &placeholder,
+        )
+        .expect("fb 1");
+
+        let state1: Vec<u32> = client.read(&repeat_scratch.state).expect("state 1");
+        let valid1 = state1[STATE_CUT_COUNTERS as usize];
+        let edge_total1 = state1[(STATE_CUT_COUNTERS + 1) as usize];
+        let edge_valid1 = state1[(STATE_CUT_COUNTERS + 2) as usize];
+        assert_eq!(
+            valid1, l1_blocks,
+            "has_chroma={has_chroma}: all-valid zero flow must count exactly {l1_blocks} blocks, got {valid1}"
+        );
+        assert!(
+            edge_total1 > 0 && edge_total1 <= l1_blocks,
+            "has_chroma={has_chroma}: edge_total {edge_total1} out of range 1..={l1_blocks}"
+        );
+        assert_eq!(
+            edge_valid1, edge_total1,
+            "has_chroma={has_chroma}: all textured blocks must be valid ({edge_valid1} vs {edge_total1})"
+        );
+
+        // Case 2: all-OOB forward flow with zero backward flow -> valid counters must be 0.
+        repeat_scratch.reset(&client).expect("reset 2");
+        run_repeat_check(
+            &client,
+            guides.slot(0),
+            guides.slot(1),
+            &layout,
+            0,
+            false,
+            &ring,
+            &repeat_scratch,
+            has_chroma,
+            &placeholder,
+        )
+        .expect("repeat 2");
+
+        let mut oob_fwd = vec![0.0_f32; flow_stride * 2];
+        for b in 0..l1_blocks as usize {
+            oob_fwd[b * 2] = -1000.0;
+        }
+        client.upload_into(&ring.flow_fwd, &oob_fwd).expect("fwd 2");
+        client.upload_into(&ring.flow_bwd, &zeros).expect("bwd 2");
+        run_fb_consistency_and_cut(
+            &client,
+            guides.slot(0),
+            guides.slot(1),
+            &layout,
+            &ring,
+            0,
+            &repeat_scratch,
+            &params,
+            has_chroma,
+            &placeholder,
+        )
+        .expect("fb 2");
+
+        let state2: Vec<u32> = client.read(&repeat_scratch.state).expect("state 2");
+        assert_eq!(
+            state2[STATE_CUT_COUNTERS as usize], 0,
+            "has_chroma={has_chroma}: all-OOB fwd must yield 0 valid blocks (dir=1 must not increment)"
+        );
+        assert_eq!(
+            state2[(STATE_CUT_COUNTERS + 2) as usize],
+            0,
+            "has_chroma={has_chroma}: all-OOB fwd must yield 0 valid edge blocks"
+        );
+        assert!(
+            state2[(STATE_CUT_COUNTERS + 1) as usize] <= l1_blocks,
+            "has_chroma={has_chroma}: edge_total must not exceed l1_blocks"
+        );
+
+        // Case 3: fractional flow exercises 4x4 target patch preload across both textured and smooth regions.
+        repeat_scratch.reset(&client).expect("reset 3");
+        run_repeat_check(
+            &client,
+            guides.slot(0),
+            guides.slot(1),
+            &layout,
+            0,
+            false,
+            &ring,
+            &repeat_scratch,
+            has_chroma,
+            &placeholder,
+        )
+        .expect("repeat 3");
+
+        let mut frac_fwd = vec![0.0_f32; flow_stride * 2];
+        let mut frac_bwd = vec![0.0_f32; flow_stride * 2];
+        for b in 0..l1_blocks as usize {
+            frac_fwd[b * 2] = 2.5;
+            frac_fwd[b * 2 + 1] = -1.5;
+            frac_bwd[b * 2] = -2.5;
+            frac_bwd[b * 2 + 1] = 1.5;
+        }
+        client.upload_into(&ring.flow_fwd, &frac_fwd).expect("fwd 3");
+        client.upload_into(&ring.flow_bwd, &frac_bwd).expect("bwd 3");
+        run_fb_consistency_and_cut(
+            &client,
+            guides.slot(0),
+            guides.slot(1),
+            &layout,
+            &ring,
+            0,
+            &repeat_scratch,
+            &params,
+            has_chroma,
+            &placeholder,
+        )
+        .expect("fb 3");
+
+        let conf_fwd: Vec<f32> = client.read(&ring.conf_fwd).expect("conf_fwd 3");
+        let conf_bwd: Vec<f32> = client.read(&ring.conf_bwd).expect("conf_bwd 3");
+        let state3: Vec<u32> = client.read(&repeat_scratch.state).expect("state 3");
+        assert!(
+            conf_fwd[..l1_blocks as usize].iter().all(|c| c.is_finite()),
+            "has_chroma={has_chroma}: conf_fwd must be finite"
+        );
+        assert!(
+            conf_bwd[..l1_blocks as usize].iter().all(|c| c.is_finite()),
+            "has_chroma={has_chroma}: conf_bwd must be finite"
+        );
+        assert!(
+            state3[STATE_CUT_COUNTERS as usize] > 0 && state3[STATE_CUT_COUNTERS as usize] <= l1_blocks,
+            "has_chroma={has_chroma}: fractional flow valid count out of range"
+        );
+        assert!(
+            state3[(STATE_CUT_COUNTERS + 2) as usize] <= state3[(STATE_CUT_COUNTERS + 1) as usize],
+            "has_chroma={has_chroma}: edge_valid must not exceed edge_total"
+        );
+    }
 }

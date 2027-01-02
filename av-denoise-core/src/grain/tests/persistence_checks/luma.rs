@@ -340,7 +340,7 @@ fn each_lag_starts_once_the_stream_is_long_enough() {
 fn a_new_stream_never_compares_with_the_old_one() {
     let client = make_client();
     let geometry = geometry();
-    let mut export = GrainExport::new(&client, geometry, LUMA_PASS).expect("export");
+    let mut export = GrainExport::new(&client, geometry, LUMA_PASS, true).expect("export");
     let first_stream = static_frames(5);
     let second_stream = static_frames(3);
     let flat = flat_output();

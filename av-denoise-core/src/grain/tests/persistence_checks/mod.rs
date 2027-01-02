@@ -435,7 +435,7 @@ fn chunks_of(frames: &[Vec<f32>]) -> Vec<GrainChunk> {
 fn chunks_with_outputs(frames: &[Vec<f32>], outputs: &[Vec<f32>]) -> Vec<GrainChunk> {
     let client = make_client();
     let geometry = geometry();
-    let mut export = GrainExport::new(&client, geometry, LUMA_PASS).expect("export");
+    let mut export = GrainExport::new(&client, geometry, LUMA_PASS, true).expect("export");
 
     measure_stream(&client, &mut export, frames, outputs);
 

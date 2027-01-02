@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 use std::sync::OnceLock;
 
 use super::consts::AR_COEFFS;
-use super::guard::check_template_guard;
+use super::guard::{check_template_guard_with_var_factor, precompute_clump_var_factor};
 use super::seeds::FGSE_SEEDS;
 use super::template::{ChromaPlane, LUMA_TEMPLATE_COLS, TemplatePlane, chroma_template, luma_template};
 
@@ -82,6 +82,7 @@ impl SeedScorer for CpuSeedScorer {
 
         let plan = Fft512Plan::global();
         let coeffs_f64 = quantized_to_f64(coeffs, ar_shift);
+        let var_factor = precompute_clump_var_factor(&coeffs_f64);
         let workers = std::thread::available_parallelism().map_or(1, usize::from);
         let chunk_size = seeds.len().div_ceil(workers).max(1);
 
@@ -90,30 +91,7 @@ impl SeedScorer for CpuSeedScorer {
                 .chunks(chunk_size)
                 .map(|chunk| {
                     scope.spawn(move || {
-                        let mut real = vec![0.0f64; FIELD_SIZE * FIELD_SIZE];
-                        let mut imag = vec![0.0f64; FIELD_SIZE * FIELD_SIZE];
-                        let mut col_re = vec![0.0f64; FIELD_SIZE];
-                        let mut col_im = vec![0.0f64; FIELD_SIZE];
-                        let mut half_plane = vec![0.0f64; HALF_ROWS * HALF_COLS];
-
-                        chunk
-                            .iter()
-                            .map(|&seed| {
-                                score_one_seed_cpu(
-                                    plan,
-                                    coeffs,
-                                    &coeffs_f64,
-                                    ar_shift,
-                                    grain_scale_shift,
-                                    seed,
-                                    &mut real,
-                                    &mut imag,
-                                    &mut col_re,
-                                    &mut col_im,
-                                    &mut half_plane,
-                                )
-                            })
-                            .collect::<Vec<SeedScore>>()
+                        score_seed_chunk_cpu(plan, coeffs, var_factor, ar_shift, grain_scale_shift, chunk)
                     })
                 })
                 .collect();
@@ -128,6 +106,44 @@ impl SeedScorer for CpuSeedScorer {
 
         Ok(scored)
     }
+}
+
+fn score_seed_chunk_cpu(
+    plan: &Fft512Plan,
+    coeffs: &[i32; AR_COEFFS],
+    var_factor: f64,
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    chunk: &[u16],
+) -> Vec<SeedScore> {
+    let mut real = vec![0.0f64; FIELD_SIZE * FIELD_SIZE];
+    let mut imag = vec![0.0f64; FIELD_SIZE * FIELD_SIZE];
+    let mut col_re = vec![0.0f64; FIELD_SIZE];
+    let mut col_im = vec![0.0f64; FIELD_SIZE];
+    let mut half_plane = vec![0.0f64; HALF_ROWS * HALF_COLS];
+    let mut kept_vals = Vec::with_capacity(80_000);
+    let mut band_buf = Vec::with_capacity(HALF_ROWS);
+
+    chunk
+        .iter()
+        .map(|&seed| {
+            score_one_seed_cpu(
+                plan,
+                coeffs,
+                var_factor,
+                ar_shift,
+                grain_scale_shift,
+                seed,
+                &mut real,
+                &mut imag,
+                &mut col_re,
+                &mut col_im,
+                &mut half_plane,
+                &mut kept_vals,
+                &mut band_buf,
+            )
+        })
+        .collect()
 }
 
 /// Precomputed bit-reversal and twiddle tables for 512-point radix-2 FFTs.
@@ -367,7 +383,7 @@ fn quantized_to_f64(coeffs: &[i32; AR_COEFFS], ar_shift: u32) -> [f64; AR_COEFFS
 fn score_one_seed_cpu(
     plan: &Fft512Plan,
     coeffs: &[i32; AR_COEFFS],
-    coeffs_f64: &[f64; AR_COEFFS],
+    var_factor: f64,
     ar_shift: u32,
     grain_scale_shift: u32,
     seed: u16,
@@ -376,9 +392,12 @@ fn score_one_seed_cpu(
     col_re: &mut [f64],
     col_im: &mut [f64],
     half_plane: &mut [f64],
+    kept_vals: &mut Vec<f64>,
+    band_buf: &mut Vec<f64>,
 ) -> SeedScore {
     let template = luma_template(coeffs, ar_shift, grain_scale_shift, seed);
-    let guard = check_template_guard(&template, TemplatePlane::Luma, coeffs_f64, grain_scale_shift);
+    let guard =
+        check_template_guard_with_var_factor(&template, TemplatePlane::Luma, var_factor, grain_scale_shift);
 
     fill_field(&template, seed, real);
     imag.fill(0.0);
@@ -431,13 +450,15 @@ fn score_one_seed_cpu(
     }
 
     let zero_lag = half_plane[0];
-    score_half_plane_autocov(
+    score_half_plane_autocov_with_scratch(
         seed,
         half_plane,
         zero_lag,
         guard.passed,
         guard.clump_excess,
         guard.marginal_banding,
+        kept_vals,
+        band_buf,
     )
 }
 
@@ -447,6 +468,7 @@ fn score_one_seed_cpu(
 /// Layout of `half_plane[dy * 400 + col]`:
 /// - `col in 0..200` stores `dx = col` (`0..=199`).
 /// - `col in 200..399` stores `dx = -(399 - col)` (`-199..=-1`).
+#[cfg(test)]
 pub(crate) fn score_half_plane_autocov(
     seed: u16,
     half_plane: &[f64],
@@ -455,18 +477,96 @@ pub(crate) fn score_half_plane_autocov(
     clump_excess: f64,
     marginal_banding_score: f64,
 ) -> SeedScore {
+    let mut kept_vals = Vec::with_capacity(80_000);
+    let mut band_buf = Vec::with_capacity(HALF_ROWS);
+    score_half_plane_autocov_with_scratch(
+        seed,
+        half_plane,
+        zero_lag,
+        template_passed,
+        clump_excess,
+        marginal_banding_score,
+        &mut kept_vals,
+        &mut band_buf,
+    )
+}
+
+fn top_k_mean(vals: &mut [f64]) -> f64 {
+    if vals.len() > STREAK_TOP_K {
+        let nth = vals.len() - STREAK_TOP_K;
+        let (_, pivot, top) = vals.select_nth_unstable_by(nth, f64::total_cmp);
+        let sum: f64 = pivot.max(0.0) + top.iter().map(|&val| val.max(0.0)).sum::<f64>();
+        sum / STREAK_TOP_K as f64
+    } else {
+        let sum: f64 = vals.iter().map(|&val| val.max(0.0)).sum();
+        sum / STREAK_TOP_K as f64
+    }
+}
+
+/// Assembles a [SeedScore] from reduced half-plane autocorrelation metrics and template guards.
+pub(crate) fn assemble_seed_score(
+    seed: u16,
+    tiling_score: f64,
+    axis_streak_score: f64,
+    block_grid_score: f64,
+    template_passed: bool,
+    clump_excess: f64,
+    marginal_banding_score: f64,
+) -> SeedScore {
+    let score = tiling_score
+        + 2.0 * axis_streak_score
+        + 1.5 * block_grid_score
+        + MARGINAL_BANDING_WEIGHT * marginal_banding_score
+        + 0.25 * clump_excess;
+    let passed = template_passed
+        && axis_streak_score <= MAX_AXIS_STREAK
+        && block_grid_score <= MAX_BLOCK_GRID
+        && marginal_banding_score <= MAX_MARGINAL_BANDING
+        && score.is_finite();
+
+    SeedScore {
+        seed,
+        tiling_score,
+        axis_streak_score,
+        block_grid_score,
+        marginal_banding_score,
+        clump_excess,
+        score,
+        passed,
+    }
+}
+
+/// Returns a failing infinite [SeedScore] when zero-lag or autocorrelation values are invalid.
+pub(crate) fn invalid_seed_score(seed: u16, clump_excess: f64, marginal_banding_score: f64) -> SeedScore {
+    SeedScore {
+        seed,
+        tiling_score: f64::INFINITY,
+        axis_streak_score: f64::INFINITY,
+        block_grid_score: f64::INFINITY,
+        marginal_banding_score,
+        clump_excess,
+        score: f64::INFINITY,
+        passed: false,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reuses caller-owned scratch vectors across seeds"
+)]
+fn score_half_plane_autocov_with_scratch(
+    seed: u16,
+    half_plane: &[f64],
+    zero_lag: f64,
+    template_passed: bool,
+    clump_excess: f64,
+    marginal_banding_score: f64,
+    kept_vals: &mut Vec<f64>,
+    band_buf: &mut Vec<f64>,
+) -> SeedScore {
     debug_assert_eq!(half_plane.len(), HALF_ROWS * HALF_COLS);
     if !zero_lag.is_finite() || zero_lag <= 0.0 {
-        return SeedScore {
-            seed,
-            tiling_score: f64::INFINITY,
-            axis_streak_score: f64::INFINITY,
-            block_grid_score: f64::INFINITY,
-            marginal_banding_score,
-            clump_excess,
-            score: f64::INFINITY,
-            passed: false,
-        };
+        return invalid_seed_score(seed, clump_excess, marginal_banding_score);
     }
 
     let inv_zero = 1.0 / zero_lag;
@@ -481,7 +581,7 @@ pub(crate) fn score_half_plane_autocov(
     };
 
     // Half-plane tiling score (`max(r) + 2.0 * p99.9(r)` over kept lags, O(N) selection).
-    let mut kept_vals = Vec::with_capacity(80_000);
+    kept_vals.clear();
     let mut max_r = f64::NEG_INFINITY;
     let min_dist_sq = MIN_LAG_DISTANCE * MIN_LAG_DISTANCE;
     for dy in 0..HALF_ROWS {
@@ -504,22 +604,21 @@ pub(crate) fn score_half_plane_autocov(
     let tiling_score = max_r + 2.0 * *p999_slot;
 
     // Half-plane directional streak score (mean of top-8 positive `r` in 4 bands).
-    let top_k_mean = |mut vals: Vec<f64>| -> f64 {
-        if vals.len() > STREAK_TOP_K {
-            let nth = vals.len() - STREAK_TOP_K;
-            let (_, pivot, top) = vals.select_nth_unstable_by(nth, f64::total_cmp);
-            let sum: f64 = pivot.max(0.0) + top.iter().map(|&val| val.max(0.0)).sum::<f64>();
-            sum / STREAK_TOP_K as f64
-        } else {
-            let sum: f64 = vals.iter().map(|&val| val.max(0.0)).sum();
-            sum / STREAK_TOP_K as f64
-        }
-    };
+    band_buf.clear();
+    band_buf.extend((13..HALF_ROWS as i32).map(|dx| at(0, dx)));
+    let horiz = top_k_mean(band_buf);
 
-    let horiz = top_k_mean((13..HALF_ROWS as i32).map(|dx| at(0, dx)).collect());
-    let vert = top_k_mean((13..HALF_ROWS).map(|dy| at(dy, 0)).collect());
-    let diag1 = top_k_mean((9..141).map(|dist| at(dist, dist as i32)).collect());
-    let diag2 = top_k_mean((9..141).map(|dist| at(dist, -(dist as i32))).collect());
+    band_buf.clear();
+    band_buf.extend((13..HALF_ROWS).map(|dy| at(dy, 0)));
+    let vert = top_k_mean(band_buf);
+
+    band_buf.clear();
+    band_buf.extend((9..141).map(|dist| at(dist, dist as i32)));
+    let diag1 = top_k_mean(band_buf);
+
+    band_buf.clear();
+    band_buf.extend((9..141).map(|dist| at(dist, -(dist as i32))));
+    let diag2 = top_k_mean(band_buf);
     let axis_streak_score = horiz.max(vert).max(diag1).max(diag2);
 
     // 32x32 block grid periodicity score over half-plane multiples.
@@ -542,27 +641,15 @@ pub(crate) fn score_half_plane_autocov(
         }
     }
 
-    let score = tiling_score
-        + 2.0 * axis_streak_score
-        + 1.5 * block_grid_score
-        + MARGINAL_BANDING_WEIGHT * marginal_banding_score
-        + 0.25 * clump_excess;
-    let passed = template_passed
-        && axis_streak_score <= MAX_AXIS_STREAK
-        && block_grid_score <= MAX_BLOCK_GRID
-        && marginal_banding_score <= MAX_MARGINAL_BANDING
-        && score.is_finite();
-
-    SeedScore {
+    assemble_seed_score(
         seed,
         tiling_score,
         axis_streak_score,
         block_grid_score,
-        marginal_banding_score,
+        template_passed,
         clump_excess,
-        score,
-        passed,
-    }
+        marginal_banding_score,
+    )
 }
 
 /// How strongly a frame of grain built from one seed repeats itself (tiling metric only).
@@ -609,20 +696,51 @@ impl ChromaTemplateCache {
         let key = (*coeffs, ar_shift, grain_scale_shift, plane);
         self.masks.entry(key).or_insert_with(|| {
             let coeffs_f64 = quantized_to_f64(coeffs, ar_shift);
+            let var_factor = precompute_clump_var_factor(&coeffs_f64);
             let mut mask = [false; FGSE_SEEDS.len()];
-            for (slot, &seed) in mask.iter_mut().zip(FGSE_SEEDS.iter()) {
-                let template = chroma_template(coeffs, ar_shift, grain_scale_shift, seed, plane);
-                let report = check_template_guard(
-                    &template,
-                    TemplatePlane::Chroma(plane),
-                    &coeffs_f64,
-                    grain_scale_shift,
-                );
-                *slot = report.passed && report.marginal_banding <= MAX_CHROMA_MARGINAL_BANDING;
-            }
+            let workers = std::thread::available_parallelism().map_or(1, usize::from).min(8);
+            let chunk_size = mask.len().div_ceil(workers).max(1);
+
+            std::thread::scope(|scope| {
+                for (mask_chunk, seed_chunk) in mask.chunks_mut(chunk_size).zip(FGSE_SEEDS.chunks(chunk_size))
+                {
+                    scope.spawn(move || {
+                        eval_chroma_mask_chunk(
+                            coeffs,
+                            ar_shift,
+                            grain_scale_shift,
+                            plane,
+                            var_factor,
+                            seed_chunk,
+                            mask_chunk,
+                        );
+                    });
+                }
+            });
 
             mask
         })
+    }
+}
+
+fn eval_chroma_mask_chunk(
+    coeffs: &[i32; AR_COEFFS],
+    ar_shift: u32,
+    grain_scale_shift: u32,
+    plane: ChromaPlane,
+    var_factor: f64,
+    seeds: &[u16],
+    mask_chunk: &mut [bool],
+) {
+    for (slot, &seed) in mask_chunk.iter_mut().zip(seeds.iter()) {
+        let template = chroma_template(coeffs, ar_shift, grain_scale_shift, seed, plane);
+        let report = check_template_guard_with_var_factor(
+            &template,
+            TemplatePlane::Chroma(plane),
+            var_factor,
+            grain_scale_shift,
+        );
+        *slot = report.passed && report.marginal_banding <= MAX_CHROMA_MARGINAL_BANDING;
     }
 }
 

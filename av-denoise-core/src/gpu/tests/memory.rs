@@ -4,9 +4,9 @@ use ash::vk;
 use super::kernels::{dispatch_copy_words, hashed_words};
 #[cfg(feature = "vulkan")]
 use crate::gpu::OpenOptions;
+use crate::gpu::Placement;
 #[cfg(feature = "vulkan")]
 use crate::gpu::vulkan::{FitCheck, HeapBudget, Intent};
-use crate::gpu::{GpuApi, Placement};
 use crate::testing::test_gpu_client;
 #[cfg(feature = "vulkan")]
 use crate::testing::test_gpu_client_with;
@@ -161,15 +161,9 @@ fn alloc_reports_requested_size() {
     let client = test_gpu_client();
 
     let buffer = client.alloc(12_345).unwrap();
-    let expected_placement = match client.api() {
-        #[cfg(feature = "vulkan")]
-        GpuApi::Vulkan => Placement::Device,
-        #[cfg(feature = "metal")]
-        GpuApi::Metal => Placement::HostMappedDevice,
-    };
 
     assert_eq!(buffer.bytes(), 12_345);
-    assert_eq!(buffer.placement(), expected_placement);
+    assert_eq!(buffer.placement(), Placement::Device);
 }
 
 #[test]

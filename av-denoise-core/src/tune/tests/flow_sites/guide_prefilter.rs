@@ -33,6 +33,7 @@ impl PrefilterFixture {
         FlowGuidePrefilterSite {
             client,
             input_plane: &self.input,
+            input_offset: 0,
             layout: &self.layout,
             slot: self.guides.slot(0),
         }
@@ -214,11 +215,11 @@ fn flow_guide_prefilter_verify_candidate_rejects_perturbed_outputs() {
     let base_out = site.scratch_outputs().expect("baseline scratch");
     site.launch(site.baseline(), &base_out).expect("launch baseline");
 
-    let base_l0: Vec<f32> = client.read(&base_out.l0).expect("read base l0");
+    let base_l0: Vec<u32> = client.read(&base_out.l0).expect("read base l0");
     let base_luma: Vec<f32> = client.read(&base_out.pyramid_luma).expect("read base luma");
     let base_sigma: Vec<f32> = client.read(&base_out.pyramid_sigma).expect("read base sigma");
 
-    let make_perturbed = |l0: &[f32], luma: &[f32], sigma: &[f32]| -> FlowGuidePrefilterOutputs {
+    let make_perturbed = |l0: &[u32], luma: &[f32], sigma: &[f32]| -> FlowGuidePrefilterOutputs {
         let out = site.scratch_outputs().expect("perturbed scratch");
         client.upload_into(&out.l0, l0).expect("upload perturbed l0");
         client
@@ -230,16 +231,16 @@ fn flow_guide_prefilter_verify_candidate_rejects_perturbed_outputs() {
         out
     };
 
-    // Perturbing l0 by 1e-6 must fail because l0 must be bit-identical even for Subl1.
+    // Perturbing l0 by 1 LSB must fail because l0 must be bit-identical even for Subl1.
     let mut bad_l0 = base_l0.clone();
-    bad_l0[0] += 1.0e-6;
+    bad_l0[0] ^= 1;
     let bad_l0_out = make_perturbed(&bad_l0, &base_luma, &base_sigma);
     let l0_verdict = site
         .verify_candidate(FlowGuidePrefilterCandidate::Wg16x16Subl1, &base_out, &bad_l0_out)
         .expect("verify perturbed l0");
     assert!(
         matches!(l0_verdict, CompareResult::Fail(_)),
-        "l0 perturbation by 1e-6 must fail verify_candidate"
+        "l0 perturbation by 1 LSB must fail verify_candidate"
     );
 
     // Perturbing pyramid_luma by 1e-3 must fail.
@@ -278,4 +279,74 @@ fn flow_guide_prefilter_verify_candidate_rejects_perturbed_outputs() {
         matches!(sigma_verdict, CompareResult::Fail(_)),
         "pyramid_sigma perturbation above 0.5% of tiles must fail verify_candidate"
     );
+}
+
+#[test]
+fn flow_guide_prefilter_nonzero_input_offset_matches_zero_offset_bit_exact() {
+    let client = test_gpu_client();
+    let limits = DeviceLimits::from_gpu_client(&client);
+    let (width, height) = (133_u32, 91_u32);
+    let frame = textured_frame(width, height);
+    let frame_len = frame.len();
+    let input_offset = (frame_len * 2 + 17) as u32;
+
+    let mut ring = vec![0.123_f32; input_offset as usize + frame_len + 31];
+    ring[input_offset as usize..input_offset as usize + frame_len].copy_from_slice(&frame);
+
+    let layout = GuideLayout::new(width, height);
+    let guides = GuideRing::new(&client, &layout, false).expect("guide ring");
+    let standalone_buf = client.upload(&frame).expect("upload standalone");
+    let ring_buf = client.upload(&ring).expect("upload ring");
+
+    let zero_site = FlowGuidePrefilterSite {
+        client: &client,
+        input_plane: &standalone_buf,
+        input_offset: 0,
+        layout: &layout,
+        slot: guides.slot(0),
+    };
+    let offset_site = FlowGuidePrefilterSite {
+        client: &client,
+        input_plane: &ring_buf,
+        input_offset,
+        layout: &layout,
+        slot: guides.slot(0),
+    };
+
+    let candidates = fit_candidates(&zero_site, &limits).expect("fit prefilter candidates");
+    let zero_out = zero_site.scratch_outputs().expect("zero scratch");
+    let offset_out = offset_site.scratch_outputs().expect("offset scratch");
+
+    for candidate in candidates {
+        zero_site.clear_outputs(&zero_out).expect("clear zero");
+        offset_site.clear_outputs(&offset_out).expect("clear offset");
+        zero_site.launch(candidate, &zero_out).expect("launch zero");
+        offset_site.launch(candidate, &offset_out).expect("launch offset");
+
+        let l0_zero: Vec<u32> = client.read(&zero_out.l0).expect("read l0 zero");
+        let l0_off: Vec<u32> = client.read(&offset_out.l0).expect("read l0 offset");
+        let luma_zero: Vec<f32> = client.read(&zero_out.pyramid_luma).expect("read luma zero");
+        let luma_off: Vec<f32> = client.read(&offset_out.pyramid_luma).expect("read luma offset");
+        let sigma_zero: Vec<f32> = client.read(&zero_out.pyramid_sigma).expect("read sigma zero");
+        let sigma_off: Vec<f32> = client.read(&offset_out.pyramid_sigma).expect("read sigma offset");
+
+        assert_eq!(
+            l0_zero,
+            l0_off,
+            "candidate {} l0 mismatch for non-zero input_offset",
+            candidate.name()
+        );
+        assert_eq!(
+            luma_zero.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            luma_off.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "candidate {} pyramid_luma mismatch for non-zero input_offset",
+            candidate.name()
+        );
+        assert_eq!(
+            sigma_zero.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            sigma_off.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "candidate {} pyramid_sigma mismatch for non-zero input_offset",
+            candidate.name()
+        );
+    }
 }

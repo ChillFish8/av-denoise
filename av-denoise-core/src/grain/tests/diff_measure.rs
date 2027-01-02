@@ -655,3 +655,109 @@ fn temporal_lag1_corr_distinguishes_frozen_from_fresh_grain() {
     .expect("fresh has valid samples");
     assert!(fresh.abs() < 0.05, "expected fresh |corr| < 0.05, got {fresh}");
 }
+
+#[test]
+fn measure_diff_frame_with_scratch_matches_multi_strip_bit_identically() {
+    use crate::grain::diff_measure::{DiffScratch, measure_diff_frame_with_scratch};
+
+    let width = 320usize;
+    let height = 256usize;
+    let cw = width / 2;
+    let ch = height / 2;
+    let mut scratch = DiffScratch::default();
+
+    for depth in [DiffBitDepth::Eight, DiffBitDepth::Ten, DiffBitDepth::Twelve] {
+        let format = DiffFrameFormat {
+            width: width as u32,
+            height: height as u32,
+            depth,
+            full_range: false,
+            measure_chroma: true,
+        };
+        let shift = depth.shift_to_8();
+        let max_code = (1u32 << depth.bits()) - 1;
+        let base_y: Vec<u16> = (0..width * height)
+            .map(|i| (((32 + (i % 160)) as u32) << shift) as u16)
+            .collect();
+        let base_cb: Vec<u16> = (0..cw * ch)
+            .map(|i| (((100 + (i % 50)) as u32) << shift) as u16)
+            .collect();
+        let base_cr: Vec<u16> = (0..cw * ch)
+            .map(|i| (((105 + (i % 45)) as u32) << shift) as u16)
+            .collect();
+
+        let ny = gaussian_field(width, height, 101 + u64::from(shift));
+        let ncb = gaussian_field(cw, ch, 202 + u64::from(shift));
+        let ncr = gaussian_field(cw, ch, 303 + u64::from(shift));
+        let fgs_y: Vec<u16> = base_y
+            .iter()
+            .zip(&ny)
+            .map(|(&b, &n)| {
+                (i32::from(b) + (n * f64::from(6 << shift)).round() as i32).clamp(0, max_code as i32) as u16
+            })
+            .collect();
+        let fgs_cb: Vec<u16> = base_cb
+            .iter()
+            .zip(&ncb)
+            .map(|(&b, &n)| {
+                (i32::from(b) + (n * f64::from(4 << shift)).round() as i32).clamp(0, max_code as i32) as u16
+            })
+            .collect();
+        let fgs_cr: Vec<u16> = base_cr
+            .iter()
+            .zip(&ncr)
+            .map(|(&b, &n)| {
+                (i32::from(b) + (n * f64::from(4 << shift)).round() as i32).clamp(0, max_code as i32) as u16
+            })
+            .collect();
+
+        let by = encode_plane(&base_y, depth);
+        let bcb = encode_plane(&base_cb, depth);
+        let bcr = encode_plane(&base_cr, depth);
+        let fy = encode_plane(&fgs_y, depth);
+        let fcb = encode_plane(&fgs_cb, depth);
+        let fcr = encode_plane(&fgs_cr, depth);
+
+        let base_view = DiffFrameView {
+            y: &by,
+            chroma: Some((&bcb, &bcr)),
+        };
+        let fgs_view = DiffFrameView {
+            y: &fy,
+            chroma: Some((&fcb, &fcr)),
+        };
+        let margins = DiffClipMargins::default();
+
+        let ref_stats = measure_diff_frame(&base_view, &fgs_view, format, margins).expect("ref succeeds");
+        let scratch_stats =
+            measure_diff_frame_with_scratch(&base_view, &fgs_view, format, margins, [true; 3], &mut scratch)
+                .expect("scratch succeeds");
+        assert_eq!(
+            scratch_stats, ref_stats,
+            "scratch diff stats must match multi-strip bit-identically for {depth:?}"
+        );
+        assert!(
+            scratch_stats.smooth_pixels()[0] > 0,
+            "smooth_pixels should report non-zero luma pixels for {depth:?}"
+        );
+
+        let no_ns_stats =
+            measure_diff_frame_with_scratch(&base_view, &fgs_view, format, margins, [false; 3], &mut scratch)
+                .expect("scratch without nonsmooth succeeds");
+        assert_eq!(
+            no_ns_stats.smooth_pixels(),
+            ref_stats.smooth_pixels(),
+            "smooth_pixels must be unaffected by need_nonsmooth=false"
+        );
+
+        let mut acc_serial = DiffWindowAccumulator::new(0, format, margins);
+        acc_serial.push_frame(&base_view, &fgs_view).expect("serial push");
+        let mut acc_scratch = DiffWindowAccumulator::new(0, format, margins);
+        acc_scratch.push_stats(&scratch_stats);
+        assert_eq!(
+            acc_scratch.finish(),
+            acc_serial.finish(),
+            "DiffWindowAccumulator output must match bit-identically for {depth:?}"
+        );
+    }
+}

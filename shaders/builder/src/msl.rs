@@ -31,8 +31,14 @@ pub struct Translation {
 /// Translates the SPIR-V entry point `entry` into MSL 3.0 source.
 ///
 /// Storage buffer `N` in set 0 becomes `[[buffer(N)]]` and the push constants sit in the slot after
-/// the highest binding number. Spec constants are read from `AVD_SPEC_N` macros.
-pub fn translate(spirv: &[u32], entry: &str) -> anyhow::Result<Translation> {
+/// the highest binding number. Spec constants are read from `AVD_SPEC_N` macros, and read-only
+/// storage buffer parameters are marked `const device`.
+pub fn translate(
+    spirv: &[u32],
+    entry: &str,
+    bindings: &[u32],
+    writable_bindings: u32,
+) -> anyhow::Result<Translation> {
     let module = Module::from_words(spirv);
     let mut compiler = Compiler::<Msl>::new(module)?;
 
@@ -74,6 +80,7 @@ pub fn translate(spirv: &[u32], entry: &str) -> anyhow::Result<Translation> {
 
     let mut options = Msl::options();
     options.version = MslVersion::new(3, 0, 0);
+    options.common.relax_nan_checks = true;
 
     let artifact = compiler
         .compile(&options)
@@ -84,17 +91,242 @@ pub fn translate(spirv: &[u32], entry: &str) -> anyhow::Result<Translation> {
     };
 
     let compiled = artifact.to_string();
-    let source = rewrite_spec_constants(&compiled);
+    let rewritten = rewrite_spec_constants(&compiled);
     for marker in FORBIDDEN_MARKERS {
-        if source.contains(marker) {
+        if rewritten.contains(marker) {
             bail!("MSL for `{entry}` still contains `{marker}`");
         }
     }
 
+    let msl_entry = msl_entry.to_string();
+    let source = constify_readonly_buffers(&rewritten, &msl_entry, bindings, writable_bindings)?;
+
     Ok(Translation {
         source,
-        entry: msl_entry.to_string(),
+        entry: msl_entry,
     })
+}
+
+/// Marks read-only kernel storage buffer parameters as `const device`.
+///
+/// Fails if any non-kernel helper declares a `device` parameter or if any expected storage buffer
+/// binding cannot be matched and classified against `writable_bindings`.
+pub fn constify_readonly_buffers(
+    msl: &str,
+    msl_entry: &str,
+    bindings: &[u32],
+    writable_bindings: u32,
+) -> anyhow::Result<String> {
+    let all_bindings_mask = bindings_mask(bindings)?;
+    reject_non_kernel_device_usage(msl, msl_entry)?;
+
+    let kernel_prefix = format!("kernel void {msl_entry}(");
+    let mut found_kernel = false;
+    let mut seen_buffers = 0_u32;
+    let mut constified_buffers = 0_u32;
+    let mut output = String::with_capacity(msl.len() + bindings.len() * 6);
+
+    for line in msl.lines() {
+        if line.starts_with(&kernel_prefix) {
+            if found_kernel {
+                bail!("MSL for `{msl_entry}` contains duplicate kernel signatures");
+            }
+
+            found_kernel = true;
+            let rewritten = rewrite_kernel_signature(
+                line,
+                &kernel_prefix,
+                msl_entry,
+                all_bindings_mask,
+                writable_bindings,
+                &mut seen_buffers,
+                &mut constified_buffers,
+            )?;
+            output.push_str(&rewritten);
+            output.push('\n');
+            continue;
+        }
+
+        output.push_str(line);
+        output.push('\n');
+    }
+
+    if !found_kernel {
+        bail!("MSL for `{msl_entry}` has no kernel signature");
+    }
+
+    if seen_buffers != all_bindings_mask {
+        bail!(
+            "MSL for `{msl_entry}` matched storage buffer mask {seen_buffers:#x}, \
+             expected {all_bindings_mask:#x} (bindings {bindings:?})"
+        );
+    }
+
+    let expected_const = all_bindings_mask & !writable_bindings;
+    if constified_buffers != expected_const {
+        bail!(
+            "MSL for `{msl_entry}` constified buffer mask {constified_buffers:#x}, \
+             expected {expected_const:#x} (bindings {bindings:?}, writable {writable_bindings:#x})"
+        );
+    }
+
+    Ok(output)
+}
+
+fn bindings_mask(bindings: &[u32]) -> anyhow::Result<u32> {
+    let mut mask = 0_u32;
+    for &binding in bindings {
+        if binding >= 32 {
+            bail!("storage buffer binding {binding} exceeds 31");
+        }
+
+        mask |= 1_u32 << binding;
+    }
+
+    Ok(mask)
+}
+
+/// Rejects any non-kernel `device ` occurrence outside `spvUnsafeArray` subscripts and atomic casts.
+fn reject_non_kernel_device_usage(msl: &str, msl_entry: &str) -> anyhow::Result<()> {
+    for line in msl.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("kernel void ") || trimmed.contains("operator []") {
+            continue;
+        }
+
+        if has_forbidden_device_usage(trimmed) {
+            bail!("MSL for `{msl_entry}` has non-kernel `device` usage: {trimmed}");
+        }
+    }
+
+    Ok(())
+}
+
+fn has_forbidden_device_usage(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    for (offset, _) in line.match_indices("device ") {
+        let is_word_start =
+            offset == 0 || (!bytes[offset - 1].is_ascii_alphanumeric() && bytes[offset - 1] != b'_');
+        if !is_word_start {
+            continue;
+        }
+
+        let is_atomic_cast = line[..offset].ends_with('(') && line[offset..].starts_with("device atomic_");
+        if !is_atomic_cast {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn rewrite_kernel_signature(
+    line: &str,
+    kernel_prefix: &str,
+    msl_entry: &str,
+    all_bindings_mask: u32,
+    writable_bindings: u32,
+    seen_buffers: &mut u32,
+    constified_buffers: &mut u32,
+) -> anyhow::Result<String> {
+    let rest = &line[kernel_prefix.len()..];
+    let Some((params_str, suffix)) = rest.rsplit_once(')') else {
+        bail!("kernel signature for `{msl_entry}` is missing closing `)`");
+    };
+
+    if params_str.trim().is_empty() {
+        return Ok(line.to_string());
+    }
+
+    let mut rewritten_params = Vec::new();
+    for raw_param in params_str.split(',') {
+        let rewritten = rewrite_kernel_param(
+            raw_param.trim(),
+            msl_entry,
+            all_bindings_mask,
+            writable_bindings,
+            seen_buffers,
+            constified_buffers,
+        )?;
+        rewritten_params.push(rewritten);
+    }
+
+    Ok(format!(
+        "{kernel_prefix}{}){suffix}",
+        rewritten_params.join(", ")
+    ))
+}
+
+fn rewrite_kernel_param(
+    param: &str,
+    msl_entry: &str,
+    all_bindings_mask: u32,
+    writable_bindings: u32,
+    seen_buffers: &mut u32,
+    constified_buffers: &mut u32,
+) -> anyhow::Result<String> {
+    let Some(slot) = parse_buffer_binding(param, msl_entry)? else {
+        return Ok(param.to_string());
+    };
+
+    let bit = 1_u32 << slot;
+    if param.starts_with("constant ") {
+        if (all_bindings_mask & bit) != 0 {
+            bail!("push constant buffer({slot}) in `{msl_entry}` collides with storage binding");
+        }
+
+        return Ok(param.to_string());
+    }
+
+    if (all_bindings_mask & bit) == 0 {
+        bail!("unexpected storage buffer({slot}) in `{msl_entry}` outside expected bindings");
+    }
+
+    if (*seen_buffers & bit) != 0 {
+        bail!("duplicate storage buffer({slot}) in `{msl_entry}`");
+    }
+
+    *seen_buffers |= bit;
+    let is_writable = (writable_bindings & bit) != 0;
+
+    if param.starts_with("const device ") {
+        if is_writable {
+            bail!("writable storage buffer({slot}) in `{msl_entry}` is already `const device`");
+        }
+
+        *constified_buffers |= bit;
+        return Ok(param.to_string());
+    }
+
+    let Some(after_device) = param.strip_prefix("device ") else {
+        bail!("storage buffer({slot}) in `{msl_entry}` has unexpected syntax: `{param}`");
+    };
+
+    if is_writable {
+        return Ok(param.to_string());
+    }
+
+    *constified_buffers |= bit;
+    Ok(format!("const device {after_device}"))
+}
+
+fn parse_buffer_binding(param: &str, msl_entry: &str) -> anyhow::Result<Option<u32>> {
+    let Some((_, tail)) = param.split_once("[[buffer(") else {
+        return Ok(None);
+    };
+
+    let Some((digits, _)) = tail.split_once(")]]") else {
+        bail!("unterminated `[[buffer(` attribute in `{msl_entry}`: `{param}`");
+    };
+
+    let slot: u32 = digits
+        .parse()
+        .with_context(|| format!("invalid buffer slot `{digits}` in `{msl_entry}`"))?;
+    if slot >= 32 {
+        bail!("buffer slot {slot} in `{msl_entry}` exceeds 31");
+    }
+
+    Ok(Some(slot))
 }
 
 /// Replaces every function constant with an `AVD_SPEC_N` macro.

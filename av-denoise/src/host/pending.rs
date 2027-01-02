@@ -21,18 +21,42 @@ impl Pending {
         }
     }
 
-    /// Blocks until the readback finishes and returns one buffer per plane.
-    pub fn wait(self) -> Result<Vec<Vec<u8>>, anyhow::Error> {
+    /// Blocks until the readback finishes and passes each trimmed plane slice to `reader`.
+    pub fn wait_with<R>(self, reader: impl FnOnce(&[&[u8]]) -> R) -> Result<R, anyhow::Error> {
         let batch = self.readback?;
         let plane_lengths = self.plane_lengths;
-        let planes = batch.finish_with(|slices| {
-            slices
-                .iter()
-                .zip(&plane_lengths)
-                .map(|(slice, &length)| slice[..length].to_vec())
-                .collect()
+        let result = batch.finish_with(|slices| {
+            let mut views = Vec::with_capacity(plane_lengths.len());
+            for (slice, &length) in slices.iter().zip(&plane_lengths) {
+                views.push(&slice[..length]);
+            }
+
+            reader(&views)
         })?;
 
-        Ok(planes)
+        Ok(result)
+    }
+
+    /// Blocks until the readback finishes and copies each plane into `dst`, reusing existing
+    /// vector capacities.
+    pub fn wait_into(self, dst: &mut [Vec<u8>]) -> Result<(), anyhow::Error> {
+        anyhow::ensure!(
+            dst.len() == self.plane_lengths.len(),
+            "expected {} destination plane buffers, got {}",
+            self.plane_lengths.len(),
+            dst.len()
+        );
+
+        self.wait_with(|planes| {
+            for (target, source) in dst.iter_mut().zip(planes) {
+                target.clear();
+                target.extend_from_slice(source);
+            }
+        })
+    }
+
+    /// Blocks until the readback finishes and returns one buffer per plane.
+    pub fn wait(self) -> Result<Vec<Vec<u8>>, anyhow::Error> {
+        self.wait_with(|planes| planes.iter().map(|plane| plane.to_vec()).collect())
     }
 }

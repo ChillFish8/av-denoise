@@ -99,9 +99,9 @@ impl GuideLayout {
         self.levels.len() == 4
     }
 
-    /// Bytes of `L0` (`f32` perceptual prefiltered luma).
+    /// Bytes of `L0` (`unorm16x2` packed perceptual prefiltered luma, two horizontal pixels per `u32`).
     pub(crate) fn l0_bytes(&self) -> u64 {
-        u64::from(self.width) * u64::from(self.height) * WORD_BYTES
+        u64::from(self.width.div_ceil(2)) * u64::from(self.height) * WORD_BYTES
     }
 
     /// Bytes of one packed coarse pyramid buffer (`luma`, `sigma`, or `census`).
@@ -127,6 +127,59 @@ impl GuideLayout {
         let chroma = if has_chroma { self.chroma_bytes() } else { 0 };
         self.l0_bytes() + 3 * self.pyramid_bytes() + chroma
     }
+}
+
+/// Upper bound of perceptual `L0` luma encoded into `unorm16x2`, matching `L0_UNORM16_MAX` in
+/// the flow shaders.
+#[cfg(any(test, feature = "vulkan", feature = "metal"))]
+const L0_UNORM16_MAX: f32 = 2.0;
+
+/// Packs an `f32` `width x height` `L0` plane in `0.0..=2.0` into `unorm16x2` words
+/// (`width.div_ceil(2) * height`).
+#[cfg(test)]
+pub(crate) fn pack_l0_unorm16x2_host(plane: &[f32], width: u32, height: u32) -> Vec<u32> {
+    let row_words = width.div_ceil(2) as usize;
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let scale = 65_535.0 / L0_UNORM16_MAX;
+    let mut packed = vec![0_u32; row_words * height_usize];
+
+    for row in 0..height_usize {
+        for word_col in 0..row_words {
+            let x0 = word_col * 2;
+            let even = plane[row * width_usize + x0];
+            let odd = if x0 + 1 < width_usize {
+                plane[row * width_usize + x0 + 1]
+            } else {
+                0.0_f32
+            };
+            let lo = (even.clamp(0.0, L0_UNORM16_MAX) * scale + 0.5) as u32;
+            let hi = (odd.clamp(0.0, L0_UNORM16_MAX) * scale + 0.5) as u32;
+            packed[row * row_words + word_col] = lo | (hi << 16);
+        }
+    }
+
+    packed
+}
+
+/// Unpacks a `unorm16x2`-packed `L0` buffer into `width * height` `f32` samples in `0.0..=2.0`.
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+pub(crate) fn unpack_l0_unorm16x2_host(packed: &[u32], width: u32, height: u32) -> Vec<f32> {
+    let row_words = width.div_ceil(2) as usize;
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let inv_scale = L0_UNORM16_MAX / 65_535.0;
+    let mut out = vec![0.0_f32; width_usize * height_usize];
+
+    for row in 0..height_usize {
+        for col in 0..width_usize {
+            let word = packed[row * row_words + (col >> 1)];
+            let half = (word >> ((col & 1) * 16)) & 0xFFFF;
+            out[row * width_usize + col] = half as f32 * inv_scale;
+        }
+    }
+
+    out
 }
 
 /// GPU buffers holding one frame's `L0` luma and packed `L1..L3[/L4]` luma, sigma, Census, and
@@ -188,6 +241,7 @@ pub(crate) struct PrefilterPush {
     pub(crate) l1_height: u32,
     pub(crate) l1_offset: u32,
     pub(crate) sigma_offset: u32,
+    pub(crate) input_offset: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -263,10 +317,15 @@ pub(crate) fn prefilter_kernel(candidate: FlowGuidePrefilterCandidate) -> &'stat
 }
 
 /// Dispatches one [FlowGuidePrefilterCandidate] into `l0_out`, `pyramid_luma`, and `pyramid_sigma`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "binds input plane, element offset, layout, and three Stage 0 output buffers"
+)]
 pub(crate) fn run_prefilter_candidate(
     client: &GpuClient,
     candidate: FlowGuidePrefilterCandidate,
     input_plane: &GpuBuffer,
+    input_offset: u32,
     layout: &GuideLayout,
     l0_out: &GpuBuffer,
     pyramid_luma: &GpuBuffer,
@@ -280,6 +339,7 @@ pub(crate) fn run_prefilter_candidate(
         l1_height: l1.height,
         l1_offset: l1.offset_words,
         sigma_offset: l1.offset_words,
+        input_offset,
     };
     let prefilter_groups = [
         layout.width.div_ceil(GUIDE_TILE),
@@ -337,6 +397,7 @@ pub(crate) fn build_guide_frame(
 
 /// Builds the perceptual `L0` guide, coarse `L1..L3[/L4]` pyramid, optional coarse chroma pyramid,
 /// and Ternary Census descriptors into `guide_ring.slot(frame_slot)` using `kernels`.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "Stage 0 guide builder takes selector, input plane, slots, layout, guide ring, chroma input, and thresholds"
@@ -354,12 +415,50 @@ pub(crate) fn build_guide_frame_with_selector(
     tau_min: f32,
     tau_scale: f32,
 ) -> Result<(), anyhow::Error> {
+    build_guide_frame_with_offset(
+        client,
+        kernels,
+        input_plane,
+        0,
+        frame_slot,
+        prev_frame_slot,
+        layout,
+        guide_ring,
+        chroma,
+        placeholder,
+        tau_min,
+        tau_scale,
+    )
+}
+
+/// Builds the perceptual `L0` guide, coarse `L1..L3[/L4]` pyramid, optional coarse chroma pyramid,
+/// and Ternary Census descriptors into `guide_ring.slot(frame_slot)` reading `input_plane` at
+/// `input_offset` elements.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Stage 0 guide builder takes selector, input plane, offset, slots, layout, guide ring, chroma input, and thresholds"
+)]
+pub(crate) fn build_guide_frame_with_offset(
+    client: &GpuClient,
+    kernels: &KernelSelector,
+    input_plane: &GpuBuffer,
+    input_offset: u32,
+    frame_slot: usize,
+    prev_frame_slot: Option<usize>,
+    layout: &GuideLayout,
+    guide_ring: &GuideRing,
+    chroma: ChromaInput<'_>,
+    placeholder: &GpuBuffer,
+    tau_min: f32,
+    tau_scale: f32,
+) -> Result<(), anyhow::Error> {
     let slot = guide_ring.slot(frame_slot);
     let l1 = layout.l1();
 
     let prefilter_site = FlowGuidePrefilterSite {
         client,
         input_plane,
+        input_offset,
         layout,
         slot,
     };

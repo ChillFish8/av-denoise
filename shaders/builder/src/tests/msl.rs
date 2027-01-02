@@ -3,8 +3,9 @@ use std::path::Path;
 use spirv_tools::TargetEnv;
 use spirv_tools::assembler::{Assembler, AssemblerOptions};
 
-use crate::msl::{rewrite_spec_constants, spec_ids, translate};
+use crate::msl::{constify_readonly_buffers, rewrite_spec_constants, spec_ids, translate};
 use crate::pack::MslUnpacker;
+use crate::spirv::reflect;
 
 #[test]
 fn spec_constants_become_defines() {
@@ -209,8 +210,15 @@ pub(super) fn assemble(source: &str) -> Vec<u32> {
 #[test]
 fn translate_reads_spec_constants_from_defines() {
     let words = assemble(SPEC_PROBE);
+    let layout = reflect(&words).unwrap();
 
-    let translation = translate(&words, "engine::probe::spec_probe").unwrap();
+    let translation = translate(
+        &words,
+        "engine::probe::spec_probe",
+        &layout.bindings,
+        layout.writable_bindings,
+    )
+    .unwrap();
 
     let source = &translation.source;
     assert!(source.contains("= AVD_SPEC_0;"), "{source}");
@@ -226,7 +234,7 @@ fn translate_reads_spec_constants_from_defines() {
 fn translate_rejects_buffer_length_reads() {
     let words = assemble(LENGTH_PROBE);
 
-    let result = translate(&words, "length_probe");
+    let result = translate(&words, "length_probe", &[0], 1 << 0);
 
     let error = result.err().expect("translation should fail").to_string();
     assert!(error.contains("spvBufferSizeConstants"), "{error}");
@@ -251,11 +259,96 @@ fn cast_f16_msl_uses_a_half_conversion() {
 fn translate_puts_push_constants_after_the_highest_binding() {
     let words = assemble(GAP_PROBE);
 
-    let translation = translate(&words, "gap_probe").unwrap();
+    let translation = translate(&words, "gap_probe", &[0, 2], (1 << 0) | (1 << 2)).unwrap();
 
     let source = &translation.source;
     assert!(source.contains("[[buffer(0)]]"), "{source}");
     assert!(source.contains("[[buffer(2)]]"), "{source}");
     assert!(source.contains("[[buffer(3)]]"), "{source}");
     assert!(!source.contains("[[buffer(1)]]"), "{source}");
+}
+
+#[test]
+fn constify_marks_only_readonly_storage_buffers_with_sparse_bindings_and_push_constants() {
+    let source = "\
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void main0(device _10& _1 [[buffer(0)]], device _10& _2 [[buffer(2)]], constant _11& _p [[buffer(3)]], uint3 gid [[thread_position_in_grid]])
+{
+    int old = atomic_fetch_add_explicit((device atomic_int*)&_2._m0[0], 1, memory_order_relaxed);
+}
+";
+
+    let rewritten = constify_readonly_buffers(source, "main0", &[0, 2], 1 << 2)
+        .expect("readonly buffer constification should succeed");
+
+    assert!(
+        rewritten.contains("const device _10& _1 [[buffer(0)]]"),
+        "{rewritten}"
+    );
+    assert!(
+        rewritten.contains(", device _10& _2 [[buffer(2)]]"),
+        "{rewritten}"
+    );
+    assert!(
+        !rewritten.contains("const device _10& _2 [[buffer(2)]]"),
+        "{rewritten}"
+    );
+    assert!(
+        rewritten.contains("constant _11& _p [[buffer(3)]]"),
+        "{rewritten}"
+    );
+}
+
+#[test]
+fn constify_rejects_non_kernel_helper_taking_device_parameter() {
+    let helper_source = "\
+struct spvUnsafeArray {
+    device float& operator [] (size_t pos) device { return elements[pos]; }
+    constexpr const device float& operator [] (size_t pos) const device { return elements[pos]; }
+};
+
+static inline void helper(device Buf& buf) {}
+
+kernel void main0(device Buf& _1 [[buffer(0)]])
+{
+    int old = atomic_fetch_add_explicit((device atomic_uint*)&_1._m0[0], 1u, memory_order_relaxed);
+}
+";
+
+    let error = constify_readonly_buffers(helper_source, "main0", &[0], 0)
+        .expect_err("non-kernel device parameter must be rejected")
+        .to_string();
+    assert!(error.contains("non-kernel"), "{error}");
+
+    let safe_source = "\
+struct spvUnsafeArray {
+    device float& operator [] (size_t pos) device { return elements[pos]; }
+    constexpr const device float& operator [] (size_t pos) const device { return elements[pos]; }
+};
+
+kernel void main0(device Buf& _1 [[buffer(0)]])
+{
+    int old = atomic_fetch_add_explicit((device atomic_uint*)&_1._m0[0], 1u, memory_order_relaxed);
+}
+";
+
+    let rewritten = constify_readonly_buffers(safe_source, "main0", &[0], 1 << 0)
+        .expect("spvUnsafeArray operator[] and atomic casts should be allowed");
+    assert!(rewritten.contains("device Buf& _1 [[buffer(0)]]"), "{rewritten}");
+}
+
+#[test]
+fn constify_rejects_missing_or_unparseable_expected_binding() {
+    let source = "\
+kernel void main0(device _10& _1 [[buffer(0)]])
+{
+}
+";
+
+    let error = constify_readonly_buffers(source, "main0", &[0, 1], 0)
+        .expect_err("missing expected binding must fail")
+        .to_string();
+    assert!(error.contains("buffer"), "{error}");
 }

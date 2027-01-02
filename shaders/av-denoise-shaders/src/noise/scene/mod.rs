@@ -1,3 +1,4 @@
+mod cell_shift;
 mod cell_stats;
 pub mod cells;
 pub mod colour;

@@ -51,6 +51,9 @@ pub struct Nl4dOptions {
     /// colour fit, and the report rows come from the luma pass. Measured chunks stay on the GPU
     /// until drained, so callers drain after each flush.
     pub grain_data: bool,
+    /// Whether grain data export also runs temporal persistence measurement (`grain_project`,
+    /// `grain_persist`, `grain_persist_reduce`). Defaults to `true`.
+    pub grain_persistence: bool,
     /// How many frames on each side of the centre frame the temporal window reaches, in `1..=8`.
     pub temporal_radius: u32,
     /// Post-denoising frequency-domain residual Wiener strength, or `None` when disabled.
@@ -85,6 +88,7 @@ impl Default for Nl4dOptions {
             frame_spectrum: defaults.frame_spectrum,
             pooled_threshold: defaults.pooled_threshold,
             grain_data: defaults.grain_data,
+            grain_persistence: defaults.grain_persistence,
             temporal_radius: 2,
             wiener: defaults.wiener,
             stabilize: defaults.stabilize,
@@ -167,6 +171,7 @@ pub(crate) fn resolve_params(options: &Nl4dOptions, channels: ChannelMode) -> Re
         frame_spectrum: options.frame_spectrum,
         pooled_threshold: options.pooled_threshold,
         grain_data: options.grain_data,
+        grain_persistence: options.grain_persistence,
         wiener: options.wiener,
         stabilize: options.stabilize,
         stabilize_smoothing: options.stabilize_smoothing,

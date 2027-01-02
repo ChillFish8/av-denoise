@@ -122,6 +122,7 @@ fn fused_equals_split_on_rust_gpu() {
                         channels,
                         spatial_radius: 9,
                         pooled: true,
+                        write_group_weight: true,
                     };
                     gpu.run_collab_fused(&fused_launch, variant)
                         .expect("run collab_fused");
@@ -178,6 +179,7 @@ fn fused_equals_split_on_rust_gpu() {
                         height,
                         channels,
                         pooled: true,
+                        write_group_weight: true,
                     };
                     gpu.run_collab_filter(&filter_launch, variant.groups)
                         .expect("run collab_filter");
@@ -255,6 +257,7 @@ fn tiled_g16_chroma_f32_r16_returns_missing_variant_on_rust_gpu() {
         channels,
         spatial_radius: 16,
         pooled: false,
+        write_group_weight: true,
     };
     let variant = CollabVariant {
         groups: 16,
@@ -333,6 +336,7 @@ fn run_scatter_stage_on_rust_gpu(
         channels: 1,
         spatial_radius: 9,
         pooled: false,
+        write_group_weight: true,
     };
     gpu.run_collab_fused(&launch, CollabVariant::BASELINE)
         .expect("run collab_fused");

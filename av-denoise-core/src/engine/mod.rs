@@ -115,6 +115,9 @@ pub trait Engine: Send {
     /// Writes the oldest ready frame into `planes`.
     fn emit_into(&mut self, planes: &[DevicePlane<'_>]) -> Result<(), Error>;
 
+    /// Advances the oldest ready frame (running grain measurement) without writing output planes.
+    fn emit_discard(&mut self) -> Result<(), Error>;
+
     /// Ends the stream and returns how many tail frames are ready to emit.
     fn finish(&mut self) -> Result<usize, Error>;
 

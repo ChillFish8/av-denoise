@@ -95,10 +95,9 @@ impl FlowIcSubpixelCandidate {
     pub const fn shared_bytes(self) -> usize {
         match self {
             Self::Wg64Tiled => 2_216,
-            Self::Sub32B4 => 5_776,
-            Self::Sub32B8 => 11_552,
-            Self::Sub16B8 => 11_552,
-            Self::Sub16B16 => 23_104,
+            Self::Sub32B4 => 5_792,
+            Self::Sub32B8 | Self::Sub16B8 => 11_584,
+            Self::Sub16B16 => 23_168,
         }
     }
 
@@ -342,21 +341,13 @@ fn compare_ic_outputs(
 
         for block in 0..l1_blocks {
             let active_idx = active_dir_base + block;
-            let flow_idx = flow_dir_base + block * 3;
+            let flow_idx = flow_dir_base + block * 2;
 
             let base_flag = base_active[active_idx];
             let cand_flag = cand_active[active_idx];
             if base_flag.to_bits() != cand_flag.to_bits() {
                 return CompareResult::Fail(format!(
                     "ic_active mismatch at dir={dir} block={block}: base={base_flag} cand={cand_flag}"
-                ));
-            }
-
-            let base_cost = base_flows[flow_idx + 2];
-            let cand_cost = cand_flows[flow_idx + 2];
-            if base_cost.to_bits() != cand_cost.to_bits() {
-                return CompareResult::Fail(format!(
-                    "prev_cost mismatch at dir={dir} block={block}: base={base_cost} cand={cand_cost}"
                 ));
             }
 

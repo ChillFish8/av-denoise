@@ -35,8 +35,10 @@ pub(crate) const DERIVED_SIGMA_SCALE: u32 = DERIVED_RHO + 1;
 pub(crate) const DERIVED_SPECTRUM: u32 = DERIVED_SIGMA_SCALE + 1;
 /// The centre frame's lower-quartile 8x8 cell AC energy, 0 without a frame spectrum.
 pub(crate) const DERIVED_FLAT_CUT: u32 = DERIVED_SPECTRUM + SPECTRUM_FACTORS;
+/// Base-2 logarithm of each DCT band factor, one word per `u+v` from 0 to 14. Word 0 is always 0.
+pub(crate) const DERIVED_LOG2_SPECTRUM: u32 = DERIVED_FLAT_CUT + 1;
 /// The `f32` words of the derived buffer.
-pub(crate) const DERIVED_WORDS: u32 = DERIVED_FLAT_CUT + 1;
+pub(crate) const DERIVED_WORDS: u32 = DERIVED_LOG2_SPECTRUM + SPECTRUM_FACTORS;
 
 const SIGMA_WORDS: usize = NOISE_CHANNELS as usize;
 const SPECTRUM_WORDS: usize = SPECTRUM_FACTORS as usize;
@@ -55,6 +57,7 @@ pub struct DerivedValues {
     pub sigma_scale: f32,
     pub spectrum: [f32; SPECTRUM_WORDS],
     pub flat_cut: f32,
+    pub log2_spectrum: [f32; SPECTRUM_WORDS],
 }
 
 impl Default for DerivedValues {
@@ -70,6 +73,7 @@ impl Default for DerivedValues {
             sigma_scale: 1.0,
             spectrum: [1.0; SPECTRUM_WORDS],
             flat_cut: 0.0,
+            log2_spectrum: [0.0; SPECTRUM_WORDS],
         }
     }
 }
@@ -92,6 +96,9 @@ impl DerivedValues {
         words[spectrum_start..spectrum_start + SPECTRUM_WORDS].copy_from_slice(&self.spectrum);
         words[DERIVED_FLAT_CUT as usize] = self.flat_cut;
 
+        let log2_start = DERIVED_LOG2_SPECTRUM as usize;
+        words[log2_start..log2_start + SPECTRUM_WORDS].copy_from_slice(&self.log2_spectrum);
+
         words
     }
 
@@ -108,6 +115,10 @@ impl DerivedValues {
         let mut spectrum = [0.0f32; SPECTRUM_WORDS];
         spectrum.copy_from_slice(&words[spectrum_start..spectrum_start + SPECTRUM_WORDS]);
 
+        let log2_start = DERIVED_LOG2_SPECTRUM as usize;
+        let mut log2_spectrum = [0.0f32; SPECTRUM_WORDS];
+        log2_spectrum.copy_from_slice(&words[log2_start..log2_start + SPECTRUM_WORDS]);
+
         Self {
             sigma,
             weight_scale: words[DERIVED_WEIGHT_SCALE as usize],
@@ -119,6 +130,7 @@ impl DerivedValues {
             sigma_scale: words[DERIVED_SIGMA_SCALE as usize],
             spectrum,
             flat_cut: words[DERIVED_FLAT_CUT as usize],
+            log2_spectrum,
         }
     }
 }
@@ -206,6 +218,7 @@ impl DerivedCoefficients {
             sigma_scale: 1.0,
             spectrum: [1.0; SPECTRUM_WORDS],
             flat_cut: 0.0,
+            log2_spectrum: [0.0; SPECTRUM_WORDS],
         }
     }
 }

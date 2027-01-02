@@ -247,11 +247,22 @@ impl Nlmeans {
     pub(crate) fn emit_into(&mut self, planes: &[GpuBuffer]) -> Result<(), Error> {
         self.check_usable()?;
         check_gpu_planes(&self.geometry, planes, self.geometry.output)?;
+        self.emit_step(Some(planes))
+    }
 
+    pub(crate) fn emit_discard(&mut self) -> Result<(), Error> {
+        self.check_usable()?;
+        self.emit_step(None)
+    }
+
+    fn emit_step(&mut self, planes: Option<&[GpuBuffer]>) -> Result<(), Error> {
         if let Some(frame) = self.ready.take() {
             self.emitted = Some(self.front.centre_frame());
-            let written = self.write_out(&frame, planes);
-            return self.guard(written);
+            if let Some(out_planes) = planes {
+                let written = self.write_out(&frame, out_planes);
+                return self.guard(written);
+            }
+            return Ok(());
         }
 
         if self.tail_remaining == 0 {
@@ -261,8 +272,10 @@ impl Nlmeans {
         let step = self.next_tail_frame();
         let output = self.guard(step)?;
         self.emitted = Some(self.front.centre_frame());
-        let written = self.write_out(&output.buffer, planes);
-        self.guard(written)?;
+        if let Some(out_planes) = planes {
+            let written = self.write_out(&output.buffer, out_planes);
+            self.guard(written)?;
+        }
 
         self.tail_remaining -= 1;
         if self.tail_remaining == 0 {
@@ -279,6 +292,8 @@ impl Nlmeans {
         self.tail_remaining = self.front.flush_target();
         if self.tail_remaining == 0 {
             self.restart_stream();
+        } else {
+            self.front.front.mark_stream_ended();
         }
 
         Ok(self.tail_remaining)

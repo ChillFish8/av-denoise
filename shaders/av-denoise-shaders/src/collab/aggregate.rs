@@ -258,6 +258,8 @@ pub fn collab_zero_accum(
 pub struct NormaliseParams {
     /// The first pixel of the region read.
     pub frame_offset: u32,
+    /// Starting `f32` element index in `output` (`0` for standalone frames, `slot * frame_elems` for ring slots).
+    pub output_offset_elems: u32,
 }
 
 /// Writes `accum / weight` for one region of the accumulators into `output`, then zeroes the
@@ -349,7 +351,7 @@ pub fn collab_normalise(
     let pixel = frame_offset + local_pixel;
     let has_weight = weight_total != 0.0;
     let accum_start = pixel * channels;
-    let output_start = local_pixel * channels;
+    let output_start = params.output_offset_elems + local_pixel * channels;
     unroll!(CHANNEL in 0..2 => {
         if CHANNEL < channels {
             let accumulated_fixed = read_unchecked(accum, accum_start + CHANNEL);

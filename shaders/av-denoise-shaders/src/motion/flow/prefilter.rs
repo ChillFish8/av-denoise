@@ -3,7 +3,7 @@ use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
 use super::guide::{HIST_BINS, bin_log_hist, decode_log_hist_median};
-use super::luma_perceptual;
+use super::{luma_perceptual, pack_l0_unorm16x2};
 use crate::helpers::{
     clamp_fast,
     fexp2,
@@ -16,6 +16,7 @@ use crate::helpers::{
     plane_shuffle_xor,
     read_unchecked,
     sclamp,
+    sort9_f32,
     sync_cube,
     unroll,
     workgroup_atomic_add_u32,
@@ -53,6 +54,7 @@ pub struct PrefilterPush {
     pub l1_height: u32,
     pub l1_offset: u32,
     pub sigma_offset: u32,
+    pub input_offset: u32,
 }
 
 /// Evaluates the 3x3 Immerkaer noise response at `stride` pixels inside `perc_tile`.
@@ -104,7 +106,7 @@ fn init_hist_and_load_perc_tile<const STRIDE: u32>(
         let tile_x = load_idx - tile_y * PADDED_SIDE;
         let sample_x = sclamp(base_x + tile_x as i32, 0, max_x) as u32;
         let sample_y = sclamp(base_y + tile_y as i32, 0, max_y) as u32;
-        let raw = read_unchecked(input, sample_y * push.width + sample_x);
+        let raw = read_unchecked(input, push.input_offset + sample_y * push.width + sample_x);
         write_unchecked(perc_tile, load_idx, luma_perceptual(raw));
         load_idx += STRIDE;
     }
@@ -139,7 +141,7 @@ fn accumulate_hist_atomic(
 /// Coalesces equal histogram bin increments across the subgroup before issuing one atomic add per
 /// unique active bin.
 #[inline(always)]
-fn accumulate_hist_subhist(hist: &mut [u32; HIST_BINS], in_bounds: bool, bin: u32) {
+pub(super) fn accumulate_hist_subhist(hist: &mut [u32; HIST_BINS], in_bounds: bool, bin: u32) {
     let mut remaining = if in_bounds { bin } else { HIST_BINS as u32 };
     loop {
         let target = plane_min_u32(remaining);
@@ -351,22 +353,7 @@ fn finish_sigma_and_write(
             by += 1;
         }
 
-        let mut i = 1_u32;
-        while i < 9 {
-            let key = read_unchecked(&quads, i);
-            let mut j = i;
-            while j > 0 {
-                let prev = read_unchecked(&quads, j - 1);
-                if prev > key {
-                    write_unchecked(&mut quads, j, prev);
-                    j -= 1;
-                } else {
-                    break;
-                }
-            }
-            write_unchecked(&mut quads, j, key);
-            i += 1;
-        }
+        let quads = sort9_f32(quads);
 
         // Middle-5 trimmed mean of 9 half-normal samples (E[mean(q[2..=6])] = 0.697 * sigma)
         // cuts tile-to-tile variance roughly in half compared to the median of 9.
@@ -426,7 +413,7 @@ pub fn flow_guide_prefilter(
     #[spirv(local_invocation_index)] local_idx: u32,
     #[spirv(push_constant)] push: &PrefilterPush,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] input: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] l0_out: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] l0_out: &mut [u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] pyramid_luma: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] pyramid_sigma: &mut [f32],
     #[spirv(workgroup)] perc_tile: &mut [f32; PADDED_LEN],
@@ -452,13 +439,23 @@ pub fn flow_guide_prefilter(
     let l0_val = bilateral_5x5_fexp2(perc_tile, local.x, local.y, neg_inv_two_sigma_r_sq_log2e);
     write_unchecked(l0_tile, local.y * TILE + local.x, l0_val);
 
+    sync_cube();
+
     let global_x = group.x * TILE + local.x;
     let global_y = group.y * TILE + local.y;
-    if global_x < push.width && global_y < push.height {
-        write_unchecked(l0_out, global_y * push.width + global_x, l0_val);
+    if (local.x & 1) == 0 && global_x < push.width && global_y < push.height {
+        let odd_val = if global_x + 1 < push.width {
+            read_unchecked(l0_tile, local.y * TILE + local.x + 1)
+        } else {
+            0.0_f32
+        };
+        let row_words = push.width.div_ceil(2);
+        write_unchecked(
+            l0_out,
+            global_y * row_words + (global_x >> 1),
+            pack_l0_unorm16x2(l0_val, odd_val),
+        );
     }
-
-    sync_cube();
 
     if local_idx < 16 {
         reduce_l1_block_from_tile(
@@ -490,7 +487,7 @@ pub fn flow_guide_prefilter_wg16x8(
     #[spirv(local_invocation_index)] local_idx: u32,
     #[spirv(push_constant)] push: &PrefilterPush,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] input: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] l0_out: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] l0_out: &mut [u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] pyramid_luma: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] pyramid_sigma: &mut [f32],
     #[spirv(workgroup)] perc_tile: &mut [f32; PADDED_LEN],
@@ -520,19 +517,42 @@ pub fn flow_guide_prefilter_wg16x8(
 
     let l0_val0 = bilateral_5x5_fexp2(perc_tile, local.x, ly0, neg_inv_two_sigma_r_sq_log2e);
     write_unchecked(l0_tile, ly0 * TILE + local.x, l0_val0);
-    let global_y0 = group.y * TILE + ly0;
-    if global_x < push.width && global_y0 < push.height {
-        write_unchecked(l0_out, global_y0 * push.width + global_x, l0_val0);
-    }
 
     let l0_val1 = bilateral_5x5_fexp2(perc_tile, local.x, ly1, neg_inv_two_sigma_r_sq_log2e);
     write_unchecked(l0_tile, ly1 * TILE + local.x, l0_val1);
-    let global_y1 = group.y * TILE + ly1;
-    if global_x < push.width && global_y1 < push.height {
-        write_unchecked(l0_out, global_y1 * push.width + global_x, l0_val1);
-    }
 
     sync_cube();
+
+    if (local.x & 1) == 0 && global_x < push.width {
+        let row_words = push.width.div_ceil(2);
+        let global_y0 = group.y * TILE + ly0;
+        if global_y0 < push.height {
+            let odd_val0 = if global_x + 1 < push.width {
+                read_unchecked(l0_tile, ly0 * TILE + local.x + 1)
+            } else {
+                0.0_f32
+            };
+            write_unchecked(
+                l0_out,
+                global_y0 * row_words + (global_x >> 1),
+                pack_l0_unorm16x2(l0_val0, odd_val0),
+            );
+        }
+
+        let global_y1 = group.y * TILE + ly1;
+        if global_y1 < push.height {
+            let odd_val1 = if global_x + 1 < push.width {
+                read_unchecked(l0_tile, ly1 * TILE + local.x + 1)
+            } else {
+                0.0_f32
+            };
+            write_unchecked(
+                l0_out,
+                global_y1 * row_words + (global_x >> 1),
+                pack_l0_unorm16x2(l0_val1, odd_val1),
+            );
+        }
+    }
 
     if local_idx < 16 {
         reduce_l1_block_from_tile(
@@ -564,7 +584,7 @@ pub fn flow_guide_prefilter_wg16x16_subhist(
     #[spirv(local_invocation_index)] local_idx: u32,
     #[spirv(push_constant)] push: &PrefilterPush,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] input: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] l0_out: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] l0_out: &mut [u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] pyramid_luma: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] pyramid_sigma: &mut [f32],
     #[spirv(workgroup)] perc_tile: &mut [f32; PADDED_LEN],
@@ -604,11 +624,21 @@ pub fn flow_guide_prefilter_wg16x16_subhist(
     let l0_val = bilateral_5x5_fexp2(perc_tile, local.x, local.y, neg_inv_two_sigma_r_sq_log2e);
     write_unchecked(l0_tile, local.y * TILE + local.x, l0_val);
 
-    if in_bounds {
-        write_unchecked(l0_out, global_y * push.width + global_x, l0_val);
-    }
-
     sync_cube();
+
+    if (local.x & 1) == 0 && in_bounds {
+        let odd_val = if global_x + 1 < push.width {
+            read_unchecked(l0_tile, local.y * TILE + local.x + 1)
+        } else {
+            0.0_f32
+        };
+        let row_words = push.width.div_ceil(2);
+        write_unchecked(
+            l0_out,
+            global_y * row_words + (global_x >> 1),
+            pack_l0_unorm16x2(l0_val, odd_val),
+        );
+    }
 
     if local_idx < 16 {
         reduce_l1_block_from_tile(
@@ -639,7 +669,7 @@ pub fn flow_guide_prefilter_wg16x16_subl1(
     #[spirv(local_invocation_index)] local_idx: u32,
     #[spirv(push_constant)] push: &PrefilterPush,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] input: &[f32],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] l0_out: &mut [f32],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] l0_out: &mut [u32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] pyramid_luma: &mut [f32],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] pyramid_sigma: &mut [f32],
     #[spirv(workgroup)] perc_tile: &mut [f32; PADDED_LEN],
@@ -681,8 +711,19 @@ pub fn flow_guide_prefilter_wg16x16_subl1(
 
     let neg_inv_two_sigma_r_sq_log2e = read_unchecked(tile_params, 0);
     let l0_val = bilateral_5x5_fexp2(perc_tile, lx, ly, neg_inv_two_sigma_r_sq_log2e);
-    if in_bounds {
-        write_unchecked(l0_out, global_y * push.width + global_x, l0_val);
+    let neighbor_val = plane_shuffle_xor(l0_val, 1);
+    if (local_idx & 1) == 0 && in_bounds {
+        let odd_val = if global_x + 1 < push.width {
+            neighbor_val
+        } else {
+            0.0_f32
+        };
+        let row_words = push.width.div_ceil(2);
+        write_unchecked(
+            l0_out,
+            global_y * row_words + (global_x >> 1),
+            pack_l0_unorm16x2(l0_val, odd_val),
+        );
     }
 
     let mut sum = if in_bounds { l0_val } else { 0.0_f32 };

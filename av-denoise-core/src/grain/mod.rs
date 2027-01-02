@@ -39,9 +39,11 @@ pub use self::diff_measure::{
     DiffFrameStats,
     DiffFrameView,
     DiffPlaneMeasurement,
+    DiffScratch,
     DiffUnitMeasurement,
     DiffWindowAccumulator,
     measure_diff_frame,
+    measure_diff_frame_with_scratch,
     measure_temporal_lag1_corr,
 };
 #[cfg(test)]

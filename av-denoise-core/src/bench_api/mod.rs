@@ -307,7 +307,7 @@ pub mod harness {
 pub const MAX_GRID_1D: u32 = crate::engine::MAX_GRID_1D;
 
 pub mod scene_fit {
-    pub use crate::noise::scene::fit::{CellSample, SceneFit, fit_scene};
+    pub use crate::noise::scene::fit::{CellSample, SceneFit, SceneFitScratch, fit_scene, fit_scene_reused};
 
     pub const NOISE_WINDOW_LEN: u32 = crate::noise::NOISE_WINDOW_LEN;
     pub const FRAME_SAMPLE_CELLS: usize = crate::noise::scene::window::FRAME_SAMPLE_CELLS;

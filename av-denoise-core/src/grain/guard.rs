@@ -4,8 +4,7 @@ use std::sync::OnceLock;
 use super::consts::{AR_COEFFS, AR_OFFSETS, CHROMA_PLANES};
 use super::fit::{
     SPECTRUM_STEPS,
-    ar_denominators,
-    ar_spectrum,
+    ar_denominators_into,
     finest_ar_shift,
     floor_fraction,
     quantise_at,
@@ -178,7 +177,8 @@ pub(crate) fn check_ar_spectrum(coeffs: &[f64; AR_COEFFS]) -> ArGuardReport {
         };
     }
 
-    let denoms = ar_denominators(coeffs);
+    let mut denoms = [0.0f64; SPECTRUM_STEPS * SPECTRUM_STEPS];
+    ar_denominators_into(coeffs, &mut denoms);
     let mut min_denom = f64::INFINITY;
     for &d in &denoms {
         if !d.is_finite() || d <= 0.0 {
@@ -370,12 +370,54 @@ fn template_marginal_banding(template: &[i32], plane: TemplatePlane, sigma: f64)
     }
 }
 
+/// Precomputes the AR-normalized 8x8 patch-mean variance factor shared across all seeds for a
+/// fixed set of quantized AR weights.
+pub(crate) fn precompute_clump_var_factor(coeffs_f64: &[f64; AR_COEFFS]) -> f64 {
+    let mut denoms = [0.0f64; SPECTRUM_STEPS * SPECTRUM_STEPS];
+    ar_denominators_into(coeffs_f64, &mut denoms);
+
+    let mut spec_sum = 0.0f64;
+    for denom in &mut denoms {
+        let power = 1.0 / *denom;
+        *denom = power;
+        spec_sum += power;
+    }
+
+    let len = denoms.len() as f64;
+    let spec_mean = spec_sum / len;
+    if !spec_mean.is_finite() || spec_mean <= 0.0 {
+        return 1.0 / (CLUMP_PATCH_SIZE * CLUMP_PATCH_SIZE) as f64;
+    }
+
+    let w_power = box_8x8_dft_power();
+    let weighted_sum: f64 = denoms
+        .iter()
+        .zip(w_power.iter())
+        .map(|(&power, &weight)| (power / spec_mean) * weight)
+        .sum();
+    weighted_sum / len
+}
+
 /// Evaluates clipping rate, interior std bounds, and AR-normalized 8x8 localized clump metrics on
 /// an 8-bit rendered grain template.
+#[cfg(test)]
 pub(crate) fn check_template_guard(
     template: &[i32],
     plane: TemplatePlane,
     coeffs_f64: &[f64; AR_COEFFS],
+    grain_scale_shift: u32,
+) -> TemplateGuardReport {
+    let var_factor = precompute_clump_var_factor(coeffs_f64);
+    check_template_guard_with_var_factor(template, plane, var_factor, grain_scale_shift)
+}
+
+/// Evaluates clipping rate, interior std bounds, and AR-normalized 8x8 localized clump metrics on
+/// an 8-bit rendered grain template using a precomputed `var_factor` from
+/// [precompute_clump_var_factor].
+pub(crate) fn check_template_guard_with_var_factor(
+    template: &[i32],
+    plane: TemplatePlane,
+    var_factor: f64,
     grain_scale_shift: u32,
 ) -> TemplateGuardReport {
     let (cols, start, size, mean_z_limit, std_ratio_limit) = match plane {
@@ -418,21 +460,6 @@ pub(crate) fn check_template_guard(
     }
     let sigma = (sq_sum / total_samples).sqrt();
     let clip_frac = clipped as f64 / total_samples;
-
-    // Expected 8x8 patch-mean std under the AR model's normalized spectrum.
-    let spectrum = ar_spectrum(coeffs_f64);
-    let spec_mean = spectrum.iter().sum::<f64>() / spectrum.len() as f64;
-    let w_power = box_8x8_dft_power();
-    let var_factor = if spec_mean.is_finite() && spec_mean > 0.0 {
-        spectrum
-            .iter()
-            .zip(w_power.iter())
-            .map(|(&s, &w)| (s / spec_mean) * w)
-            .sum::<f64>()
-            / spectrum.len() as f64
-    } else {
-        1.0 / (CLUMP_PATCH_SIZE * CLUMP_PATCH_SIZE) as f64
-    };
     let sigma_mu_exp = (sigma * var_factor.max(0.0).sqrt()).max(1e-3);
 
     let patch_samples = (CLUMP_PATCH_SIZE * CLUMP_PATCH_SIZE) as f64;
@@ -647,6 +674,10 @@ fn try_reconcile_at_gamma(
         }
     }
 
+    let luma_var_factor = precompute_clump_var_factor(&luma_q_f64);
+    let chroma_var_factors =
+        chroma_q.map(|opt| opt.map(|(_, _, quantized)| precompute_clump_var_factor(&quantized)));
+
     let planes = [ChromaPlane::Cb, ChromaPlane::Cr];
     for grain_scale_shift in 0..=3u32 {
         let mut passes = 0usize;
@@ -655,17 +686,23 @@ fn try_reconcile_at_gamma(
 
         for (i, &seed) in FGSE_SEEDS[..PROBE_SEEDS].iter().enumerate() {
             let luma_t = luma_template(&luma_coeffs, ar_shift, grain_scale_shift, seed);
-            let luma_rep = check_template_guard(&luma_t, TemplatePlane::Luma, &luma_q_f64, grain_scale_shift);
+            let luma_rep = check_template_guard_with_var_factor(
+                &luma_t,
+                TemplatePlane::Luma,
+                luma_var_factor,
+                grain_scale_shift,
+            );
             luma_sigmas[i] = luma_rep.sigma;
             let mut all_ok = luma_rep.passed;
 
             for (slot, plane) in planes.iter().enumerate() {
-                if let Some((coeffs, _, quantized)) = &chroma_q[slot] {
+                if let (Some((coeffs, _, _)), Some(var_factor)) = (&chroma_q[slot], chroma_var_factors[slot])
+                {
                     let template = chroma_template(coeffs, ar_shift, grain_scale_shift, seed, *plane);
-                    let rep = check_template_guard(
+                    let rep = check_template_guard_with_var_factor(
                         &template,
                         TemplatePlane::Chroma(*plane),
-                        quantized,
+                        var_factor,
                         grain_scale_shift,
                     );
                     chroma_sigmas[slot][i] = rep.sigma;

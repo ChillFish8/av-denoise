@@ -10,6 +10,7 @@ use crate::gpu::shader_index::{
     FLOW_PM_L0_INT_REFINE_SUB16_B8,
     FLOW_PM_L0_INT_REFINE_SUB32_B4,
     FLOW_PM_L0_INT_REFINE_SUB32_B8,
+    FLOW_PM_L0_INT_REFINE_SUB64_B4,
     FLOW_PM_L0_INT_REFINE_WG8X8_TILED,
     FLOW_PM_PROPAGATE,
     FLOW_PM_PROPAGATE_8X8,
@@ -123,12 +124,12 @@ fn run_pair_pm(
     )
     .expect("run patchmatch");
 
-    let raw: Vec<f32> = client.read(out_buf).expect("read pm output");
+    let raw: Vec<f32> = client.read(&out_buf.xy).expect("read pm output");
     let l1_blocks = (layout.l1().width * layout.l1().height) as usize;
     let dir_stride = pm_scratch.dir_stride_words() as usize;
-    let fwd: Vec<[f32; 2]> = (0..l1_blocks).map(|i| [raw[i * 3], raw[i * 3 + 1]]).collect();
+    let fwd: Vec<[f32; 2]> = (0..l1_blocks).map(|i| [raw[i * 2], raw[i * 2 + 1]]).collect();
     let bwd: Vec<[f32; 2]> = (0..l1_blocks)
-        .map(|i| [raw[dir_stride + i * 3], raw[dir_stride + i * 3 + 1]])
+        .map(|i| [raw[dir_stride + i * 2], raw[dir_stride + i * 2 + 1]])
         .collect();
 
     (fwd, bwd)
@@ -429,13 +430,13 @@ fn l0_int_refine_preserves_chroma_locked_vector_when_l0_is_flat() {
     let dir_stride = pm_scratch.dir_stride_words() as usize;
     let mut seed_l1 = vec![0.0_f32; dir_stride * 2];
     for b in 0..l1_blocks {
-        seed_l1[b * 3] = 3.0;
-        seed_l1[b * 3 + 1] = 0.0;
-        seed_l1[dir_stride + b * 3] = -3.0;
-        seed_l1[dir_stride + b * 3 + 1] = 0.0;
+        seed_l1[b * 2] = 3.0;
+        seed_l1[b * 2 + 1] = 0.0;
+        seed_l1[dir_stride + b * 2] = -3.0;
+        seed_l1[dir_stride + b * 2 + 1] = 0.0;
     }
     client
-        .upload_into(&pm_scratch.ping, &seed_l1)
+        .upload_into(&pm_scratch.ping.xy, &seed_l1)
         .expect("upload seed l1");
 
     let push = PmL0RefinePush {
@@ -448,10 +449,11 @@ fn l0_int_refine_preserves_chroma_locked_vector_when_l0_is_flat() {
     let bindings = [
         guides.slot(0).l0.whole(),
         guides.slot(1).l0.whole(),
-        pm_scratch.ping.whole(),
-        pm_scratch.pong.whole(),
+        pm_scratch.ping.xy.whole(),
+        pm_scratch.pong.xy.whole(),
         guides.slot(0).pyramid_sigma.whole(),
         guides.slot(1).pyramid_sigma.whole(),
+        pm_scratch.pong.cost.whole(),
     ];
     client
         .dispatch_indirect(&IndirectLaunch {
@@ -464,12 +466,12 @@ fn l0_int_refine_preserves_chroma_locked_vector_when_l0_is_flat() {
         })
         .expect("dispatch l0 int refine");
 
-    let out: Vec<f32> = client.read(&pm_scratch.pong).expect("read l0 refine out");
+    let out: Vec<f32> = client.read(&pm_scratch.pong.xy).expect("read l0 refine out");
     let mut preserved = 0usize;
     let mut total = 0usize;
     for by in 2..(l1.height - 2) {
         for bx in 2..(l1.width - 2) {
-            let idx = (by * l1.width + bx) as usize * 3;
+            let idx = (by * l1.width + bx) as usize * 2;
             total += 1;
             if out[idx] == 12.0 && out[idx + 1] == 0.0 {
                 preserved += 1;
@@ -492,13 +494,14 @@ fn l0_refine_shader_entries_exist_with_expected_geometry_and_bindings() {
         (&FLOW_PM_L0_INT_REFINE_SUB32_B4, [128, 1, 1], Some(32)),
         (&FLOW_PM_L0_INT_REFINE_SUB32_B8, [256, 1, 1], Some(32)),
         (&FLOW_PM_L0_INT_REFINE_SUB16_B8, [128, 1, 1], Some(16)),
+        (&FLOW_PM_L0_INT_REFINE_SUB64_B4, [256, 1, 1], Some(64)),
     ];
 
     for (kernel, expected_workgroup, expected_subgroup_size) in entries {
         assert_eq!(
             kernel.binding_slots(),
-            6,
-            "{} must bind 6 storage buffers",
+            7,
+            "{} must bind 7 storage buffers",
             kernel.name
         );
         assert_eq!(
@@ -527,18 +530,18 @@ fn l0_refine_shader_entries_exist_with_expected_geometry_and_bindings() {
 #[test]
 fn patchmatch_chroma_and_shape_entries_have_exact_binding_slots_and_luma_slm() {
     let entries = [
-        (&FLOW_PM_INIT_COARSE, 9u32, [16, 16, 1]),
-        (&FLOW_PM_INIT_COARSE_CHROMA, 9, [16, 16, 1]),
-        (&FLOW_PM_INIT_LEVEL, 8, [16, 16, 1]),
-        (&FLOW_PM_INIT_LEVEL_CHROMA, 8, [16, 16, 1]),
-        (&FLOW_PM_REFINE, 6, [16, 16, 1]),
-        (&FLOW_PM_REFINE_CHROMA, 8, [16, 16, 1]),
-        (&FLOW_PM_PROPAGATE, 6, [16, 16, 1]),
-        (&FLOW_PM_PROPAGATE_CHROMA, 8, [16, 16, 1]),
-        (&FLOW_PM_PROPAGATE_32X8, 6, [32, 8, 1]),
-        (&FLOW_PM_PROPAGATE_32X8_CHROMA, 8, [32, 8, 1]),
-        (&FLOW_PM_PROPAGATE_8X8, 6, [8, 8, 1]),
-        (&FLOW_PM_PROPAGATE_8X8_CHROMA, 8, [8, 8, 1]),
+        (&FLOW_PM_INIT_COARSE, 10u32, [16, 16, 1]),
+        (&FLOW_PM_INIT_COARSE_CHROMA, 10, [16, 16, 1]),
+        (&FLOW_PM_INIT_LEVEL, 9, [16, 16, 1]),
+        (&FLOW_PM_INIT_LEVEL_CHROMA, 9, [16, 16, 1]),
+        (&FLOW_PM_REFINE, 8, [16, 16, 1]),
+        (&FLOW_PM_REFINE_CHROMA, 10, [16, 16, 1]),
+        (&FLOW_PM_PROPAGATE, 8, [16, 16, 1]),
+        (&FLOW_PM_PROPAGATE_CHROMA, 10, [16, 16, 1]),
+        (&FLOW_PM_PROPAGATE_32X8, 8, [32, 8, 1]),
+        (&FLOW_PM_PROPAGATE_32X8_CHROMA, 10, [32, 8, 1]),
+        (&FLOW_PM_PROPAGATE_8X8, 8, [8, 8, 1]),
+        (&FLOW_PM_PROPAGATE_8X8_CHROMA, 10, [8, 8, 1]),
     ];
 
     for (kernel, expected_slots, expected_workgroup) in entries {
@@ -664,7 +667,7 @@ fn patchmatch_chroma_and_shape_entries_have_exact_binding_slots_and_luma_slm() {
     )
     .expect("run patchmatch chroma");
 
-    let raw: Vec<f32> = client.read(out_buf).expect("read chroma pm output");
+    let raw: Vec<f32> = client.read(&out_buf.xy).expect("read chroma pm output");
     let (l1_w, l1_h) = (layout.l1().width, layout.l1().height);
     let mut luma_good = 0usize;
     let mut chroma_good = 0usize;
@@ -677,8 +680,8 @@ fn patchmatch_chroma_and_shape_entries_have_exact_binding_slots_and_luma_slm() {
                 luma_good += 1;
             }
 
-            let cvx = raw[idx * 3];
-            let cvy = raw[idx * 3 + 1];
+            let cvx = raw[idx * 2];
+            let cvy = raw[idx * 2 + 1];
             if (cvx - 12.0).abs() <= 1.0 && (cvy - -4.0).abs() <= 1.0 {
                 chroma_good += 1;
             }

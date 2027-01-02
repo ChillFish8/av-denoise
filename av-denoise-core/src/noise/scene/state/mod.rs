@@ -4,7 +4,7 @@ mod fitting;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use std::collections::VecDeque;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use std::sync::Arc;
+use std::sync::mpsc;
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use anyhow::Context;
@@ -12,9 +12,9 @@ use anyhow::Context;
 #[cfg(all(test, any(feature = "vulkan", feature = "metal")))]
 pub(in crate::noise::scene) use self::fitting::warn_unreadable_window_once;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use self::fitting::{channel_histories, nan_cell_map, scene_limits};
+use self::fitting::{nan_cell_map, scene_limits};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::calibrate::SpatialCalibrator;
+use super::cells::cell_fields::{CB, CR, FIELDS, LUMA};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use super::cells::{cell_readings_len, stack_lags};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -27,9 +27,13 @@ use super::kernels::{
     run_scene_cells_sampled,
 };
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::prefetch::{PrefetchWorker, PrefetchedFit};
+use super::map::fitted_cell;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use super::window::{CellHistory, CutHistory};
+use super::prefetch::{PrefetchWorker, PrefetchedFit, RawChannelFrame, WorkerCmd};
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use super::window::sampled_cells;
+#[cfg(any(feature = "vulkan", feature = "metal"))]
+use crate::collab::geometry::CELL_SIZE;
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::gpu::{BufferRange, GpuBuffer, GpuClient, GpuError, MirroredBuffer, PendingBatchRead, WORD_BYTES};
 use crate::motion::chroma_map::Subsampling;
@@ -67,9 +71,11 @@ pub(crate) struct SceneShape {
 
 /// One frame's plane buffer, kept for the stacks that read it.
 #[cfg(any(feature = "vulkan", feature = "metal"))]
+#[derive(Default)]
 struct PlaneSlot {
     frame: Option<u64>,
-    plane: GpuBuffer,
+    plane: Option<GpuBuffer>,
+    offset: u64,
 }
 
 /// One frame's per-channel cell readings and the stats of the pair ending at it.
@@ -138,10 +144,10 @@ pub(crate) struct SceneReading {
     limits: (f32, f32),
     planes: Vec<PlaneSlot>,
     slots: Vec<ReadingSlot>,
-    cells: Vec<CellHistory>,
-    cuts: CutHistory,
-    calibrators: Vec<SpatialCalibrator>,
-    history_frames: usize,
+    /// Precomputed sorted cell indices sampled from every frame for window fitting.
+    sampled_indices: Vec<usize>,
+    /// Ring of recorded stream frame indices, indexed by `frame % recorded.len()`.
+    recorded: Vec<Option<u64>>,
     colour: Option<ColourSource>,
     coefficients: Vec<Option<MirroredBuffer>>,
     /// The map of the last fitted centre, one level per cell per channel in 8-bit codes.
@@ -160,16 +166,22 @@ pub(crate) struct SceneReading {
     pending_reads: VecDeque<PendingFrameRead>,
     /// The highest frame index whose cell readings have been recorded on the host.
     highest_recorded: Option<u64>,
-    /// The persistent worker that runs prefetched fits.
-    prefetch_worker: Option<PrefetchWorker>,
+    /// The final stream frame index once the caller has signalled end-of-stream.
+    stream_ended_at: Option<u64>,
+    /// The persistent worker owning cell histories, cuts, calibrators, and window fits.
+    prefetch_worker: PrefetchWorker,
+    /// Recycled channel-frame buffers returned by the prefetch worker after ingest.
+    recycle_rx: mpsc::Receiver<RawChannelFrame>,
     /// The fit of the next centre, started on the prefetch worker.
     prefetched: Option<PrefetchedFit>,
     /// The window of the last fit and the frame sigmas it gave.
     fitted: Option<FittedCentre>,
-    #[cfg(test)]
     prefetch_hits: u64,
-    #[cfg(test)]
+    prefetch_misses: u64,
     stale_prefetch_discards: u64,
+    lifetime_prefetch_hits: u64,
+    lifetime_prefetch_misses: u64,
+    lifetime_stale_prefetch_discards: u64,
 }
 
 #[cfg(any(feature = "vulkan", feature = "metal"))]
@@ -183,19 +195,13 @@ impl SceneReading {
         );
 
         let channels = shape.channels as usize;
-        let pixels = u64::from(shape.width) * u64::from(shape.height);
-        let plane_bytes = (pixels * u64::from(shape.channels) * WORD_BYTES).max(WORD_BYTES);
         let readings_len = cell_readings_len(shape.width, shape.height) as u64;
         let readings_bytes = (readings_len * WORD_BYTES).max(WORD_BYTES);
         let stats_bytes = PAIR_STATS_WORDS * WORD_BYTES;
 
         // The stacks at a stream's start reach `2 * reach` frames ahead of the centre.
         let plane_count = 2 * shape.reach + 2;
-        let mut planes = Vec::with_capacity(plane_count as usize);
-        for _ in 0..plane_count {
-            let plane = client.alloc(plane_bytes)?;
-            planes.push(PlaneSlot { frame: None, plane });
-        }
+        let planes = (0..plane_count).map(|_| PlaneSlot::default()).collect();
 
         let slot_count = shape.delay + 1;
         let mut slots = Vec::with_capacity(slot_count as usize);
@@ -214,9 +220,12 @@ impl SceneReading {
         }
 
         let history_frames = (NOISE_WINDOW_RADIUS + shape.delay + 1) as usize;
-        let cells = channel_histories(shape, history_frames);
-        let cuts = CutHistory::new(history_frames);
-        let calibrators = (0..channels).map(|_| SpatialCalibrator::new()).collect();
+        let columns = shape.width.div_ceil(CELL_SIZE);
+        let rows = shape.height.div_ceil(CELL_SIZE);
+        let sampled_indices = sampled_cells(columns, rows);
+        let recorded = vec![None; history_frames];
+        let (recycle_tx, recycle_rx) = mpsc::sync_channel(history_frames * channels + channels);
+        let prefetch_worker = PrefetchWorker::spawn(columns, rows, history_frames, channels, recycle_tx);
         let limits = scene_limits(shape);
         let map = nan_cell_map(client, shape.width, shape.height, shape.channels)?;
         let sigma_words = [0.0_f32; 2];
@@ -232,10 +241,8 @@ impl SceneReading {
             limits,
             planes,
             slots,
-            cells,
-            cuts,
-            calibrators,
-            history_frames,
+            sampled_indices,
+            recorded,
             colour: None,
             coefficients,
             map,
@@ -247,13 +254,17 @@ impl SceneReading {
             trace: None,
             pending_reads: VecDeque::new(),
             highest_recorded: None,
-            prefetch_worker: None,
+            stream_ended_at: None,
+            prefetch_worker,
+            recycle_rx,
             prefetched: None,
             fitted: None,
-            #[cfg(test)]
             prefetch_hits: 0,
-            #[cfg(test)]
+            prefetch_misses: 0,
             stale_prefetch_discards: 0,
+            lifetime_prefetch_hits: 0,
+            lifetime_prefetch_misses: 0,
+            lifetime_stale_prefetch_discards: 0,
         })
     }
 
@@ -319,8 +330,24 @@ impl SceneReading {
         self.fitted.map(|fitted| fitted.persist_sigmas)
     }
 
+    /// Marks `final_frame` as the last frame of the current stream so tail windows can prefetch.
+    pub(crate) fn mark_stream_ended(&mut self, final_frame: u64) {
+        self.stream_ended_at = Some(final_frame);
+        self.maybe_prefetch_steady_state();
+    }
+
+    /// Drains any completed async readbacks and starts a steady-state prefetch if ready.
+    pub(crate) fn poll_ready_and_prefetch(&mut self) -> Result<(), GpuError> {
+        self.drain_ready_reads()?;
+        self.maybe_prefetch_steady_state();
+
+        Ok(())
+    }
+
     /// Forgets every frame, so frame indices may name new pictures.
     pub(crate) fn reset(&mut self) {
+        self.join_prefetched();
+
         for plane in &mut self.planes {
             plane.frame = None;
         }
@@ -329,24 +356,34 @@ impl SceneReading {
             slot.frame = None;
         }
 
-        self.join_prefetched();
         self.pending_reads.clear();
+        self.recorded.fill(None);
         self.highest_recorded = None;
+        self.stream_ended_at = None;
         self.fitted = None;
-        self.cells = channel_histories(self.shape, self.history_frames);
-        self.cuts = CutHistory::new(self.history_frames);
-        for calibrator in &mut self.calibrators {
-            calibrator.reset();
-        }
+        self.prefetch_worker.send(WorkerCmd::Reset);
 
-        #[cfg(test)]
-        {
-            self.prefetch_hits = 0;
-            self.stale_prefetch_discards = 0;
-        }
+        self.lifetime_prefetch_hits += self.prefetch_hits;
+        self.lifetime_prefetch_misses += self.prefetch_misses;
+        self.lifetime_stale_prefetch_discards += self.stale_prefetch_discards;
+        self.prefetch_hits = 0;
+        self.prefetch_misses = 0;
+        self.stale_prefetch_discards = 0;
     }
 
-    /// Copies stream frame `frame`'s interleaved plane from `source` at element `offset`.
+    fn reading_slot(&self, frame: u64) -> usize {
+        (frame % self.slots.len() as u64) as usize
+    }
+
+    fn plane_bytes(&self) -> u64 {
+        let pixels = u64::from(self.shape.width) * u64::from(self.shape.height);
+        (pixels * u64::from(self.shape.channels) * WORD_BYTES).max(WORD_BYTES)
+    }
+
+    /// Retains frame `frame` of a cyclic look-ahead buffer starting at `offset` words.
+    ///
+    /// Copies the plane into slot storage when the source ring wraps too early or the binding
+    /// stride would be unaligned.
     pub(crate) fn store_plane(
         &mut self,
         client: &GpuClient,
@@ -354,29 +391,41 @@ impl SceneReading {
         offset: u32,
         frame: u64,
     ) -> Result<(), GpuError> {
-        let pixels = u64::from(self.shape.width) * u64::from(self.shape.height);
-        let plane_bytes = pixels * u64::from(self.shape.channels) * WORD_BYTES;
-        let src_byte_offset = u64::from(offset) * WORD_BYTES;
-        let index = (frame % self.planes.len() as u64) as usize;
-        let slot = &mut self.planes[index];
-        let source_range = source.range(src_byte_offset, plane_bytes);
-        let target_range = slot.plane.range(0, plane_bytes);
-        client.copy_range(source_range, target_range)?;
+        let bytes = self.plane_bytes();
+        let start = u64::from(offset) * WORD_BYTES;
+        let depth = self.planes.len() as u64;
+        let slot = &mut self.planes[(frame % depth) as usize];
+        let alignment = client.properties().storage_offset_alignment;
+        let frames = source.bytes() / bytes;
+
+        // Check the entire stride so an odd-sized ring never alternates between borrowed and
+        // allocated storage as a slot wraps.
+        if frames >= depth && bytes.is_multiple_of(alignment) && start == (frame % frames) * bytes {
+            slot.plane = Some(source.clone());
+            slot.offset = start;
+        } else {
+            if slot.plane.as_ref().is_none_or(|buffer| buffer.bytes() != bytes) {
+                slot.plane = Some(client.alloc(bytes)?);
+            }
+
+            let target = slot.plane.as_ref().expect("the slot has its own plane");
+            client.copy_range(source.range(start, bytes), target.whole())?;
+            slot.offset = 0;
+        }
 
         slot.frame = Some(frame);
 
         Ok(())
     }
 
-    fn plane(&self, frame: u64) -> Option<&GpuBuffer> {
+    pub(super) fn plane(&self, frame: u64) -> Option<BufferRange<'_>> {
         let index = (frame % self.planes.len() as u64) as usize;
         let slot = &self.planes[index];
+        if slot.frame != Some(frame) {
+            return None;
+        }
 
-        (slot.frame == Some(frame)).then_some(&slot.plane)
-    }
-
-    fn reading_slot(&self, frame: u64) -> usize {
-        (frame % self.slots.len() as u64) as usize
+        Some(slot.plane.as_ref()?.range(slot.offset, self.plane_bytes()))
     }
 
     /// Reads the cells of stream frame `frame` and queues an async readback of its summary.
@@ -420,8 +469,7 @@ impl SceneReading {
 
         let centre = self
             .plane(frame)
-            .with_context(|| format!("the plane of stream frame {frame} is not kept"))?
-            .clone();
+            .with_context(|| format!("the plane of stream frame {frame} is not kept"))?;
 
         let kept: Vec<i32> = held
             .iter()
@@ -432,18 +480,13 @@ impl SceneReading {
             })
             .collect();
         let lags = stack_lags(&kept);
-        let planes: Vec<GpuBuffer> = lags
-            .iter()
-            .map(|lag| {
-                let member = (frame as i64 + i64::from(*lag)) as u64;
-                let plane = self.plane(member).expect("a kept lag's plane is held");
-                plane.clone()
-            })
-            .collect();
         let members: Vec<StackMember<'_>> = lags
-            .iter()
-            .zip(&planes)
-            .map(|(lag, plane)| StackMember { lag: *lag, plane })
+            .into_iter()
+            .map(|lag| {
+                let member = (frame as i64 + i64::from(lag)) as u64;
+                let plane = self.plane(member).expect("a kept lag's plane is held");
+                StackMember { lag, plane }
+            })
             .collect();
 
         let index = self.reading_slot(frame);
@@ -454,34 +497,66 @@ impl SceneReading {
         };
         let stack = CellStack {
             frame: frame_geometry,
-            centre: &centre,
+            centre,
             members: &members,
         };
         let channels = self.shape.channels;
         let write_luma = channels > 1;
 
-        for channel in 0..channels {
+        if channels == 2 {
             let sampling = CellSampling {
                 shift_x: self.shape.subsampling.shift_x,
                 shift_y: self.shape.subsampling.shift_y,
-                channel_stride: channels,
-                channel_offset: channel,
+                channel_stride: 2,
+                channel_offset: 0,
             };
-            let channel_readings = &readings[channel as usize];
-            run_scene_cells_sampled(
+            super::kernels::run_scene_cells_sampled_c2(
                 client,
                 ring,
                 centre_slot,
                 &stack,
                 vector_grid,
                 sampling,
-                channel_readings,
+                &readings[0],
+                &readings[1],
             )?;
 
             if let Some(source) = self.colour.as_ref() {
                 let frame_index = frame as u32;
                 let means = source.held_means(frame_index)?;
-                run_cell_colour_with_luma(client, &means, channel_readings, frame_geometry, write_luma)?;
+                super::kernels::run_cell_colour_with_luma_c2(
+                    client,
+                    &means,
+                    &readings[0],
+                    &readings[1],
+                    frame_geometry,
+                    write_luma,
+                )?;
+            }
+        } else {
+            for channel in 0..channels {
+                let sampling = CellSampling {
+                    shift_x: self.shape.subsampling.shift_x,
+                    shift_y: self.shape.subsampling.shift_y,
+                    channel_stride: channels,
+                    channel_offset: channel,
+                };
+                let channel_readings = &readings[channel as usize];
+                run_scene_cells_sampled(
+                    client,
+                    ring,
+                    centre_slot,
+                    &stack,
+                    vector_grid,
+                    sampling,
+                    channel_readings,
+                )?;
+
+                if let Some(source) = self.colour.as_ref() {
+                    let frame_index = frame as u32;
+                    let means = source.held_means(frame_index)?;
+                    run_cell_colour_with_luma(client, &means, channel_readings, frame_geometry, write_luma)?;
+                }
             }
         }
 
@@ -511,7 +586,7 @@ impl SceneReading {
         }
 
         if !ranges.is_empty() {
-            let batch = client.read_async_batch(&ranges)?;
+            let batch = client.read_async_batch_deferred(&ranges)?;
             let pending = PendingFrameRead {
                 frame,
                 channels: channel_count,
@@ -523,13 +598,60 @@ impl SceneReading {
             };
             self.pending_reads.push_back(pending);
         } else {
-            let empty: Vec<Arc<[f32]>> = (0..channel_count).map(|_| Arc::from([])).collect();
+            let empty: Vec<RawChannelFrame> = (0..channel_count)
+                .map(|_| RawChannelFrame {
+                    raw_sampled: Vec::new(),
+                    sigma_cells: Vec::new(),
+                })
+                .collect();
             self.take_frame(frame, empty, None);
         }
 
         self.maybe_prefetch_steady_state();
 
         Ok(())
+    }
+
+    pub(super) fn has_frame(&self, frame: u64) -> bool {
+        let slot = (frame % self.recorded.len() as u64) as usize;
+        self.recorded[slot] == Some(frame)
+    }
+
+    fn extract_raw_channel_frame(&self, reading_words: &[f32], limits: (f32, f32)) -> RawChannelFrame {
+        let fields = FIELDS as usize;
+        let mut frame = self.recycle_rx.try_recv().unwrap_or_else(|_| RawChannelFrame {
+            raw_sampled: Vec::new(),
+            sigma_cells: Vec::new(),
+        });
+        frame.raw_sampled.clear();
+        frame.sigma_cells.clear();
+        frame
+            .raw_sampled
+            .reserve(self.sampled_indices.len().saturating_mul(fields));
+
+        let mut next_sample_pos = 0usize;
+        for (cell_idx, reading) in reading_words.chunks_exact(fields).enumerate() {
+            if self.sampled_indices.get(next_sample_pos) == Some(&cell_idx) {
+                frame.raw_sampled.extend_from_slice(reading);
+                next_sample_pos += 1;
+            }
+
+            if fitted_cell(reading, limits) {
+                frame
+                    .sigma_cells
+                    .push([reading[LUMA as usize], reading[CB as usize], reading[CR as usize]]);
+            }
+        }
+
+        if frame.sigma_cells.is_empty() && !reading_words.is_empty() {
+            for reading in reading_words.chunks_exact(fields) {
+                frame
+                    .sigma_cells
+                    .push([reading[LUMA as usize], reading[CB as usize], reading[CR as usize]]);
+            }
+        }
+
+        frame
     }
 
     fn finish_pending_read(&mut self, pending: PendingFrameRead) -> Result<(), GpuError> {
@@ -541,19 +663,24 @@ impl SceneReading {
             batch,
             ..
         } = pending;
+        let limits = self.limits;
 
-        let (host_readings, cut) = batch.finish_with(|slices| {
+        let (host_channels, cut) = batch.finish_with(|slices| {
             let mut cursor = 0usize;
-            let mut host_readings = Vec::with_capacity(channels);
+            let mut host_channels = Vec::with_capacity(channels);
             if has_readings {
                 for _ in 0..channels {
                     let reading_words: &[f32] = bytemuck::cast_slice(slices[cursor]);
                     cursor += 1;
-                    host_readings.push(Arc::from(reading_words));
+                    let raw = self.extract_raw_channel_frame(reading_words, limits);
+                    host_channels.push(raw);
                 }
             } else {
                 for _ in 0..channels {
-                    host_readings.push(Arc::from([]));
+                    host_channels.push(RawChannelFrame {
+                        raw_sampled: Vec::new(),
+                        sigma_cells: Vec::new(),
+                    });
                 }
             }
 
@@ -565,10 +692,10 @@ impl SceneReading {
                 None
             };
 
-            (host_readings, cut)
+            (host_channels, cut)
         })?;
 
-        self.take_frame(frame, host_readings, cut);
+        self.take_frame(frame, host_channels, cut);
 
         Ok(())
     }
@@ -615,29 +742,34 @@ impl SceneReading {
         Ok(())
     }
 
-    /// Records stream frame `frame`'s per-channel cell `readings` and the `cut` flag of the pair
-    /// ending at it.
-    fn take_frame(&mut self, frame: u64, readings: Vec<Arc<[f32]>>, cut: Option<bool>) {
-        let is_cut = cut.unwrap_or(false);
-        for (channel, (history, channel_readings)) in self.cells.iter_mut().zip(readings).enumerate() {
-            history.record(frame, channel_readings);
-            if let Some(sampled) = history.sampled_arc(frame) {
-                self.calibrators[channel].observe_frame(frame, &sampled, self.limits, is_cut);
-            }
-        }
+    /// Records stream frame `frame`'s pre-extracted channel data and the `cut` flag of the pair
+    /// ending at it, forwarding ingest FIFO to the prefetch worker.
+    fn take_frame(&mut self, frame: u64, channels: Vec<RawChannelFrame>, cut: Option<bool>) {
+        let slot = (frame % self.recorded.len() as u64) as usize;
+        self.recorded[slot] = Some(frame);
 
         let highest = self
             .highest_recorded
             .map_or(frame, |previous| previous.max(frame));
         self.highest_recorded = Some(highest);
 
-        let Some(cut) = cut else {
-            return;
-        };
+        if let Some(prefetched) = self.prefetched.as_mut()
+            && frame <= prefetched.last
+        {
+            prefetched.stale = true;
+        }
 
-        self.cuts.record(frame, cut);
+        self.prefetch_worker.send(WorkerCmd::IngestFrame {
+            frame,
+            channels,
+            cut,
+            limits: self.limits,
+        });
+
         #[cfg(any(test, feature = "bench-api"))]
-        if let Some(trace) = self.trace.as_mut() {
+        if let Some(cut) = cut
+            && let Some(trace) = self.trace.as_mut()
+        {
             trace.cuts.push((frame, cut));
         }
     }
@@ -647,6 +779,20 @@ impl SceneReading {
 impl Drop for SceneReading {
     fn drop(&mut self) {
         self.join_prefetched();
+
+        let prefetch_hits = self.lifetime_prefetch_hits + self.prefetch_hits;
+        let prefetch_misses = self.lifetime_prefetch_misses + self.prefetch_misses;
+        let stale_prefetch_discards = self.lifetime_stale_prefetch_discards + self.stale_prefetch_discards;
+        let total = prefetch_hits + prefetch_misses + stale_prefetch_discards;
+        if total > 0 {
+            tracing::debug!(
+                channels = self.shape.channels,
+                prefetch_hits,
+                prefetch_misses,
+                stale_prefetch_discards,
+                "scene fit prefetch summary"
+            );
+        }
     }
 }
 
@@ -665,6 +811,10 @@ impl SceneReading {
         Some((prefetched.centre, prefetched.last, prefetched.thread_id))
     }
 
+    pub(crate) fn prefetch_helper_thread_id_for_test(&self) -> Option<std::thread::ThreadId> {
+        self.prefetch_worker.helper_thread_id
+    }
+
     pub(crate) fn drain_ready_for_test(&mut self) -> Result<(), GpuError> {
         self.drain_ready_reads()?;
         self.maybe_prefetch_steady_state();
@@ -674,6 +824,10 @@ impl SceneReading {
 
     pub(crate) fn prefetch_hits_for_test(&self) -> u64 {
         self.prefetch_hits
+    }
+
+    pub(crate) fn lifetime_prefetch_hits_for_test(&self) -> u64 {
+        self.lifetime_prefetch_hits + self.prefetch_hits
     }
 
     pub(crate) fn stale_prefetch_discards_for_test(&self) -> u64 {
@@ -716,9 +870,11 @@ impl SceneReading {
         }
         slot.frame = Some(frame);
 
-        let host_readings: Vec<Arc<[f32]>> =
-            channel_readings.iter().map(|values| Arc::from(*values)).collect();
-        self.take_frame(frame, host_readings, cut);
+        let host_channels: Vec<RawChannelFrame> = channel_readings
+            .iter()
+            .map(|values| self.extract_raw_channel_frame(values, self.limits))
+            .collect();
+        self.take_frame(frame, host_channels, cut);
 
         Ok(())
     }

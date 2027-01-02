@@ -114,12 +114,22 @@ impl FrameFront {
             .as_mut()
             .expect("only a front on the motion pass adds to it");
         if pass.own.is_none() {
-            pass.start(&self.client)?;
+            pass.start(&self.client, channels == 2)?;
         }
 
-        let plane = pass.own().plane.clone();
-        let pixels = self.width * self.height;
-        run_frame_plane(&self.client, frames, &plane, offset, pixels, channels)?;
+        let (input_plane, input_offset) = if channels == 2 {
+            let plane = pass
+                .own()
+                .plane
+                .as_ref()
+                .expect("2-channel motion pass allocates averaging plane")
+                .clone();
+            let pixels = self.width * self.height;
+            run_frame_plane(&self.client, frames, &plane, offset, pixels, channels)?;
+            (plane, 0)
+        } else {
+            (frames.clone(), offset)
+        };
 
         let frame = pass.added;
         let client = self.client.clone();
@@ -128,11 +138,12 @@ impl FrameFront {
                 .frame_pass
                 .as_mut()
                 .expect("only a front on the motion pass adds to it");
-            pass.own_mut().pass.add_frame_with_chroma(
+            pass.own_mut().pass.add_frame_with_chroma_offset(
                 &front.client,
                 &front.kernels,
                 frame,
-                &plane,
+                &input_plane,
+                input_offset,
                 chroma,
             )?;
             pass.added += 1;

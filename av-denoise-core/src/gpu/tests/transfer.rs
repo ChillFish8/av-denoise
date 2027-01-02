@@ -14,7 +14,7 @@ use crate::testing::test_gpu_client;
 const RING_SLOTS: usize = crate::gpu::vulkan::RING_SLOTS;
 /// Concurrent reader slots exercised by ring-exhaustion and batch tests.
 #[cfg(all(not(feature = "vulkan"), feature = "metal"))]
-const RING_SLOTS: usize = 8;
+const RING_SLOTS: usize = 16;
 
 /// How long a test waits on another thread before calling it stuck.
 const STUCK_AFTER: Duration = Duration::from_secs(30);
@@ -682,4 +682,168 @@ fn pooled_upload_grows_only_its_own_slot() {
         transfer_bytes < 8 * 1024 * 1024,
         "pooled slots ratcheted to global largest upload: {transfer_bytes} bytes"
     );
+}
+
+#[test]
+fn deferred_readbacks_batch_into_single_submit_on_flush() {
+    let client = test_gpu_client();
+
+    let words_a = hashed_words(2048);
+    let words_b = hashed_words(2048)
+        .into_iter()
+        .map(|w| w.wrapping_add(1))
+        .collect::<Vec<_>>();
+    let words_c = hashed_words(2048)
+        .into_iter()
+        .map(|w| w.wrapping_add(2))
+        .collect::<Vec<_>>();
+
+    let src_a = client.upload(&words_a).unwrap();
+    let src_b = client.upload(&words_b).unwrap();
+    let src_c = client.upload(&words_c).unwrap();
+    let dst_a = client.alloc(src_a.bytes()).unwrap();
+    let dst_b = client.alloc(src_b.bytes()).unwrap();
+    let dst_c = client.alloc(src_c.bytes()).unwrap();
+    client.sync().unwrap();
+
+    client.copy(&src_a, &dst_a).unwrap();
+    let pending_a = client.read_async_batch_deferred(&[dst_a.whole()]).unwrap();
+    client.copy(&src_b, &dst_b).unwrap();
+    let pending_b = client.read_async_batch_deferred(&[dst_b.whole()]).unwrap();
+    client.copy(&src_c, &dst_c).unwrap();
+    let pending_c = client.read_async_batch_deferred(&[dst_c.whole()]).unwrap();
+
+    assert!(
+        !pending_a.is_ready().unwrap(),
+        "deferred readback A must not flush during is_ready()"
+    );
+    assert!(
+        !pending_b.is_ready().unwrap(),
+        "deferred readback B must not flush during is_ready()"
+    );
+    assert!(
+        !pending_c.is_ready().unwrap(),
+        "deferred readback C must not flush during is_ready()"
+    );
+
+    client.flush().unwrap();
+
+    let read_a = pending_a
+        .finish_with(|slices| bytemuck::cast_slice::<u8, u32>(slices[0]).to_vec())
+        .unwrap();
+    let read_b = pending_b
+        .finish_with(|slices| bytemuck::cast_slice::<u8, u32>(slices[0]).to_vec())
+        .unwrap();
+    let read_c = pending_c
+        .finish_with(|slices| bytemuck::cast_slice::<u8, u32>(slices[0]).to_vec())
+        .unwrap();
+
+    assert_eq!(read_a, words_a);
+    assert_eq!(read_b, words_b);
+    assert_eq!(read_c, words_c);
+}
+
+#[test]
+fn upload_into_auto_routes_small_aligned_writes_and_stages_unaligned() {
+    let client = test_gpu_client();
+
+    let aligned_payload: Vec<u8> = (0..608_usize)
+        .map(|i| (i.wrapping_mul(37) & 0xff) as u8)
+        .collect();
+    let aligned_target = client.alloc(1024).expect("alloc aligned target");
+
+    client
+        .upload_into(&aligned_target, &aligned_payload)
+        .expect("upload small aligned payload");
+    assert_eq!(
+        client.transfer_bytes(),
+        0,
+        "small 4-byte-aligned upload_into must bypass the staging ring"
+    );
+
+    let aligned_readback: Vec<u8> = client.read(&aligned_target).expect("read aligned target");
+    assert_eq!(
+        &aligned_readback[..aligned_payload.len()],
+        aligned_payload.as_slice(),
+        "small aligned upload_into round-trip mismatch"
+    );
+
+    let unaligned_payload: Vec<u8> = (0..513_usize)
+        .map(|i| (i.wrapping_mul(53) & 0xff) as u8)
+        .collect();
+    let unaligned_target = client.alloc(513).expect("alloc unaligned target");
+
+    client
+        .upload_into(&unaligned_target, &unaligned_payload)
+        .expect("upload unaligned payload");
+
+    let unaligned_readback: Vec<u8> = client.read(&unaligned_target).expect("read unaligned target");
+    assert_eq!(
+        unaligned_readback, unaligned_payload,
+        "unaligned upload_into round-trip mismatch"
+    );
+}
+
+#[test]
+fn host_writable_upload_into_waits_for_in_flight_gpu_read_without_corruption() {
+    use crate::gpu::Placement;
+
+    let client = test_gpu_client();
+    let input_sets = 5_usize;
+    let iterations = 16_usize;
+    let bytes = 128 * 1024_usize;
+
+    let inputs: Vec<GpuBuffer> = (0..input_sets)
+        .map(|_| {
+            client
+                .alloc_host_writable(bytes as u64)
+                .expect("alloc host writable input")
+        })
+        .collect();
+    let all_host_mapped = inputs
+        .iter()
+        .all(|buf| buf.placement() == Placement::HostMappedDevice);
+
+    let transfer_before = client.transfer_bytes();
+    let mut expected_payloads = Vec::with_capacity(iterations);
+    let mut outputs = Vec::with_capacity(iterations);
+
+    for iter in 0..iterations {
+        let tag = (iter as u8).wrapping_mul(17).wrapping_add(3);
+        let payload: Vec<u8> = (0..bytes)
+            .map(|idx| tag.wrapping_add((idx as u8).wrapping_mul(7)))
+            .collect();
+        let input = &inputs[iter % input_sets];
+        let output = client.alloc(bytes as u64).expect("alloc output");
+
+        client
+            .upload_into(input, &payload)
+            .expect("upload into host writable input");
+        client.copy(input, &output).expect("copy input to output");
+        client.flush().expect("flush iteration");
+
+        expected_payloads.push(payload);
+        outputs.push(output);
+    }
+
+    if all_host_mapped {
+        assert_eq!(
+            client.staging_waits(),
+            0,
+            "host-mapped inputs must incur 0 staging waits"
+        );
+        assert_eq!(
+            client.transfer_bytes(),
+            transfer_before,
+            "host-mapped inputs must consume 0 staging transfer bytes"
+        );
+    }
+
+    for (iter, (output, expected)) in outputs.iter().zip(&expected_payloads).enumerate() {
+        let actual: Vec<u8> = client.read(output).expect("read output");
+        assert_eq!(
+            actual, *expected,
+            "iteration {iter} output corrupted during wrap-around host-mapped upload"
+        );
+    }
 }

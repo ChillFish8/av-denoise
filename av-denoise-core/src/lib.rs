@@ -75,6 +75,7 @@ pub use self::grain::{
     DiffFrameStats,
     DiffFrameView,
     DiffPlaneMeasurement,
+    DiffScratch,
     DiffUnitMeasurement,
     DiffWindowAccumulator,
     FitOptions,
@@ -107,6 +108,7 @@ pub use self::grain::{
     format_table,
     frame_rows,
     measure_diff_frame,
+    measure_diff_frame_with_scratch,
     measure_temporal_lag1_corr,
 };
 pub use self::nl4d::{

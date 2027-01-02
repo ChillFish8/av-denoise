@@ -265,8 +265,7 @@ impl Nl4dDenoiser {
 
         let filter_bytes = |bytes: u64| if guides_only { WORD_BYTES } else { bytes };
 
-        let group_weight_bytes = filter_bytes(refs as u64 * WORD_BYTES);
-        let group_weight = client.alloc(group_weight_bytes)?;
+        let group_weight = client.alloc(WORD_BYTES)?;
 
         let split_search = kernels.profile() == PipelineProfile::SplitSearch && !guides_only;
         let members = if split_search {
@@ -330,7 +329,7 @@ impl Nl4dDenoiser {
                 step: motion_ctx.step,
                 ring_frames,
             };
-            let export = GrainExport::new(client, geometry, planes)?;
+            let export = GrainExport::new(client, geometry, planes, params.grain_persistence)?;
             Some(export)
         } else {
             None
@@ -782,13 +781,25 @@ impl Nl4dDenoiser {
     }
 
     pub(super) fn normalise_region(&mut self, region_slot: u32) -> Result<(GpuBuffer, usize), GpuError> {
+        let slot = self.next_output_slot;
+        self.next_output_slot = (slot + 1) % self.outputs.len();
+        let output = self.outputs[slot].clone();
+        self.normalise_region_into(region_slot, &output, 0)?;
+
+        Ok((output, slot))
+    }
+
+    pub(super) fn normalise_region_into(
+        &mut self,
+        region_slot: u32,
+        output: &GpuBuffer,
+        output_offset_elems: u32,
+    ) -> Result<(), GpuError> {
         let client = self.front.client();
         let channels = self.channels.count();
         let pixels = self.width * self.height;
         let frame_offset = region_slot * pixels;
 
-        let slot = self.next_output_slot;
-        self.next_output_slot = (slot + 1) % self.outputs.len();
         let accumulators = CollabAccumulators {
             accum: &self.accum,
             wsum: &self.wsum,
@@ -799,18 +810,19 @@ impl Nl4dDenoiser {
             channels,
         };
 
-        client.run_collab_normalise(
+        client.run_collab_normalise_at(
             &accumulators,
             &self.kaiser_buf,
-            &self.outputs[slot],
+            output,
             frame_offset,
+            output_offset_elems,
             frame,
         )?;
         client.run_collab_zero_wsum(&accumulators, frame_offset, pixels)?;
 
         self.zeroed_regions[region_slot as usize] = true;
 
-        Ok((self.outputs[slot].clone(), slot))
+        Ok(())
     }
 
     #[cfg(test)]

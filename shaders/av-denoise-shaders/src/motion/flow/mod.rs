@@ -52,6 +52,35 @@ pub(crate) fn luma_perceptual(value: f32) -> f32 {
     flog(1.0 + PERC_ALPHA * fmax(value, 0.0)) * INV_LN_17
 }
 
+/// Upper bound of perceptual `L0` luma encoded into `unorm16x2`, covering raw inputs up to `18.0`
+/// without clipping super-white or biased chroma planes.
+const L0_UNORM16_MAX: f32 = 2.0;
+
+/// Packs two perceptual luma samples in `0.0..=2.0` into one `unorm16x2` word (`even` in low 16
+/// bits, `odd` in high 16 bits).
+#[inline(always)]
+pub(crate) fn pack_l0_unorm16x2(even: f32, odd: f32) -> u32 {
+    let scale = 65_535.0 / L0_UNORM16_MAX;
+    let lo = (crate::helpers::clamp_fast(even, 0.0, L0_UNORM16_MAX) * scale + 0.5) as u32;
+    let hi = (crate::helpers::clamp_fast(odd, 0.0, L0_UNORM16_MAX) * scale + 0.5) as u32;
+    lo | (hi << 16)
+}
+
+/// Unpacks one raw `unorm16` integer sample in `0..=65_535` at `(sx, sy)` from a
+/// `unorm16x2`-packed `L0` buffer with row stride `row_words = width.div_ceil(2)`.
+#[inline(always)]
+pub(crate) fn read_l0_unorm16_raw(buf: &[u32], row_words: u32, sx: u32, sy: u32) -> u32 {
+    let word = crate::helpers::read_unchecked(buf, sy * row_words + (sx >> 1));
+    (word >> ((sx & 1) * 16)) & 0xFFFF
+}
+
+/// Unpacks one `unorm16` perceptual luma sample at `(sx, sy)` from a `unorm16x2`-packed `L0`
+/// buffer with row stride `row_words = width.div_ceil(2)`.
+#[inline(always)]
+pub(crate) fn read_l0_unorm16(buf: &[u32], row_words: u32, sx: u32, sy: u32) -> f32 {
+    read_l0_unorm16_raw(buf, row_words, sx, sy) as f32 * (L0_UNORM16_MAX / 65_535.0)
+}
+
 /// Weighted Ternary Census distance between two packed 16-trit `u32` descriptors.
 ///
 /// Sign flips (`+1` vs `-1`) count as `2`, zero vs non-zero counts as `1`, and matches count as `0`.
