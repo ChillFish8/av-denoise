@@ -1,7 +1,11 @@
 use spirv_std::glam::UVec3;
 use spirv_std::spirv;
 
-use super::{active_trit_count, read_l0_unorm16, sample_sigma_median5};
+#[cfg(target_arch = "spirv")]
+use super::read_l0_unorm16;
+use super::{active_trit_count, sample_sigma_median5};
+#[cfg(target_arch = "spirv")]
+use crate::helpers::fmax;
 use crate::helpers::{
     clamp_fast,
     ffloor,
@@ -18,8 +22,6 @@ use crate::helpers::{
     unroll,
     write_unchecked,
 };
-#[cfg(target_arch = "spirv")]
-use crate::helpers::{fmax, to_u32_fast, uclamp};
 use crate::shared::ic::{
     IC_RED_LEN,
     IC_THREADS,
@@ -42,8 +44,9 @@ const CURR_TILE_SIDE: u32 = 19;
 /// Element count of the 19x19 target shared tile (`361` floats = `1,444 B` per block).
 const CURR_TILE_LEN: u32 = CURR_TILE_SIDE * CURR_TILE_SIDE;
 
-/// Maximum valid coordinate index inside the 19x19 target tile.
-const CURR_TILE_MAX: u32 = CURR_TILE_SIDE - 1;
+/// Scale factor converting raw `unorm16` integer units (`0..=65_535`) to perceptual luma (`0.0..=2.0`).
+#[cfg(target_arch = "spirv")]
+const UNORM16_SCALE: f32 = 2.0 / 65_535.0;
 
 /// Quadratic noise Tikhonov damping factor (`eps_noise = IC_EPS_NOISE_SCALE * sigma_l1^2 + 1e-6`).
 #[cfg(target_arch = "spirv")]
@@ -99,6 +102,38 @@ fn load_prev_tile<const TILE_WORDS: usize>(
 ) {
     let tile_origin_x = origin_x - 1;
     let tile_origin_y = origin_y - 1;
+
+    // `origin_x = bx * 4 - 6`, so `tile_origin_x = bx * 4 - 7` is always odd (`parity == 1`).
+    if tile_origin_x >= 0 && tile_origin_x + (PREV_TILE_SIDE as i32 - 1) <= max_x {
+        const ROW_WORDS: u32 = PREV_TILE_SIDE / 2 + 1;
+        const TOTAL_WORDS: u32 = PREV_TILE_SIDE * ROW_WORDS;
+        let base_word_x = (tile_origin_x as u32) >> 1;
+        let mut idx = lane;
+        while idx < TOTAL_WORDS {
+            let ty = idx / ROW_WORDS;
+            let wx = idx - ty * ROW_WORDS;
+            let sy = sclamp(tile_origin_y + ty as i32, 0, max_y) as u32;
+            let word_idx = sy * row_words + base_word_x + wx;
+            let word = if dir == 0 {
+                read_unchecked(prev_l0, word_idx)
+            } else {
+                read_unchecked(curr_l0, word_idx)
+            };
+            let row_base = tile_base_offset + ty * PREV_TILE_SIDE;
+            if wx > 0 {
+                let lo = (word & 0xFFFF) as f32 * UNORM16_SCALE;
+                write_unchecked(tile, row_base + (wx << 1) - 1, lo);
+            }
+            if wx < PREV_TILE_SIDE / 2 {
+                let hi = (word >> 16) as f32 * UNORM16_SCALE;
+                write_unchecked(tile, row_base + (wx << 1), hi);
+            }
+            idx += lane_stride;
+        }
+
+        return;
+    }
+
     let mut idx = lane;
     while idx < PREV_TILE_LEN {
         let ty = idx / PREV_TILE_SIDE;
@@ -112,6 +147,73 @@ fn load_prev_tile<const TILE_WORDS: usize>(
         };
         write_unchecked(tile, tile_base_offset + idx, val);
         idx += lane_stride;
+    }
+}
+
+/// Cooperatively loads the 18-row `prev_l0` strip (`STRIP_W` even, odd `strip_origin_x`) for a
+/// subgroup workgroup using 2-pixel `u32` global loads on the interior fast path.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cooperative strip loader takes tile buffer, plane buffers, and origin coordinates"
+)]
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn load_prev_strip<const TILE_WORDS: usize, const STRIP_W: u32, const THREADS: u32>(
+    tile: &mut [f32; TILE_WORDS],
+    local_idx: u32,
+    prev_l0: &[u32],
+    curr_l0: &[u32],
+    dir: u32,
+    row_words: u32,
+    max_x: i32,
+    max_y: i32,
+    strip_origin_x: i32,
+    strip_origin_y: i32,
+) {
+    if strip_origin_x >= 0 && strip_origin_x + (STRIP_W as i32 - 1) <= max_x {
+        let strip_row_words = (STRIP_W >> 1) + 1;
+        let total_words = PREV_TILE_SIDE * strip_row_words;
+        let base_word_x = (strip_origin_x as u32) >> 1;
+        let mut idx = local_idx;
+        while idx < total_words {
+            let ty = idx / strip_row_words;
+            let wx = idx - ty * strip_row_words;
+            let sy = sclamp(strip_origin_y + ty as i32, 0, max_y) as u32;
+            let word_idx = sy * row_words + base_word_x + wx;
+            let word = if dir == 0 {
+                read_unchecked(prev_l0, word_idx)
+            } else {
+                read_unchecked(curr_l0, word_idx)
+            };
+            let row_base = ty * STRIP_W;
+            if wx > 0 {
+                let lo = (word & 0xFFFF) as f32 * UNORM16_SCALE;
+                write_unchecked(tile, row_base + (wx << 1) - 1, lo);
+            }
+            if wx < (STRIP_W >> 1) {
+                let hi = (word >> 16) as f32 * UNORM16_SCALE;
+                write_unchecked(tile, row_base + (wx << 1), hi);
+            }
+            idx += THREADS;
+        }
+
+        return;
+    }
+
+    let strip_len = STRIP_W * PREV_TILE_SIDE;
+    let mut strip_idx = local_idx;
+    while strip_idx < strip_len {
+        let ty = strip_idx / STRIP_W;
+        let tx = strip_idx - ty * STRIP_W;
+        let sx = sclamp(strip_origin_x + tx as i32, 0, max_x) as u32;
+        let sy = sclamp(strip_origin_y + ty as i32, 0, max_y) as u32;
+        let val = if dir == 0 {
+            read_l0_unorm16(prev_l0, row_words, sx, sy)
+        } else {
+            read_l0_unorm16(curr_l0, row_words, sx, sy)
+        };
+        write_unchecked(tile, strip_idx, val);
+        strip_idx += THREADS;
     }
 }
 
@@ -136,6 +238,40 @@ fn load_curr_tile<const TILE_WORDS: usize>(
     tile_origin_x: i32,
     tile_origin_y: i32,
 ) {
+    // Both even and odd parities of a 19-pixel row span exactly 10 `u32` words.
+    if tile_origin_x >= 0 && tile_origin_x + (CURR_TILE_SIDE as i32 - 1) <= max_x {
+        const ROW_WORDS: u32 = 10;
+        const TOTAL_WORDS: u32 = CURR_TILE_SIDE * ROW_WORDS;
+        let base_word_x = (tile_origin_x as u32) >> 1;
+        let parity = (tile_origin_x as u32) & 1;
+        let mut idx = lane;
+        while idx < TOTAL_WORDS {
+            let ty = idx / ROW_WORDS;
+            let wx = idx - ty * ROW_WORDS;
+            let sy = sclamp(tile_origin_y + ty as i32, 0, max_y) as u32;
+            let word_idx = sy * row_words + base_word_x + wx;
+            let word = if dir == 0 {
+                read_unchecked(curr_l0, word_idx)
+            } else {
+                read_unchecked(prev_l0, word_idx)
+            };
+            let row_base = tile_base_offset + ty * CURR_TILE_SIDE;
+            let px_lo = (wx << 1) as i32 - parity as i32;
+            if px_lo >= 0 {
+                let lo = (word & 0xFFFF) as f32 * UNORM16_SCALE;
+                write_unchecked(tile, row_base + px_lo as u32, lo);
+            }
+            let px_hi = px_lo + 1;
+            if px_hi < CURR_TILE_SIDE as i32 {
+                let hi = (word >> 16) as f32 * UNORM16_SCALE;
+                write_unchecked(tile, row_base + px_hi as u32, hi);
+            }
+            idx += lane_stride;
+        }
+
+        return;
+    }
+
     let mut idx = lane;
     while idx < CURR_TILE_LEN {
         let ty = idx / CURR_TILE_SIDE;
@@ -152,49 +288,71 @@ fn load_curr_tile<const TILE_WORDS: usize>(
     }
 }
 
-/// Bilinearly samples the 19x19 target shared tile at `(1 + ux + dx_rel, 1 + uy + dy_rel)`.
+/// Uniform per-iteration bilinear base offset and weights hoisted out of the pixel loop.
+#[derive(Clone, Copy)]
+struct BilinearTapParams {
+    iter_base: u32,
+    w00: f32,
+    w10: f32,
+    w01: f32,
+    w11: f32,
+    is_integer: bool,
+}
+
+/// Precomputes uniform bilinear base address and 4-tap weights for `dx_rel, dy_rel in -1.0..=2.0`.
 #[spirv_std::macros::gpu_only]
 #[inline(always)]
-fn sample_curr_tile<const TILE_WORDS: usize>(
+fn prepare_bilinear_taps(tile_base_offset: u32, dx_rel: f32, dy_rel: f32) -> BilinearTapParams {
+    let dx_clamped = clamp_fast(dx_rel, -1.0, 2.0);
+    let dy_clamped = clamp_fast(dy_rel, -1.0, 2.0);
+    let mut floor_dx_f = ffloor(dx_clamped);
+    let mut floor_dy_f = ffloor(dy_clamped);
+    let mut frac_x = clamp_fast(dx_clamped - floor_dx_f, 0.0, 1.0);
+    let mut frac_y = clamp_fast(dy_clamped - floor_dy_f, 0.0, 1.0);
+
+    if floor_dx_f > 1.0 {
+        floor_dx_f = 1.0;
+        frac_x = 1.0;
+    }
+
+    if floor_dy_f > 1.0 {
+        floor_dy_f = 1.0;
+        frac_y = 1.0;
+    }
+
+    let base_x = (1 + to_i32_fast(floor_dx_f)) as u32;
+    let base_y = (1 + to_i32_fast(floor_dy_f)) as u32;
+    let iter_base = tile_base_offset + base_y * CURR_TILE_SIDE + base_x;
+    let omx = 1.0 - frac_x;
+    let omy = 1.0 - frac_y;
+
+    BilinearTapParams {
+        iter_base,
+        w00: omx * omy,
+        w10: frac_x * omy,
+        w01: omx * frac_y,
+        w11: frac_x * frac_y,
+        is_integer: frac_x == 0.0 && frac_y == 0.0,
+    }
+}
+
+/// Bilinearly samples the 19x19 target shared tile using hoisted uniform [BilinearTapParams].
+#[spirv_std::macros::gpu_only]
+#[inline(always)]
+fn sample_curr_tile_hoisted<const TILE_WORDS: usize>(
     tile: &[f32; TILE_WORDS],
-    tile_base_offset: u32,
+    taps: BilinearTapParams,
     ux: u32,
     uy: u32,
-    dx_rel: f32,
-    dy_rel: f32,
 ) -> f32 {
-    let rel_x = (1 + ux) as f32 + dx_rel;
-    let rel_y = (1 + uy) as f32 + dy_rel;
+    let row0 = taps.iter_base + uy * CURR_TILE_SIDE + ux;
+    let row1 = row0 + CURR_TILE_SIDE;
+    let top_left = read_unchecked(tile, row0);
+    let top_right = read_unchecked(tile, row0 + 1);
+    let bottom_left = read_unchecked(tile, row1);
+    let bottom_right = read_unchecked(tile, row1 + 1);
 
-    let floor_x = ffloor(rel_x);
-    let floor_y = ffloor(rel_y);
-    let lx0 = uclamp(to_u32_fast(fmax(floor_x, 0.0)), 0, CURR_TILE_MAX);
-    let ly0 = uclamp(to_u32_fast(fmax(floor_y, 0.0)), 0, CURR_TILE_MAX);
-    let lx1 = if lx0 < CURR_TILE_MAX {
-        lx0 + 1
-    } else {
-        CURR_TILE_MAX
-    };
-    let ly1 = if ly0 < CURR_TILE_MAX {
-        ly0 + 1
-    } else {
-        CURR_TILE_MAX
-    };
-
-    let frac_x = clamp_fast(rel_x - floor_x, 0.0, 1.0);
-    let frac_y = clamp_fast(rel_y - floor_y, 0.0, 1.0);
-
-    let row0 = tile_base_offset + ly0 * CURR_TILE_SIDE;
-    let row1 = tile_base_offset + ly1 * CURR_TILE_SIDE;
-    let top_left = read_unchecked(tile, row0 + lx0);
-    let top_right = read_unchecked(tile, row0 + lx1);
-    let bottom_left = read_unchecked(tile, row1 + lx0);
-    let bottom_right = read_unchecked(tile, row1 + lx1);
-
-    let top = top_left + (top_right - top_left) * frac_x;
-    let bottom = bottom_left + (bottom_right - bottom_left) * frac_x;
-
-    top + (bottom - top) * frac_y
+    taps.w00 * top_left + taps.w10 * top_right + taps.w01 * bottom_left + taps.w11 * bottom_right
 }
 
 /// Structure-gated 16x16 mean-removed Inverse Compositional Gauss-Newton sub-pixel refinement on `L0`.
@@ -374,19 +532,28 @@ pub fn flow_ic_subpixel(
     let mut vy = base_vy;
     let mut iter = 0_u32;
     while iter < push.ic_iters {
-        let dx_rel = vx - ivx as f32;
-        let dy_rel = vy - ivy as f32;
+        let taps = prepare_bilinear_taps(0, vx - ivx as f32, vy - ivy as f32);
         let mut w_vals = [0.0_f32; 4];
         let mut w_sum = 0.0_f32;
-        let mut j = 0_u32;
-        while j < 4 {
-            let p = local_idx + j * 64;
-            let ux = p & 15;
-            let uy = p >> 4;
-            let w_val = sample_curr_tile(tile, 0, ux, uy, dx_rel, dy_rel);
-            write_unchecked(&mut w_vals, j, w_val);
-            w_sum += w_val;
-            j += 1;
+
+        if taps.is_integer {
+            let mut j = 0_u32;
+            while j < 4 {
+                let p = local_idx + j * 64;
+                let w_val = read_unchecked(tile, taps.iter_base + (p >> 4) * CURR_TILE_SIDE + (p & 15));
+                write_unchecked(&mut w_vals, j, w_val);
+                w_sum += w_val;
+                j += 1;
+            }
+        } else {
+            let mut j = 0_u32;
+            while j < 4 {
+                let p = local_idx + j * 64;
+                let w_val = sample_curr_tile_hoisted(tile, taps, p & 15, p >> 4);
+                write_unchecked(&mut w_vals, j, w_val);
+                w_sum += w_val;
+                j += 1;
+            }
         }
 
         let mean_w = reduce_sum_64_x1(local_idx, w_sum, red) * (1.0 / 256.0);
@@ -522,20 +689,18 @@ macro_rules! define_ic_subpixel_subgroup {
             let strip_origin_x = (group.x * $blocks * 4) as i32 - 7;
             let strip_origin_y = (group.y * 4) as i32 - 7;
 
-            let mut strip_idx = local_idx;
-            while strip_idx < STRIP_LEN {
-                let ty = strip_idx / STRIP_W;
-                let tx = strip_idx - ty * STRIP_W;
-                let sx = sclamp(strip_origin_x + tx as i32, 0, max_x) as u32;
-                let sy = sclamp(strip_origin_y + ty as i32, 0, max_y) as u32;
-                let val = if dir == 0 {
-                    read_l0_unorm16(prev_l0, row_words, sx, sy)
-                } else {
-                    read_l0_unorm16(curr_l0, row_words, sx, sy)
-                };
-                write_unchecked(tile, strip_idx, val);
-                strip_idx += $threads;
-            }
+            load_prev_strip::<$tile_words, STRIP_W, $threads>(
+                tile,
+                local_idx,
+                prev_l0,
+                curr_l0,
+                dir,
+                row_words,
+                max_x,
+                max_y,
+                strip_origin_x,
+                strip_origin_y,
+            );
             sync_cube();
 
             let mut t_vals = [0.0_f32; $pixels];
@@ -658,23 +823,33 @@ macro_rules! define_ic_subpixel_subgroup {
             let mut vy = base_vy;
             let mut iter = 0_u32;
             while iter < push.ic_iters {
-                let dx_rel = vx - ivx as f32;
-                let dy_rel = vy - ivy as f32;
+                let taps = prepare_bilinear_taps(tile_base_offset, vx - ivx as f32, vy - ivy as f32);
                 let mut dw_sum = 0.0_f32;
                 let mut raw_bx = 0.0_f32;
                 let mut raw_by = 0.0_f32;
 
-                unroll!(K in 0..$pixels => {
-                    let p = lane + K * $sub_w;
-                    let ux = p & 15;
-                    let uy = p >> 4;
-                    let warped = sample_curr_tile(tile, tile_base_offset, ux, uy, dx_rel, dy_rel);
-                    let delta_w = warped - mean_t;
-                    let res = delta_w - t_vals[K as usize];
-                    dw_sum += delta_w;
-                    raw_bx += res * gx_vals[K as usize];
-                    raw_by += res * gy_vals[K as usize];
-                });
+                if taps.is_integer {
+                    unroll!(K in 0..$pixels => {
+                        let p = lane + K * $sub_w;
+                        let addr = taps.iter_base + (p >> 4) * CURR_TILE_SIDE + (p & 15);
+                        let warped = read_unchecked(tile, addr);
+                        let delta_w = warped - mean_t;
+                        let res = delta_w - t_vals[K as usize];
+                        dw_sum += delta_w;
+                        raw_bx += res * gx_vals[K as usize];
+                        raw_by += res * gy_vals[K as usize];
+                    });
+                } else {
+                    unroll!(K in 0..$pixels => {
+                        let p = lane + K * $sub_w;
+                        let warped = sample_curr_tile_hoisted(tile, taps, p & 15, p >> 4);
+                        let delta_w = warped - mean_t;
+                        let res = delta_w - t_vals[K as usize];
+                        dw_sum += delta_w;
+                        raw_bx += res * gx_vals[K as usize];
+                        raw_by += res * gy_vals[K as usize];
+                    });
+                }
 
                 let delta_mean_w = plane_sum(dw_sum) * (1.0 / 256.0);
                 let rhs_x = plane_sum(raw_bx) - delta_mean_w * gx_sum;

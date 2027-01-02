@@ -544,3 +544,43 @@ fn flow_ic_subpixel_verify_candidate_rejects_perturbed_outputs() {
         "active block +0.08 px perturbation must fail verify_candidate"
     );
 }
+
+#[test]
+fn flow_ic_subpixel_hoisted_bilinear_and_integer_fast_path_cover_closed_domain_and_odd_widths() {
+    let client = test_gpu_client();
+
+    for (width, height, label) in [
+        (33_u32, 17_u32, "odd_33x17"),
+        (70_u32, 45_u32, "odd_70x45"),
+        (333_u32, 217_u32, "odd_333x217"),
+    ] {
+        let base = textured_frame(width, height);
+        let shifted = bilinear_shift(&base, width, height, 1.85, -0.85);
+        let fixture = IcFixture::new(
+            &client,
+            width,
+            height,
+            &base,
+            &shifted,
+            |bx, by| match (bx + by) % 5 {
+                0 => [2.0, -1.0, 0.1],
+                1 => [0.25, -0.75, 0.15],
+                2 => [0.75, 0.999_999_9, 0.2],
+                3 => [0.999_999_9, 0.999_999_9, 0.25],
+                _ => [-0.75, 0.25, 0.3],
+            },
+            |bx, by| match (bx + by) % 5 {
+                0 => [-2.0, 1.0, 0.1],
+                1 => [-0.25, 0.75, 0.15],
+                2 => [-0.75, -0.999_999_9, 0.2],
+                3 => [-0.999_999_9, -0.999_999_9, 0.25],
+                _ => [0.75, -0.25, 0.3],
+            },
+        );
+        assert_all_legal_ic_candidates_pass(
+            &client,
+            &fixture.site(&client),
+            &format!("{label}_closed_domain_and_integer_fast_path"),
+        );
+    }
+}
