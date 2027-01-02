@@ -460,13 +460,6 @@ impl HostDenoiser {
         mut next_buf: impl FnMut() -> Vec<Vec<u8>>,
         mut sink: impl FnMut(Vec<Vec<u8>>),
     ) -> Result<(), DenoiserError> {
-        while !self.pending.is_empty() {
-            let mut dst = next_buf();
-            if self.recv_into_inner(&mut dst)? {
-                self.hand_to_sink(&mut sink, dst);
-            }
-        }
-
         let tail = self.engine.finish()?;
         let mut emitted = 0;
 
