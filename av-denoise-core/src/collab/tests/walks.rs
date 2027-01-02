@@ -21,12 +21,18 @@ fn assert_all_variants_match_baseline(label: &str, case: &SearchCase) {
 
         if matches!(
             variant.0.centre,
-            Centre::SlidingBoxWide | Centre::SlidingBoxWideW32 | Centre::SlidingBoxWideW64
+            Centre::SlidingBoxWide
+                | Centre::SlidingBoxWideW32
+                | Centre::SlidingBoxWideW64
+                | Centre::SlidingBoxExact
         ) && case.channels == 2
         {
             continue;
         }
 
+        if variant.0.centre == Centre::SlidingBoxExact && limits.plane_size_min < 16 {
+            continue;
+        }
         if variant.0.centre == Centre::SlidingBoxWideW32 && !supports_exact_subgroup(&limits, 32) {
             continue;
         }

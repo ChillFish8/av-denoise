@@ -636,7 +636,7 @@ fn sliding_box_passes_tie_bound_on_odd_dimensions_and_flat_letterbox() {
     }
 }
 
-fn run_split_collab_output(
+pub(super) fn run_split_collab_output(
     gpu: &GpuClient,
     case: &SearchCase,
     variant: SearchVariant,

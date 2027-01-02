@@ -47,7 +47,11 @@ use crate::collab::CollabClientExt;
 use crate::collab::SEARCH_GROUPS;
 use crate::collab::constants::{Centre, CollabVariant, FilterTranspose, GROUP_LANES, MEMBER_WORDS};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
-use crate::collab::constants::{SLIDING_BOX_WIDE_THREADS, SLIDING_BOX_WIDE_W64_THREADS};
+use crate::collab::constants::{
+    SLIDING_BOX_EXACT_THREADS,
+    SLIDING_BOX_WIDE_THREADS,
+    SLIDING_BOX_WIDE_W64_THREADS,
+};
 #[cfg(any(feature = "vulkan", feature = "metal"))]
 use crate::collab::entries::{
     CollabEntryKey,
@@ -72,7 +76,7 @@ pub const COLLAB_SEARCH: &str = "collab_search";
 pub const COLLAB_FILTER: &str = "collab_filter";
 
 /// Centre sources the split search kernel builds, the global baseline first.
-const SEARCH_CENTRE_OPTIONS: [Centre; 8] = [
+const SEARCH_CENTRE_OPTIONS: [Centre; 9] = [
     Centre::Global,
     Centre::Tiled,
     Centre::Sliding,
@@ -81,6 +85,7 @@ const SEARCH_CENTRE_OPTIONS: [Centre; 8] = [
     Centre::SlidingBoxWide,
     Centre::SlidingBoxWideW32,
     Centre::SlidingBoxWideW64,
+    Centre::SlidingBoxExact,
 ];
 
 /// Whether a centre and batched combination is built by the split search kernel.
@@ -93,6 +98,7 @@ const fn builds_search(centre: Centre, batched: bool) -> bool {
             | Centre::SlidingBoxWide
             | Centre::SlidingBoxWideW32
             | Centre::SlidingBoxWideW64
+            | Centre::SlidingBoxExact
     );
     !(unbatched_only && batched)
 }
@@ -211,6 +217,9 @@ const SEARCH_CENTRE_DIMENSION: Dimension = Dimension {
         },
         DimensionValue {
             id: FamilyId("centre_slidingboxwidew64"),
+        },
+        DimensionValue {
+            id: FamilyId("centre_slidingboxexact"),
         },
     ],
 };
@@ -502,6 +511,14 @@ impl CollabSearchSite {
                 tiled: false,
                 bucket: Some(self.bucket),
             },
+            Centre::SlidingBoxExact => CollabEntryKey {
+                kind: CollabKind::SearchBoxExact,
+                groups: SEARCH_GROUPS,
+                channels: self.shape.channels,
+                search: self.search_type(),
+                tiled: false,
+                bucket: Some(self.bucket),
+            },
             Centre::Global | Centre::Tiled | Centre::Sliding => {
                 let tiled = candidate.0.centre == Centre::Tiled;
                 let bucket = if tiled || self.shape.channels == 1 {
@@ -547,6 +564,7 @@ impl VariantSite for CollabSearchSite {
         let lanes = match candidate.0.centre {
             Centre::SlidingBoxWide | Centre::SlidingBoxWideW32 => SLIDING_BOX_WIDE_THREADS,
             Centre::SlidingBoxWideW64 => SLIDING_BOX_WIDE_W64_THREADS,
+            Centre::SlidingBoxExact => SLIDING_BOX_EXACT_THREADS,
             _ => candidate.0.lanes(),
         };
 
@@ -561,6 +579,7 @@ impl VariantSite for CollabSearchSite {
     fn min_plane_size(&self, candidate: SearchVariant) -> u32 {
         match candidate.0.centre {
             Centre::SlidingBox | Centre::SlidingBoxWide => 1,
+            Centre::SlidingBoxExact => 16,
             Centre::SlidingBoxWideW32 => 32,
             Centre::SlidingBoxWideW64 => 64,
             _ => GROUP_LANES,
@@ -694,7 +713,9 @@ impl VariantSite for CollabSearchSite {
             return false;
         }
 
+        // Two-column exact wide search exchanges four lanes within a 16-lane row.
         let subgroup_allowed = match candidate.0.centre {
+            Centre::SlidingBoxExact => limits.plane_size_min >= 16,
             Centre::SlidingBoxWideW32 => supports_exact_subgroup(limits, 32),
             Centre::SlidingBoxWideW64 => supports_exact_subgroup(limits, 64),
             _ => true,

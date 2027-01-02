@@ -223,8 +223,8 @@ fn f32_search_entries_need_no_f16() {
         }
     }
 
-    assert_eq!(f32_count, 14, "expected 14 f32 collab_search entries");
-    assert_eq!(f16_count, 17, "expected 17 f16 collab_search entries");
+    assert_eq!(f32_count, 15, "expected 15 f32 collab_search entries");
+    assert_eq!(f16_count, 19, "expected 19 f16 collab_search entries");
 }
 
 #[test]
@@ -377,6 +377,12 @@ fn every_f16_search_variant_writes_the_baseline_members_on_rust_gpu() {
                         | Centre::SlidingBoxWideW32
                         | Centre::SlidingBoxWideW64
                 ) {
+                    continue;
+                }
+
+                if variant.0.centre == Centre::SlidingBoxExact
+                    && av_gpu_client::tune::DeviceLimits::from_gpu_client(&gpu).plane_size_min < 16
+                {
                     continue;
                 }
 

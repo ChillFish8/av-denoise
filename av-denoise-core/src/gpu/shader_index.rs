@@ -1519,7 +1519,7 @@ pub(crate) const COLLAB_GRID_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x872698d217059d35,
+    source_hash: 0xa08e470cc2c0b225,
 };
 
 #[cfg(test)]
@@ -1622,7 +1622,7 @@ pub(crate) const COLLAB_POOLED_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: Some(64),
     needs_f16: false,
-    source_hash: 0xeb967b42009b9093,
+    source_hash: 0x4598e4f4880b2e03,
 };
 
 #[cfg(test)]
@@ -1775,6 +1775,81 @@ pub(crate) const COLLAB_SEARCH_BOX_C2_F32: KernelEntry = KernelEntry {
     subgroup_size: None,
     needs_f16: false,
     source_hash: 0x0220134c2f078d04,
+};
+
+pub(crate) const COLLAB_SEARCH_BOX_EXACT_C1_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_search_box_exact_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::sliding_box_exact::collab_search_box_exact_c1_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search/collab_search_box_exact_c1_f16_r9.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(COLLAB_SEARCH_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_sliding_box_exact_collab_search_box_exact_c1_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search/collab_search_box_exact_c1_f16_r9.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(COLLAB_SEARCH_MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5, 6],
+    writable_bindings: 0x00000040,
+    push_bytes: 8,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: true,
+    source_hash: 0x596c0cae8f9c2c15,
+};
+
+pub(crate) const COLLAB_SEARCH_BOX_EXACT_C1_F32_R9: KernelEntry = KernelEntry {
+    name: "collab_search_box_exact_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::sliding_box_exact::collab_search_box_exact_c1_f32_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search/collab_search_box_exact_c1_f32_r9.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(COLLAB_SEARCH_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_sliding_box_exact_collab_search_box_exact_c1_f32_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search/collab_search_box_exact_c1_f32_r9.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(COLLAB_SEARCH_MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16],
+    bindings: &[0, 1, 2, 3, 4, 5],
+    writable_bindings: 0x00000020,
+    push_bytes: 8,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: false,
+    source_hash: 0x914272dc782f513f,
+};
+
+pub(crate) const COLLAB_SEARCH_BOX_EXACT_C2_F16_R9: KernelEntry = KernelEntry {
+    name: "collab_search_box_exact_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    entry: "collab::sliding_box_exact::collab_search_box_exact_c2_f16_r9",
+    #[cfg(feature = "vulkan")]
+    spirv: include_bytes!("../../shaders/collab_search/collab_search_box_exact_c2_f16_r9.spv.zst"),
+    #[cfg(feature = "vulkan")]
+    spirv_dict: Some(COLLAB_SEARCH_SPIRV_DICTIONARY),
+    #[cfg(feature = "metal")]
+    msl_entry: "collab_sliding_box_exact_collab_search_box_exact_c2_f16_r9",
+    #[cfg(feature = "metal")]
+    msl: include_bytes!("../../shaders/collab_search/collab_search_box_exact_c2_f16_r9.msl.zst"),
+    #[cfg(feature = "metal")]
+    msl_dict: Some(COLLAB_SEARCH_MSL_DICTIONARY),
+    spec_ids: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16],
+    bindings: &[0, 1, 2, 3, 4, 6],
+    writable_bindings: 0x00000040,
+    push_bytes: 8,
+    workgroup: [128, 1, 1],
+    #[cfg(feature = "vulkan")]
+    subgroup_size: None,
+    needs_f16: true,
+    source_hash: 0xb85436af2f02feb8,
 };
 
 pub(crate) const COLLAB_SEARCH_BOX_WIDE_C1_F16_R9: KernelEntry = KernelEntry {
@@ -2475,7 +2550,7 @@ pub(crate) const COLLAB_TRANSFORM_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x0f0ae9a6f9eb947a,
+    source_hash: 0xee5ebe16c0027f62,
 };
 
 #[cfg(test)]
@@ -2501,7 +2576,7 @@ pub(crate) const COLLAB_TRANSPOSE_PROBE: KernelEntry = KernelEntry {
     #[cfg(feature = "vulkan")]
     subgroup_size: None,
     needs_f16: false,
-    source_hash: 0x3fc76e89c288b279,
+    source_hash: 0xe59f7e30a77562f9,
 };
 
 #[cfg(test)]
@@ -12254,6 +12329,9 @@ pub(crate) const ALL: &[&KernelEntry] = &[
     &COLLAB_SEARCH_BOX_C1_F32,
     &COLLAB_SEARCH_BOX_C2_F16,
     &COLLAB_SEARCH_BOX_C2_F32,
+    &COLLAB_SEARCH_BOX_EXACT_C1_F16_R9,
+    &COLLAB_SEARCH_BOX_EXACT_C1_F32_R9,
+    &COLLAB_SEARCH_BOX_EXACT_C2_F16_R9,
     &COLLAB_SEARCH_BOX_WIDE_C1_F16_R9,
     &COLLAB_SEARCH_BOX_WIDE_C1_F32_R9,
     &COLLAB_SEARCH_BOX_WIDE_C2_F16_R9,

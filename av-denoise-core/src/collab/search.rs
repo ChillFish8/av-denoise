@@ -3,6 +3,8 @@ use bytemuck::{Pod, Zeroable};
 use super::constants::{
     Centre,
     MEMBER_WORDS,
+    SLIDING_BOX_EXACT_REFS_X,
+    SLIDING_BOX_EXACT_REFS_Y,
     SLIDING_BOX_REFS_SIDE,
     SLIDING_BOX_WIDE_REFS_X,
     SLIDING_BOX_WIDE_REFS_Y,
@@ -122,6 +124,14 @@ fn search_entry_key(
             tiled: false,
             bucket: Some(bucket),
         },
+        Centre::SlidingBoxExact => CollabEntryKey {
+            kind: CollabKind::SearchBoxExact,
+            groups: SEARCH_GROUPS,
+            channels,
+            search,
+            tiled: false,
+            bucket: Some(bucket),
+        },
         Centre::Global | Centre::Tiled | Centre::Sliding => {
             let tiled = centre == Centre::Tiled;
             let entry_bucket = if tiled | (channels == 1) {
@@ -173,6 +183,7 @@ fn centre_code(centre: Centre) -> u32 {
         Centre::SlidingBoxWide => 5,
         Centre::SlidingBoxWideW32 => 6,
         Centre::SlidingBoxWideW64 => 7,
+        Centre::SlidingBoxExact => 8,
     }
 }
 
@@ -347,6 +358,11 @@ pub(crate) fn run_collab_search(
         Centre::SlidingBoxWideW64 => {
             let cubes_x = refs_x.div_ceil(SLIDING_BOX_WIDE_W64_REFS_X);
             let cubes_y = refs_y.div_ceil(SLIDING_BOX_WIDE_REFS_Y);
+            [cubes_x, cubes_y, 1]
+        },
+        Centre::SlidingBoxExact => {
+            let cubes_x = refs_x.div_ceil(SLIDING_BOX_EXACT_REFS_X);
+            let cubes_y = refs_y.div_ceil(SLIDING_BOX_EXACT_REFS_Y);
             [cubes_x, cubes_y, 1]
         },
         Centre::Global | Centre::Tiled | Centre::Sliding | Centre::StripShared => {

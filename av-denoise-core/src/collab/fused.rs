@@ -108,6 +108,7 @@ pub(crate) fn fused_kernel(
             | Centre::SlidingBoxWide
             | Centre::SlidingBoxWideW32
             | Centre::SlidingBoxWideW64
+            | Centre::SlidingBoxExact
     ) {
         let name = variant.centre.name_suffix().trim_start_matches('_').to_string();
         return Err(GpuError::MissingVariant {
@@ -154,7 +155,8 @@ fn centre_code(centre: Centre) -> u32 {
         | Centre::SlidingBox
         | Centre::SlidingBoxWide
         | Centre::SlidingBoxWideW32
-        | Centre::SlidingBoxWideW64 => {
+        | Centre::SlidingBoxWideW64
+        | Centre::SlidingBoxExact => {
             unreachable!("search-only centre variant")
         },
     }

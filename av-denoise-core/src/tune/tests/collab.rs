@@ -116,7 +116,7 @@ fn the_listed_variants_cross_every_dimension() {
 
 #[test]
 fn search_variant_inventory_includes_strip_shared_and_sliding_box() {
-    assert_eq!(SearchVariant::ALL.len(), 20);
+    assert_eq!(SearchVariant::ALL.len(), 22);
 
     let mut seen = HashSet::new();
     for &variant in SearchVariant::ALL {
@@ -437,7 +437,10 @@ fn every_collab_variant_maps_to_an_emitted_entry() {
                 for &variant in SearchVariant::ALL {
                     let excluded = matches!(
                         variant.0.centre,
-                        Centre::SlidingBoxWide | Centre::SlidingBoxWideW32 | Centre::SlidingBoxWideW64
+                        Centre::SlidingBoxWide
+                            | Centre::SlidingBoxWideW32
+                            | Centre::SlidingBoxWideW64
+                            | Centre::SlidingBoxExact
                     ) && (spatial_radius > 9 || (mode == ChannelMode::Chroma && !f16_search));
                     if excluded {
                         continue;
@@ -564,6 +567,7 @@ fn f16_candidates_drop_without_f16() {
     for &variant in SearchVariant::ALL {
         assert!(!f16_search.fits(variant, &no_f16, &legality));
         let subgroup_ok = match variant.0.centre {
+            Centre::SlidingBoxExact => with_f16.plane_size_min >= 16,
             Centre::SlidingBoxWideW32 => av_gpu_client::tune::supports_exact_subgroup(&with_f16, 32),
             Centre::SlidingBoxWideW64 => av_gpu_client::tune::supports_exact_subgroup(&with_f16, 64),
             _ => true,
@@ -763,6 +767,56 @@ fn sliding_box_wide_legality_and_launch_shape() {
     assert!(!chroma_f32_search.legal(variant, &limits, &legality));
 
     if limits.supports_f16_search() {
+        let mut luma_f16_r9 = SiteSpec::new(64, 48, ChannelMode::Luma, 9);
+        luma_f16_r9.f16_search = true;
+        let luma_f16_fused = make_gpu_collab_site(&client, &luma_f16_r9);
+        let (luma_f16_search, _) = make_gpu_split_sites(&luma_f16_fused);
+        assert!(luma_f16_search.legal(variant, &limits, &legality));
+
+        let mut chroma_f16_r9 = SiteSpec::new(64, 48, ChannelMode::Chroma, 9);
+        chroma_f16_r9.f16_search = true;
+        let chroma_f16_fused = make_gpu_collab_site(&client, &chroma_f16_r9);
+        let (chroma_f16_search, _) = make_gpu_split_sites(&chroma_f16_fused);
+        assert!(chroma_f16_search.legal(variant, &limits, &legality));
+    }
+}
+
+#[test]
+fn sliding_box_exact_legality_fidelity_and_launch_shape() {
+    let client = test_gpu_client();
+    let limits = DeviceLimits::from_gpu_client(&client);
+    let legality = Legality::default();
+    let variant = SearchVariant(CollabVariant {
+        centre: Centre::SlidingBoxExact,
+        ..CollabVariant::BASELINE
+    });
+
+    assert_eq!(variant.fidelity().class(), FidelityClass::Exact);
+
+    let luma_r9 = SiteSpec::new(64, 48, ChannelMode::Luma, 9);
+    let luma_r9_fused = make_gpu_collab_site(&client, &luma_r9);
+    let (luma_r9_search, _) = make_gpu_split_sites(&luma_r9_fused);
+    assert_eq!(
+        luma_r9_search.legal(variant, &limits, &legality),
+        limits.plane_size_min >= 16
+    );
+    assert_eq!(luma_r9_search.shape(variant), LaunchShape { x: 128, y: 1 });
+
+    let mut narrow = limits;
+    narrow.plane_size_min = 8;
+    assert!(!luma_r9_search.legal(variant, &narrow, &legality));
+
+    let luma_r12 = SiteSpec::new(64, 48, ChannelMode::Luma, 12);
+    let luma_r12_fused = make_gpu_collab_site(&client, &luma_r12);
+    let (luma_r12_search, _) = make_gpu_split_sites(&luma_r12_fused);
+    assert!(!luma_r12_search.legal(variant, &limits, &legality));
+
+    let chroma_f32_r9 = SiteSpec::new(64, 48, ChannelMode::Chroma, 9);
+    let chroma_f32_fused = make_gpu_collab_site(&client, &chroma_f32_r9);
+    let (chroma_f32_search, _) = make_gpu_split_sites(&chroma_f32_fused);
+    assert!(!chroma_f32_search.legal(variant, &limits, &legality));
+
+    if limits.supports_f16_search() && limits.plane_size_min >= 16 {
         let mut luma_f16_r9 = SiteSpec::new(64, 48, ChannelMode::Luma, 9);
         luma_f16_r9.f16_search = true;
         let luma_f16_fused = make_gpu_collab_site(&client, &luma_f16_r9);

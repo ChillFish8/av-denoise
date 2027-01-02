@@ -49,6 +49,21 @@ pub const SLIDING_BOX_WIDE_W64_CAND_PIXELS: u32 = 52 * 50;
 /// Dummy sub-block SSD float buffer of Wave64 single-wave sliding-box `collab_search`.
 pub const SLIDING_BOX_WIDE_W64_SUB_FLOATS: u32 = 1;
 
+/// Reference patches per workgroup along the horizontal axis in exact wide `collab_search`.
+pub const SLIDING_BOX_EXACT_REFS_X: u32 = 7;
+
+/// Reference patches per workgroup along the vertical axis in exact wide `collab_search`.
+pub const SLIDING_BOX_EXACT_REFS_Y: u32 = 8;
+
+/// Threads per workgroup in exact wide `collab_search`.
+pub const SLIDING_BOX_EXACT_THREADS: u32 = 128;
+
+/// Pixels in the padded 52x54 candidate tile of exact wide `collab_search`.
+pub const SLIDING_BOX_EXACT_CAND_PIXELS: u32 = 52 * 54;
+
+/// Wide centre member words shared before the standard eight-lane finisher.
+pub const SLIDING_BOX_EXACT_MEMBER_WORDS: u32 = SLIDING_BOX_EXACT_REFS_X * SLIDING_BOX_EXACT_REFS_Y * MAX_K;
+
 /// How the split collaborative filter transposes 8x8 blocks between the two 1D DCT passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterTranspose {
@@ -101,6 +116,8 @@ pub enum Centre {
     SlidingBoxWideW32,
     /// Shares 4x4 sub-block SSDs across a 7x7 grid in one Wave64 subgroup with zero loop barriers.
     SlidingBoxWideW64,
+    /// Shares exact two-column SSDs across a 7x8 grid reading from an LDS candidate tile.
+    SlidingBoxExact,
 }
 
 impl Centre {
@@ -115,6 +132,7 @@ impl Centre {
             Centre::SlidingBoxWide => "_sliding_box_wide",
             Centre::SlidingBoxWideW32 => "_sliding_box_wide_w32",
             Centre::SlidingBoxWideW64 => "_sliding_box_wide_w64",
+            Centre::SlidingBoxExact => "_sliding_box_exact",
         }
     }
 }
